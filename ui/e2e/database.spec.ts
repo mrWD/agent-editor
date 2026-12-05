@@ -246,7 +246,10 @@ test.describe('The database of a task', () => {
     await expect(snapshot.getByRole('heading')).toContainText('nothing is there yet');
     await expect(snapshot.getByRole('button', { name: 'Put it back' })).toBeDisabled();
 
-    await view.getByLabel('Database', { exact: true }).selectOption({ label: 'app.db' });
+    // The file of the task is the database on show already. Picking it again would read its tables
+    // again, the page would move under the pointer, and the press below would land beside the button.
+    await expect(view.getByLabel('Database', { exact: true })).toHaveValue('file:app.db');
+    await expect(view.getByRole('region', { name: 'Tables' })).toContainText('orders');
     await snapshot.getByRole('button', { name: 'Take one from this database' }).click();
     await expect(snapshot.getByRole('status')).toContainText('Taken from app.db.');
     await expect(snapshot.getByRole('heading')).toContainText(/\d+ kB, taken/);
