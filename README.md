@@ -236,7 +236,9 @@ things to look at, next to Web and the two devices.
   the time not in the database, ten calls or more to other services, a call
   answered with an error. A service that sent no trace gets one closed line
   that opens on what to start it with. The traces of the last 200 requests
-  of a task are kept, in memory.
+  of a task are kept, in memory. A set compared with the base says the same
+  of both services when both send traces: how many queries each made for a
+  request, and "27 → 14 queries" where the two differ.
 - **Database.** The migrations the task added or changed, read from their
   text and said step by step, with the steps that can lose data or break the
   code that still runs marked and said why. Alembic, Django, Prisma, Rails,
