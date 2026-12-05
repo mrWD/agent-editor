@@ -703,7 +703,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                   when={found().breakdown}
                   fallback={<TraceHelp tracesTo={found().tracesTo} heard={found().heard} />}
                 >
-                  {(split) => <Breakdown found={split()} />}
+                  {(split) => <Breakdown found={split()} taskId={taskId} />}
                 </Show>
               )}
             </Show>

@@ -9,6 +9,10 @@
 //! step is said in a sentence, and the steps that can lose data or break the
 //! code that is still running during a deploy are marked: a dropped column,
 //! a new column that cannot be empty and has no default, a rename.
+//! Marked apart from those are the steps that stop a table while they run:
+//! an index built the plain way, a column whose type changes, a column that
+//! may no longer be empty. On a table of a few rows nobody notices; on a
+//! large one the service waits for as long as the step takes.
 //! The reading is by eye, not by a parser of each language: what it does not
 //! recognise it leaves out, and SQL written by hand inside a migration is
 //! read as SQL where it can be.
@@ -23,15 +27,30 @@ pub struct Step {
     pub text: String,
     /// Why it deserves a second look. `None` for a step that only adds.
     pub danger: Option<String>,
+    /// How it stops the table while it runs, when it does. That matters on a large table only.
+    pub locks: Option<String>,
 }
 
 fn plain(text: String) -> Step {
-    Step { text, danger: None }
+    Step { text, danger: None, locks: None }
 }
 
 fn risky(text: String, why: &str) -> Step {
-    Step { text, danger: Some(why.to_string()) }
+    Step { text, danger: Some(why.to_string()), locks: None }
 }
+
+impl Step {
+    /// The same step, said to stop its table while it runs.
+    fn locking(mut self, how: &str) -> Step {
+        self.locks = Some(how.to_string());
+        self
+    }
+}
+
+const INDEX_LOCKS: &str =
+    "Nothing can write to the table until the index is built. On a large table, build it concurrently.";
+const RETYPE_LOCKS: &str = "The table is rewritten, and nothing reads or writes it until that is done.";
+const CHECK_LOCKS: &str = "Every row is read to check it, and nothing writes to the table meanwhile.";
 
 const LOSES: &str = "What it held is gone, and code that still reads it breaks.";
 const RENAMES: &str = "Code that still uses the old name breaks while both versions run.";
@@ -436,15 +455,16 @@ fn alter(table: &str, action: &str) -> Option<Step> {
                     format!("Changes the type of {} to {}", column(rest), kind.split(" using ").next().unwrap_or(kind)),
                     RETYPES,
                 )
+                .locking(RETYPE_LOCKS)
             }
-            "set not null" => risky(format!("{} may no longer be empty", column(rest)), NOT_EMPTY),
+            "set not null" => risky(format!("{} may no longer be empty", column(rest)), NOT_EMPTY).locking(CHECK_LOCKS),
             "drop not null" => plain(format!("{} may be empty now", column(rest))),
             _ => plain(format!("Changes the default of {}", column(rest))),
         });
     }
     // MySQL's own words for the same.
     if let Some(rest) = after(&words, &["modify"], &["column"]) {
-        return Some(risky(format!("Changes the type of {}", column(rest)), RETYPES));
+        return Some(risky(format!("Changes the type of {}", column(rest)), RETYPES).locking(RETYPE_LOCKS));
     }
     if let Some(rest) = after(&words, &["change"], &["column"]).filter(|rest| rest.len() >= 2) {
         return Some(risky(format!("Renames {} to {}", column(rest), name_of(&rest[1..])), RENAMES));
@@ -455,6 +475,8 @@ fn alter(table: &str, action: &str) -> Option<Step> {
 /// What a text of SQL does, statement by statement.
 pub fn read_sql(sql: &str) -> Vec<Step> {
     let mut steps = Vec::new();
+    // The tables this text makes itself: an index on one of them is built on no rows.
+    let mut made: Vec<String> = Vec::new();
     for statement in statements(sql) {
         let words: Vec<&str> = statement.split(' ').collect();
         let is = |lead: &[&str], skip: &[&str]| after(&words, lead, skip);
@@ -462,6 +484,7 @@ pub fn read_sql(sql: &str) -> Vec<Step> {
             .or_else(|| is(&["create", "temporary", "table"], &[]).map(|_| &words[..0]))
             .filter(|rest| !rest.is_empty())
         {
+            made.push(name_of(rest));
             steps.push(plain(format!("Creates table {}", name_of(rest))));
         } else if let Some(rest) = is(&["drop", "table"], &["if exists"]) {
             steps.push(risky(format!("Drops table {}", name_of(rest)), LOSES));
@@ -480,7 +503,9 @@ pub fn read_sql(sql: &str) -> Vec<Step> {
         {
             let on = rest.iter().position(|word| word.eq_ignore_ascii_case("on")).and_then(|at| rest.get(at + 1..));
             let table = on.map(name_of).unwrap_or_default();
-            steps.push(plain(format!("Adds index {} on {table}", name_of(rest))));
+            let step = plain(format!("Adds index {} on {table}", name_of(rest)));
+            let at_once = words.iter().any(|word| word.eq_ignore_ascii_case("concurrently"));
+            steps.push(if at_once || made.contains(&table) { step } else { step.locking(INDEX_LOCKS) });
         } else if let Some(rest) = is(&["drop", "index"], &["concurrently", "if exists"]) {
             steps.push(plain(format!("Drops index {}", name_of(rest))));
         } else if let Some(rest) = is(&["truncate"], &["table", "only"]) {
@@ -546,6 +571,9 @@ fn read_alembic(text: &str) -> Vec<Step> {
     let table_at = |at: usize| {
         batches.iter().rev().find(|(start, _)| *start < at).and_then(|(_, args)| literals(args).into_iter().next())
     };
+    // The tables this migration makes itself: an index on one of them is built on no rows.
+    let made: Vec<String> =
+        calls(upgrade, "op.create_table").iter().filter_map(|(_, args)| literals(args).into_iter().next()).collect();
     for via in ["op.", "batch_op."] {
         let batch = via == "batch_op.";
         let mut one = |name: &str, make: &Reader| {
@@ -596,10 +624,10 @@ fn read_alembic(text: &str) -> Vec<Step> {
                 steps.push(risky(format!("Renames {} to {}", column(names), mark(&new)), RENAMES));
             }
             if args.contains("type_") {
-                steps.push(risky(format!("Changes the type of {}", column(names)), RETYPES));
+                steps.push(risky(format!("Changes the type of {}", column(names)), RETYPES).locking(RETYPE_LOCKS));
             }
             if sets(args, "nullable", "False") {
-                steps.push(risky(format!("{} may no longer be empty", column(names)), NOT_EMPTY));
+                steps.push(risky(format!("{} may no longer be empty", column(names)), NOT_EMPTY).locking(CHECK_LOCKS));
             }
             if sets(args, "nullable", "True") {
                 steps.push(plain(format!("{} may be empty now", column(names))));
@@ -609,10 +637,12 @@ fn read_alembic(text: &str) -> Vec<Step> {
             }
             Some(steps)
         });
-        one("create_index", &|names, _| {
+        one("create_index", &|names, args| {
             let table = if batch { names.first()? } else { names.get(1)? };
             let name = if batch { names.get(1)? } else { names.first()? };
-            Some(vec![plain(format!("Adds index {} on {}", mark(name), mark(table)))])
+            let step = plain(format!("Adds index {} on {}", mark(name), mark(table)));
+            let at_once = sets(args, "postgresql_concurrently", "True") || made.contains(table);
+            Some(vec![if at_once { step } else { step.locking(INDEX_LOCKS) }])
         });
         one("drop_index", &|names, _| {
             Some(vec![plain(format!("Drops index {}", mark(if batch { names.get(1)? } else { names.first()? })))])
@@ -644,6 +674,8 @@ fn read_alembic(text: &str) -> Vec<Step> {
 
 fn read_django(text: &str) -> Vec<Step> {
     let mut found: Vec<(usize, Vec<Step>)> = Vec::new();
+    let made: Vec<String> =
+        calls(text, "migrations.CreateModel").iter().filter_map(|(_, args)| keyword(args, "name")).collect();
     let mut one = |name: &str, make: &dyn Fn(&str) -> Option<Vec<Step>>| {
         for (at, args) in calls(text, &format!("migrations.{name}")) {
             if let Some(steps) = make(args) {
@@ -665,10 +697,13 @@ fn read_django(text: &str) -> Vec<Step> {
     one("AddField", &|args| Some(vec![plain(format!("Adds {}", field(args)?))]));
     one("RemoveField", &|args| Some(vec![risky(format!("Drops {}", field(args)?), LOSES)]));
     one("AlterField", &|args| {
-        Some(vec![risky(
-            format!("Changes {}", field(args)?),
-            "A changed type or a field that may no longer be empty can fail on the rows there are.",
-        )])
+        Some(vec![
+            risky(
+                format!("Changes {}", field(args)?),
+                "A changed type or a field that may no longer be empty can fail on the rows there are.",
+            )
+            .locking("A changed type rewrites the table, and nothing reads or writes it until that is done."),
+        ])
     });
     one("RenameField", &|args| {
         let (model, old, new) = (keyword(args, "model_name")?, keyword(args, "old_name")?, keyword(args, "new_name")?);
@@ -680,7 +715,13 @@ fn read_django(text: &str) -> Vec<Step> {
         ("AddConstraint", "Adds a constraint to"),
         ("RemoveConstraint", "Drops a constraint of"),
     ] {
-        one(name, &|args| Some(vec![plain(format!("{what} {}", mark(&keyword(args, "model_name")?)))]));
+        one(name, &|args| {
+            let model = keyword(args, "model_name")?;
+            let step = plain(format!("{what} {}", mark(&model)));
+            // An index on a table this migration makes itself is built on no rows.
+            let locks = name == "AddIndex" && !made.iter().any(|known| known.eq_ignore_ascii_case(&model));
+            Some(vec![if locks { step.locking(INDEX_LOCKS) } else { step }])
+        });
     }
     one("RunSQL", &|args| Some(by_hand(args)));
     one("RunPython", &|args| {
@@ -751,9 +792,10 @@ fn read_calls(text: &str) -> Vec<Step> {
     one("rename_column", &|names| {
         Some(risky(format!("Renames {} to {}", column(names)?, mark(names.get(2)?)), RENAMES))
     });
-    one("change_column", &|names| Some(risky(format!("Changes the type of {}", column(names)?), RETYPES)));
+    one("change_column", &|names| {
+        Some(risky(format!("Changes the type of {}", column(names)?), RETYPES).locking(RETYPE_LOCKS))
+    });
     one("change_column_null", &|names| Some(plain(format!("Changes whether {} may be empty", column(names)?))));
-    one("add_index", &|names| Some(plain(format!("Adds an index on {}", mark(names.first()?)))));
     one("remove_index", &|names| Some(plain(format!("Drops an index of {}", mark(names.first()?)))));
     for name in ["dropColumn", "dropColumns"] {
         one(name, &|names| Some(risky(format!("Drops column {}", mark(names.first()?)), LOSES)));
@@ -761,6 +803,13 @@ fn read_calls(text: &str) -> Vec<Step> {
     one("renameColumn", &|names| {
         Some(risky(format!("Renames column {} to {}", mark(names.first()?), mark(names.get(1)?)), RENAMES))
     });
+    // Rails builds an index the plain way unless told `algorithm: :concurrently`.
+    for (at, args) in calls(text, "add_index") {
+        let names = literals(args);
+        let Some(table) = names.first() else { continue };
+        let step = plain(format!("Adds an index on {}", mark(table)));
+        found.push((at, if args.contains("concurrently") { step } else { step.locking(INDEX_LOCKS) }));
+    }
     for name in ["execute", "raw", "DB::statement", "DB::unprepared"] {
         for (at, args) in calls(text, name) {
             found.extend(by_hand(args).into_iter().map(|step| (at, step)));
@@ -836,6 +885,71 @@ mod tests {
 
     fn texts(steps: &[Step]) -> Vec<(&str, bool)> {
         steps.iter().map(|step| (step.text.as_str(), step.danger.is_some())).collect()
+    }
+
+    /// The steps that stop their table while they run, by their text.
+    fn locking(steps: &[Step]) -> Vec<&str> {
+        steps.iter().filter(|step| step.locks.is_some()).map(|step| step.text.as_str()).collect()
+    }
+
+    #[test]
+    fn the_steps_that_stop_a_table_while_they_run_are_marked_apart_from_those_that_lose_data() {
+        let sql = "create table gifts (id serial primary key, sku text);
+            create index ix_gifts_sku on gifts (sku);
+            create index ix_orders_sku on orders (sku);
+            create unique index concurrently ux_orders_ref on orders (ref);
+            alter table orders alter column total type numeric(12, 2), alter column sku set not null;
+            alter table orders add column note text;";
+        let steps = read_sql(sql);
+        // An index on a table this text makes itself is built on no rows, and one built concurrently stops nobody.
+        assert_eq!(
+            locking(&steps),
+            [
+                "Adds index `ix_orders_sku` on `orders`",
+                "Changes the type of `orders.total` to numeric(12, 2)",
+                "`orders.sku` may no longer be empty"
+            ]
+        );
+        let index = steps.iter().find(|step| step.text.contains("ix_orders_sku")).unwrap();
+        assert_eq!((index.danger.as_deref(), index.locks.as_deref()), (None, Some(INDEX_LOCKS)), "it loses nothing");
+
+        let alembic = r#"
+def upgrade():
+    op.create_table("gifts", sa.Column("id", sa.Integer()))
+    op.create_index("ix_gifts_id", "gifts", ["id"])
+    op.create_index("ix_orders_count", "orders", ["count"])
+    op.create_index("ix_orders_sku", "orders", ["sku"], postgresql_concurrently=True)
+    op.alter_column("orders", "total", type_=sa.Numeric(12, 2))
+    op.alter_column("orders", "sku", nullable=False)
+"#;
+        assert_eq!(
+            locking(&read("versions/0002_gifts.py", alembic)),
+            [
+                "Adds index `ix_orders_count` on `orders`",
+                "Changes the type of `orders.total`",
+                "`orders.sku` may no longer be empty"
+            ]
+        );
+
+        let django = r#"
+class Migration(migrations.Migration):
+    operations = [
+        migrations.CreateModel(name="Gift", fields=[]),
+        migrations.AddIndex(model_name="gift", index=models.Index(fields=["sku"], name="ix_gift_sku")),
+        migrations.AddIndex(model_name="order", index=models.Index(fields=["sku"], name="ix_order_sku")),
+        migrations.AlterField(model_name="order", name="total", field=models.DecimalField()),
+    ]
+"#;
+        assert_eq!(
+            locking(&read("shop/migrations/0002_gift.py", django)),
+            ["Adds an index to `order`", "Changes `order.total`"]
+        );
+
+        let rails = "add_index :orders, :sku\nadd_index :orders, :ref, algorithm: :concurrently\nchange_column :orders, :total, :decimal\n";
+        assert_eq!(
+            locking(&read("db/migrate/2_more.rb", rails)),
+            ["Adds an index on `orders`", "Changes the type of `orders.total`"]
+        );
     }
 
     #[test]

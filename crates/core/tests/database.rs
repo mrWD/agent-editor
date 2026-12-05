@@ -97,9 +97,9 @@ async fn the_migrations_of_a_task_are_read_tried_and_taken_back_on_its_own_datab
     assert_eq!(
         read["migrations"][1]["steps"],
         json!([
-            { "text": "Creates table `gifts`", "danger": null },
-            { "text": "Adds `orders.count` (integer not null default 1)", "danger": null },
-            { "text": "Drops `orders.note`", "danger": "What it held is gone, and code that still reads it breaks." }
+            { "text": "Creates table `gifts`", "danger": null, "locks": null },
+            { "text": "Adds `orders.count` (integer not null default 1)", "danger": null, "locks": null },
+            { "text": "Drops `orders.note`", "danger": "What it held is gone, and code that still reads it breaks.", "locks": null }
         ])
     );
 
@@ -397,4 +397,259 @@ async fn a_trial_takes_back_only_what_the_task_added_and_never_runs_against_anot
         "{refused}"
     );
     assert_eq!(std::fs::read_to_string(folder.join("ran.log")).unwrap(), "up\n", "nothing was run");
+}
+
+/// A PostgreSQL of the test's own, started in the sandbox and stopped when the test ends.
+struct Postgres {
+    dir: PathBuf,
+    port: u16,
+    bin: PathBuf,
+}
+
+impl Postgres {
+    /// Starts one, when this computer has the programs for it. Without them there is nothing to
+    /// test against: the questions are PostgreSQL's own to answer.
+    fn start(sandbox: &Sandbox) -> Option<Postgres> {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let bin = std::env::split_paths(&path)
+            .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
+            .find(|dir| ["initdb", "pg_ctl", "psql"].iter().all(|program| dir.join(program).is_file()))?;
+        let dir = sandbox.data().join("postgres");
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let run = |program: &str, args: &[&str]| {
+            let done = std::process::Command::new(bin.join(program)).args(args).output().unwrap();
+            assert!(done.status.success(), "{program}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        run("initdb", &["-D", &dir.to_string_lossy(), "-U", "shop", "--auth=trust"]);
+        let options = format!("-p {port} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off");
+        let log = dir.join("log");
+        run("pg_ctl", &["-D", &dir.to_string_lossy(), "-l", &log.to_string_lossy(), "-o", &options, "-w", "start"]);
+        let started = Postgres { dir, port, bin };
+        started.sql("postgres", "create database shop");
+        Some(started)
+    }
+
+    fn sql(&self, database: &str, text: &str) {
+        let done = std::process::Command::new(self.bin.join("psql"))
+            .args(["-h", "127.0.0.1", "-p", &self.port.to_string(), "-U", "shop", "-d", database, "-X", "-q"])
+            .args(["-v", "ON_ERROR_STOP=1", "-c", text])
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    }
+}
+
+impl Drop for Postgres {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new(self.bin.join("pg_ctl"))
+            .args(["-D", &self.dir.to_string_lossy(), "-m", "immediate", "stop"])
+            .output();
+    }
+}
+
+#[tokio::test]
+async fn the_catalogue_of_a_real_postgresql_is_read_and_the_plan_of_a_query_is_said_in_words() {
+    let sandbox = Sandbox::new("database-postgres");
+    let Some(postgres) = Postgres::start(&sandbox) else {
+        eprintln!("skipped: this computer has no initdb, pg_ctl and psql to start a PostgreSQL with");
+        return;
+    };
+    // A shop: orders of buyers, lines of orders. The lines point at their order with no index,
+    // one index of the orders is there twice, and neither of the two was ever used.
+    postgres.sql(
+        "shop",
+        "create table buyers (id serial primary key, email text not null);
+         create table orders (id serial primary key, buyer_id integer not null references buyers(id),
+            sku text not null, status text not null, total numeric, made_at timestamptz default now());
+         create table lines (id serial primary key, order_id integer not null references orders(id), n integer);
+         create index ix_orders_buyer on orders (buyer_id);
+         create index ix_orders_sku on orders (sku);
+         create index ix_orders_sku_again on orders (sku);
+         insert into buyers (email) select 'b' || g || '@example.com' from generate_series(1, 500) g;
+         insert into orders (buyer_id, sku, status, total)
+            select 1 + (g % 500), 'sku-' || (g % 100), case when g % 2 = 0 then 'open' else 'done' end, g % 97
+            from generate_series(1, 40000) g;
+         insert into lines (order_id, n) select 1 + (g % 40000), g % 5 from generate_series(1, 60000) g;
+         analyze;",
+    );
+    let project = sandbox.project();
+    std::fs::write(project.join(".env"), format!("DATABASE_URL=postgresql://shop@127.0.0.1:{}/shop\n", postgres.port))
+        .unwrap();
+    let state = AppState::new(sandbox.manager());
+    let added = state.manager.add_project(&project.to_string_lossy(), None).unwrap();
+    let id = idle_task(&state, &added.id).await;
+    let found = asked(&state, "db.get", json!({ "taskId": id })).await.unwrap();
+    let database = found["databases"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        (found["databases"][0]["engine"].as_str(), found["databases"][0]["ready"].as_bool()),
+        (Some("postgres"), Some(true))
+    );
+
+    // The tables, the largest first, and what the catalogue shows about them.
+    let catalogue = asked(&state, "db.catalogue", json!({ "taskId": id, "database": database })).await.unwrap();
+    let names: Vec<&str> =
+        catalogue["tables"].as_array().unwrap().iter().map(|one| one["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["orders", "lines", "buyers"]);
+    assert_eq!(catalogue["tables"][0]["rows"], 40_000);
+    assert!(catalogue["tables"][0]["bytes"].as_u64().unwrap() > catalogue["tables"][0]["tableBytes"].as_u64().unwrap());
+    let findings: Vec<(&str, &str)> = catalogue["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| (one["kind"].as_str().unwrap(), one["text"].as_str().unwrap()))
+        .collect();
+    assert_eq!(findings[0].0, "key-without-index");
+    assert!(findings[0].1.starts_with("`lines.order_id` points at `orders` and has no index"), "{}", findings[0].1);
+    assert!(findings[0].1.ends_with("reads all of `lines` (about 60,000 rows)"), "{}", findings[0].1);
+    assert_eq!(catalogue["findings"][0]["fix"], "create index on lines (order_id);");
+    // The key of the orders has an index, and is not said.
+    assert!(!findings.iter().any(|(kind, text)| *kind == "key-without-index" && text.contains("orders.buyer_id")));
+    let twice = findings.iter().find(|(kind, _)| *kind == "duplicate-indexes").expect("the same index twice");
+    assert!(twice.1.starts_with("`ix_orders_sku` and `ix_orders_sku_again` on `orders` index the same thing"));
+    let unused: Vec<&str> =
+        findings.iter().filter(|(kind, _)| *kind == "unused-index").map(|(_, text)| *text).collect();
+    assert!(unused.iter().any(|text| text.starts_with("`ix_orders_sku` on `orders` was not used here")), "{unused:?}");
+    assert!(!unused.iter().any(|text| text.contains("_pkey")), "a rule is not an index to drop: {unused:?}");
+
+    // A query as a trace gives it, without its values: planned for any values, never run.
+    let plan = json!({ "taskId": id, "sql": "select * from orders where status = ? order by made_at" });
+    let read = asked(&state, "db.explain", plan).await.unwrap();
+    assert_eq!(
+        (read["generic"].as_bool(), read["analyzed"].as_bool(), read["database"].as_str()),
+        (Some(true), Some(false), Some(database.as_str()))
+    );
+    assert!(read["lines"][0]["text"].as_str().unwrap().starts_with("Sort, by made_at"), "{}", read["lines"]);
+    let said: Vec<&str> = read["findings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(
+        said.contains(
+            &"All of `orders` is read (about 40,000 rows) to find the rows where `(status = $1)`: no index serves that"
+        ),
+        "{said:?}"
+    );
+
+    // With its values and the user's word, it is run for real: what came stands beside what was expected.
+    let real = json!({ "taskId": id, "database": database, "sql": "select * from orders where buyer_id = 7", "analyze": true });
+    let ran = asked(&state, "db.explain", real).await.unwrap();
+    assert_eq!((ran["analyzed"].as_bool(), ran["generic"].as_bool()), (Some(true), Some(false)));
+    assert!(ran["took"].as_f64().is_some());
+    let steps = ran["lines"].to_string();
+    assert!(steps.contains("ix_orders_buyer") && steps.contains("got 80"), "{steps}");
+    assert_eq!(ran["findings"], json!([]), "a reading by an index is as it should be");
+
+    // What cannot be explained is said, and nothing is ever written.
+    for (params, words) in [
+        (json!({ "taskId": id, "sql": "select * from orders where id = ?", "analyze": true }), "no values"),
+        (json!({ "taskId": id, "sql": "select 1; select 2" }), "one query"),
+        (json!({ "taskId": id, "sql": "delete from lines", "analyze": true }), "read-only"),
+        (json!({ "taskId": id, "sql": "select * from nowhere" }), "nowhere"),
+    ] {
+        let error = asked(&state, "db.explain", params).await.unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    }
+    let still =
+        asked(&state, "db.query", json!({ "taskId": id, "database": database, "sql": "select count(*) from lines" }))
+            .await
+            .unwrap();
+    assert_eq!(still["rows"][0][0], "60000");
+
+    // A snapshot: what the database holds is written to a file outside the project, the database is
+    // changed, and the snapshot put back leaves it as it was when the snapshot was taken.
+    let at = sandbox.data().join("snapshots/shop.dump");
+    asked(&state, "db.set", json!({ "taskId": id, "snapshot": at.to_string_lossy() })).await.unwrap();
+    let taken = asked(&state, "db.keepSnapshot", json!({ "taskId": id, "database": database })).await.unwrap();
+    assert!(taken["there"] == true && taken["bytes"].as_u64().unwrap() > 10_000, "{taken}");
+    assert!(std::fs::read(&at).unwrap().starts_with(b"PGDMP"));
+    let change = |sql: &str| json!({ "taskId": id, "database": database, "sql": sql, "write": true });
+    asked(&state, "db.query", change("delete from lines")).await.unwrap();
+    asked(&state, "db.query", change("create table made_later (id integer)")).await.unwrap();
+    let unsure =
+        asked(&state, "db.restore", json!({ "taskId": id, "database": database })).await.unwrap_err().to_string();
+    assert!(unsure.contains("replaces everything"), "{unsure}");
+    let back = asked(&state, "db.restore", json!({ "taskId": id, "database": database, "sure": true })).await.unwrap();
+    assert_eq!(
+        (back["ok"].as_bool(), back["steps"].as_array().map(Vec::len)),
+        (Some(true), Some(0)),
+        "no migrations to run here"
+    );
+    let count = |sql: &str| json!({ "taskId": id, "database": database, "sql": sql });
+    let lines = asked(&state, "db.query", count("select count(*) from lines")).await.unwrap();
+    assert_eq!(lines["rows"][0][0], "60000");
+    let later = asked(&state, "db.query", count("select count(*) from made_later")).await.unwrap_err().to_string();
+    assert!(later.contains("made_later"), "what was made after the snapshot is gone: {later}");
+    // The indexes came back with the tables.
+    let again = asked(&state, "db.catalogue", json!({ "taskId": id, "database": database })).await.unwrap();
+    assert!(again["findings"].to_string().contains("ix_orders_sku_again"));
+}
+
+#[tokio::test]
+async fn a_snapshot_of_a_file_of_sqlite_is_taken_put_back_and_brought_up_by_the_migrations() {
+    let sandbox = Sandbox::new("database-snapshot");
+    let project = sandbox.project();
+    shop_db(&project.join("app.db"), false);
+    std::fs::write(project.join(".env"), "DATABASE_URL=sqlite:///app.db\n").unwrap();
+    // The setup of the project's tests erases what a database holds.
+    std::fs::create_dir_all(project.join("tests")).unwrap();
+    std::fs::write(project.join("tests/conftest.py"), "def db():\n    Base.metadata.drop_all(engine)\n").unwrap();
+    let state = AppState::new(sandbox.manager());
+    let added = state.manager.add_project(&project.to_string_lossy(), None).unwrap();
+    let id = idle_task(&state, &added.id).await;
+    let folder = state.manager.cwd(&id).unwrap();
+    let database = "file:app.db";
+
+    // Nothing is kept until a place is given, and the place is never inside the project.
+    let found = asked(&state, "db.get", json!({ "taskId": id })).await.unwrap();
+    assert_eq!(
+        (found["snapshot"].clone(), found["erasers"].clone()),
+        (Value::Null, json!(["tests/conftest.py: drop_all("]))
+    );
+    let nowhere = asked(&state, "db.keepSnapshot", json!({ "taskId": id, "database": database })).await.unwrap_err();
+    assert!(nowhere.to_string().contains("Say where the snapshot of this project is kept"), "{nowhere}");
+    let inside = folder.join("data/shop.snapshot");
+    let refused =
+        asked(&state, "db.set", json!({ "taskId": id, "snapshot": inside.to_string_lossy() })).await.unwrap_err();
+    assert!(refused.to_string().contains("keep it outside the project"), "{refused}");
+
+    let at = sandbox.data().join("snapshots/shop.sqlite");
+    asked(&state, "db.set", json!({ "taskId": id, "snapshot": at.to_string_lossy(), "up": "echo up >> ran.log" }))
+        .await
+        .unwrap();
+    let before = asked(&state, "db.get", json!({ "taskId": id })).await.unwrap();
+    assert_eq!(
+        (before["snapshot"]["there"].as_bool(), before["settings"]["snapshot"].as_str()),
+        (Some(false), at.to_str())
+    );
+    let taken = asked(&state, "db.keepSnapshot", json!({ "taskId": id, "database": database })).await.unwrap();
+    assert!(taken["there"] == true && taken["bytes"].as_u64().unwrap() > 0 && taken["at"].as_u64().unwrap() > 0);
+
+    // The database moves on; the snapshot put back leaves what it held when it was taken.
+    let change = json!({ "taskId": id, "database": database, "sql": "delete from orders", "write": true });
+    asked(&state, "db.query", change).await.unwrap();
+    let rows = || {
+        asked(&state, "db.query", json!({ "taskId": id, "database": database, "sql": "select count(*) from orders" }))
+    };
+    assert_eq!(rows().await.unwrap()["rows"][0][0], "0");
+    assert!(
+        asked(&state, "db.restore", json!({ "taskId": id, "database": database })).await.is_err(),
+        "not without being sure"
+    );
+    assert_eq!(rows().await.unwrap()["rows"][0][0], "0");
+    let back = asked(&state, "db.restore", json!({ "taskId": id, "database": database, "sure": true })).await.unwrap();
+    assert_eq!(rows().await.unwrap()["rows"][0][0], "2");
+    // The migrations ran over it, to bring the tables to the shape of this branch.
+    assert_eq!(
+        (back["ok"].as_bool(), back["steps"][0]["name"].as_str(), back["steps"][0]["ok"].as_bool()),
+        (Some(true), Some("up"), Some(true))
+    );
+    assert_eq!(std::fs::read_to_string(folder.join("ran.log")).unwrap(), "up\n");
+
+    // A snapshot of another kind of database is refused in words, and so is a place that holds nothing.
+    std::fs::write(&at, b"PGDMP\x01").unwrap();
+    let other =
+        asked(&state, "db.restore", json!({ "taskId": id, "database": database, "sure": true })).await.unwrap_err();
+    assert!(other.to_string().contains("not a file of SQLite"), "{other}");
+    std::fs::remove_file(&at).unwrap();
+    let gone =
+        asked(&state, "db.restore", json!({ "taskId": id, "database": database, "sure": true })).await.unwrap_err();
+    assert!(gone.to_string().contains("There is no snapshot at"), "{gone}");
+    assert_eq!(rows().await.unwrap()["rows"][0][0], "2", "what could not be put back changed nothing");
 }

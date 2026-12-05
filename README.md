@@ -255,6 +255,36 @@ things to look at, next to Web and the two devices.
   client in its own container, so nothing is installed and no password is
   handled), by the address in the task's environment (`DATABASE_URL`, with
   `psql` or `mysql` of this computer), or as a file of SQLite.
+
+  A step of a migration that stops its table while it runs is marked apart
+  from one that loses data: an index built the plain way, a column whose
+  type changes, a column that may no longer be empty. On a small table
+  nobody notices; on a large one the service waits. An index built
+  concurrently, or on a table the same migration makes, is not marked.
+
+  For PostgreSQL there is more. **Catalogue** asks the database's own books:
+  how large each table is, a key to another table that no index starts with,
+  two indexes over the same thing, an index nobody used. The last is said as
+  "not used here", never as "not needed": the counts are those of this
+  database on this computer. What would mend a finding goes into the query
+  box with a press, for you to look at and run. **Explain**, beside Run,
+  asks for the plan of the query in the box and says it in words: all of a
+  large table read to find some rows, a large sort, a join that reads a
+  table whole for every row. The query is not run; one that came from a
+  trace without its values (`?`, `%s`, `:name`) is planned for any values.
+  "Run it for real" runs it, in a session that cannot write, and puts what
+  came beside what the planner expected. In the API view every query of
+  "Where the time went" has **Plan**, which does the same where the query
+  stands.
+
+  **Snapshot** keeps data worth measuring on: a request measured on an empty
+  database says nothing. Give a path outside the project under Set up; "Take
+  one from this database" writes what the database holds there (`pg_dump` for
+  PostgreSQL, a copy for SQLite), and "Put it back", with two presses,
+  replaces everything the task's database holds with it and runs the
+  migrations over it. It is never put back into a database other tasks may
+  use. A project whose test setup erases data (`drop_all`, `TRUNCATE`,
+  `DatabaseCleaner`) is told so beside it.
 - **Jobs.** Celery tasks, Dramatiq actors, Django and Laravel commands,
   Sidekiq workers, Active Job classes and package scripts named like jobs,
   found by reading the files, the ones the task touched first. One is started

@@ -3,9 +3,11 @@ import { core } from '../core/client';
 import {
   dangers,
   failedStep,
+  locking,
   migrationWords,
   NOTHING,
   pickDatabase,
+  planForAgent,
   rowsForAgent,
   selectAll,
   trialForAgent,
@@ -13,11 +15,13 @@ import {
   type DbRows,
   type DbState,
   type DbTable,
+  type PlanReading,
   type Trial,
 } from '../core/database';
 import { tookWords } from '../core/api';
 import { createKept } from '../core/kept';
 import { addShown } from '../core/previewState';
+import { CatalogueView, PlanView, SnapshotView } from './DbChecks';
 import { Marked, SETTLE } from './PreviewApi';
 
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -45,7 +49,15 @@ export function DatabaseView(props: { taskId: string }): JSX.Element {
   const [tablesProblem, setTablesProblem] = createSignal<string | null>(null);
   const [queryProblem, setQueryProblem] = createSignal<string | null>(null);
   const [write, setWrite] = createSignal(false);
-  const [busy, setBusy] = createSignal<'query' | 'trial' | 'save' | null>(null);
+  /** The plan of the query in the box, with the database and the query it is the plan of. */
+  const [planned, setPlanned] = createKept<{ database: string; sql: string; reading: PlanReading } | null>(
+    `task:${taskId}:db.plan`,
+    null,
+  );
+  const plan = () => (planned() && planned()!.database === database()?.id ? planned() : null);
+  /** Whether "Explain" may run the query for real, to see what happens beside what is expected. */
+  const [forReal, setForReal] = createSignal(false);
+  const [busy, setBusy] = createSignal<'query' | 'plan' | 'trial' | 'save' | null>(null);
   /** The trial is asked for and waits for a second press: it changes the database. */
   const [armed, setArmed] = createSignal(false);
   const [setting, setSetting] = createSignal(false);
@@ -149,6 +161,27 @@ export function DatabaseView(props: { taskId: string }): JSX.Element {
     }
   };
 
+  const explain = async (text = sql()) => {
+    const now = database();
+    if (busy() || !now || text.trim() === '') return;
+    setBusy('plan');
+    setQueryProblem(null);
+    setHanded(null);
+    try {
+      const reading = await core.request<PlanReading>('db.explain', {
+        taskId,
+        database: now.id,
+        sql: text,
+        analyze: forReal(),
+      });
+      setPlanned({ database: now.id, sql: text, reading });
+    } catch (error) {
+      setQueryProblem(said(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const tryThem = async () => {
     if (busy()) return;
     setArmed(false);
@@ -174,16 +207,18 @@ export function DatabaseView(props: { taskId: string }): JSX.Element {
 
   const [upLine, setUpLine] = createSignal('');
   const [downLine, setDownLine] = createSignal('');
+  const [snapshotAt, setSnapshotAt] = createSignal('');
   const openSettings = () => {
     setUpLine(db()?.settings.up ?? '');
     setDownLine(db()?.settings.down ?? '');
+    setSnapshotAt(db()?.settings.snapshot ?? '');
     setSetting(true);
   };
   const saveSettings = async () => {
     setBusy('save');
     setProblem(null);
     try {
-      await core.request('db.set', { taskId, up: upLine(), down: downLine() });
+      await core.request('db.set', { taskId, up: upLine(), down: downLine(), snapshot: snapshotAt() });
       setSetting(false);
       await load();
     } catch (error) {
@@ -264,6 +299,15 @@ export function DatabaseView(props: { taskId: string }): JSX.Element {
             value={downLine()}
             onInput={(event) => setDownLine(event.currentTarget.value)}
           />
+          <label for={`db-snapshot-${taskId}`}>Where the snapshot is kept</label>
+          <input
+            id={`db-snapshot-${taskId}`}
+            class="field mono"
+            spellcheck={false}
+            placeholder="~/snapshots/shop.dump, a file outside the project"
+            value={snapshotAt()}
+            onInput={(event) => setSnapshotAt(event.currentTarget.value)}
+          />
           <span />
           <span class="api-setup-end">
             <button type="submit" class="btn small" disabled={busy() !== null}>
@@ -300,6 +344,15 @@ export function DatabaseView(props: { taskId: string }): JSX.Element {
                 <Show when={dangers(now().migrations) > 0}>
                   <span class="tag" data-level="breaking">
                     {dangers(now().migrations)} to look at twice
+                  </span>
+                </Show>
+                <Show when={locking(now().migrations) > 0}>
+                  <span
+                    class="tag"
+                    data-level="careful"
+                    title="A step that stops its table while it runs: nothing on a small table, an outage on a large one"
+                  >
+                    {locking(now().migrations)} that {locking(now().migrations) === 1 ? 'stops' : 'stop'} a table
                   </span>
                 </Show>
                 <span class="grow" />
@@ -373,10 +426,13 @@ export function DatabaseView(props: { taskId: string }): JSX.Element {
                       <ul class="db-steps">
                         <For each={one.steps}>
                           {(step) => (
-                            <li classList={{ danger: step.danger !== null }}>
+                            <li classList={{ danger: step.danger !== null, locks: step.locks !== null }}>
                               <Marked text={step.text} />
                               <Show when={step.danger}>
                                 <span class="fine"> {step.danger}</span>
+                              </Show>
+                              <Show when={step.locks}>
+                                <span class="fine db-locks"> {step.locks}</span>
                               </Show>
                             </li>
                           )}
@@ -526,6 +582,20 @@ export function DatabaseView(props: { taskId: string }): JSX.Element {
                 </For>
               </section>
 
+              <Show when={database()!.engine === 'postgres'}>
+                <CatalogueView
+                  taskId={taskId}
+                  database={database()!}
+                  onUse={(text) => {
+                    setSql(text);
+                    document.getElementById(`db-sql-${taskId}`)?.scrollIntoView({ block: 'center' });
+                  }}
+                  onShow={show}
+                />
+              </Show>
+
+              <SnapshotView taskId={taskId} db={now()} database={database()!} onChanged={() => void load()} />
+
               <section class="db-part" aria-label="Query">
                 <h2 class="api-title">Query</h2>
                 <label class="sr-only" for={`db-sql-${taskId}`}>
@@ -564,10 +634,56 @@ export function DatabaseView(props: { taskId: string }): JSX.Element {
                     {write() ? 'The query may change and delete rows.' : 'The query is run for reading only.'}
                   </span>
                 </div>
+                <Show when={database()!.engine === 'postgres'}>
+                  <div class="api-send">
+                    <button
+                      type="button"
+                      class="btn ghost"
+                      disabled={busy() !== null || sql().trim() === '' || !database()!.ready}
+                      onClick={() => void explain()}
+                    >
+                      {busy() === 'plan' ? 'Asking' : 'Explain'}
+                    </button>
+                    <label class="db-write">
+                      <input
+                        type="checkbox"
+                        checked={forReal()}
+                        onChange={(event) => setForReal(event.currentTarget.checked)}
+                      />
+                      Run it for real
+                    </label>
+                    <span class="fine">
+                      {forReal()
+                        ? 'The query is run, in a session that cannot write, to see what came beside what was expected.'
+                        : 'The plan is asked for; the query is not run. Places for values (?, %s, :name) are planned for any values.'}
+                    </span>
+                  </div>
+                </Show>
                 <Show when={queryProblem()}>
                   <p class="banner danger db-flat" role="alert">
                     <span class="grow">{queryProblem()}</span>
                   </p>
+                </Show>
+                <Show when={plan()}>
+                  {(got) => (
+                    <section class="api-answer" aria-label="Plan">
+                      <div class="api-answer-head">
+                        <span class="fine mono db-planned">{got().sql.trim().replace(/\s+/g, ' ')}</span>
+                        <span class="grow" />
+                        <Show when={handed() === planForAgent(got().sql, got().reading).title}>
+                          <span class="fine">It goes along with your next message.</span>
+                        </Show>
+                        <button
+                          type="button"
+                          class="btn small"
+                          onClick={() => show(planForAgent(got().sql, got().reading))}
+                        >
+                          Show it to the agent
+                        </button>
+                      </div>
+                      <PlanView reading={got().reading} />
+                    </section>
+                  )}
                 </Show>
                 <Show when={rows()}>
                   {(got) => (

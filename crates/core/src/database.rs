@@ -10,7 +10,14 @@
 //!   back, and run again, with the tables looked at before and after each
 //!   step. It says what the migrations did to the tables for real, and
 //!   whether taking them back leaves the database as it was;
-//! - **the tables and a query**, to look at what is there.
+//! - **the tables and a query**, to look at what is there;
+//! - **what the catalogue says** of the tables and their indexes: a key
+//!   with no index, two indexes over the same thing, an index nobody used
+//!   (see `catalogue`);
+//! - **the plan of a query**, read and said in words, without running the
+//!   query (see `explain`);
+//! - **a snapshot** of data worth measuring on, taken from a database and
+//!   put back into the task's own (see `snapshot`).
 //!
 //! A database is reached in one of three ways. One that is a service of the
 //! task's compose project is asked through the client inside its own
@@ -20,7 +27,10 @@
 //!
 //! A query is run for reading only unless the user says it may change things.
 
+pub mod catalogue;
+pub mod explain;
 pub mod migrations;
+pub mod snapshot;
 
 use crate::gitops;
 use crate::runner::{self, Place, Runner};
@@ -984,6 +994,24 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
     params.get(name).and_then(Value::as_str).ok_or_else(|| anyhow!("Missing parameter: {name}"))
 }
 
+/// Where the snapshot of a project is kept, or the words that ask for a place.
+fn snapshot_path(manager: &Manager, project_id: &str) -> Result<PathBuf> {
+    match manager.store().setting(&snapshot::key(project_id))?.filter(|at| !at.is_empty()) {
+        Some(at) => Ok(PathBuf::from(at)),
+        None => {
+            bail!("Say where the snapshot of this project is kept first, under Set up: a path outside the project.")
+        }
+    }
+}
+
+/// A database that is a PostgreSQL, or why what was asked cannot be done with it.
+fn postgres(db: Db, what: &str) -> Result<Db> {
+    if db.engine != Engine::Postgres {
+        bail!("{what} for PostgreSQL only so far, and {} is not one", db.name);
+    }
+    Ok(db)
+}
+
 fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> Result<Value> {
     let task_id = text(params, "taskId")?;
     let (place, project_id) = runner::place_of(manager, task_id)?;
@@ -997,6 +1025,7 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
         "db.get" => {
             let plan = plan(manager, &place, &project_id)?;
             let kept = |key: String| manager.store().setting(&key).ok().flatten().unwrap_or_default();
+            let at = kept(snapshot::key(&project_id));
             Ok(json!({
                 "tool": plan.tool,
                 "up": plan.up,
@@ -1004,7 +1033,10 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
                 "migrations": plan.migrations,
                 "note": plan.note,
                 "databases": databases_of(runner, &place).iter().map(Db::shown).collect::<Vec<_>>(),
-                "settings": { "up": kept(up_key(&project_id)), "down": kept(down_key(&project_id)) }
+                "snapshot": (!at.is_empty()).then(|| snapshot::kept(Path::new(&at))),
+                // Tests that erase data leave nothing to measure on: said beside the snapshot.
+                "erasers": snapshot::erasers(&place.root),
+                "settings": { "up": kept(up_key(&project_id)), "down": kept(down_key(&project_id)), "snapshot": at }
             }))
         }
         "db.set" => {
@@ -1015,6 +1047,19 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
                     }
                     manager.store().set_setting(&key, (!line.is_empty()).then_some(line))?;
                 }
+            }
+            if let Some(given) = params.get("snapshot").and_then(Value::as_str).map(str::trim) {
+                let at = match given.is_empty() {
+                    true => None,
+                    false => {
+                        let project =
+                            manager.store().project(&project_id).ok().map(|project| PathBuf::from(project.path));
+                        let mut keep_out_of = vec![place.root.as_path()];
+                        keep_out_of.extend(project.as_deref());
+                        Some(snapshot::place(given, &keep_out_of)?.to_string_lossy().into_owned())
+                    }
+                };
+                manager.store().set_setting(&snapshot::key(&project_id), at.as_deref())?;
             }
             Ok(json!({}))
         }
@@ -1030,6 +1075,69 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
         "db.try" => {
             try_migrations(manager, runner, &place, &project_id, params.get("database").and_then(Value::as_str))
         }
+        "db.keepSnapshot" => {
+            let at = snapshot_path(manager, &project_id)?;
+            Ok(json!(snapshot::take(runner, &place, &one(text(params, "database")?)?, &at)?))
+        }
+        "db.restore" => {
+            let at = snapshot_path(manager, &project_id)?;
+            let db = one(text(params, "database")?)?;
+            // Everything the database holds is replaced: that is said, and asked for, before it is done.
+            if params.get("sure").and_then(Value::as_bool) != Some(true) {
+                bail!("Putting the snapshot back replaces everything {} holds. Say that you are sure.", db.name);
+            }
+            if !trying().lock().unwrap().insert(place.task_id.clone()) {
+                bail!("The database of this task is being worked on already");
+            }
+            let _guard = Trying(place.task_id.clone());
+            snapshot::restore(runner, &place, &db, &at)?;
+            // The snapshot has the tables of the day it was taken: the migrations bring them to this branch.
+            let plan = plan(manager, &place, &project_id)?;
+            let mut steps = Vec::new();
+            if !plan.up.is_empty() {
+                let folder = place.root.join(plan.tool.as_ref().map(|tool| tool.folder.as_str()).unwrap_or_default());
+                steps.push(migrate(&place, &folder, "up", &plan.up));
+            }
+            Ok(json!({ "database": db.name, "ok": steps.iter().all(|step| step.ok), "steps": steps }))
+        }
+        "db.catalogue" => {
+            let db = postgres(one(text(params, "database")?)?, "The catalogue is read")?;
+            let found = catalogue::read(&|sql| ask(runner, &place, &db, sql, false, MOST_SCHEMA_ROWS))?;
+            Ok(json!(found))
+        }
+        "db.explain" => {
+            // The database named, or the one PostgreSQL of the task that can be asked: a query from a
+            // trace does not say which database it went to.
+            let db = match params.get("database").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+                Some(id) => postgres(one(id)?, "A plan is read")?,
+                None => {
+                    let mut ready =
+                        databases_of(runner, &place).into_iter().filter(|db| db.engine == Engine::Postgres && db.ready);
+                    match (ready.next(), ready.next()) {
+                        (Some(only), None) => only,
+                        (None, _) => bail!(
+                            "This task has no PostgreSQL that can be asked right now. A plan is read for PostgreSQL only so far."
+                        ),
+                        (Some(_), Some(_)) => bail!(
+                            "This task has more than one database. Explain the query in the Database view, where one is picked."
+                        ),
+                    }
+                }
+            };
+            let analyze = params.get("analyze").and_then(Value::as_bool).unwrap_or(false);
+            let sql = text(params, "sql")?;
+            let question = explain::question(sql, analyze)?;
+            let generic = question.starts_with("set ");
+            let answer = ask(runner, &place, &db, &question, false, 4)?;
+            let plan =
+                answer.rows.first().and_then(|row| row.first()).ok_or_else(|| anyhow!("The database gave no plan"))?;
+            // How large each table is tells a whole reading that matters from one that does not.
+            let sizes =
+                catalogue::sizes(&|sql| ask(runner, &place, &db, sql, false, MOST_SCHEMA_ROWS)).unwrap_or_default();
+            let mut read = json!(explain::read(plan, &sizes, generic)?);
+            read["database"] = json!(db.id);
+            Ok(read)
+        }
         other => bail!("Unknown method: {other}"),
     }
 }
@@ -1037,10 +1145,17 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
 /// The commands of the Database view.
 ///
 /// - `db.get { taskId }` gives the migration tool, the task's migrations read step by step, and its databases.
-/// - `db.set { taskId, up?, down? }` keeps the project's own commands for running the migrations.
+/// - `db.set { taskId, up?, down?, snapshot? }` keeps the project's own commands for running the
+///   migrations, and where its snapshot of data is.
 /// - `db.schema { taskId, database }` gives the tables.
 /// - `db.query { taskId, database, sql, write? }` gives rows.
 /// - `db.try { taskId, database? }` runs the migrations, takes them back and runs them again.
+/// - `db.keepSnapshot { taskId, database }` writes what a database holds into the project's snapshot.
+/// - `db.restore { taskId, database, sure }` puts the snapshot into a database in place of what it
+///   holds, then runs the migrations over it.
+/// - `db.catalogue { taskId, database }` gives the sizes of the tables and what the catalogue shows.
+/// - `db.explain { taskId, sql, database?, analyze? }` gives the plan of a query, read. With
+///   `analyze` the query is run for real, in a session that cannot write.
 ///
 /// They wait for programs, so they run off the event loop.
 pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<Value> {
