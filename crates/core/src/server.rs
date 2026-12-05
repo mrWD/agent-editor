@@ -1198,6 +1198,17 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             manager.check_add(text_param(params, "taskId")?, title, text_param(params, "command")?)?;
             Ok(json!({}))
         }
+        "checks.addRequests" => {
+            let flag = |name: &str| params.get(name).and_then(Value::as_bool).unwrap_or(false);
+            let budget = crate::api::budget::Budget {
+                set: text_param(params, "set")?.trim().to_string(),
+                answers: flag("answers"),
+                queries: flag("queries"),
+                slower: params.get("slower").and_then(Value::as_u64).and_then(|percent| u32::try_from(percent).ok()),
+            };
+            manager.check_add_requests(text_param(params, "taskId")?, &budget)?;
+            Ok(json!({}))
+        }
         "checks.remove" => {
             manager.check_remove(text_param(params, "taskId")?, text_param(params, "id")?)?;
             Ok(json!({}))

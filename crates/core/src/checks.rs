@@ -9,6 +9,11 @@
 //! A check is a command that passes when it ends with code 0. Its output is
 //! kept, and the places it names ("src/a.ts:12:5: …") become problems that
 //! open the file at the line. No model is asked for any of this.
+//!
+//! One kind of check is not a command of the project's: a budget over a set
+//! of requests (see `api::budget`). The core runs it itself, by sending the
+//! set to the task's service and to the one that runs the base. It is kept
+//! and shown like any other check, with what was asked written as its line.
 
 use crate::tasks::{Manager, now_ms};
 use anyhow::{Result, anyhow, bail};
@@ -26,6 +31,8 @@ const KEPT_BYTES: usize = 200 * 1024;
 const TAIL_LINES: usize = 80;
 /// How many problems are read out of one check's output, at most.
 const MAX_PROBLEMS: usize = 200;
+/// The kind of a check that is a budget over a set of requests, run by the core itself.
+const REQUESTS: &str = "requests";
 
 /// A command that checks something about the project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +41,7 @@ pub struct CheckDef {
     pub id: String,
     pub title: String,
     pub command: String,
-    /// "lint", "types", "format", "test", "e2e" or "custom".
+    /// "lint", "types", "format", "test", "e2e", "custom" or "requests".
     pub kind: String,
     /// Where it was found: a file's name, or "you".
     pub from: String,
@@ -509,6 +516,9 @@ impl Manager {
         {
             return Ok(()); // it is running already
         }
+        if check.kind == REQUESTS {
+            return self.start_requests_check(task_id, key, &check);
+        }
         let mut command = if cfg!(windows) {
             let mut command = Command::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()));
             command.args(["/C", &check.command]);
@@ -583,11 +593,45 @@ impl Manager {
         Ok(())
     }
 
+    /// Runs a budget over a set of requests: the core sends the set itself, and what it finds is
+    /// the check's output and its verdict.
+    fn start_requests_check(self: &Arc<Self>, task_id: &str, key: (String, String), check: &CheckDef) -> Result<()> {
+        let budget = crate::api::budget::Budget::read(&check.command)?;
+        let run = Arc::new(Run {
+            started_at: now_ms(),
+            output: Mutex::new(Vec::new()),
+            ended: Mutex::new(None),
+            pid: Mutex::new(None),
+            stopped: Default::default(),
+        });
+        self.checks.runs.lock().unwrap().insert(key, run.clone());
+        let (manager, task_id) = (self.clone(), task_id.to_string());
+        std::thread::spawn(move || {
+            let (held, text) = match crate::api::known_address(&manager, &task_id) {
+                Some(address) => crate::api::budget::check(&manager, &task_id, &budget, &address),
+                None => (
+                    false,
+                    "Where the service of this task answers is not known yet. Open the API view of the Preview and send a request, or give the address there: the check goes where that went.".to_string(),
+                ),
+            };
+            *run.output.lock().unwrap() = text.into_bytes();
+            if !run.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                *run.ended.lock().unwrap() = Some((i32::from(!held), now_ms().saturating_sub(run.started_at)));
+            }
+            manager.broadcast("checks.changed", json!({ "taskId": task_id }));
+        });
+        Ok(())
+    }
+
     /// Stops a running check. It gets no verdict.
     pub fn check_stop(&self, task_id: &str, id: &str) -> Result<()> {
         let run = self.checks.runs.lock().unwrap().get(&(task_id.to_string(), id.to_string())).cloned();
         if let Some(run) = run {
             run.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+            // A budget has no program to stop: the set it is sending is told to end.
+            if run.pid.lock().unwrap().is_none() && run.ended.lock().unwrap().is_none() {
+                let _ = crate::api::measure::stop(&json!({ "taskId": task_id }));
+            }
             if let Some(pid) = *run.pid.lock().unwrap() {
                 kill_family(pid);
             }
@@ -658,6 +702,26 @@ impl Manager {
         let id = format!("own-{}", uuid::Uuid::new_v4().simple().to_string().split_at(8).0);
         let title = if title.is_empty() { command } else { title };
         config.custom.push(def(&id, title, command.to_string(), "custom", "you"));
+        self.store().set_setting(&project_key(&project_id), Some(&serde_json::to_string(&config)?))?;
+        self.broadcast("checks.changed", json!({ "taskId": task_id }));
+        Ok(())
+    }
+
+    /// Adds a budget over a set of requests to the project's checks. One budget for one set: asked
+    /// for again, it takes the place of the one that was there.
+    pub fn check_add_requests(&self, task_id: &str, budget: &crate::api::budget::Budget) -> Result<()> {
+        budget.sound()?;
+        let (_, project_id, _) = self.check_defs(task_id)?;
+        if !crate::api::sets::kept(self, &project_id).iter().any(|set| set.name == budget.set) {
+            bail!("There is no set called \"{}\"", budget.set);
+        }
+        let mut config = self.project_checks(&project_id);
+        let title = budget.title();
+        let id = match config.custom.iter().position(|check| check.kind == REQUESTS && check.title == title) {
+            Some(at) => config.custom.remove(at).id,
+            None => format!("own-{}", uuid::Uuid::new_v4().simple().to_string().split_at(8).0),
+        };
+        config.custom.push(def(&id, &title, budget.written(), REQUESTS, "you"));
         self.store().set_setting(&project_key(&project_id), Some(&serde_json::to_string(&config)?))?;
         self.broadcast("checks.changed", json!({ "taskId": task_id }));
         Ok(())

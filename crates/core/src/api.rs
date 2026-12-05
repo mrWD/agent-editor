@@ -35,6 +35,7 @@
 
 pub mod answers;
 pub mod breakdown;
+pub mod budget;
 pub mod contract;
 pub mod measure;
 pub mod otlp;
@@ -90,6 +91,19 @@ const MOST_TIMES: u64 = 50;
 
 fn address_key(task_id: &str) -> String {
     format!("task.{task_id}.api.address")
+}
+
+/// Where a request of the task last went: what a check that sends requests by itself goes by,
+/// when the user gave no address of their own.
+fn went_key(task_id: &str) -> String {
+    format!("task.{task_id}.api.went")
+}
+
+/// Where the service of a task answers, as far as the core knows without being told: the address
+/// the user gave, else where the last request of the task went.
+pub(crate) fn known_address(manager: &Manager, task_id: &str) -> Option<String> {
+    let kept = |key: String| manager.store().setting(&key).ok().flatten().filter(|at| !at.is_empty());
+    kept(address_key(task_id)).or_else(|| kept(went_key(task_id)))
 }
 
 fn project_key(project_id: &str, name: &str) -> String {
@@ -647,6 +661,7 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
 
     let mut headers = with_kept(manager, &task.project_id, headers_param(params)?);
     let url = format!("{}{path}", target.origin());
+    let _ = manager.store().set_setting(&went_key(task_id), Some(&target.authority()));
     let agent = sender(SEND_PATIENCE);
     let mut runs: Vec<f64> = Vec::new();
     let mut statuses: Vec<u16> = Vec::new();

@@ -799,3 +799,114 @@ async fn a_service_that_sends_traces_has_the_time_of_a_request_split_and_weighed
     assert_eq!(post(format!("{elsewhere}/v1/traces"), "{}").await.unwrap(), 404);
     core.stop().await.unwrap();
 }
+
+/// Runs one check of a task and gives how it ended, with what it printed.
+async fn check_ran(state: &AppState, task_id: &str, title: &str) -> (String, String) {
+    let listed = asked(state, "checks.state", json!({ "taskId": task_id })).await.unwrap();
+    let id = listed["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["title"] == title)
+        .unwrap_or_else(|| panic!("no check called {title}: {listed}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    asked(state, "checks.run", json!({ "taskId": task_id, "id": id })).await.unwrap();
+    for _ in 0..400 {
+        let now = asked(state, "checks.state", json!({ "taskId": task_id })).await.unwrap();
+        let check = now["checks"].as_array().unwrap().iter().find(|check| check["id"] == id.as_str()).unwrap().clone();
+        if matches!(check["state"].as_str(), Some("passed" | "failed")) {
+            return (
+                check["state"].as_str().unwrap().to_string(),
+                check["tail"].as_str().unwrap_or_default().to_string(),
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the check {title} did not end");
+}
+
+#[tokio::test]
+async fn a_budget_over_a_set_of_requests_is_a_check_of_done_when_that_the_core_runs_itself() {
+    let sandbox = Sandbox::new("api-budget");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    let asked_of = Arc::new(Mutex::new(Vec::new()));
+    let (base, branch) =
+        (counted("base", false, asked_of.clone()).await, counted("task", true, asked_of.clone()).await);
+    let keep = |name: &str, paths: &[&str]| {
+        let requests: Vec<Value> = paths.iter().map(|path| request("GET", path)).collect();
+        json!({ "taskId": task_id, "name": name, "requests": requests })
+    };
+    asked(&state, "api.keepSet", keep("Orders", &["/orders", "/now"])).await.unwrap();
+    asked(&state, "api.keepSet", keep("Report", &["/orders", "/report"])).await.unwrap();
+    let budget = |set: &str, extra: Value| {
+        let mut params = json!({ "taskId": task_id, "set": set, "answers": true });
+        params.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+        params
+    };
+
+    // What cannot be a budget is refused before it is kept.
+    for (params, words) in [
+        (budget("Nope", json!({})), "There is no set called \"Nope\""),
+        (json!({ "taskId": task_id, "set": "Orders" }), "at least one thing"),
+    ] {
+        let error = asked(&state, "checks.addRequests", params).await.unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    }
+
+    asked(&state, "checks.addRequests", budget("Orders", json!({}))).await.unwrap();
+    let listed = asked(&state, "checks.state", json!({ "taskId": task_id })).await.unwrap();
+    let kept = listed["checks"].as_array().unwrap().iter().find(|check| check["kind"] == "requests").unwrap();
+    assert_eq!(kept["title"], "Requests of \"Orders\" against the base");
+    assert_eq!(kept["command"], "requests \"Orders\": answers as the base");
+    assert_eq!((kept["from"].as_str(), kept["on"].as_bool()), (Some("you"), Some(true)));
+
+    // Before the core knows where the service answers, the check fails and says what to do.
+    let (state_of, said) = check_ran(&state, &task_id, "Requests of \"Orders\" against the base").await;
+    assert_eq!(state_of, "failed");
+    assert!(said.contains("Where the service of this task answers is not known yet"), "{said}");
+    // A request sent from the API view tells it; without a base there is nothing to compare with.
+    asked(&state, "api.send", json!({ "taskId": task_id, "address": branch, "method": "GET", "path": "/now" }))
+        .await
+        .unwrap();
+    let (state_of, said) = check_ran(&state, &task_id, "Requests of \"Orders\" against the base").await;
+    assert_eq!(state_of, "failed");
+    assert!(
+        said.contains("could not be sent") && said.contains("Give the address of a service that runs the base branch"),
+        "{said}"
+    );
+
+    // With a base: the same orders pass, and a number that changes by itself is not held against the task.
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": base })).await.unwrap();
+    let (state_of, said) = check_ran(&state, &task_id, "Requests of \"Orders\" against the base").await;
+    assert_eq!(state_of, "passed", "{said}");
+    assert!(said.contains("GET /orders: base ") && said.contains("answers the same"), "{said}");
+    assert!(said.contains("GET /now: ") && said.contains("answers the same but for what changes by itself"), "{said}");
+    assert!(said.ends_with("PASSED: the answers are those of the base."), "{said}");
+
+    // Asked for again with more, the budget of a set takes the place of the one that was there.
+    asked(&state, "checks.addRequests", budget("Orders", json!({ "queries": true, "slower": 50 }))).await.unwrap();
+    let listed = asked(&state, "checks.state", json!({ "taskId": task_id })).await.unwrap();
+    let budgets: Vec<&Value> =
+        listed["checks"].as_array().unwrap().iter().filter(|check| check["kind"] == "requests").collect();
+    assert_eq!(budgets.len(), 1);
+    assert_eq!(
+        budgets[0]["command"],
+        "requests \"Orders\": answers as the base, no more queries than the base, at most 50 % slower than the base"
+    );
+    // These services send no traces: how many queries they make cannot be told, and that fails in words.
+    let (state_of, said) = check_ran(&state, &task_id, "Requests of \"Orders\" against the base").await;
+    assert_eq!(state_of, "failed");
+    assert!(said.contains("FAILED: How many queries 2 requests make cannot be told"), "{said}");
+
+    // A report the task counts differently fails, and says where the answers part.
+    asked(&state, "checks.addRequests", budget("Report", json!({}))).await.unwrap();
+    let (state_of, said) = check_ran(&state, &task_id, "Requests of \"Report\" against the base").await;
+    assert_eq!(state_of, "failed");
+    assert!(said.contains("answers differ (rows[0].sum: 40 in the base, 41 in the task)"), "{said}");
+    assert!(said.ends_with("FAILED: 1 answer differs from the base: GET /report"), "{said}");
+    // It counts among the checks of "Done when" like any other.
+    let now = asked(&state, "checks.state", json!({ "taskId": task_id })).await.unwrap();
+    assert!(now["failed"].as_u64().unwrap() >= 2, "{now}");
+}

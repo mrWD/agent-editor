@@ -89,7 +89,7 @@ impl Drop for Going {
 }
 
 /// Ends the run of a task after the request it is at. What it gathered so far is still given.
-pub(super) fn stop(params: &Value) -> Result<Value> {
+pub(crate) fn stop(params: &Value) -> Result<Value> {
     let found = GOING.lock().unwrap().get(text(params, "taskId")?).cloned();
     if let Some(stop) = &found {
         stop.store(true, Ordering::Relaxed);
@@ -277,7 +277,7 @@ fn compare(base: &Side, task: &Side, ignore: &[String]) -> Compared {
 }
 
 /// Sends the requests of a set in rounds and says how they went.
-pub(super) fn run(manager: &Manager, params: &Value) -> Result<Value> {
+pub(crate) fn run(manager: &Manager, params: &Value) -> Result<Value> {
     let task_id = text(params, "taskId")?;
     let task = manager.store().task(task_id)?;
     let target = Target::parse(text(params, "address")?)?;
@@ -317,6 +317,7 @@ pub(super) fn run(manager: &Manager, params: &Value) -> Result<Value> {
     }
 
     let going = Going::begin(task_id)?;
+    let _ = manager.store().set_setting(&super::went_key(task_id), Some(&target.authority()));
     let started = Instant::now();
     // One sender for each service: it keeps its connection, as a client that asks for a screen does.
     let (to_task, to_base) = (sender(RUN_PATIENCE), sender(RUN_PATIENCE));
