@@ -188,7 +188,7 @@ test.describe('The database of a task', () => {
     await expect(migrations).toContainText('No migration tool was found in this project.');
     await expect(migrations.getByRole('button', { name: 'Try them' })).toHaveCount(0);
   });
-  test('DB-06 a step that stops its table while it runs is marked apart from one that loses data', async ({
+  test('DB-09 a step that stops its table while it runs is marked apart from one that loses data', async ({
     app,
     project,
   }) => {
@@ -213,7 +213,7 @@ test.describe('The database of a task', () => {
     );
   });
 
-  test('DB-08 a snapshot is kept outside the project, taken from the database of a task and put back with two presses', async ({
+  test('DB-12 a snapshot is kept outside the project, taken from the database of a task and put back with two presses', async ({
     app,
     project,
   }) => {
@@ -269,7 +269,7 @@ test.describe('The database of a task', () => {
     rmSync(path.dirname(kept), { recursive: true, force: true });
   });
 
-  test('DB-07 the catalogue of a real PostgreSQL is read, a mend goes into the query box, and the plan of a query is said in words', async ({
+  test('DB-10 DB-11 the catalogue of a real PostgreSQL is read, a mend goes into the query box, and the plan of a query is said in words', async ({
     app,
     project,
   }) => {
