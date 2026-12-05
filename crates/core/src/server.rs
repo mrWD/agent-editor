@@ -191,6 +191,10 @@ pub fn router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/ws", get(upgrade))
         .route("/mcp/{key}", axum::routing::post(mcp))
         .route(
+            "/profile/{task}",
+            axum::routing::post(profile).layer(axum::extract::DefaultBodyLimit::max(crate::api::profile::MAX_BODY)),
+        )
+        .route(
             "/otlp/{task}/v1/traces",
             axum::routing::post(traces).layer(axum::extract::DefaultBodyLimit::max(crate::api::traces::MAX_BODY)),
         )
@@ -260,6 +264,22 @@ async fn mcp(
         Some(answer) => Json(answer).into_response(),
         // A message that wants no answer is only taken note of.
         None => axum::http::StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+/// Where a task's service stood, every few milliseconds: what the sampler the editor loaded into
+/// it saw (see `api::profile`).
+async fn profile(
+    State(state): State<AppState>,
+    axum::extract::Path(task): axum::extract::Path<String>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    if state.manager.cwd(&task).is_err() {
+        return (axum::http::StatusCode::NOT_FOUND, "No such task").into_response();
+    }
+    match crate::api::profile::take_in(&task, &body) {
+        Ok(_) => axum::http::StatusCode::NO_CONTENT.into_response(),
+        Err(error) => (axum::http::StatusCode::BAD_REQUEST, format!("{error:#}")).into_response(),
     }
 }
 
@@ -1274,16 +1294,17 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         }
 
         "run.state" | "run.start" | "run.restart" | "run.stop" | "run.logs" | "run.shell" | "run.profile"
-        | "run.saveProfile" | "run.removeProfile" | "run.trace" | "env.get" | "env.set" | "deps.install"
-        | "db.reset" | "resources.get" | "resources.cleanUp" => crate::runner::command(state, method, params).await,
+        | "run.saveProfile" | "run.removeProfile" | "run.trace" | "run.sampler" | "env.get" | "env.set"
+        | "deps.install" | "db.reset" | "resources.get" | "resources.cleanUp" => {
+            crate::runner::command(state, method, params).await
+        }
 
         "lsp.start" | "lsp.send" | "lsp.setFormatOnSave" => state.lsp.command(method, params).await,
         "preview.state" | "preview.open" | "preview.close" | "preview.remember" => {
             crate::preview::command(&state.previews, manager, method, params).await
         }
-        "api.get" | "api.set" | "api.send" | "api.keepSet" | "api.dropSet" | "api.run" | "api.stop" | "api.trace" => {
-            crate::api::command(state, method, params).await
-        }
+        "api.get" | "api.set" | "api.send" | "api.keepSet" | "api.dropSet" | "api.run" | "api.stop" | "api.trace"
+        | "api.profile" => crate::api::command(state, method, params).await,
         "jobs.get" | "jobs.set" | "jobs.run" | "jobs.state" | "jobs.stop" => {
             crate::jobs::command(state, method, params).await
         }

@@ -32,6 +32,10 @@
 //! OpenTelemetry's instrumentation says what it did for a request, the core
 //! takes that in (see `traces` and `otlp`) and splits the time into the
 //! database, other services and the service's own code (see `breakdown`).
+//!
+//! And which of its own code is a fourth: a Python service started with the
+//! editor's sampler says which functions of the project a request spent its
+//! time in (see `profile`).
 
 pub mod answers;
 pub mod breakdown;
@@ -39,6 +43,7 @@ pub mod budget;
 pub mod contract;
 pub mod measure;
 pub mod otlp;
+pub mod profile;
 pub mod sets;
 pub mod spec;
 pub mod traces;
@@ -392,11 +397,12 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     let compare_with = measure::base_here(&set_base).ok().map(|base| base.authority());
     // Where a service of this task sends its traces, when the core listens at all.
     let traces_to = manager.own_address().map(|base| traces::address(&base, task_id));
+    let profile_to = manager.own_address().map(|base| profile::address(&base, task_id));
     let Some((source, branch)) = found else {
         return Ok(json!({
             "address": address, "source": null, "title": "", "version": "", "prefix": "", "operations": [],
             "note": note, "contract": null, "contractNote": null, "settings": settings,
-            "sets": sets, "compareWith": compare_with, "tracesTo": traces_to
+            "sets": sets, "compareWith": compare_with, "tracesTo": traces_to, "profileTo": profile_to
         }));
     };
 
@@ -468,7 +474,8 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
         "settings": settings,
         "sets": sets,
         "compareWith": compare_with,
-        "tracesTo": traces_to
+        "tracesTo": traces_to,
+        "profileTo": profile_to
     }))
 }
 
@@ -666,6 +673,10 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
     let mut runs: Vec<f64> = Vec::new();
     let mut statuses: Vec<u16> = Vec::new();
     let mut last: Option<Got> = None;
+    // When the first sending went out and the last one, by the clock of this computer: a sampler
+    // in the service goes by the same clock, and what it saw from the first sending to the last
+    // answer is the profile. Many sendings give it many looks, and with them surer shares.
+    let (mut first_sent_at, mut last_sent_at) = (0u64, 0u64);
     // The last sending says which trace it is: a service that runs with instrumentation then
     // sends what it did for it (see `traces`). One that does not takes the header for nothing.
     let mut trace: Option<String> = None;
@@ -675,6 +686,10 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
             let (id, header) = traces::begin(task_id);
             headers.push(("traceparent".into(), header));
             trace = Some(id);
+        }
+        last_sent_at = micros_now();
+        if turn == 1 {
+            first_sent_at = last_sent_at;
         }
         match call(&agent, &method, &url, &headers, body, MAX_ANSWER) {
             Ok(got) => {
@@ -715,8 +730,35 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
         "runs": if times > 1 { json!(runs) } else { Value::Null },
         "statuses": if times > 1 { json!(statuses) } else { Value::Null },
         "trace": trace,
+        // In microseconds since 1970: a number of that size is whole in every language.
+        "at": { "from": first_sent_at, "to": last_sent_at + got.took.as_micros() as u64 },
         "sent": { "method": method, "url": url }
     }))
+}
+
+fn micros_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_micros() as u64)
+}
+
+/// How long the samples of a request are waited for: a sampler posts every quarter of a second.
+const PROFILE_PATIENCE: Duration = Duration::from_millis(1500);
+const PROFILE_PATIENCE_UNHEARD: Duration = Duration::from_millis(400);
+
+/// Which of the project's functions a request spent its time in, by when it was sent. `profile`
+/// is `null` when no sampler of the task covers that time.
+fn profile_of(manager: &Manager, params: &Value) -> Result<Value> {
+    let task_id = text(params, "taskId")?;
+    manager.store().task(task_id)?;
+    let micros =
+        |name: &str| params.get(name).and_then(Value::as_u64).ok_or_else(|| anyhow!("Missing parameter: {name}"));
+    let (from, to) = (micros("from")?, micros("to")?);
+    if to <= from || to - from > 10 * 60 * 1_000_000 {
+        bail!("A profile is of one request: from when it was sent to when it was answered");
+    }
+    let heard = profile::heard(task_id, HEARD_LATELY);
+    let patience = if heard { PROFILE_PATIENCE } else { PROFILE_PATIENCE_UNHEARD };
+    let found = profile::wait(task_id, from * 1000, to * 1000, patience);
+    Ok(json!({ "profile": found, "heard": heard || profile::heard(task_id, HEARD_LATELY) }))
 }
 
 /// How long the trace of a request is waited for: a service sends its spans in batches, a
@@ -761,6 +803,8 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
 /// - `api.stop { taskId }` ends a run that is going after the request it is at.
 /// - `api.trace { taskId, trace }` gives where the time of a request went, by the trace
 ///   `api.send` named, once the service has sent it.
+/// - `api.profile { taskId, from, to }` gives which functions of the project the time `from..to`
+///   was spent in (`api.send` says when its request went), once the service's sampler has posted it.
 ///
 /// They wait for a service, so they run off the event loop.
 pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<Value> {
@@ -775,6 +819,7 @@ pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<V
         "api.run" => measure::run(&manager, &params),
         "api.stop" => measure::stop(&params),
         "api.trace" => trace(&manager, &params),
+        "api.profile" => profile_of(&manager, &params),
         other => bail!("Unknown method: {other}"),
     })
     .await?

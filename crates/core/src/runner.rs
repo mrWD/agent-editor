@@ -193,6 +193,8 @@ pub struct Traced {
     pub to: Option<String>,
     /// What could not be started with the instrumentation, and what to do about it.
     pub notes: Vec<String>,
+    /// Whether a Python service is started with the editor's sampler in it (see `api::profile`).
+    pub sampler: bool,
 }
 
 /// A task as the runner sees it: where it works and what its programs are given.
@@ -210,15 +212,20 @@ pub struct Place {
     /// Where what is started sends its traces, when the user switched that on. The values that
     /// say so are in `env` already; this also puts the instrumentation before a Python command.
     pub trace: Option<String>,
+    /// Whether a Python service is started with the editor's sampler in it. What loads it is in
+    /// `env` already; this keeps OpenTelemetry's own command from standing before the program.
+    pub sampler: bool,
 }
 
 impl Place {
     /// The command a script is started with: its own, or, when traces are wanted and it is a
     /// Python service, its own with the instrumentation before it.
     pub(crate) fn started_as(&self, command: &str) -> String {
-        match &self.trace {
-            Some(_) => trace::command(&self.root, command).command,
-            None => command.to_string(),
+        match (&self.trace, self.sampler) {
+            // The sampler starts the instrumentation itself: two ways in would shut each other out.
+            (Some(_), true) => trace::for_sampler(&self.root, command).command,
+            (Some(_), false) => trace::command(&self.root, command).command,
+            (None, _) => command.to_string(),
         }
     }
 
@@ -231,6 +238,7 @@ impl Place {
             env: vec![],
             secrets: vec![],
             trace: None,
+            sampler: false,
         }
     }
 

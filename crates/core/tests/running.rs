@@ -906,6 +906,28 @@ async fn with_traces_switched_on_a_python_service_is_started_with_the_instrument
         ]
     );
 
+    // With the sampler switched on as well, nothing stands before the program: the sampler, first
+    // on the service's path, starts the instrumentation itself. Only one of the two can be first.
+    program(
+        "uvicorn",
+        "echo \"plain $*\" >> started.log; env | grep -E '^(AE_PROFILE_|PYTHONPATH=)' | sort >> started.log",
+    );
+    let both = dispatch(&state, "run.sampler", &json!({ "taskId": id, "on": true })).await.unwrap();
+    assert_eq!((both["trace"]["on"].as_bool(), both["trace"]["sampler"].as_bool()), (Some(true), Some(true)));
+    std::fs::remove_file(&log).unwrap();
+    dispatch(&state, "run.restart", &json!({ "taskId": id, "service": "api" })).await.unwrap();
+    let text = started(5).await;
+    let lines: Vec<&str> = text.lines().collect();
+    let sampler = sandbox.data().join("python-sampler");
+    assert!(sampler.join("sitecustomize.py").is_file());
+    assert_eq!(lines[0], "plain main:app");
+    assert_eq!(lines[1], "AE_PROFILE_OTEL=1");
+    assert_eq!(lines[2], format!("AE_PROFILE_ROOT={}", folder.display()));
+    assert_eq!(lines[3], format!("AE_PROFILE_TO={}", to.replace("/otlp/", "/profile/")));
+    assert!(lines[4].starts_with(&format!("PYTHONPATH={}", sampler.display())), "{}", lines[4]);
+    dispatch(&state, "run.sampler", &json!({ "taskId": id, "on": false })).await.unwrap();
+    program("uvicorn", "echo \"plain $*\" >> started.log; env | grep -c '^OTEL_' >> started.log");
+
     // Switched off again, the next start is the project's own.
     dispatch(&state, "run.trace", &json!({ "taskId": id, "on": false })).await.unwrap();
     std::fs::remove_file(&log).unwrap();

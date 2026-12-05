@@ -4594,6 +4594,48 @@ button.api-change-op:hover {
   color: var(--accent);
 }
 
+/* The functions of the project a request spent its time in */
+.api-functions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.api-functions li {
+  display: grid;
+  grid-template-columns: minmax(120px, 2fr) minmax(100px, 2fr) minmax(80px, 3fr) 64px minmax(0, 110px);
+  align-items: center;
+  gap: 8px;
+}
+.api-function-name,
+.api-functions .fine {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.api-function-work {
+  background: var(--accent);
+}
+/* What a measurement left for a new task, under the line the task is called by */
+.new-task-measured {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 13px;
+}
+.new-task-measured details {
+  flex: 1 1 100%;
+}
+.new-task-measured pre {
+  max-height: 260px;
+  overflow: auto;
+}
+
 /* What a page asked its services for, on one line of time */
 .screen-requests {
   display: flex;

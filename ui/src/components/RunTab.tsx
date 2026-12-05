@@ -11,6 +11,7 @@ import {
   runPickProfile,
   runRemoveProfile,
   runRestart,
+  runSampler,
   runTrace,
   runSaveProfile,
   runShell,
@@ -388,6 +389,21 @@ export function RunTab(props: { task: Task; visible: boolean }): JSX.Element {
                     />
                     Trace requests
                   </label>
+                  <label
+                    class="api-set-tick"
+                    title="Off: nothing is added to a service. On, a Python service is started with a small sampler of the editor’s in it, and the API view says which functions of the project a request spends its time in. Nothing in the project changes, and no rights of an administrator are needed."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={state().trace.sampler === true}
+                      disabled={Boolean(busy())}
+                      onChange={(event) => {
+                        const on = event.currentTarget.checked;
+                        void act('sampler', () => runSampler(taskId, on));
+                      }}
+                    />
+                    Profile Python code
+                  </label>
                 </Show>
                 <Show
                   when={anyActive()}
@@ -422,6 +438,13 @@ export function RunTab(props: { task: Task; visible: boolean }): JSX.Element {
               </Show>
             </div>
 
+            <Show when={services().length > 0 && state().trace.sampler === true}>
+              <p class="fine run-trace">
+                A Python service started as a command from now on has the editor’s sampler in it: every few milliseconds
+                it notes where the service stands, and posts that to the editor on this computer. Not in a container.
+                <Show when={anyActive()}> Restart what is running to take it up.</Show>
+              </p>
+            </Show>
             <Show when={services().length > 0 && state().trace.on}>
               <p class="fine run-trace">
                 What is started from now on sends its traces to the editor: a Python service gets OpenTelemetry’s

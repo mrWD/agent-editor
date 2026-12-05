@@ -978,3 +978,85 @@ async fn a_set_recorded_off_a_screen_is_sent_as_the_screen_sends_it_and_a_servic
             .unwrap();
     assert_eq!((plain["screen"].clone(), plain["warmed"].as_bool()), (Value::Null, Some(false)));
 }
+
+#[tokio::test]
+async fn a_service_with_the_sampler_in_it_has_a_request_profiled_by_the_functions_of_the_project() {
+    let sandbox = Sandbox::new("api-profile");
+    let options = ae_core::Options { port: ae_core::Port::Free { prefer: None }, ..Default::default() };
+    let core = ae_core::startup::serve(sandbox.manager(), &options).await.unwrap();
+    let state = core.state().clone();
+    let project = state.manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let task_id = idle_task(&state, &project.id).await;
+    let found = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    let post_to = found["profileTo"].as_str().expect("a core that listens takes samples").to_string();
+    assert!(post_to.ends_with(&format!("/profile/{task_id}")), "{post_to}");
+
+    // A request says when it went out and when its answer was read, by the clock of this computer.
+    let address = counted("task", true, Arc::new(Mutex::new(Vec::new()))).await;
+    let sent =
+        asked(&state, "api.send", json!({ "taskId": task_id, "address": address, "method": "GET", "path": "/slow" }))
+            .await
+            .unwrap();
+    let (from, to) = (sent["at"]["from"].as_u64().unwrap(), sent["at"]["to"].as_u64().unwrap());
+    assert!((95_000..400_000).contains(&(to - from)), "a request of 100 ms, in microseconds: {}", to - from);
+
+    // No sampler has posted: there is no profile, and the service was not heard from.
+    let none = asked(&state, "api.profile", json!({ "taskId": task_id, "from": from, "to": to })).await.unwrap();
+    assert_eq!((none["profile"].clone(), none["heard"].as_bool()), (Value::Null, Some(false)));
+
+    // What a sampler in the service would post for that time: it looked every 5 ms, and saw the
+    // handler call a quadratic walk for most of it.
+    let nanos = |micros: u64| micros * 1000;
+    let step = 5_000_000u64;
+    let (mut samples, mut ticks) = (Vec::new(), Vec::new());
+    let mut at = nanos(from).saturating_sub(4 * step);
+    let mut used = 0u64;
+    while at <= nanos(to) + 4 * step {
+        if at >= nanos(from) && at <= nanos(to) {
+            let walking = at < nanos(from) + (nanos(to) - nanos(from)) * 3 / 4;
+            let stack = match walking {
+                true => json!([["app/reports.py", "report", 30], ["app/pairs.py", "pairs", 12]]),
+                false => json!([["app/reports.py", "report", 30]]),
+            };
+            samples.push(json!([at, if walking { "own" } else { "wait" }, stack]));
+            used += if walking { step } else { 0 };
+        }
+        ticks.push(json!([at, used]));
+        at += step;
+    }
+    let body = json!({ "pid": 4242, "every": 5, "samples": samples, "ticks": ticks, "collections": [] }).to_string();
+    let post = |url: String, body: String| {
+        tokio::task::spawn_blocking(move || {
+            let sent = ureq::post(url)
+                .config()
+                .http_status_as_error(false)
+                .build()
+                .header("content-type", "application/json")
+                .send(body.as_bytes());
+            sent.unwrap().status().as_u16()
+        })
+    };
+    assert_eq!(post(post_to.clone(), body).await.unwrap(), 204);
+    assert_eq!(post(post_to.clone(), "not samples".into()).await.unwrap(), 400);
+    assert_eq!(post(post_to.replace(&task_id, "no-such-task"), "{}".into()).await.unwrap(), 404);
+
+    let got = asked(&state, "api.profile", json!({ "taskId": task_id, "from": from, "to": to })).await.unwrap();
+    assert_eq!(got["heard"], true);
+    let profile = &got["profile"];
+    let window = profile["window"].as_f64().unwrap();
+    assert!((window - (to - from) as f64 / 1000.0).abs() < 0.2, "{window}");
+    assert_eq!(profile["functions"][0]["name"], "pairs");
+    assert_eq!(profile["functions"][0]["file"], "app/pairs.py");
+    let took = profile["functions"][0]["took"].as_f64().unwrap();
+    assert!(took > window * 0.6 && took < window * 0.85, "three quarters of {window}: {took}");
+    assert_eq!(profile["functions"][1]["name"], "report");
+    assert!(profile["functions"][1]["waited"].as_f64().unwrap() > window * 0.15);
+    assert_eq!(profile["coarse"], Value::Null);
+    assert_eq!(profile["findings"][0]["kind"], "one-function");
+    assert!(profile["findings"][0]["text"].as_str().unwrap().starts_with("`pairs` in `app/pairs.py` is "));
+
+    // What is not the time of one request is refused in words.
+    let odd = asked(&state, "api.profile", json!({ "taskId": task_id, "from": to, "to": from })).await.unwrap_err();
+    assert!(odd.to_string().contains("of one request"), "{odd}");
+    core.stop().await.unwrap();
+}
