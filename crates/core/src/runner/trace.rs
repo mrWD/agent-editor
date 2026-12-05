@@ -17,12 +17,60 @@
 //!   they must be there already, and a note says what to install when they
 //!   are not.
 //!
+//! A second switch, "Profile Python code", loads the editor's own sampler
+//! into a Python service (see `api::profile`): a file named `sitecustomize`,
+//! which Python imports by itself as it starts, in a folder put first on
+//! `PYTHONPATH`. OpenTelemetry's command gets in the same way, and only one
+//! `sitecustomize` is ever imported: the first on the path. So with both
+//! switches on, that command is left out and the sampler starts the
+//! instrumentation itself (see [`for_sampler`]).
+//!
 //! With `uv` the program is started as a module (`python -m uvicorn`), not by
 //! its name. Tried on a real project: the program by its name is the one of
 //! the project's own environment, and that one does not see the packages
 //! that came along, so the instrumentation failed to load.
 
-use std::path::Path;
+use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+
+/// The sampler, as the file Python imports by itself.
+const SAMPLER: &str = include_str!("../profile_sampler.py");
+
+/// The folder the sampler lies in, made when it is first wanted. It is put first on `PYTHONPATH`.
+pub fn sampler_folder(data_dir: &Path) -> Result<PathBuf> {
+    let folder = data_dir.join("python-sampler");
+    let file = folder.join("sitecustomize.py");
+    // Written anew only when it is not what this version of the editor has.
+    if std::fs::read_to_string(&file).ok().as_deref() != Some(SAMPLER) {
+        std::fs::create_dir_all(&folder).with_context(|| format!("{} could not be made", folder.display()))?;
+        std::fs::write(&file, SAMPLER).with_context(|| format!("{} could not be written", file.display()))?;
+    }
+    Ok(folder)
+}
+
+/// What a Python service is given to load the sampler and to know where to post: the folder
+/// first on its path, with whatever path it had after it.
+pub fn sampler_env(
+    folder: &Path,
+    post_to: &str,
+    root: &Path,
+    before: Option<&str>,
+    with_traces: bool,
+) -> Vec<(String, String)> {
+    let path = match before.filter(|before| !before.is_empty()) {
+        Some(before) => format!("{}{}{before}", folder.display(), if cfg!(windows) { ';' } else { ':' }),
+        None => folder.display().to_string(),
+    };
+    let mut given = vec![
+        ("PYTHONPATH".to_string(), path),
+        ("AE_PROFILE_TO".to_string(), post_to.to_string()),
+        ("AE_PROFILE_ROOT".to_string(), root.display().to_string()),
+    ];
+    if with_traces {
+        given.push(("AE_PROFILE_OTEL".to_string(), "1".to_string()));
+    }
+    given
+}
 
 /// The programs a Python service is started with.
 const PYTHON_PROGRAMS: [&str; 11] = [
@@ -103,6 +151,19 @@ fn is_python(rest: &str) -> bool {
 
 /// Puts the instrumentation before the command of a Python service. Any other command is left as it is.
 pub fn command(root: &Path, command: &str) -> Wrapped {
+    wrapped(root, command, true)
+}
+
+/// The command of a Python service that the sampler is loaded into as well: the sampler starts
+/// the instrumentation itself, so nothing is put before the command. With `uv` the packages
+/// still come along, and the program is still started as a module to see them.
+pub fn for_sampler(root: &Path, command: &str) -> Wrapped {
+    wrapped(root, command, false)
+}
+
+fn wrapped(root: &Path, command: &str, with_wrapper: bool) -> Wrapped {
+    // What stands before the program: OpenTelemetry's command and a space, or nothing.
+    let before = if with_wrapper { format!("{WRAPPER} ") } else { String::new() };
     let unchanged = |note: Option<String>| Wrapped { command: command.to_string(), note };
     // "cd folder && program": the program is what comes last.
     let (lead, rest) = match command.rsplit_once("&& ") {
@@ -125,11 +186,11 @@ pub fn command(root: &Path, command: &str) -> Wrapped {
             true => format!("python -m {inner}"),
             false => inner.to_string(),
         };
-        return whole(format!("uv run {with}{WRAPPER} {inner}"));
+        return whole(format!("uv run {with}{before}{inner}"));
     }
     for runner in ["poetry run ", "pipenv run "] {
         if let Some(inner) = rest.strip_prefix(runner) {
-            return if is_python(inner) { whole(format!("{runner}{WRAPPER} {inner}")) } else { unchanged(None) };
+            return if is_python(inner) { whole(format!("{runner}{before}{inner}")) } else { unchanged(None) };
         }
     }
     if !is_python(rest) {
@@ -143,9 +204,12 @@ pub fn command(root: &Path, command: &str) -> Wrapped {
                 "{WRAPPER} is not in {bin}, so `{program}` was started without it. Add opentelemetry-distro and opentelemetry-exporter-otlp-proto-http to the environment and run `opentelemetry-bootstrap -a install` in it once."
             )));
         }
-        return whole(format!("{bin}/{WRAPPER} {rest}"));
+        return match with_wrapper {
+            true => whole(format!("{bin}/{WRAPPER} {rest}")),
+            false => unchanged(None),
+        };
     }
-    whole(format!("{WRAPPER} {rest}"))
+    whole(format!("{before}{rest}"))
 }
 
 #[cfg(test)]
@@ -219,6 +283,38 @@ mod tests {
             Wrapped { command: ".venv/bin/opentelemetry-instrument .venv/bin/uvicorn main:app".into(), note: None }
         );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn with_the_sampler_nothing_stands_before_the_program_and_the_sampler_is_first_on_the_path() {
+        let root = Path::new("/nowhere");
+        // The sampler starts the instrumentation itself: OpenTelemetry's command is left out.
+        assert_eq!(for_sampler(root, "uvicorn main:app").command, "uvicorn main:app");
+        assert_eq!(for_sampler(root, "poetry run gunicorn shop.wsgi").command, "poetry run gunicorn shop.wsgi");
+        // A program of the project's own environment starts as it was; without the packages there
+        // it sends no traces, and that is still said.
+        let own = for_sampler(root, ".venv/bin/uvicorn main:app");
+        assert_eq!(own.command, ".venv/bin/uvicorn main:app");
+        assert!(own.note.unwrap().starts_with("opentelemetry-instrument is not in .venv/bin"));
+        // With `uv` the packages still come along, and the program is still a module to see them.
+        let line = for_sampler(root, "uv run uvicorn main:app").command;
+        assert!(line.starts_with("uv run --with greenlet --with opentelemetry-distro "), "{line}");
+        assert!(line.ends_with("--with opentelemetry-instrumentation-celery python -m uvicorn main:app"), "{line}");
+
+        let data = std::env::temp_dir().join(format!("ae-sampler-{}", std::process::id()));
+        let folder = sampler_folder(&data).unwrap();
+        let written = std::fs::read_to_string(folder.join("sitecustomize.py")).unwrap();
+        assert!(written.contains("AE_PROFILE_TO") && written.contains("sys._current_frames()"));
+        assert_eq!(sampler_folder(&data).unwrap(), folder, "asked for again, it is where it was");
+        let given = sampler_env(&folder, "http://127.0.0.1:50127/profile/t1", root, Some("/opt/lib"), true);
+        assert_eq!(given[0], ("PYTHONPATH".into(), format!("{}:/opt/lib", folder.display())));
+        assert_eq!(given[1], ("AE_PROFILE_TO".into(), "http://127.0.0.1:50127/profile/t1".into()));
+        assert_eq!(given[2], ("AE_PROFILE_ROOT".into(), "/nowhere".into()));
+        assert_eq!(given[3], ("AE_PROFILE_OTEL".into(), "1".into()));
+        // Without traces the sampler starts nothing but itself, and a path that was empty stays one folder.
+        let alone = sampler_env(&folder, "http://x/profile/t1", root, None, false);
+        assert_eq!((alone.len(), alone[0].1.as_str()), (3, folder.to_str().unwrap()));
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]

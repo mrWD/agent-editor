@@ -65,6 +65,15 @@ fn trace_key(task_id: &str) -> String {
     format!("task.{task_id}.run.trace")
 }
 
+fn sampler_key(task_id: &str) -> String {
+    format!("task.{task_id}.run.sampler")
+}
+
+/// Whether the user switched the sampler on for the Python services this task starts. Off until then.
+fn sampler_wanted(manager: &Manager, task_id: &str) -> bool {
+    manager.store().setting(&sampler_key(task_id)).ok().flatten().as_deref() == Some("on")
+}
+
 /// Whether the user switched traces on for what this task starts. Off until then.
 fn trace_wanted(manager: &Manager, task_id: &str) -> bool {
     manager.store().setting(&trace_key(task_id)).ok().flatten().as_deref() == Some("on")
@@ -75,6 +84,7 @@ fn shown(manager: &Manager, runner: &Runner, place: &Place, project_id: &str) ->
     let mut state = runner.state(place);
     let on = trace_wanted(manager, &place.task_id);
     state.trace = Traced {
+        sampler: sampler_wanted(manager, &place.task_id),
         on,
         to: manager.own_address().map(|base| crate::api::traces::address(&base, &place.task_id)),
         // What a Python script could not be given, said before it is started and after.
@@ -163,6 +173,7 @@ fn place_with_env(manager: &Manager, task_id: &str) -> Result<(Place, String, (T
         env: task_env.pairs(),
         secrets: task_env.secrets(),
         trace: None,
+        sampler: false,
     };
     // Switched on by the user for this task, and only then: what is started is given where to
     // send its traces. A value of the task's own environment says otherwise, if there is one.
@@ -174,6 +185,26 @@ fn place_with_env(manager: &Manager, task_id: &str) -> Result<(Place, String, (T
             }
         }
         place.trace = Some(address);
+    }
+    // The sampler: a file Python imports by itself, in a folder put first on its path. Switched
+    // on by the user for this task, and only then.
+    let post_to = manager.own_address().filter(|_| sampler_wanted(manager, task_id));
+    if let Some(post_to) = post_to.map(|base| crate::api::profile::address(&base, task_id))
+        && let Ok(folder) = trace::sampler_folder(manager.data_dir())
+    {
+        // The path the service would have had: the task's own, else the one this program was started with.
+        let before = place
+            .env
+            .iter()
+            .find(|(name, _)| name == "PYTHONPATH")
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var("PYTHONPATH").ok());
+        let given = trace::sampler_env(&folder, &post_to, &place.root, before.as_deref(), place.trace.is_some());
+        for (name, value) in given {
+            place.env.retain(|(known, _)| known != &name);
+            place.env.push((name, value));
+        }
+        place.sampler = true;
     }
     Ok((place, task.row.project_id, (task_env, project_dir)))
 }
@@ -215,6 +246,10 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
         "run.trace" => {
             let on = params.get("on").and_then(Value::as_bool).unwrap_or(false);
             manager.store().set_setting(&trace_key(task_id), on.then_some("on")).map(|()| None)
+        }
+        "run.sampler" => {
+            let on = params.get("on").and_then(Value::as_bool).unwrap_or(false);
+            manager.store().set_setting(&sampler_key(task_id), on.then_some("on")).map(|()| None)
         }
         "run.removeProfile" => {
             let name = text(params, "name")?;
