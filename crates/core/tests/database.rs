@@ -551,4 +551,105 @@ async fn the_catalogue_of_a_real_postgresql_is_read_and_the_plan_of_a_query_is_s
             .await
             .unwrap();
     assert_eq!(still["rows"][0][0], "60000");
+
+    // A snapshot: what the database holds is written to a file outside the project, the database is
+    // changed, and the snapshot put back leaves it as it was when the snapshot was taken.
+    let at = sandbox.data().join("snapshots/shop.dump");
+    asked(&state, "db.set", json!({ "taskId": id, "snapshot": at.to_string_lossy() })).await.unwrap();
+    let taken = asked(&state, "db.keepSnapshot", json!({ "taskId": id, "database": database })).await.unwrap();
+    assert!(taken["there"] == true && taken["bytes"].as_u64().unwrap() > 10_000, "{taken}");
+    assert!(std::fs::read(&at).unwrap().starts_with(b"PGDMP"));
+    let change = |sql: &str| json!({ "taskId": id, "database": database, "sql": sql, "write": true });
+    asked(&state, "db.query", change("delete from lines")).await.unwrap();
+    asked(&state, "db.query", change("create table made_later (id integer)")).await.unwrap();
+    let unsure =
+        asked(&state, "db.restore", json!({ "taskId": id, "database": database })).await.unwrap_err().to_string();
+    assert!(unsure.contains("replaces everything"), "{unsure}");
+    let back = asked(&state, "db.restore", json!({ "taskId": id, "database": database, "sure": true })).await.unwrap();
+    assert_eq!(
+        (back["ok"].as_bool(), back["steps"].as_array().map(Vec::len)),
+        (Some(true), Some(0)),
+        "no migrations to run here"
+    );
+    let count = |sql: &str| json!({ "taskId": id, "database": database, "sql": sql });
+    let lines = asked(&state, "db.query", count("select count(*) from lines")).await.unwrap();
+    assert_eq!(lines["rows"][0][0], "60000");
+    let later = asked(&state, "db.query", count("select count(*) from made_later")).await.unwrap_err().to_string();
+    assert!(later.contains("made_later"), "what was made after the snapshot is gone: {later}");
+    // The indexes came back with the tables.
+    let again = asked(&state, "db.catalogue", json!({ "taskId": id, "database": database })).await.unwrap();
+    assert!(again["findings"].to_string().contains("ix_orders_sku_again"));
+}
+
+#[tokio::test]
+async fn a_snapshot_of_a_file_of_sqlite_is_taken_put_back_and_brought_up_by_the_migrations() {
+    let sandbox = Sandbox::new("database-snapshot");
+    let project = sandbox.project();
+    shop_db(&project.join("app.db"), false);
+    std::fs::write(project.join(".env"), "DATABASE_URL=sqlite:///app.db\n").unwrap();
+    // The setup of the project's tests erases what a database holds.
+    std::fs::create_dir_all(project.join("tests")).unwrap();
+    std::fs::write(project.join("tests/conftest.py"), "def db():\n    Base.metadata.drop_all(engine)\n").unwrap();
+    let state = AppState::new(sandbox.manager());
+    let added = state.manager.add_project(&project.to_string_lossy(), None).unwrap();
+    let id = idle_task(&state, &added.id).await;
+    let folder = state.manager.cwd(&id).unwrap();
+    let database = "file:app.db";
+
+    // Nothing is kept until a place is given, and the place is never inside the project.
+    let found = asked(&state, "db.get", json!({ "taskId": id })).await.unwrap();
+    assert_eq!(
+        (found["snapshot"].clone(), found["erasers"].clone()),
+        (Value::Null, json!(["tests/conftest.py: drop_all("]))
+    );
+    let nowhere = asked(&state, "db.keepSnapshot", json!({ "taskId": id, "database": database })).await.unwrap_err();
+    assert!(nowhere.to_string().contains("Say where the snapshot of this project is kept"), "{nowhere}");
+    let inside = folder.join("data/shop.snapshot");
+    let refused =
+        asked(&state, "db.set", json!({ "taskId": id, "snapshot": inside.to_string_lossy() })).await.unwrap_err();
+    assert!(refused.to_string().contains("keep it outside the project"), "{refused}");
+
+    let at = sandbox.data().join("snapshots/shop.sqlite");
+    asked(&state, "db.set", json!({ "taskId": id, "snapshot": at.to_string_lossy(), "up": "echo up >> ran.log" }))
+        .await
+        .unwrap();
+    let before = asked(&state, "db.get", json!({ "taskId": id })).await.unwrap();
+    assert_eq!(
+        (before["snapshot"]["there"].as_bool(), before["settings"]["snapshot"].as_str()),
+        (Some(false), at.to_str())
+    );
+    let taken = asked(&state, "db.keepSnapshot", json!({ "taskId": id, "database": database })).await.unwrap();
+    assert!(taken["there"] == true && taken["bytes"].as_u64().unwrap() > 0 && taken["at"].as_u64().unwrap() > 0);
+
+    // The database moves on; the snapshot put back leaves what it held when it was taken.
+    let change = json!({ "taskId": id, "database": database, "sql": "delete from orders", "write": true });
+    asked(&state, "db.query", change).await.unwrap();
+    let rows = || {
+        asked(&state, "db.query", json!({ "taskId": id, "database": database, "sql": "select count(*) from orders" }))
+    };
+    assert_eq!(rows().await.unwrap()["rows"][0][0], "0");
+    assert!(
+        asked(&state, "db.restore", json!({ "taskId": id, "database": database })).await.is_err(),
+        "not without being sure"
+    );
+    assert_eq!(rows().await.unwrap()["rows"][0][0], "0");
+    let back = asked(&state, "db.restore", json!({ "taskId": id, "database": database, "sure": true })).await.unwrap();
+    assert_eq!(rows().await.unwrap()["rows"][0][0], "2");
+    // The migrations ran over it, to bring the tables to the shape of this branch.
+    assert_eq!(
+        (back["ok"].as_bool(), back["steps"][0]["name"].as_str(), back["steps"][0]["ok"].as_bool()),
+        (Some(true), Some("up"), Some(true))
+    );
+    assert_eq!(std::fs::read_to_string(folder.join("ran.log")).unwrap(), "up\n");
+
+    // A snapshot of another kind of database is refused in words, and so is a place that holds nothing.
+    std::fs::write(&at, b"PGDMP\x01").unwrap();
+    let other =
+        asked(&state, "db.restore", json!({ "taskId": id, "database": database, "sure": true })).await.unwrap_err();
+    assert!(other.to_string().contains("not a file of SQLite"), "{other}");
+    std::fs::remove_file(&at).unwrap();
+    let gone =
+        asked(&state, "db.restore", json!({ "taskId": id, "database": database, "sure": true })).await.unwrap_err();
+    assert!(gone.to_string().contains("There is no snapshot at"), "{gone}");
+    assert_eq!(rows().await.unwrap()["rows"][0][0], "2", "what could not be put back changed nothing");
 }
