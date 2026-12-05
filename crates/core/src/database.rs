@@ -10,7 +10,12 @@
 //!   back, and run again, with the tables looked at before and after each
 //!   step. It says what the migrations did to the tables for real, and
 //!   whether taking them back leaves the database as it was;
-//! - **the tables and a query**, to look at what is there.
+//! - **the tables and a query**, to look at what is there;
+//! - **what the catalogue says** of the tables and their indexes: a key
+//!   with no index, two indexes over the same thing, an index nobody used
+//!   (see `catalogue`);
+//! - **the plan of a query**, read and said in words, without running the
+//!   query (see `explain`).
 //!
 //! A database is reached in one of three ways. One that is a service of the
 //! task's compose project is asked through the client inside its own
@@ -20,6 +25,8 @@
 //!
 //! A query is run for reading only unless the user says it may change things.
 
+pub mod catalogue;
+pub mod explain;
 pub mod migrations;
 
 use crate::gitops;
@@ -984,6 +991,14 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
     params.get(name).and_then(Value::as_str).ok_or_else(|| anyhow!("Missing parameter: {name}"))
 }
 
+/// A database that is a PostgreSQL, or why what was asked cannot be done with it.
+fn postgres(db: Db, what: &str) -> Result<Db> {
+    if db.engine != Engine::Postgres {
+        bail!("{what} for PostgreSQL only so far, and {} is not one", db.name);
+    }
+    Ok(db)
+}
+
 fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> Result<Value> {
     let task_id = text(params, "taskId")?;
     let (place, project_id) = runner::place_of(manager, task_id)?;
@@ -1030,6 +1045,44 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
         "db.try" => {
             try_migrations(manager, runner, &place, &project_id, params.get("database").and_then(Value::as_str))
         }
+        "db.catalogue" => {
+            let db = postgres(one(text(params, "database")?)?, "The catalogue is read")?;
+            let found = catalogue::read(&|sql| ask(runner, &place, &db, sql, false, MOST_SCHEMA_ROWS))?;
+            Ok(json!(found))
+        }
+        "db.explain" => {
+            // The database named, or the one PostgreSQL of the task that can be asked: a query from a
+            // trace does not say which database it went to.
+            let db = match params.get("database").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+                Some(id) => postgres(one(id)?, "A plan is read")?,
+                None => {
+                    let mut ready =
+                        databases_of(runner, &place).into_iter().filter(|db| db.engine == Engine::Postgres && db.ready);
+                    match (ready.next(), ready.next()) {
+                        (Some(only), None) => only,
+                        (None, _) => bail!(
+                            "This task has no PostgreSQL that can be asked right now. A plan is read for PostgreSQL only so far."
+                        ),
+                        (Some(_), Some(_)) => bail!(
+                            "This task has more than one database. Explain the query in the Database view, where one is picked."
+                        ),
+                    }
+                }
+            };
+            let analyze = params.get("analyze").and_then(Value::as_bool).unwrap_or(false);
+            let sql = text(params, "sql")?;
+            let question = explain::question(sql, analyze)?;
+            let generic = question.starts_with("set ");
+            let answer = ask(runner, &place, &db, &question, false, 4)?;
+            let plan =
+                answer.rows.first().and_then(|row| row.first()).ok_or_else(|| anyhow!("The database gave no plan"))?;
+            // How large each table is tells a whole reading that matters from one that does not.
+            let sizes =
+                catalogue::sizes(&|sql| ask(runner, &place, &db, sql, false, MOST_SCHEMA_ROWS)).unwrap_or_default();
+            let mut read = json!(explain::read(plan, &sizes, generic)?);
+            read["database"] = json!(db.id);
+            Ok(read)
+        }
         other => bail!("Unknown method: {other}"),
     }
 }
@@ -1041,6 +1094,9 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
 /// - `db.schema { taskId, database }` gives the tables.
 /// - `db.query { taskId, database, sql, write? }` gives rows.
 /// - `db.try { taskId, database? }` runs the migrations, takes them back and runs them again.
+/// - `db.catalogue { taskId, database }` gives the sizes of the tables and what the catalogue shows.
+/// - `db.explain { taskId, sql, database?, analyze? }` gives the plan of a query, read. With
+///   `analyze` the query is run for real, in a session that cannot write.
 ///
 /// They wait for programs, so they run off the event loop.
 pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<Value> {
