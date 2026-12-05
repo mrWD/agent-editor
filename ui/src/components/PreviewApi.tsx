@@ -16,19 +16,21 @@ import {
   shownBody,
   sizeWords,
   statusTone,
+  taskFromMeasure,
   tookWords,
   valueKey,
   type ApiAnswer,
   type ApiDraft,
   type ApiOperation,
+  type ApiProfile,
   type ApiState,
   type ApiTrace,
   type ContractChange,
 } from '../core/api';
 import { ApiSets } from './ApiSets';
-import { Breakdown, TraceHelp } from './ApiTrace';
+import { Breakdown, ProfileView, TraceHelp } from './ApiTrace';
 import { core } from '../core/client';
-import { createKept } from '../core/kept';
+import { createKept, remember } from '../core/kept';
 import { addShown } from '../core/previewState';
 import { headersText, parseHeaders } from '../core/toolservers';
 
@@ -55,6 +57,8 @@ export const SETTLE = 1500;
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 /** How many times a request can be sent with one press. One time says little about how long it takes. */
 const TIMES = [1, 5, 10, 20, 50];
+/** Where the text of a task made of a measurement waits for Home to pick it up. */
+export const TASK_DRAFT = 'home.fromMeasure';
 /** What stands in the list of sets for a set that is not made yet: no set has an empty name. */
 const NEW_SET = '';
 const emptyDraft = (): ApiDraft => ({ values: {}, headers: '', body: '' });
@@ -80,6 +84,11 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
   );
   /** Where the time of each answer went, once the service has said: by the trace the request named. */
   const [traces, setTraces] = createKept<Record<string, ApiTrace & { of: string }>>(`task:${taskId}:api.traces`, {});
+  /** Which of the project's own code each answer's time went to, once the sampler in the service has said: by when the request went. */
+  const [profiles, setProfiles] = createKept<Record<string, { profile: ApiProfile | null; of: number }>>(
+    `task:${taskId}:api.profiles`,
+    {},
+  );
   /** The request that is not in the description. */
   const [free, setFree] = createKept<{ method: string; path: string }>(`task:${taskId}:api.free`, {
     method: 'GET',
@@ -191,6 +200,19 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     const [got, found] = [answer(), traces()[key()]];
     return got?.trace && found?.of === got.trace ? found : null;
   };
+  /** The profile of the answer on show. `null` until the sampler has said, and for a service without one. */
+  const profiled = (): ApiProfile | null => {
+    const [got, found] = [answer(), profiles()[key()]];
+    return got?.at && found?.of === got.at.from ? found.profile : null;
+  };
+  /** What was measured of the answer on show becomes the text of a new task, on Home, for the user to start. */
+  const writeTask = () => {
+    const got = answer();
+    if (!got) return;
+    const made = taskFromMeasure(got, traced()?.breakdown ?? null, profiled());
+    remember(TASK_DRAFT, { ...made, taskId });
+    location.hash = '#/';
+  };
   const changesOf = (id: string): ContractChange[] =>
     api()?.contract?.changes.filter((one) => one.operation === id) ?? [];
 
@@ -240,6 +262,13 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
           .request<ApiTrace>('api.trace', { taskId, trace: named })
           .then((found) => setTraces((before) => ({ ...before, [at]: { ...found, of: named } })))
           .catch(() => undefined);
+      // The same for the sampler of a Python service: it knows the request only by its time.
+      const when = got.at;
+      if (when)
+        void core
+          .request<{ profile: ApiProfile | null }>('api.profile', { taskId, from: when.from, to: when.to })
+          .then((found) => setProfiles((before) => ({ ...before, [at]: { profile: found.profile, of: when.from } })))
+          .catch(() => undefined);
     } catch (error) {
       setSendProblem(said(error));
     } finally {
@@ -255,6 +284,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
       sentWith()[key()] ?? { headers: [], body: '' },
       api()?.settings.headers ?? [],
       traced()?.breakdown ?? null,
+      profiled(),
     );
     addShown(taskId, made.title, made.text);
     setHanded(made.title);
@@ -706,6 +736,17 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                   {(split) => <Breakdown found={split()} taskId={taskId} />}
                 </Show>
               )}
+            </Show>
+            <Show when={profiled()}>{(found) => <ProfileView found={found()} />}</Show>
+            <Show when={traced()?.breakdown ?? profiled()}>
+              <div class="api-send">
+                <button type="button" class="btn small ghost" onClick={writeTask}>
+                  Write a task from this
+                </button>
+                <span class="fine">
+                  Opens a new task on Home with these numbers as its text. Nothing starts until you start it.
+                </span>
+              </div>
             </Show>
             <Show
               when={got().kind !== 'binary'}

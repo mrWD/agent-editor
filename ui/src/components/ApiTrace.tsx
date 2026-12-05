@@ -1,13 +1,16 @@
 import { createSignal, For, Show, type JSX } from 'solid-js';
 import {
   callStatus,
+  functionPlace,
   msWords,
   partCount,
   partsWords,
   statusTone,
   timeParts,
   traceEnv,
+  profileWords,
   type ApiBreakdown,
+  type ApiProfile,
 } from '../core/api';
 import { core } from '../core/client';
 import type { PlanReading } from '../core/database';
@@ -185,6 +188,75 @@ export function Breakdown(props: { found: ApiBreakdown; taskId: string }): JSX.E
           </Show>
         </details>
       </Show>
+    </section>
+  );
+}
+
+/**
+ * Which of the project's own functions a request spent its time in, as the
+ * sampler in the service saw it: the heaviest first, each with the time the
+ * processor worked in it and the time it only waited.
+ */
+export function ProfileView(props: { found: ApiProfile }): JSX.Element {
+  const listed = () => props.found.functions.filter((one) => one.took > 0 || one.waited > 0);
+  const share = (ms: number) => (props.found.window > 0 ? Math.min(100, (ms / props.found.window) * 100) : 0);
+  return (
+    <section class="api-trace" aria-label="Which of its own code">
+      <h3 class="api-run-title">
+        Which of its own code
+        <span class="fine"> {profileWords(props.found)}</span>
+      </h3>
+      <Show when={props.found.coarse ?? props.found.rough}>
+        {(note) => (
+          <p class="fine" role="note">
+            {note()}
+          </p>
+        )}
+      </Show>
+      <Show when={props.found.findings.length > 0}>
+        <ul class="api-findings" aria-label="What the profile shows">
+          <For each={props.found.findings}>
+            {(one) => (
+              <li data-kind={one.kind}>
+                <Marked text={one.text} />
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+      <Show
+        when={listed().length > 0}
+        fallback={<p class="soft">No function of the project was on the stack while this request ran.</p>}
+      >
+        <ol class="api-functions" aria-label="The functions of the project, the heaviest first">
+          <For each={listed()}>
+            {(one) => (
+              <li>
+                <span class="mono api-function-name">{one.name}</span>
+                <span class="fine mono">{functionPlace(one)}</span>
+                <span class="screen-line" aria-hidden="true">
+                  <span class="screen-bar api-function-work" style={{ left: '0%', width: `${share(one.took)}%` }} />
+                  <span
+                    class="screen-bar waiting"
+                    style={{ left: `${share(one.took)}%`, width: `${share(one.waited)}%` }}
+                  />
+                </span>
+                <span class="mono screen-took">{msWords(one.took)}</span>
+                <span class="fine api-function-waited">{one.waited >= 0.5 ? `waited ${msWords(one.waited)}` : ''}</span>
+              </li>
+            )}
+          </For>
+        </ol>
+      </Show>
+      <p class="fine">
+        The processor was at work for {msWords(props.found.processor)} of {msWords(props.found.window)}
+        <Show when={props.found.garbage >= 0.5}>
+          ; the collector of garbage ran {props.found.collections} times, {msWords(props.found.garbage)} in all
+        </Show>
+        . The sampler looked {props.found.looks} times. A function is counted while it is the innermost one of the
+        project on the stack: its own code and the libraries it called.
+        <Show when={props.found.more > 0}> {props.found.more} more functions are not listed.</Show>
+      </p>
     </section>
   );
 }

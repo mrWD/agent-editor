@@ -1513,8 +1513,13 @@ export type RunState = {
   dependencies: RunDependencies | null;
   databases: RunDatabase[];
   /** Whether what is started is started to send traces, where to, and what could not be. */
-  trace: { on: boolean; to: string | null; notes: string[] };
+  trace: { on: boolean; to: string | null; notes: string[]; sampler?: boolean };
 };
+
+/** Switches on or off that a Python service the task starts has the editor's sampler in it. A restart takes it up. */
+export function runSampler(taskId: string, on: boolean) {
+  return core.request<RunState>('run.sampler', { taskId, on });
+}
 
 /** Switches on or off that what the task starts sends traces to the editor. A restart takes it up. */
 export function runTrace(taskId: string, on: boolean) {

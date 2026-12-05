@@ -49,6 +49,8 @@ export type ApiState = {
   compareWith: string | null;
   /** Where a service of this task sends its traces. `null` when the core takes none. */
   tracesTo: string | null;
+  /** Where the sampler in a Python service of this task posts what it sees. */
+  profileTo?: string | null;
 };
 
 export type ApiAnswer = {
@@ -66,6 +68,8 @@ export type ApiAnswer = {
   statuses?: number[] | null;
   /** The trace the request named: what the service did for it is asked for by this. */
   trace?: string | null;
+  /** When the request went out and when its answer was read, in microseconds since 1970: of many sendings, the first and the last. */
+  at?: { from: number; to: number } | null;
   sent: { method: string; url: string };
 };
 
@@ -343,6 +347,7 @@ export function answerForAgent(
   sent: { headers: [string, string][]; body: string },
   kept: [string, string][],
   breakdown: ApiBreakdown | null = null,
+  profile: ApiProfile | null = null,
 ): { title: string; text: string } {
   const secret = new Set(kept.map(([name]) => name.toLowerCase()));
   const lines = [`${answer.sent.method} ${answer.sent.url}`];
@@ -357,6 +362,7 @@ export function answerForAgent(
     cut ? `${body.slice(0, MOST_FOR_AGENT)}\n… (cut: the answer is ${sizeWords(answer.size)})` : body,
   );
   if (breakdown) lines.push('', ...breakdownForAgent(breakdown));
+  if (profile) lines.push('', ...profileForAgent(profile));
   const where = answer.sent.url.replace(/^https?:\/\/[^/]+/, '');
   return { title: `${answer.sent.method} ${where.split('?')[0]} answered ${answer.status}`, text: lines.join('\n') };
 }
@@ -706,4 +712,115 @@ export function screenRunWords(
     ? `One after another they take ${msWords(screen.alone)} in all, and at once the screen takes as long: the service answers them one at a time. More workers, or less work in each request, is what would make the screen faster.`
     : `One after another they take ${msWords(screen.alone)} in all: the service does answer them side by side.`;
   return { whole, queue };
+}
+
+// ----- which of the project's own code a request spent its time in -----
+
+/** One function of the project, with the time of a request counted for it. Times in milliseconds. */
+export type ApiFunction = {
+  file: string;
+  name: string;
+  line: number;
+  /** The time it was the innermost function of the project and the processor was at work. */
+  took: number;
+  /** Of that, its own code alone, not the libraries it called. */
+  own: number;
+  /** The time it was the innermost function and the processor sat idle. */
+  waited: number;
+  /** The time it was anywhere on the stack. */
+  withCalls: number;
+};
+
+/** The profile of one request, or of many sendings of it together. */
+export type ApiProfile = {
+  window: number;
+  looks: number;
+  working: number;
+  waiting: number;
+  processor: number;
+  garbage: number;
+  collections: number;
+  functions: ApiFunction[];
+  more: number;
+  findings: ApiFinding[];
+  /** Why the shares should not be leaned on, when the sampler was held up. */
+  coarse: string | null;
+  /** Why the shares are only roughly right, when there were few looks. */
+  rough: string | null;
+};
+
+/** "app/pairs.py:12": where a function is, the way an editor opens it. */
+export const functionPlace = (one: Pick<ApiFunction, 'file' | 'line'>) => `${one.file}:${one.line}`;
+
+/** "86 ms at work, 53 ms waiting, 12 ms outside the project's code": the time of a profile, split. */
+export function profileWords(profile: ApiProfile): string {
+  const outside = Math.max(0, profile.window - profile.working - profile.waiting);
+  const parts = [`${msWords(profile.working)} at work in the project's code`];
+  if (profile.waiting >= 0.5) parts.push(`${msWords(profile.waiting)} waiting in it`);
+  if (outside >= 0.5) parts.push(`${msWords(outside)} outside it`);
+  return parts.join(', ');
+}
+
+/** How many functions of a profile go to the agent. */
+const MOST_FUNCTIONS_FOR_AGENT = 12;
+
+/** A profile as lines for the agent: the split, what it shows, the functions the time is in. */
+export function profileForAgent(profile: ApiProfile): string[] {
+  const lines = [
+    `Which of the project's own code the ${msWords(profile.window)} went to, by a sampler in the service (${profile.looks} looks):`,
+    `- ${profileWords(profile)}`,
+    `- the processor was at work for ${msWords(profile.processor)}, ${percent(profile.processor, profile.window)} %`,
+  ];
+  if (profile.garbage >= 0.5)
+    lines.push(`- the collector of garbage ran ${profile.collections} times, ${msWords(profile.garbage)} in all`);
+  if (profile.findings.length > 0)
+    lines.push('', 'What the profile shows:', ...profile.findings.map((one) => `- ${one.text}`));
+  const worked = profile.functions.filter((one) => one.took > 0 || one.waited > 0);
+  if (worked.length > 0) {
+    lines.push('', 'The functions of the project the time was in, the heaviest first:');
+    for (const one of worked.slice(0, MOST_FUNCTIONS_FOR_AGENT)) {
+      const waited = one.waited >= 0.5 ? `, and ${msWords(one.waited)} waiting` : '';
+      lines.push(
+        `- ${one.name} (${functionPlace(one)}): ${msWords(one.took)}, ${percent(one.took, profile.window)} %${waited}`,
+      );
+    }
+  }
+  const note = profile.coarse ?? profile.rough;
+  if (note) lines.push('', note);
+  return lines;
+}
+
+/**
+ * A task for an agent, made of what was measured of one request: every number in it comes from
+ * the measurement. What "done" means beyond the two lines a machine can check is the person's
+ * to add: that is the one thing here no measurement says.
+ */
+export function taskFromMeasure(
+  answer: Pick<ApiAnswer, 'sent' | 'status' | 'took' | 'runs'>,
+  breakdown: ApiBreakdown | null,
+  profile: ApiProfile | null,
+): { title: string; text: string } {
+  const where = answer.sent.url.replace(/^https?:\/\/[^/]+/, '').split('?')[0];
+  const name = `${answer.sent.method} ${where}`;
+  const runs = answer.runs ?? [];
+  const time = runs.length > 1 ? `${msWords(spread(runs)!.median)} (${runsWords(runs)})` : tookWords(answer.took);
+  // The heaviest thing the numbers name, for the line the task is called by.
+  const top = profile?.functions.find((one) => one.took >= (profile.window || 1) * 0.25);
+  const title = top
+    ? `Make ${name} faster: ${top.name} is ${percent(top.took, profile!.window)} % of it`
+    : `Make ${name} faster: it takes ${runs.length > 1 ? msWords(spread(runs)!.median) : tookWords(answer.took)}`;
+  const lines = [
+    `${name} answers ${answer.status} in ${time}. Make it faster without changing what it answers.`,
+    '',
+    'Everything below was measured, not guessed.',
+  ];
+  if (breakdown) lines.push('', ...breakdownForAgent(breakdown));
+  if (profile) lines.push('', ...profileForAgent(profile));
+  lines.push(
+    '',
+    'Done when:',
+    `- ${name} answers the same as before the change, field for field`,
+    `- it is faster, measured the same way: the same request, sent the same number of times`,
+  );
+  return { title, text: lines.join('\n') };
 }

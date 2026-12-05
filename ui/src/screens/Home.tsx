@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, on, Show, type JSX } from 'solid-js';
-import { createKept } from '../core/kept';
+import { createKept, recall, remember } from '../core/kept';
+import { TASK_DRAFT } from '../components/PreviewApi';
 import { go, RACE_VIEW, taskHref } from '../app/router';
 import { ago, Chip, money } from '../components/bits';
 import { failedNote, setRaceNotice } from '../core/race';
@@ -61,9 +62,17 @@ function whereItStands(task: Task): string {
 /** The value of the project picker that means "a folder that is not a project yet". */
 const NEW_FOLDER = '__new__';
 
+/** What a measurement in the API view left for the next task: its line, its text, and the task it was measured in. */
+type FromMeasure = { title: string; text: string; taskId: string };
+
 function NewTask(): JSX.Element {
-  const [what, setWhat] = createSignal('');
-  const [projectId, setProjectId] = createSignal('');
+  // A task written from a measurement: its numbers come along as the text of the task, under the
+  // line it is called by. Picked up once; what the user does with it from here is theirs.
+  const waiting = recall<FromMeasure>(TASK_DRAFT);
+  if (waiting) remember(TASK_DRAFT, null);
+  const [measured, setMeasured] = createSignal<FromMeasure | null>(waiting);
+  const [what, setWhat] = createSignal(waiting?.title ?? '');
+  const [projectId, setProjectId] = createSignal((waiting && state.tasks[waiting.taskId]?.info.projectId) || '');
   const [folder, setFolder] = createSignal('');
   const [agentId, setAgentId] = createSignal('');
   const [busy, setBusy] = createSignal(false);
@@ -210,7 +219,10 @@ function NewTask(): JSX.Element {
         }
         return;
       }
-      const id = await createTask(target, agentId(), what().trim(), choices());
+      // The numbers a measurement left go with the task, under the line it is called by.
+      const text = measured() ? `${what().trim()}\n\n${measured()!.text}` : what().trim();
+      const id = await createTask(target, agentId(), text, choices());
+      setMeasured(null);
       setWhat('');
       go(taskHref(id));
     } catch (error) {
@@ -361,6 +373,25 @@ function NewTask(): JSX.Element {
         <p class="form-note">
           What {chosen()!.name} offers to set, such as its model, can be picked here once it has run a task.
         </p>
+      </Show>
+      <Show when={measured()}>
+        {(from) => (
+          <section class="new-task-measured" aria-label="What goes with the task">
+            <span class="fine grow">
+              What was measured goes to the agent with the task, under the line above. Every number in it came from the
+              measurement.
+            </span>
+            <button type="button" class="btn tiny ghost" onClick={() => setMeasured(null)}>
+              Leave it out
+            </button>
+            <details>
+              <summary>Read it</summary>
+              <pre class="api-body mono" tabindex="0" aria-label="What was measured">
+                {from().text}
+              </pre>
+            </details>
+          </section>
+        )}
       </Show>
     </form>
   );

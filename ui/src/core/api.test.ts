@@ -12,9 +12,12 @@ import {
   differencePlace,
   differenceWords,
   draftOf,
+  functionPlace,
   matching,
   msWords,
   parseIgnore,
+  profileForAgent,
+  profileWords,
   partCount,
   partsWords,
   queriesChange,
@@ -30,6 +33,7 @@ import {
   splitWords,
   spread,
   statusTone,
+  taskFromMeasure,
   timeChange,
   timeParts,
   timesSummary,
@@ -38,6 +42,7 @@ import {
   type ApiAnswer,
   type ApiBreakdown,
   type ApiOperation,
+  type ApiProfile,
   type ApiRun,
   type ApiRunRow,
   type ApiSide,
@@ -538,5 +543,78 @@ describe('a set sent as a screen', () => {
     ).toBeNull();
     expect(screenRunWords({ against: null, screen: null })).toBeNull();
     expect(screenRunWords({ against: null, screen: { together: 2, task: [], base: null, alone: 5 } })).toBeNull();
+  });
+});
+
+describe('which of its own code a request spent its time in', () => {
+  const profile = (over: Partial<ApiProfile> = {}): ApiProfile => ({
+    window: 150,
+    looks: 60,
+    working: 86,
+    waiting: 53,
+    processor: 86,
+    garbage: 27,
+    collections: 60,
+    functions: [
+      { file: 'app/pairs.py', name: 'pairs', line: 11, took: 60, own: 60, waited: 0, withCalls: 60 },
+      { file: 'app/rows.py', name: 'rows', line: 21, took: 26, own: 18, waited: 0, withCalls: 26 },
+      { file: 'app/reports.py', name: 'report', line: 30, took: 0, own: 0, waited: 53, withCalls: 139 },
+      { file: 'app/reports.py', name: 'outer', line: 3, took: 0, own: 0, waited: 0, withCalls: 139 },
+    ],
+    more: 0,
+    findings: [{ kind: 'one-function', text: '`pairs` in `app/pairs.py` is 40 % of the request' }],
+    coarse: null,
+    rough: null,
+    ...over,
+  });
+
+  it('says how the time splits into work, waiting and what is outside the project', () => {
+    expect(profileWords(profile())).toBe("86 ms at work in the project's code, 53 ms waiting in it, 11 ms outside it");
+    expect(profileWords(profile({ working: 150, waiting: 0 }))).toBe("150 ms at work in the project's code");
+    expect(functionPlace({ file: 'app/pairs.py', line: 11 })).toBe('app/pairs.py:11');
+  });
+
+  it('goes to the agent with the functions that worked or waited, the heaviest first', () => {
+    expect(profileForAgent(profile({ rough: 'The sampler looked 15 times.' }))).toEqual([
+      "Which of the project's own code the 150 ms went to, by a sampler in the service (60 looks):",
+      "- 86 ms at work in the project's code, 53 ms waiting in it, 11 ms outside it",
+      '- the processor was at work for 86 ms, 57 %',
+      '- the collector of garbage ran 60 times, 27 ms in all',
+      '',
+      'What the profile shows:',
+      '- `pairs` in `app/pairs.py` is 40 % of the request',
+      '',
+      'The functions of the project the time was in, the heaviest first:',
+      '- pairs (app/pairs.py:11): 60 ms, 40 %',
+      '- rows (app/rows.py:21): 26 ms, 17 %',
+      '- report (app/reports.py:30): 0.0 ms, 0 %, and 53 ms waiting',
+      '',
+      'The sampler looked 15 times.',
+    ]);
+  });
+
+  it('becomes a task with no number typed by hand, called by the heaviest thing found', () => {
+    const many = answer({
+      status: 200,
+      runs: [150, 148, 160],
+      sent: { method: 'GET', url: 'http://localhost:8000/report?day=1' },
+    });
+    const made = taskFromMeasure(many, split(), profile());
+    expect(made.title).toBe('Make GET /report faster: pairs is 40 % of it');
+    const lines = made.text.split('\n');
+    expect(lines[0]).toBe(
+      'GET /report answers 200 in 150 ms (median 150 ms, 148–160 ms over 3). Make it faster without changing what it answers.',
+    );
+    expect(lines).toContain('Where the 200 ms went, as the service itself measured (GET /orders):');
+    expect(lines).toContain('- pairs (app/pairs.py:11): 60 ms, 40 %');
+    expect(lines.slice(-3)).toEqual([
+      'Done when:',
+      '- GET /report answers the same as before the change, field for field',
+      '- it is faster, measured the same way: the same request, sent the same number of times',
+    ]);
+    // Without a function that stands out, it is called by how long it takes.
+    const plain = taskFromMeasure(answer({ status: 200, took: 420 }), null, null);
+    expect(plain.title).toBe('Make POST /api/orders faster: it takes 420 ms');
+    expect(plain.text).not.toContain('Which of the project');
   });
 });

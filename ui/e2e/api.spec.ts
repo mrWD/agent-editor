@@ -56,7 +56,35 @@ type Service = {
   asked: string[];
   /** Where the service sends its traces, as one that runs with OpenTelemetry's instrumentation does. */
   tracesTo: string | null;
+  /** Where the sampler in the service posts what it sees, as "Profile Python code" starts it. */
+  profileTo: string | null;
 };
+
+/**
+ * What a sampler in the service would post around one request that began now and takes 120 ms:
+ * it looked every 4 ms, and saw the handler stand in a quadratic walk for the first three
+ * quarters and wait for the rest.
+ */
+function looksAround(now: number) {
+  const nanos = (ms: number) => Math.round((now + ms) * 1_000_000);
+  const [samples, ticks]: [unknown[], unknown[]] = [[], []];
+  let used = 0;
+  for (let at = -40; at <= 400; at += 4) {
+    const walking = at >= 0 && at < 90;
+    if (walking) used += 4_000_000;
+    ticks.push([nanos(at), used]);
+    if (at >= 0 && at < 120) {
+      const stack = walking
+        ? [
+            ['app/reports.py', 'report', 30],
+            ['app/pairs.py', 'pairs', 12],
+          ]
+        : [['app/reports.py', 'report', 30]];
+      samples.push([nanos(at), walking ? 'own' : 'wait', stack]);
+    }
+  }
+  return { pid: 4242, every: 4, samples, ticks, collections: [[nanos(10), 24_000_000]] };
+}
 
 /**
  * What a service with instrumentation would send for one request, under the trace the request
@@ -99,7 +127,13 @@ function spansOf(traceparent: string, ofTask: boolean) {
  */
 async function startService(ofTask: boolean): Promise<Service> {
   const asked: string[] = [];
-  const service: Service = { address: '', server: undefined as unknown as Server, asked, tracesTo: null };
+  const service: Service = {
+    address: '',
+    server: undefined as unknown as Server,
+    asked,
+    tracesTo: null,
+    profileTo: null,
+  };
   let calls = ofTask ? 100 : 0;
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://shop');
@@ -115,6 +149,15 @@ async function startService(ofTask: boolean): Promise<Service> {
       if (url.pathname === '/health') return say(200, { up: true });
       if (url.pathname === '/report') return say(200, { rows: [{ day: 'Mon', sum: ofTask ? 41 : 40 }] });
       if (url.pathname === '/now') return say(200, { made: calls++, zone: 'UTC' });
+      if (url.pathname === '/profiled') {
+        // The sampler's looks go out at once; the answer takes as long as the looks say it did.
+        const body = JSON.stringify(looksAround(Date.now()));
+        const posted = service.profileTo
+          ? fetch(service.profileTo, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+          : Promise.resolve(null);
+        void posted.catch(() => undefined).then(() => setTimeout(() => say(200, { profiled: true }), 120));
+        return;
+      }
       if (url.pathname === '/traced') {
         const named = request.headers.traceparent;
         // The trace goes out a moment after the answer, as an exporter sends it.
@@ -740,5 +783,59 @@ test.describe('The API of a task', () => {
     await expect(output).toContainText('GET /health: base ');
     await expect(output).toContainText('answers differ (rows[0].sum: 40 in the base, 41 in the task)');
     await expect(output).toContainText('FAILED: 1 answer differs from the base: GET /report');
+  });
+  test('API-27 API-28 a service with the sampler in it has a request profiled by the functions of the project, and a task is written from what was measured', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    task.profileTo = `${app.core.url}/profile/${app.taskId()}`;
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    await anyRequest(view, '/profiled');
+    const request = view.getByRole('region', { name: 'Request' });
+    await request.getByRole('button', { name: 'Send', exact: true }).click();
+    const answer = request.getByRole('region', { name: 'Answer' });
+    await expect(answer.locator('.tag').first()).toHaveText('200 OK');
+
+    // The sampler knows the request only by its time; the profile comes a moment after the answer.
+    const profile = answer.getByRole('region', { name: 'Which of its own code' });
+    await expect(profile.getByRole('heading')).toContainText(
+      /\d+ ms at work in the project's code, \d+ ms waiting in it/,
+    );
+    const functions = profile
+      .getByRole('list', { name: 'The functions of the project, the heaviest first' })
+      .getByRole('listitem');
+    await expect(functions).toHaveText([
+      /pairs\s*app\/pairs\.py:12\s*\d+ ms/,
+      /report\s*app\/reports\.py:30\s*[\d.]+ ms\s*waited \d+ ms/,
+    ]);
+    await expect(profile.getByRole('list', { name: 'What the profile shows' })).toContainText(
+      /pairs in app\/pairs\.py is \d+ % of the request/,
+    );
+    await expect(profile).toContainText(
+      /The processor was at work for \d+ ms of \d+ ms; the collector of garbage ran 1 times, 24 ms in all/,
+    );
+    // Few looks at one short request: said, with what to do about it.
+    await expect(profile.getByRole('note')).toContainText('so the shares are rough. Send the request 10 or 20 times');
+
+    // What was measured becomes the text of a new task. Nothing starts until the user starts it.
+    await answer.getByRole('button', { name: 'Write a task from this' }).click();
+    const line = app.page.getByRole('textbox', { name: 'New task' });
+    await expect(line).toHaveValue(/^Make GET \/profiled faster: pairs is \d+ % of it$/);
+    const measured = app.page.getByRole('region', { name: 'What goes with the task' });
+    await measured.getByText('Read it').click();
+    await expect(measured.getByLabel('What was measured')).toContainText('Everything below was measured, not guessed.');
+    await expect(measured.getByLabel('What was measured')).toContainText(
+      /- pairs \(app\/pairs\.py:12\): \d+ ms, \d+ %/,
+    );
+    await expect(measured.getByLabel('What was measured')).toContainText(
+      '- GET /profiled answers the same as before the change, field for field',
+    );
+    // Started, the task has the numbers as its first message.
+    await app.page.getByLabel('Agent', { exact: true }).selectOption({ label: 'Practice agent' });
+    await app.page.getByRole('button', { name: 'Start', exact: true }).click();
+    await expect(app.conversation.locator('.bubble').first()).toContainText("Which of the project's own code the");
+    await expect(app.conversation.locator('.bubble').first()).toContainText('Done when:');
   });
 });
