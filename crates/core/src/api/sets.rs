@@ -53,7 +53,18 @@ pub struct Set {
     /// The fields of an answer that change from call to call and are left out of a comparison.
     #[serde(default)]
     pub ignore: Vec<String>,
+    /// How many of its requests a screen had in flight at once, for a set that was recorded off a
+    /// screen: it is sent the same way. 1 for a set put together by hand, sent one request after another.
+    #[serde(default = "one_at_a_time")]
+    pub together: u32,
 }
+
+fn one_at_a_time() -> u32 {
+    1
+}
+
+/// More requests at once than this no page sends to one service.
+const MOST_TOGETHER: u64 = 32;
 
 /// The sets kept for a project, in the order they were made.
 pub fn kept(manager: &Manager, project_id: &str) -> Vec<Set> {
@@ -129,10 +140,16 @@ pub(super) fn keep(manager: &Manager, params: &Value) -> Result<Value> {
 
     let mut sets = kept(manager, &task.project_id);
     let place = sets.iter().position(|set| set.name == was.unwrap_or(&name));
+    // Said anew, or what the set had: changing its requests does not change how it is sent.
+    let together = match params.get("together").and_then(Value::as_u64) {
+        Some(given) if (1..=MOST_TOGETHER).contains(&given) => given as u32,
+        Some(_) => bail!("A set sends between 1 and {MOST_TOGETHER} requests at once"),
+        None => place.map_or(1, |at| sets[at].together),
+    };
     if sets.iter().enumerate().any(|(at, set)| set.name == name && Some(at) != place) {
         bail!("There is a set called \"{name}\" already");
     }
-    let set = Set { name, requests, ignore };
+    let set = Set { name, requests, ignore, together };
     match place {
         Some(at) => sets[at] = set,
         None if sets.len() >= MOST_SETS => bail!("A project keeps {MOST_SETS} sets at most. Remove one first."),

@@ -159,6 +159,12 @@ export type ApiRun = {
   ignore: string[];
   took: number;
   rows: ApiRunRow[];
+  /**
+   * For a set recorded off a screen and sent as the screen sends it: how many requests at once,
+   * how long the whole screen took in each round at each service, and what the requests take
+   * one after another at the task. Times in milliseconds.
+   */
+  screen?: { together: number; task: number[]; base: number[] | null; alone: number | null } | null;
 };
 
 /** What the user typed for one operation, kept while they look at another. */
@@ -678,4 +684,26 @@ export function budgetWords(
     asks.slower ? `at most ${asks.percent} % slower than the base` : '',
   ].filter(Boolean);
   return `requests "${set}": ${asked.join(', ')}`;
+}
+
+/**
+ * A set sent as a screen, in sentences: how long the whole screen took, and whether the service
+ * answers its requests one at a time. `null` for a set sent one request after another.
+ */
+export function screenRunWords(
+  run: Pick<ApiRun, 'screen' | 'against'>,
+): { whole: string; queue: string | null } | null {
+  const screen = run.screen;
+  const task = screen ? spread(screen.task) : null;
+  if (!screen || !task) return null;
+  const base = screen.base ? spread(screen.base) : null;
+  const sides = base ? `base ${msWords(base.median)}, task ${msWords(task.median)}` : msWords(task.median);
+  const whole = `The screen as a whole, up to ${screen.together} requests at once: ${sides}.`;
+  if (screen.alone === null) return { whole, queue: null };
+  // Sent at once and still as long as all of them in a row: they were answered one at a time.
+  const queued = task.median >= screen.alone * 0.8;
+  const queue = queued
+    ? `One after another they take ${msWords(screen.alone)} in all, and at once the screen takes as long: the service answers them one at a time. More workers, or less work in each request, is what would make the screen faster.`
+    : `One after another they take ${msWords(screen.alone)} in all: the service does answer them side by side.`;
+  return { whole, queue };
 }

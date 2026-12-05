@@ -323,6 +323,16 @@ async fn counted(name: &'static str, quick: bool, asked: Arc<Mutex<Vec<String>>>
             }),
         )
         .route(
+            "/queued",
+            // A service with one worker: whoever asks waits for whoever asked before.
+            get(|| async {
+                static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+                let _turn = ONE_AT_A_TIME.lock().await;
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                "{}"
+            }),
+        )
+        .route(
             "/now",
             get(move || {
                 let calls = calls.clone();
@@ -399,11 +409,11 @@ async fn requests_are_kept_together_as_a_set_of_the_project() {
     assert_eq!(
         kept["sets"],
         json!([
-            { "name": "Dashboard reads", "ignore": ["made"], "requests": [
+            { "name": "Dashboard reads", "ignore": ["made"], "together": 1, "requests": [
                 { "method": "GET", "path": "/orders", "headers": [], "body": "" },
                 { "method": "GET", "path": "/now", "headers": [], "body": "" }
             ] },
-            { "name": "Writes", "ignore": [], "requests": [
+            { "name": "Writes", "ignore": [], "together": 1, "requests": [
                 { "method": "POST", "path": "/orders", "headers": [["X-Try", "1"]], "body": "{}" }
             ] }
         ])
@@ -909,4 +919,62 @@ async fn a_budget_over_a_set_of_requests_is_a_check_of_done_when_that_the_core_r
     // It counts among the checks of "Done when" like any other.
     let now = asked(&state, "checks.state", json!({ "taskId": task_id })).await.unwrap();
     assert!(now["failed"].as_u64().unwrap() >= 2, "{now}");
+}
+
+#[tokio::test]
+async fn a_set_recorded_off_a_screen_is_sent_as_the_screen_sends_it_and_a_service_that_queues_is_seen() {
+    let sandbox = Sandbox::new("api-screen");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    let address = counted("task", true, Arc::new(Mutex::new(Vec::new()))).await;
+    let four = |path: &str| -> Vec<Value> { (1..=4).map(|n| request("GET", &format!("{path}?n={n}"))).collect() };
+    let keep =
+        |name: &str, path: &str| json!({ "taskId": task_id, "name": name, "requests": four(path), "together": 4 });
+    asked(&state, "api.keepSet", keep("Side by side", "/slow")).await.unwrap();
+    asked(&state, "api.keepSet", keep("In a queue", "/queued")).await.unwrap();
+    let kept = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(kept["sets"][0]["together"], 4);
+    // Changing the requests of a set does not change how it is sent; a number no page reaches is refused.
+    asked(&state, "api.keepSet", json!({ "taskId": task_id, "name": "Side by side", "requests": four("/slow") }))
+        .await
+        .unwrap();
+    assert_eq!(asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap()["sets"][0]["together"], 4);
+    let many = json!({ "taskId": task_id, "name": "Side by side", "requests": four("/slow"), "together": 99 });
+    assert!(asked(&state, "api.keepSet", many).await.unwrap_err().to_string().contains("between 1 and 32"));
+
+    let run = |name: &str| json!({ "taskId": task_id, "address": address, "name": name, "rounds": 2 });
+    // A service that answers four at once: the screen takes about as long as one request.
+    let apart = asked(&state, "api.run", run("Side by side")).await.unwrap();
+    let screen = &apart["screen"];
+    assert_eq!(screen["together"], 4);
+    let wholes: Vec<f64> = screen["task"].as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+    assert_eq!(wholes.len(), 2, "one time of the whole screen for each counted round");
+    let alone = screen["alone"].as_f64().unwrap();
+    assert!((390.0..700.0).contains(&alone), "four requests of 100 ms one after another: {alone}");
+    assert!(wholes.iter().all(|whole| *whole < alone * 0.6), "at once they take far less: {wholes:?} of {alone}");
+    assert_eq!((apart["warmed"].as_bool(), apart["rounds"].as_u64()), (Some(true), Some(2)));
+    assert_eq!(apart["rows"][0]["task"]["times"].as_array().unwrap().len(), 2);
+
+    // A service that answers one at a time: sent at once, the four still take four times as long.
+    let queued = asked(&state, "api.run", run("In a queue")).await.unwrap();
+    let wholes: Vec<f64> = queued["screen"]["task"].as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+    let alone = queued["screen"]["alone"].as_f64().unwrap();
+    assert!(wholes.iter().all(|whole| *whole >= alone * 0.8), "the screen waits in the queue: {wholes:?} of {alone}");
+    // The last of them waited for the three before it.
+    let slowest = queued["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["task"]["times"][0].as_f64())
+        .fold(0.0, f64::max);
+    assert!(slowest >= 240.0, "{slowest}");
+
+    // A set put together by hand goes one request after another, and has no screen to speak of.
+    asked(&state, "api.keepSet", json!({ "taskId": task_id, "name": "By hand", "requests": four("/slow") }))
+        .await
+        .unwrap();
+    let plain =
+        asked(&state, "api.run", json!({ "taskId": task_id, "address": address, "name": "By hand", "rounds": 1 }))
+            .await
+            .unwrap();
+    assert_eq!((plain["screen"].clone(), plain["warmed"].as_bool()), (Value::Null, Some(false)));
 }

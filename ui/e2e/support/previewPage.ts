@@ -13,7 +13,9 @@ import { APP_FILE } from './project';
  * many times that was, so a reload can be seen.
  *
  * `?root=<folder>` tells the page where the task's files are, as a build tool
- * would know; `?hot=1` makes it open the connection a dev server's page keeps.
+ * would know; `?hot=1` makes it open the connection a dev server's page keeps;
+ * `?asks=1` makes it ask its own service for three things as it loads, the way a
+ * screen does: two readings with `fetch` and one writing with `XMLHttpRequest`.
  */
 export const pageOf = (served: number) => `<!doctype html>
 <html lang="en">
@@ -78,6 +80,14 @@ export const pageOf = (served: number) => `<!doctype html>
   if (query.get('hot')) {
     try { new WebSocket('ws://' + window.location.host + '/hmr', 'vite-hmr'); } catch (error) { /* only the asking matters */ }
   }
+  if (query.get('asks')) {
+    fetch('/api/orders?page=1');
+    fetch('/api/buyers', { headers: { 'X-Shop': 'one' } });
+    var placing = new XMLHttpRequest();
+    placing.open('POST', '/api/orders');
+    placing.setRequestHeader('Content-Type', 'application/json');
+    placing.send('{"sku":"tea"}');
+  }
 </script>
 </body>
 </html>`;
@@ -97,6 +107,14 @@ export async function startPage(): Promise<TestApp> {
     // The icon a browser asks for, and the socket a "hot" page opens: neither is the page.
     if (path === '/favicon.ico' || path === '/hmr') {
       response.writeHead(404).end();
+      return;
+    }
+    if (path.startsWith('/api/')) {
+      // The page's own service: it takes a moment, as a service does.
+      setTimeout(() => {
+        response.writeHead(request.method === 'POST' ? 201 : 200, { 'content-type': 'application/json' });
+        response.end('{"ok":true}');
+      }, 60);
       return;
     }
     if (path === '/notes.txt') {

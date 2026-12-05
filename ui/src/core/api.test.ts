@@ -24,6 +24,7 @@ import {
   runForAgent,
   runWords,
   runsWords,
+  screenRunWords,
   shownBody,
   sizeWords,
   splitWords,
@@ -514,5 +515,28 @@ describe('a budget over a set', () => {
     expect(budgetWords('Dashboard', { answers: true, queries: false, slower: false, percent: 20 })).toBe(
       'requests "Dashboard": answers as the base',
     );
+  });
+});
+
+describe('a set sent as a screen', () => {
+  it('says how long the whole screen took, and whether its requests were answered one at a time', () => {
+    const queued = screenRunWords({
+      against: null,
+      screen: { together: 4, task: [330, 320, 340], base: null, alone: 325 },
+    });
+    expect(queued?.whole).toBe('The screen as a whole, up to 4 requests at once: 330 ms.');
+    expect(queued?.queue).toContain('the service answers them one at a time');
+    const apart = screenRunWords({
+      against: 'localhost:8001',
+      screen: { together: 6, task: [110, 120, 105], base: [240, 250, 260], alone: 410 },
+    });
+    expect(apart?.whole).toBe('The screen as a whole, up to 6 requests at once: base 250 ms, task 110 ms.');
+    expect(apart?.queue).toBe('One after another they take 410 ms in all: the service does answer them side by side.');
+    // Without what they take alone there is nothing to compare the screen with; a set sent in a row has no screen.
+    expect(
+      screenRunWords({ against: null, screen: { together: 2, task: [10], base: null, alone: null } })?.queue,
+    ).toBeNull();
+    expect(screenRunWords({ against: null, screen: null })).toBeNull();
+    expect(screenRunWords({ against: null, screen: { together: 2, task: [], base: null, alone: 5 } })).toBeNull();
   });
 });

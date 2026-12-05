@@ -23,6 +23,7 @@ import {
   rangeWords,
   runForAgent,
   runWords,
+  screenRunWords,
   splitWords,
   spread,
   timeChange,
@@ -637,9 +638,19 @@ export function ApiSets(props: {
                       </tbody>
                     </table>
                   </div>
+                  <Show when={screenRunWords(went())}>
+                    {(screen) => (
+                      <p class="api-screen-words" role="note">
+                        {screen().whole}
+                        <Show when={screen().queue}> {screen().queue}</Show>
+                      </p>
+                    )}
+                  </Show>
                   <p class="fine">
-                    {runWords(went())} Requests went one at a time: this says how long each takes, not how many the
-                    service can take at once.
+                    {runWords(went())}{' '}
+                    {went().screen
+                      ? 'The requests of a round went at once, as the page sent them; the round that warms up went one after another.'
+                      : 'Requests went one at a time: this says how long each takes, not how many the service can take at once.'}
                     <Show when={went().against}>
                       {' '}
                       The base is at <span class="mono">{went().against}</span>.
