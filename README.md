@@ -223,6 +223,20 @@ things to look at, next to Web and the two devices.
   out. Only readings are sent unless you tick the box, and the base is
   compared with only when it runs on this computer. "Show it to the agent"
   hands the table over in words.
+
+  "It is slow" says little; "three quarters of it is the service's own code"
+  says where to look, and that an index will not help. A service that runs
+  with OpenTelemetry's instrumentation knows this, and the view asks it:
+  every request sent from here names a trace, the service posts what it did
+  for it to the editor, and under the answer stands **Where the time went**:
+  its own code, the database and other services, each with its time and
+  share; every query by its text with how many times it was sent; every call
+  to another service with what it was answered. Under the numbers, what they
+  show by rule: one query sent five times or more for one request, most of
+  the time not in the database, ten calls or more to other services, a call
+  answered with an error. A service that sent no trace gets one closed line
+  that opens on what to start it with. The traces of the last 200 requests
+  of a task are kept, in memory.
 - **Database.** The migrations the task added or changed, read from their
   text and said step by step, with the steps that can lose data or break the
   code that still runs marked and said why. Alembic, Django, Prisma, Rails,
@@ -256,6 +270,17 @@ it offers the lines of a `Procfile`, and for a project that names nothing
 itself the command of its framework: Django, FastAPI, Flask, Rails, Laravel,
 a Go program, and a Celery worker where an app is made. `PORT` among the
 task's own values moves the port, so two tasks can run side by side.
+
+**Trace requests**, in the head of the Run tab, is off until you check it,
+and is kept for the task. Checked, what the task starts from then on is
+given the address the editor takes traces at, and a Python service gets
+`opentelemetry-instrument` before its command. With `uv` the packages come
+along for that one run and the project's environment and lock file stay as
+they are; with Poetry, Pipenv or a `.venv` they must be in the environment
+already, and the tab says what to install when they are not. A service in
+a container is given the address only: nothing is put before a command
+inside a container. Unchecked, everything starts exactly as the project
+says.
 
 ## Infrastructure in Preview
 
