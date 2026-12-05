@@ -1,0 +1,554 @@
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onMount,
+  Show,
+  type Accessor,
+  type JSX,
+} from 'solid-js';
+import {
+  answersSummary,
+  answersWord,
+  changesData,
+  differencePlace,
+  differenceWords,
+  doubtWords,
+  msWords,
+  parseIgnore,
+  rangeWords,
+  runForAgent,
+  runWords,
+  spread,
+  timeChange,
+  timesSummary,
+  type ApiRun,
+  type ApiRunRow,
+  type ApiSet,
+  type ApiSide,
+  type ApiState,
+} from '../core/api';
+import { core } from '../core/client';
+import { createKept } from '../core/kept';
+import { addShown } from '../core/previewState';
+
+const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** How many rounds a set can be sent in. One is enough to compare answers; times want more. */
+const ROUNDS = [1, 3, 5, 10, 20];
+
+// A run takes a while, and the view may be left and come back to meanwhile. So what is going,
+// how far it is and how each set last went are held here, by task, and not by the view that
+// asked: the view that is on screen when the run ends is the one that shows it.
+const [goingOf, setGoingOf] = createSignal<Record<string, boolean>>({});
+const [progressOf, setProgressOf] = createSignal<Record<string, { done: number; of: number } | null>>({});
+const [runsOf, setRunsOf] = createSignal<Record<string, Record<string, ApiRun>>>({});
+
+/** The time of one service for one request: the middle one, and from the fastest to the slowest under it. */
+function Times(props: { side: ApiSide }): JSX.Element {
+  const found = () => spread(props.side.times);
+  return (
+    <Show when={!props.side.problem} fallback={<span class="api-run-problem">{props.side.problem}</span>}>
+      <Show when={found()} fallback={<span class="fine">not sent</span>}>
+        {(times) => (
+          <>
+            <span class="mono">{msWords(times().median)}</span>
+            <Show when={props.side.times.length > 1}>
+              <span class="fine mono api-run-range">{rangeWords(times().min, times().max)}</span>
+            </Show>
+            <Show when={props.side.statuses.length > 1}>
+              <span class="tag" data-tone="refused">
+                statuses {props.side.statuses.join(', ')}
+              </span>
+            </Show>
+          </>
+        )}
+      </Show>
+    </Show>
+  );
+}
+
+/**
+ * The sets of requests of a project: the requests of one screen, say, kept
+ * together. A set is sent in rounds to the task's service alone, to see how
+ * long each request takes, or to the service that runs the base as well, to
+ * see what the task changed in the times and that it changed nothing in the
+ * answers.
+ */
+export function ApiSets(props: {
+  taskId: string;
+  api: Accessor<ApiState | null>;
+  /** Reads the API view again, after a set was changed. */
+  reload: () => Promise<void>;
+}): JSX.Element {
+  // eslint-disable-next-line solid/reactivity -- made anew for each task
+  const taskId = props.taskId;
+  const [picked, setPicked] = createKept<string>(`task:${taskId}:api.set`, '');
+  const [rounds, setRounds] = createKept<number>(`task:${taskId}:api.rounds`, 5);
+  const [changing, setChanging] = createKept<boolean>(`task:${taskId}:api.changing`, false);
+  /** How each set last went, by its name. */
+  const runs = () => runsOf()[taskId] ?? {};
+  const setRuns = (next: (before: Record<string, ApiRun>) => Record<string, ApiRun>) =>
+    setRunsOf((all) => ({ ...all, [taskId]: next(all[taskId] ?? {}) }));
+  const going = () => goingOf()[taskId] ?? false;
+  const setGoing = (now: boolean) => setGoingOf((all) => ({ ...all, [taskId]: now }));
+  const progress = () => progressOf()[taskId] ?? null;
+  const setProgress = (now: { done: number; of: number } | null) => setProgressOf((all) => ({ ...all, [taskId]: now }));
+  const [problem, setProblem] = createSignal<string | null>(null);
+  const [handed, setHanded] = createSignal(false);
+  const [removing, setRemoving] = createSignal(false);
+
+  const sets = () => props.api()?.sets ?? [];
+  const set = (): ApiSet | null => sets().find((one) => one.name === picked()) ?? sets()[0] ?? null;
+  const run = (): ApiRun | null => (set() ? (runs()[set()!.name] ?? null) : null);
+  const writes = createMemo(() => (set()?.requests ?? []).filter((one) => changesData(one.method)).length);
+
+  onMount(() => {
+    const stop = core.onEvent((event) => {
+      if (event.event !== 'api.progress' || event.data?.taskId !== taskId) return;
+      setProgress({ done: Number(event.data.done), of: Number(event.data.of) });
+    });
+    onCleanup(stop);
+  });
+
+  let disarm: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(disarm));
+  // Another set is on show: what was said of the last one no longer holds.
+  createEffect(() => {
+    void set()?.name;
+    setHanded(false);
+    setRemoving(false);
+    setProblem(null);
+  });
+
+  const keep = async (next: Partial<ApiSet>) => {
+    const now = set();
+    if (!now) return;
+    setProblem(null);
+    try {
+      await core.request('api.keepSet', { taskId, ...now, ...next });
+      await props.reload();
+    } catch (error) {
+      setProblem(said(error));
+    }
+  };
+
+  const remove = async () => {
+    const now = set();
+    if (!now) return;
+    // The first press only asks; a few seconds take the asking back.
+    if (!removing()) {
+      setRemoving(true);
+      clearTimeout(disarm);
+      disarm = setTimeout(() => setRemoving(false), 4000);
+      return;
+    }
+    setRemoving(false);
+    try {
+      await core.request('api.dropSet', { taskId, name: now.name });
+      setRuns((before) => Object.fromEntries(Object.entries(before).filter(([name]) => name !== now.name)));
+      await props.reload();
+    } catch (error) {
+      setProblem(said(error));
+    }
+  };
+
+  /** Why the set cannot be sent at all, and why it cannot be compared with the base. `null` when it can. */
+  const refusal = (): string | null => {
+    if (!props.api()?.address) return 'Give the address of the service first';
+    if ((set()?.requests.length ?? 0) === 0) return 'The set has no requests in it yet';
+    if (!changing() && writes() === set()!.requests.length)
+      return 'Every request of this set changes data: tick the box to send them';
+    return null;
+  };
+  const noBase = (): string | null => {
+    if (props.api()?.compareWith) return null;
+    const base = props.api()?.settings.base ?? '';
+    return base === ''
+      ? 'To compare with the base, give the address of a service that runs the base branch, in Set up: the project’s own folder started on another port.'
+      : `The base is at ${base}, which is not on this computer. Times and answers are compared only with a service that runs here.`;
+  };
+
+  const send = async (withBase: boolean) => {
+    const [now, address] = [set(), props.api()?.address];
+    if (!now || !address || going() || refusal()) return;
+    setProblem(null);
+    setHanded(false);
+    setProgress(null);
+    setGoing(true);
+    try {
+      const went = await core.request<ApiRun>('api.run', {
+        taskId,
+        address,
+        name: now.name,
+        rounds: rounds(),
+        base: withBase,
+        changing: changing(),
+      });
+      setRuns((before) => ({ ...before, [now.name]: went }));
+    } catch (error) {
+      setProblem(said(error));
+    } finally {
+      setGoing(false);
+      setProgress(null);
+    }
+  };
+
+  const showAgent = () => {
+    const went = run();
+    if (!went) return;
+    const made = runForAgent(went);
+    addShown(taskId, made.title, made.text);
+    setHanded(true);
+  };
+
+  const Row = (row: { one: ApiRunRow; compared: boolean }) => {
+    const change = () => (row.one.base ? timeChange(row.one.base.times, row.one.task.times) : null);
+    const answers = () => answersWord(row.one);
+    const under = () =>
+      (row.one.differences ?? []).length > 0 || (row.one.unsteady ?? []).length > 0 || Boolean(row.one.note);
+    return (
+      <>
+        <tr>
+          <th scope="row">
+            <span class="api-method mono" data-method={row.one.method}>
+              {row.one.method}
+            </span>
+            <span class="mono api-run-path">{row.one.path}</span>
+          </th>
+          <Show
+            when={row.compared && row.one.base}
+            fallback={
+              <>
+                <td>
+                  <Show when={row.one.task.status !== null}>
+                    <span class="mono">{row.one.task.status}</span>
+                  </Show>
+                </td>
+                <td>
+                  <Times side={row.one.task} />
+                </td>
+              </>
+            }
+          >
+            <td>
+              <Times side={row.one.base!} />
+            </td>
+            <td>
+              <Times side={row.one.task} />
+            </td>
+            <td>
+              <Show when={change()}>
+                {(found) => (
+                  <>
+                    <span class="api-run-change" data-way={found().way}>
+                      {found().words}
+                    </span>
+                    <Show when={found().doubt}>
+                      {(doubt) => <span class="fine api-run-range">{doubtWords[doubt()]}</span>}
+                    </Show>
+                  </>
+                )}
+              </Show>
+            </td>
+            <td>
+              <Show when={answers().words}>
+                <span class="tag" data-tone={answers().tone ?? undefined}>
+                  {answers().words}
+                </span>
+              </Show>
+              <Show when={answers().but}>
+                <span class="fine api-run-range">{answers().but}</span>
+              </Show>
+              <Show when={(row.one.ignored ?? 0) > 0}>
+                <span class="fine api-run-range">{row.one.ignored} left out</span>
+              </Show>
+            </td>
+          </Show>
+        </tr>
+        <Show when={row.compared && under()}>
+          <tr class="api-run-under">
+            <td colSpan={5}>
+              <Show when={(row.one.differences ?? []).length > 0}>
+                <ul
+                  class="api-differences"
+                  aria-label={`Where the answers to ${row.one.method} ${row.one.path} differ`}
+                >
+                  <For each={row.one.differences}>
+                    {(one) => (
+                      <li>
+                        <code class="mono api-name">{differencePlace(one)}</code>
+                        <span>{differenceWords(one)}</span>
+                      </li>
+                    )}
+                  </For>
+                  <Show when={(row.one.more ?? 0) > 0}>
+                    <li class="fine">and {row.one.more} more</li>
+                  </Show>
+                </ul>
+              </Show>
+              <Show when={(row.one.unsteady ?? []).length > 0}>
+                <p class="fine">
+                  Changes from call to call in one service alone, so it is not held against the task:{' '}
+                  <span class="mono">{row.one.unsteady!.join(', ')}</span>
+                </p>
+              </Show>
+              <Show when={row.one.note}>
+                <p class="fine">{row.one.note}</p>
+              </Show>
+            </td>
+          </tr>
+        </Show>
+      </>
+    );
+  };
+
+  return (
+    <section class="api-one" aria-label="Sets of requests">
+      <Show
+        when={set()}
+        fallback={
+          <>
+            <h2 class="api-title">Sets of requests</h2>
+            <p class="soft">
+              No requests are kept together yet. Open a request and press “Add to a set” under it: the requests of one
+              screen, say. A set is sent again after every change, alone or against a service that runs the base branch,
+              and says how long each request took and whether the answers stayed the same.
+            </p>
+          </>
+        }
+      >
+        {(now) => (
+          <>
+            <div class="api-set-head">
+              <label class="sr-only" for={`api-set-${taskId}`}>
+                Set
+              </label>
+              <select
+                id={`api-set-${taskId}`}
+                class="issue-place api-set-pick"
+                value={now().name}
+                onChange={(event) => setPicked(event.currentTarget.value)}
+              >
+                <For each={sets()}>{(one) => <option value={one.name}>{one.name}</option>}</For>
+              </select>
+              <span class="fine">
+                {now().requests.length} {now().requests.length === 1 ? 'request' : 'requests'}, kept for the project
+              </span>
+              <span class="grow" />
+              <button
+                type="button"
+                class="btn small ghost"
+                classList={{ armed: removing() }}
+                disabled={going()}
+                onClick={() => void remove()}
+                onBlur={() => setRemoving(false)}
+              >
+                {removing() ? 'Press again to remove' : 'Remove the set'}
+              </button>
+            </div>
+
+            <ul class="api-set-requests" aria-label="Requests of the set">
+              <For each={now().requests}>
+                {(one) => (
+                  <li>
+                    <span class="api-method mono" data-method={one.method}>
+                      {one.method}
+                    </span>
+                    <span class="mono api-run-path">{one.path}</span>
+                    <Show when={changesData(one.method)}>
+                      <span class="tag">changes data</span>
+                    </Show>
+                    <span class="grow" />
+                    <button
+                      type="button"
+                      class="btn small ghost"
+                      aria-label={`Take out of the set: ${one.method} ${one.path}`}
+                      disabled={going()}
+                      onClick={() => void keep({ requests: now().requests.filter((other) => other !== one) })}
+                    >
+                      Take out
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ul>
+
+            <div class="api-set-ignore">
+              <label for={`api-ignore-${taskId}`}>Fields left out of the comparison</label>
+              <input
+                id={`api-ignore-${taskId}`}
+                class="field mono"
+                spellcheck={false}
+                placeholder="updated_at, items[].id"
+                value={now().ignore.join(', ')}
+                disabled={going()}
+                onChange={(event) => void keep({ ignore: parseIgnore(event.currentTarget.value) })}
+              />
+              <span class="fine">
+                What changes from call to call by itself, such as the time an answer was made. A name alone is that
+                field anywhere; a path is that place alone.
+              </span>
+            </div>
+
+            <div class="api-send">
+              <label class="sr-only" for={`api-rounds-${taskId}`}>
+                Rounds
+              </label>
+              <select
+                id={`api-rounds-${taskId}`}
+                class="issue-place"
+                value={String(rounds())}
+                disabled={going()}
+                onChange={(event) => setRounds(Number(event.currentTarget.value))}
+              >
+                <For each={ROUNDS}>
+                  {(n) => (
+                    <option value={String(n)}>
+                      {n} {n === 1 ? 'round' : 'rounds'}
+                    </option>
+                  )}
+                </For>
+              </select>
+              <Show
+                when={!going()}
+                fallback={
+                  <>
+                    <button
+                      type="button"
+                      class="btn small"
+                      onClick={() => void core.request('api.stop', { taskId }).catch(() => undefined)}
+                    >
+                      Stop
+                    </button>
+                    <span class="fine" role="status">
+                      <Show when={progress()} fallback="Sending the set">
+                        {(at) => `Request ${at().done} of ${at().of}`}
+                      </Show>
+                    </span>
+                  </>
+                }
+              >
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={refusal() !== null || noBase() !== null}
+                  onClick={() => void send(true)}
+                >
+                  Compare with the base
+                </button>
+                <button type="button" class="btn ghost" disabled={refusal() !== null} onClick={() => void send(false)}>
+                  Send to the task alone
+                </button>
+              </Show>
+              <Show when={writes() > 0}>
+                <label class="api-set-tick">
+                  <input
+                    type="checkbox"
+                    checked={changing()}
+                    disabled={going()}
+                    onChange={(event) => setChanging(event.currentTarget.checked)}
+                  />
+                  Also the {writes() === 1 ? 'request that changes' : `${writes()} requests that change`} data
+                </label>
+              </Show>
+            </div>
+            <Show when={refusal() ?? noBase()}>
+              <p class="fine">
+                {refusal() ?? noBase()}
+                {refusal() ? '.' : ''}
+              </p>
+            </Show>
+            <Show when={writes() > 0 && changing()}>
+              <p class="fine">
+                A request that changes data is sent once in every round
+                {props.api()?.compareWith ? ', to both services' : ''}: it changes the data that many times.
+              </p>
+            </Show>
+            <Show when={problem()}>
+              <p class="banner danger" role="alert">
+                <span class="grow">{problem()}</span>
+              </p>
+            </Show>
+
+            <Show when={run()}>
+              {(went) => (
+                <section class="api-answer" aria-label="How the set went">
+                  <div class="api-answer-head">
+                    <h3 class="api-run-title">
+                      <Show when={went().against} fallback={`Sent to the task at ${went().address}`}>
+                        {answersSummary(went())}
+                      </Show>
+                    </h3>
+                    <Show when={timesSummary(went())}>{(times) => <span class="fine">{times()}</span>}</Show>
+                    <span class="grow" />
+                    <Show when={handed()}>
+                      <span class="fine">It goes along with your next message.</span>
+                    </Show>
+                    <button type="button" class="btn small" onClick={showAgent}>
+                      Show it to the agent
+                    </button>
+                  </div>
+                  <Show when={went().broke ?? (went().stopped ? 'The run was stopped before its end.' : null)}>
+                    {(why) => (
+                      <p class="banner" role="status">
+                        <span class="grow">{why()}</span>
+                      </p>
+                    )}
+                  </Show>
+                  <div class="api-run-wrap">
+                    <table class="api-run">
+                      <caption class="sr-only">
+                        {went().against
+                          ? `The requests of ${went().name}: the base at ${went().against} and the task at ${went().address}`
+                          : `The requests of ${went().name} at ${went().address}`}
+                      </caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Request</th>
+                          <Show
+                            when={went().against}
+                            fallback={
+                              <>
+                                <th scope="col">Status</th>
+                                <th scope="col">Time</th>
+                              </>
+                            }
+                          >
+                            <th scope="col">Base</th>
+                            <th scope="col">Task</th>
+                            <th scope="col">Time</th>
+                            <th scope="col">Answers</th>
+                          </Show>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <For each={went().rows}>{(one) => <Row one={one} compared={went().against !== null} />}</For>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p class="fine">
+                    {runWords(went())} Requests went one at a time: this says how long each takes, not how many the
+                    service can take at once.
+                    <Show when={went().against}>
+                      {' '}
+                      The base is at <span class="mono">{went().against}</span>.
+                    </Show>
+                  </p>
+                  <Show when={went().skipped.length > 0}>
+                    <p class="fine">
+                      Not sent, because {went().skipped.length === 1 ? 'it changes' : 'they change'} data:{' '}
+                      <span class="mono">{went().skipped.join(', ')}</span>
+                    </p>
+                  </Show>
+                </section>
+              )}
+            </Show>
+          </>
+        )}
+      </Show>
+    </section>
+  );
+}

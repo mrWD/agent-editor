@@ -1,18 +1,35 @@
 import { describe, expect, it } from 'vitest';
 import {
   answerForAgent,
+  answersSummary,
+  answersWord,
   bodyProblem,
+  changesData,
   contractWords,
+  differencePlace,
+  differenceWords,
   draftOf,
   matching,
+  msWords,
+  parseIgnore,
+  rangeWords,
   requestHeaders,
   requestPath,
+  runForAgent,
+  runWords,
+  runsWords,
   shownBody,
   sizeWords,
+  spread,
   statusTone,
+  timeChange,
+  timesSummary,
   tookWords,
   type ApiAnswer,
   type ApiOperation,
+  type ApiRun,
+  type ApiRunRow,
+  type ApiSide,
 } from './api';
 import { describePointed } from './preview';
 
@@ -188,5 +205,181 @@ describe('the list and the contract', () => {
     expect(contractWords([])).toBe('No change in the contract');
     expect(contractWords([change('breaking'), change('safe'), change('breaking')])).toBe('2 breaking, 1 safe');
     expect(contractWords([change('careful')])).toBe('1 to check');
+  });
+});
+
+const side = (times: number[], over: Partial<ApiSide> = {}): ApiSide => ({
+  status: 200,
+  statuses: [200],
+  times,
+  size: 120,
+  problem: null,
+  ...over,
+});
+
+const row = (over: Partial<ApiRunRow> = {}): ApiRunRow => ({
+  method: 'GET',
+  path: '/orders',
+  task: side([6, 7, 8]),
+  base: side([12, 13, 30]),
+  answers: 'same',
+  differences: [],
+  more: 0,
+  unsteady: [],
+  ignored: 0,
+  note: null,
+  ...over,
+});
+
+const run = (over: Partial<ApiRun> = {}): ApiRun => ({
+  name: 'Dashboard reads',
+  address: 'localhost:8000',
+  against: 'localhost:8001',
+  rounds: 3,
+  asked: 3,
+  warmed: true,
+  stopped: false,
+  broke: null,
+  skipped: [],
+  ignore: [],
+  took: 900,
+  rows: [row()],
+  ...over,
+});
+
+describe('a request sent many times', () => {
+  it('is said by its middle time and by how far the times lie apart', () => {
+    expect(spread([])).toBeNull();
+    expect(spread([9, 3, 5])).toEqual({ min: 3, median: 5, max: 9 });
+    expect(spread([4, 2, 8, 6])?.median).toBe(5);
+    expect(runsWords([12.4, 9.1, 31.2])).toBe('median 12 ms, 9.1–31 ms over 3');
+    expect(runsWords([])).toBe('');
+  });
+
+  it('has a time a person reads: a few milliseconds keep a sign after the point', () => {
+    expect([0.34, 3.44, 9.96, 12.4, 999.6, 1420].map(msWords)).toEqual([
+      '0.3 ms',
+      '3.4 ms',
+      '10 ms',
+      '12 ms',
+      '1.0 s',
+      '1.4 s',
+    ]);
+    expect(rangeWords(3.2, 3.2)).toBe('3.2 ms');
+    expect(rangeWords(9.1, 31)).toBe('9.1–31 ms');
+    expect(rangeWords(800, 1400)).toBe('800 ms–1.4 s');
+  });
+
+  it('goes to the agent with how the times lay', () => {
+    const many = answer({ status: 200, reason: 'OK', runs: [12, 9, 31], statuses: [200, 500] });
+    const made = answerForAgent(many, { headers: [], body: '' }, []);
+    expect(made.text).toContain(
+      'Answered 200 OK in 12 ms, the last of 3 sendings (median 12 ms, 9.0–31 ms over 3; the statuses were 200 and 500):',
+    );
+    expect(answerForAgent(answer(), { headers: [], body: '' }, []).text).toContain('in 12 ms:');
+  });
+});
+
+describe('a set of requests against the base', () => {
+  it('says faster or slower only for a change somebody could tell', () => {
+    expect(timeChange([], [1])).toBeNull();
+    // Every time of the task is under every time of the base: it holds.
+    expect(timeChange([12, 13, 30], [6, 7, 8])).toEqual({ way: 'faster', words: '46 % faster', doubt: null });
+    expect(timeChange([100, 110, 120], [20, 22, 25])).toEqual({ way: 'faster', words: '5.0× faster', doubt: null });
+    // The times of the two overlap: the word is said, and the doubt with it.
+    expect(timeChange([10, 12, 30], [14, 20, 22])).toEqual({ way: 'slower', words: '67 % slower', doubt: 'overlap' });
+    expect(timeChange([10], [20])?.doubt).toBe('few');
+    // Less than a tenth, or less than half a millisecond, is no change.
+    expect(timeChange([100, 100, 100], [105, 105, 105])?.way).toBe('same');
+    expect(timeChange([0.4, 0.4, 0.4], [0.7, 0.7, 0.7])?.words).toBe('about the same');
+  });
+
+  it('counts the answers that are the same and the ones that differ', () => {
+    const went = run({
+      rows: [
+        row(),
+        row({ answers: 'unsteady', unsteady: ['made'] }),
+        row({ answers: 'differs', task: side([40, 41, 42]) }),
+        row({ answers: 'unknown', task: side([12, 13, 30]) }),
+      ],
+    });
+    expect(answersSummary(went)).toBe(
+      '2 of 4 answers are the same (1 but for what changes by itself), 1 differs, 1 not compared',
+    );
+    expect(timesSummary(went)).toBe('2 faster, 1 slower, 1 about the same');
+    expect(answersSummary(run())).toBe('1 of 1 answer is the same');
+    expect(answersSummary(run({ against: null }))).toBeNull();
+    expect(timesSummary(run({ against: null }))).toBeNull();
+  });
+
+  it('says how the run went: the rounds, the warming up and the turns', () => {
+    expect(runWords(run())).toBe(
+      '3 rounds, after one more to warm both up. The task and the base took turns to go first.',
+    );
+    expect(runWords(run({ against: null, rounds: 1, asked: 1, warmed: false }))).toBe('1 round.');
+    expect(runWords(run({ rounds: 2, asked: 5 }))).toContain('It was asked for 5.');
+  });
+
+  it('names a difference by its place and by what each side has there', () => {
+    expect(differenceWords({ path: 'total', base: '40', task: '41' })).toBe('40 in the base, 41 in the task');
+    expect(differenceWords({ path: 'note', base: null, task: '"new"' })).toBe('only in the task: "new"');
+    expect(differenceWords({ path: 'old', base: '1', task: null })).toBe('gone in the task; the base has 1');
+    expect(differencePlace({ path: '', base: '2 items', task: '3 items' })).toBe('the answer');
+    expect(answersWord({ answers: 'differs' })).toEqual({ words: 'differ', tone: 'failed', but: null });
+    expect(answersWord({ answers: 'unsteady' }).but).toBe('but for what changes by itself');
+    expect(answersWord({ answers: null }).words).toBe('');
+  });
+
+  it('reads the fields to leave out as they are typed', () => {
+    expect(parseIgnore(' updated_at, items[].id ,\n,trace\nupdated_at')).toEqual(['updated_at', 'items[].id', 'trace']);
+    expect(parseIgnore('  ')).toEqual([]);
+    expect(changesData('get')).toBe(false);
+    expect(changesData('DELETE')).toBe(true);
+  });
+
+  it('goes to the agent as times and differences, with no header of any request', () => {
+    const went = run({
+      ignore: ['made'],
+      skipped: ['POST /orders'],
+      rows: [
+        row(),
+        row({
+          path: '/report',
+          answers: 'differs',
+          task: side([40, 41, 42], { statuses: [200, 500] }),
+          differences: [{ path: 'rows[0].sum', base: '40', task: '41' }],
+          more: 2,
+        }),
+        row({ path: '/now', answers: 'unsteady', unsteady: ['made'] }),
+        row({ path: '/slow', answers: 'unknown', task: side([], { problem: 'No answer came in 30 seconds' }) }),
+      ],
+    });
+    const made = runForAgent(went);
+    expect(made.title).toBe(
+      '"Dashboard reads" against the base: 2 of 4 answers are the same (1 but for what changes by itself), 1 differs, 1 not compared; 2 faster, 1 slower',
+    );
+    expect(made.text.split('\n')).toEqual([
+      'The set of requests "Dashboard reads" was sent to the task (localhost:8000) and to a service that runs the base (localhost:8001), one request at a time: 3 rounds, after one more to warm both up. The task and the base took turns to go first.',
+      'Times are the middle one of the rounds, with the fastest and the slowest.',
+      '',
+      'GET /orders: base 13 ms (12–30 ms), task 7.0 ms (6.0–8.0 ms), 46 % faster.',
+      'GET /report: base 13 ms (12–30 ms), task 41 ms (40–42 ms), statuses 200 and 500, 3.2× slower.',
+      '  The answers differ:',
+      '    rows[0].sum: 40 in the base, 41 in the task',
+      '    and 2 more',
+      'GET /now: base 13 ms (12–30 ms), task 7.0 ms (6.0–8.0 ms), 46 % faster.',
+      '  The answers are the same but for what changes from call to call by itself (made).',
+      'GET /slow: base 13 ms (12–30 ms), task no answer (No answer came in 30 seconds).',
+      '',
+      'Left out of the comparison: made.',
+      '',
+      'Not sent, because they change data: POST /orders.',
+    ]);
+
+    const alone = runForAgent(
+      run({ against: null, warmed: false, rounds: 1, asked: 1, rows: [row({ base: null, answers: null })] }),
+    );
+    expect(alone.title).toBe('"Dashboard reads": 1 request, 1 round');
+    expect(alone.text).toContain('GET /orders: 7.0 ms (6.0–8.0 ms), answered 200');
   });
 });
