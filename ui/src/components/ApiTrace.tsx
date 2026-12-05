@@ -9,6 +9,9 @@ import {
   traceEnv,
   type ApiBreakdown,
 } from '../core/api';
+import { core } from '../core/client';
+import type { PlanReading } from '../core/database';
+import { PlanView } from './DbChecks';
 import { Marked } from './PreviewApi';
 
 /**
@@ -16,9 +19,29 @@ import { Marked } from './PreviewApi';
  * bar of its own code, the database and other services, what the numbers show
  * by rule, and under them every query and every call.
  */
-export function Breakdown(props: { found: ApiBreakdown }): JSX.Element {
+export function Breakdown(props: { found: ApiBreakdown; taskId: string }): JSX.Element {
   const parts = () => timeParts(props.found);
   const counted = () => props.found.byQuery.some((query) => query.rows !== null);
+  /** The plans asked for, by the text of the query: read, or the words of why it could not be. */
+  const [plans, setPlans] = createSignal<Record<string, PlanReading | string>>({});
+  const [asking, setAsking] = createSignal<string | null>(null);
+  const explain = async (sql: string) => {
+    if (asking()) return;
+    // A second press puts the plan away.
+    if (plans()[sql] !== undefined) {
+      setPlans((before) => Object.fromEntries(Object.entries(before).filter(([text]) => text !== sql)));
+      return;
+    }
+    setAsking(sql);
+    try {
+      const reading = await core.request<PlanReading>('db.explain', { taskId: props.taskId, sql });
+      setPlans((before) => ({ ...before, [sql]: reading }));
+    } catch (error) {
+      setPlans((before) => ({ ...before, [sql]: error instanceof Error ? error.message : String(error) }));
+    } finally {
+      setAsking(null);
+    }
+  };
   return (
     <section class="api-trace" aria-label="Where the time went">
       <h3 class="api-run-title">
@@ -71,19 +94,47 @@ export function Breakdown(props: { found: ApiBreakdown }): JSX.Element {
                   <Show when={counted()}>
                     <th scope="col">Rows</th>
                   </Show>
+                  <th scope="col">
+                    <span class="sr-only">Its plan</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 <For each={props.found.byQuery}>
                   {(query) => (
-                    <tr>
-                      <td class="mono api-query">{query.text}</td>
-                      <td class="mono">{query.times}</td>
-                      <td class="mono">{msWords(query.took)}</td>
-                      <Show when={counted()}>
-                        <td class="mono">{query.rows ?? ''}</td>
+                    <>
+                      <tr>
+                        <td class="mono api-query">{query.text}</td>
+                        <td class="mono">{query.times}</td>
+                        <td class="mono">{msWords(query.took)}</td>
+                        <Show when={counted()}>
+                          <td class="mono">{query.rows ?? ''}</td>
+                        </Show>
+                        <td>
+                          <button
+                            type="button"
+                            class="btn tiny ghost"
+                            aria-label={`The plan of: ${query.text}`}
+                            aria-expanded={plans()[query.text] !== undefined}
+                            disabled={asking() !== null}
+                            onClick={() => void explain(query.text)}
+                          >
+                            {asking() === query.text ? 'Asking' : 'Plan'}
+                          </button>
+                        </td>
+                      </tr>
+                      <Show when={plans()[query.text]}>
+                        {(plan) => (
+                          <tr class="api-run-under">
+                            <td colSpan={counted() ? 5 : 4}>
+                              <Show when={typeof plan() !== 'string'} fallback={<p class="soft">{plan() as string}</p>}>
+                                <PlanView reading={plan() as PlanReading} />
+                              </Show>
+                            </td>
+                          </tr>
+                        )}
                       </Show>
-                    </tr>
+                    </>
                   )}
                 </For>
               </tbody>

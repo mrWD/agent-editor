@@ -4733,6 +4733,47 @@ button.api-change-op:hover {
   padding-left: 14px;
   border-left: 2px solid var(--red);
 }
+/* A step that stops its table while it runs, where it loses nothing */
+.db-steps li.locks:not(.danger) {
+  margin-left: -16px;
+  padding-left: 14px;
+  border-left: 2px solid var(--accent);
+}
+.db-locks {
+  display: block;
+}
+/* The plan of a query, its steps set in by how deep they stand */
+.db-plan-steps {
+  margin: 0;
+  padding: 8px 10px;
+  list-style: none;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  font-size: 12px;
+  overflow-x: auto;
+}
+.db-plan-steps li {
+  white-space: nowrap;
+  line-height: 1.6;
+}
+.db-planned {
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.db-fix {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.db-snapshot-path {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .db-trial {
   display: flex;
   flex-direction: column;

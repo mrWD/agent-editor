@@ -610,6 +610,13 @@ test.describe('The API of a task', () => {
       /select sku from orders where id = \$1\s*13\s*13 ms/,
       /select id from orders\s*1\s*8\.0 ms/,
     ]);
+    // A query can be asked for its plan where it stands. This shop has no PostgreSQL running, and that is said.
+    const itsPlan = queries.getByRole('button', { name: 'The plan of: select id from orders' });
+    await itsPlan.click();
+    await expect(itsPlan).toHaveAttribute('aria-expanded', 'true');
+    await expect(queries).toContainText('A plan is read for PostgreSQL only so far');
+    await itsPlan.click();
+    await expect(queries).not.toContainText('A plan is read for PostgreSQL only so far');
     await split.getByText('Calls to other services: 1').click();
     const calls = split.getByRole('table', { name: /The calls this request made/ });
     await expect(calls.locator('tbody tr')).toHaveText([/GET http:\/\/prices\.local\/now\s*404\s*1\s*30 ms/]);

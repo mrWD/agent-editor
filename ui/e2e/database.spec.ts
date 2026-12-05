@@ -1,4 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { createServer } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { expect, test, unique, writeIn, type App, type Project } from './support/fixtures';
 
@@ -184,5 +187,187 @@ test.describe('The database of a task', () => {
     await expect(migrations).toContainText('This task has no migrations of its own');
     await expect(migrations).toContainText('No migration tool was found in this project.');
     await expect(migrations.getByRole('button', { name: 'Try them' })).toHaveCount(0);
+  });
+  test('DB-06 a step that stops its table while it runs is marked apart from one that loses data', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    withMigrations(shop);
+    const { view, folder } = await openDatabase(app, shop);
+    writeIn(
+      folder,
+      'migrations/0003_faster.sql',
+      'create index ix_orders_sku on orders (sku);\ncreate index concurrently ix_orders_note on orders (note);\nalter table orders alter column sku type varchar(40);\n',
+    );
+    const migrations = view.getByRole('region', { name: 'Migrations of this task' });
+    await expect(migrations.getByText('2 that stop a table')).toBeVisible();
+    const steps = migrations.locator('.db-steps li');
+    // The plain index stops writes; the one built concurrently stops nobody; the changed type does both.
+    await expect(steps.filter({ hasText: 'ix_orders_sku' })).toContainText(
+      'Nothing can write to the table until the index is built.',
+    );
+    await expect(steps.filter({ hasText: 'ix_orders_note' })).not.toContainText('Nothing can write');
+    await expect(steps.filter({ hasText: 'Changes the type of' })).toContainText(
+      'The table is rewritten, and nothing reads or writes it until that is done.',
+    );
+  });
+
+  test('DB-08 a snapshot is kept outside the project, taken from the database of a task and put back with two presses', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    withMigrations(shop);
+    // The setup of the project's tests erases what a database holds.
+    shop.write('tests/conftest.py', 'def db():\n    Base.metadata.drop_all(engine)\n');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'Tests']);
+    const { view, folder } = await openDatabase(app, shop);
+    const snapshot = view.getByRole('region', { name: 'Snapshot of data' });
+    await expect(snapshot).toContainText('Give a place for a snapshot under Set up, outside the project');
+    await expect(snapshot.getByRole('note')).toContainText(
+      'The tests of this project erase data (tests/conftest.py: drop_all()',
+    );
+
+    // A place inside the project is refused; one outside is kept.
+    await view.getByRole('button', { name: 'Set up' }).click();
+    const setup = view.getByRole('form', { name: 'How the migrations are run' });
+    await setup.getByLabel('Where the snapshot is kept').fill(path.join(folder, 'data/shop.snapshot'));
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await expect(view.getByRole('alert')).toContainText('keep it outside the project');
+    const kept = path.join(mkdtempSync(path.join(os.tmpdir(), 'ae-snapshot-')), 'shop.sqlite');
+    await setup.getByLabel('Where the snapshot is kept').fill(kept);
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await expect(setup).toHaveCount(0);
+    await expect(snapshot.getByRole('heading')).toContainText('nothing is there yet');
+    await expect(snapshot.getByRole('button', { name: 'Put it back' })).toBeDisabled();
+
+    await view.getByLabel('Database', { exact: true }).selectOption({ label: 'app.db' });
+    await snapshot.getByRole('button', { name: 'Take one from this database' }).click();
+    await expect(snapshot.getByRole('status')).toContainText('Taken from app.db.');
+    await expect(snapshot.getByRole('heading')).toContainText(/\d+ kB, taken/);
+    expect(existsSync(kept)).toBe(true);
+
+    // The database moves on: its rows are deleted.
+    const query = view.getByRole('region', { name: 'Query' });
+    await query.getByLabel('Allow changes').check();
+    await query.getByLabel('A query in SQL').fill('delete from orders');
+    await query.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(query.getByRole('region', { name: 'Rows' })).toContainText('Done. 2 rows changed.');
+
+    // One press only asks; the second puts the snapshot back in place of everything.
+    await snapshot.getByRole('button', { name: 'Put it back' }).click();
+    const again = snapshot.getByRole('button', { name: 'Press again: it replaces everything' });
+    await expect(again).toBeVisible();
+    await again.click();
+    await expect(snapshot.getByRole('status')).toContainText('The snapshot is in app.db.');
+    const rows = execFileSync('sqlite3', [path.join(folder, 'app.db'), 'select count(*) from orders'], {
+      encoding: 'utf8',
+    });
+    expect(rows.trim()).toBe('2');
+    rmSync(path.dirname(kept), { recursive: true, force: true });
+  });
+
+  test('DB-07 the catalogue of a real PostgreSQL is read, a mend goes into the query box, and the plan of a query is said in words', async ({
+    app,
+    project,
+  }) => {
+    // The questions are PostgreSQL's own to answer: without one to start there is nothing to show.
+    const places = [...(process.env.PATH ?? '').split(path.delimiter), '/opt/homebrew/bin', '/usr/local/bin'];
+    const bin = places.find((dir) => ['initdb', 'pg_ctl', 'psql'].every((name) => existsSync(path.join(dir, name))));
+    test.skip(!bin, 'this computer has no initdb, pg_ctl and psql to start a PostgreSQL with');
+    const data = mkdtempSync(path.join(os.tmpdir(), 'ae-pg-'));
+    const port = await new Promise<number>((resolve) => {
+      const probe = createServer();
+      probe.listen(0, '127.0.0.1', () => {
+        const found = (probe.address() as { port: number }).port;
+        probe.close(() => resolve(found));
+      });
+    });
+    const pg = (name: string, args: string[]) => execFileSync(path.join(bin!, name), args, { stdio: 'pipe' });
+    pg('initdb', ['-D', data, '-U', 'shop', '--auth=trust']);
+    const options = `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off`;
+    pg('pg_ctl', ['-D', data, '-l', path.join(data, 'log'), '-o', options, '-w', 'start']);
+    try {
+      const sql = (database: string, text: string) =>
+        pg('psql', ['-h', '127.0.0.1', '-p', String(port), '-U', 'shop', '-d', database, '-X', '-q', '-c', text]);
+      sql('postgres', 'create database shop');
+      sql(
+        'shop',
+        `create table orders (id serial primary key, sku text not null, status text not null, made_at timestamptz default now());
+         create table lines (id serial primary key, order_id integer not null references orders(id), n integer);
+         create index ix_orders_sku on orders (sku);
+         create index ix_orders_sku_again on orders (sku);
+         insert into orders (sku, status) select 'sku-' || (g % 100), case when g % 2 = 0 then 'open' else 'done' end from generate_series(1, 40000) g;
+         insert into lines (order_id, n) select 1 + (g % 40000), g % 5 from generate_series(1, 60000) g;
+         analyze;`,
+      );
+      // The core is given the client of this computer, as a developer's own PATH would give it.
+      for (const name of ['psql', 'pg_dump', 'pg_restore'])
+        if (existsSync(path.join(bin!, name))) symlinkSync(path.join(bin!, name), path.join(app.core.toolsDir, name));
+
+      const shop = await project();
+      // No database in Docker here: the one the environment names is the task's.
+      shop.git(['rm', '-q', 'compose.yaml']);
+      shop.write('.env', `DATABASE_URL=postgresql://shop@127.0.0.1:${port}/shop\n`);
+      shop.git(['add', '-f', '.env']);
+      shop.git(['commit', '-q', '-m', 'A database of this computer']);
+      await app.openHome();
+      await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+      await app.showView('Preview');
+      const view = app.page.getByRole('region', { name: 'Preview', exact: true });
+      await view
+        .getByRole('group', { name: 'What to preview on' })
+        .getByRole('button', { name: 'Database', exact: true })
+        .click();
+
+      const catalogue = view.getByRole('region', { name: 'What the catalogue says' });
+      await catalogue.getByRole('button', { name: 'Look at the catalogue' }).click();
+      await expect(catalogue.getByRole('heading')).toContainText('2 to mend, 2 to know');
+      const shown = catalogue.getByRole('list', { name: 'What the catalogue shows' }).getByRole('listitem');
+      await expect(shown.nth(0)).toContainText(
+        'lines.order_id points at orders and has no index: a delete in orders, or a join from it, reads all of lines (about 60,000 rows)',
+      );
+      await expect(shown.nth(1)).toContainText('ix_orders_sku and ix_orders_sku_again on orders index the same thing');
+      await expect(shown.nth(2)).toContainText('was not used here');
+      await expect(catalogue.getByRole('table').locator('tbody tr').first()).toContainText(/lines\s*60,000/);
+
+      // What would mend a finding goes into the query box, for the user to look at and run.
+      await shown
+        .nth(0)
+        .getByRole('button', { name: 'Put it in the query: create index on lines (order_id);' })
+        .click();
+      const query = view.getByRole('region', { name: 'Query' });
+      await expect(query.getByLabel('A query in SQL')).toHaveValue('create index on lines (order_id);');
+
+      // A query as a trace gives it, without its values: planned, never run.
+      await query.getByLabel('A query in SQL').fill('select * from orders where status = ? order by made_at');
+      await query.getByRole('button', { name: 'Explain' }).click();
+      const plan = query.getByRole('region', { name: 'The plan of the query' });
+      await expect(plan).toContainText('The query came without its values, so this is the plan for any values.');
+      await expect(plan.getByRole('list', { name: 'What the plan shows' })).toContainText(
+        'All of orders is read (about 40,000 rows) to find the rows where (status = $1): no index serves that',
+      );
+      await expect(
+        plan
+          .getByRole('list', { name: /The steps of the plan/ })
+          .getByRole('listitem')
+          .first(),
+      ).toContainText('Sort, by made_at');
+      // Run for real, with its values: what came stands beside what was expected.
+      await query.getByLabel('A query in SQL').fill("select count(*) from orders where status = 'open'");
+      await query.getByLabel('Run it for real').check();
+      await query.getByRole('button', { name: 'Explain' }).click();
+      await expect(plan).toContainText('The query was run for real');
+      await expect(plan).toContainText(/expected \d+ rows, got \d+/);
+    } finally {
+      try {
+        pg('pg_ctl', ['-D', data, '-m', 'immediate', 'stop']);
+      } catch {
+        // It was never started, or is gone already.
+      }
+      rmSync(data, { recursive: true, force: true });
+    }
   });
 });

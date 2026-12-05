@@ -1,14 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bytesWords,
+  catalogueForAgent,
+  catalogueWords,
+  countWords,
   dangers,
+  locking,
   migrationWords,
   pickDatabase,
+  planForAgent,
+  planWords,
   rowsForAgent,
   selectAll,
   trialForAgent,
   trialVerdict,
+  type Catalogue,
   type DbRows,
   type Migration,
+  type PlanReading,
   type TaskDatabase,
   type Trial,
   type TrialStep,
@@ -29,8 +38,12 @@ const migration = (change: Migration['change'], risky = 0): Migration => ({
   path: `migrations/${change}.sql`,
   change,
   steps: [
-    { text: 'Creates table `gifts`', danger: null },
-    ...Array.from({ length: risky }, () => ({ text: 'Drops `orders.total`', danger: 'What it held is gone.' })),
+    { text: 'Creates table `gifts`', danger: null, locks: null },
+    ...Array.from({ length: risky }, () => ({
+      text: 'Drops `orders.total`',
+      danger: 'What it held is gone.',
+      locks: null,
+    })),
   ],
   wayBack: null,
 });
@@ -152,5 +165,89 @@ describe('rows', () => {
     expect(rowsForAgent('update x', rows({ columns: [], rows: [], said: 'Done. 2 rows changed.' }), 'db').text).toBe(
       'update x\n\nDone. 2 rows changed.',
     );
+  });
+});
+
+describe('the catalogue, the plan and what stops a table', () => {
+  const catalogue = (): Catalogue => ({
+    tables: [
+      { name: 'lines', rows: 300000, bytes: 22446080, tableBytes: 15654912, readWhole: 1, readByIndex: 0 },
+      { name: 'orders', rows: 120000, bytes: 14270464, tableBytes: 8183808, readWhole: 4, readByIndex: 300001 },
+    ],
+    findings: [
+      {
+        kind: 'key-without-index',
+        table: 'lines',
+        text: '`lines.order_id` points at `orders` and has no index',
+        fix: 'create index on lines (order_id);',
+      },
+      { kind: 'unused-index', table: 'orders', text: '`ix_orders_sku` on `orders` was not used here', fix: null },
+    ],
+  });
+
+  it('counts the steps that stop a table apart from the ones that lose data', () => {
+    const stops: Migration = {
+      ...migration('added', 1),
+      steps: [
+        { text: 'Adds index `ix` on `orders`', danger: null, locks: 'Nothing can write to the table.' },
+        { text: 'Changes the type of `orders.total`', danger: 'It may fail.', locks: 'The table is rewritten.' },
+        { text: 'Creates table `gifts`', danger: null, locks: null },
+      ],
+    };
+    expect(locking([stops, migration('added', 2)])).toBe(2);
+    expect(dangers([stops])).toBe(1);
+  });
+
+  it('writes sizes and counts the way they are read', () => {
+    expect([512, 2048, 1114112, 3221225472].map(bytesWords)).toEqual(['512 B', '2 kB', '1.1 MB', '3.0 GB']);
+    expect([7, 1000, 1234567].map(countWords)).toEqual(['7', '1,000', '1,234,567']);
+  });
+
+  it('says of a catalogue what is to mend and what is only to know, and hands it to the agent', () => {
+    expect(catalogueWords(catalogue())).toBe('1 to mend, 1 to know');
+    expect(catalogueWords({ tables: [], findings: [] })).toBe('Nothing stands out');
+    const made = catalogueForAgent(catalogue(), 'shop at this computer');
+    expect(made.title).toBe('The catalogue of shop at this computer: 1 to mend, 1 to know');
+    expect(made.text.split('\n')).toEqual([
+      'What the catalogue of shop at this computer shows:',
+      '- `lines.order_id` points at `orders` and has no index. It would be mended by: create index on lines (order_id);',
+      '- `ix_orders_sku` on `orders` was not used here.',
+      '',
+      'The tables, the largest first:',
+      '- lines: about 300,000 rows, 21.4 MB with its indexes; read whole 1 times, through an index 0 times',
+      '- orders: about 120,000 rows, 13.6 MB with its indexes; read whole 4 times, through an index 300,001 times',
+    ]);
+  });
+
+  it('says how a plan was come by, and hands the plan to the agent with what it shows', () => {
+    const reading: PlanReading = {
+      lines: [
+        { depth: 0, text: 'Sort, by made_at: about 60,000 rows' },
+        { depth: 1, text: 'Seq Scan on orders, where (status = $1): about 60,000 rows' },
+      ],
+      findings: ['All of `orders` is read (about 120,000 rows)'],
+      analyzed: false,
+      generic: true,
+      took: null,
+      database: 'env:DATABASE_URL',
+    };
+    expect(planWords(reading)).toBe(
+      'The query came without its values, so this is the plan for any values. It was not run.',
+    );
+    expect(planWords({ analyzed: false, generic: false, took: null })).toContain('The query was not run.');
+    expect(planWords({ analyzed: true, generic: false, took: 412.5 })).toBe(
+      'The query was run for real, in 413 ms: what came stands beside what was expected.',
+    );
+    const made = planForAgent('select *\n  from orders where status = ?', reading);
+    expect(made.title).toBe('The plan of "select * from orders where status = ?"');
+    expect(made.text.split('\n').slice(-6)).toEqual([
+      'What the plan shows:',
+      '- All of `orders` is read (about 120,000 rows)',
+      '',
+      'The plan, the outermost step first:',
+      'Sort, by made_at: about 60,000 rows',
+      '  Seq Scan on orders, where (status = $1): about 60,000 rows',
+    ]);
+    expect(planForAgent('select 1', { ...reading, findings: [] }).text).toContain('Nothing in the plan stands out.');
   });
 });

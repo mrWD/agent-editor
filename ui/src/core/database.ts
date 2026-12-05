@@ -3,7 +3,12 @@
  * migrations and databases, and the words made of it. Nothing here asks the core.
  */
 
-export type MigrationStep = { text: string; danger: string | null };
+export type MigrationStep = {
+  text: string;
+  danger: string | null;
+  /** How the step stops its table while it runs, when it does. That matters on a large table only. */
+  locks: string | null;
+};
 
 export type Migration = {
   path: string;
@@ -34,8 +39,44 @@ export type DbState = {
   migrations: Migration[];
   note: string | null;
   databases: TaskDatabase[];
-  settings: { up: string; down: string };
+  /** The snapshot of data the project keeps. `null` when no place is given for one. */
+  snapshot: DbSnapshot | null;
+  /** The files of the project's test setup that erase what a database holds, each with what does it. */
+  erasers: string[];
+  settings: { up: string; down: string; snapshot: string };
 };
+
+/** A snapshot as it stands on the disk. */
+export type DbSnapshot = { path: string; there: boolean; bytes: number; at: number };
+
+/** How large a table is and how it was read, as the database's own catalogue has it. */
+export type TableSize = {
+  name: string;
+  rows: number;
+  bytes: number;
+  tableBytes: number;
+  readWhole: number;
+  readByIndex: number;
+};
+
+export type CatalogueFinding = { kind: string; table: string; text: string; fix: string | null };
+
+export type Catalogue = { tables: TableSize[]; findings: CatalogueFinding[] };
+
+/** The plan of a query as the database means to run it, read: its steps and what they show. */
+export type PlanReading = {
+  lines: { depth: number; text: string }[];
+  findings: string[];
+  /** The query was run for real: the lines have what came beside what was expected. */
+  analyzed: boolean;
+  /** The plan is the one for values that are not known: the query came without them. */
+  generic: boolean;
+  took: number | null;
+  database: string;
+};
+
+/** What putting a snapshot back did: the migrations that ran over it. */
+export type Restored = { database: string; ok: boolean; steps: TrialStep[] };
 
 export type DbColumn = { name: string; kind: string; nullable: boolean; default: string };
 export type DbTable = { name: string; columns: DbColumn[]; indexes: { name: string; on: string; unique: boolean }[] };
@@ -195,4 +236,70 @@ export function trialForAgent(trial: Trial): { title: string; text: string } {
     title: failedStep(trial) ? 'the trial of the migrations failed' : 'the trial of the migrations',
     text: lines.join('\n'),
   };
+}
+
+// ----- the catalogue, the plan of a query, the snapshot -----
+
+/** How many steps of the task's migrations stop a table while they run. */
+export function locking(migrations: Migration[]): number {
+  return migrations.reduce((sum, one) => sum + one.steps.filter((step) => step.locks !== null).length, 0);
+}
+
+/** "1.1 MB": the size of a table, an index or a file. */
+export function bytesWords(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.floor(bytes / 1024)} kB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
+}
+
+/** "120,000": a count of rows with its thousands apart. */
+export const countWords = (count: number) => String(Math.round(count)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+
+/** "2 to mend, 1 to know": the findings of a catalogue, counted. An index nobody used here is only to know. */
+export function catalogueWords(catalogue: Catalogue): string {
+  if (catalogue.findings.length === 0) return 'Nothing stands out';
+  const know = catalogue.findings.filter((one) => one.kind === 'unused-index').length;
+  const mend = catalogue.findings.length - know;
+  return [mend > 0 ? `${mend} to mend` : '', know > 0 ? `${know} to know` : ''].filter(Boolean).join(', ');
+}
+
+/** What a catalogue showed, as text for the agent: the findings, then the largest tables. */
+export function catalogueForAgent(catalogue: Catalogue, database: string): { title: string; text: string } {
+  const lines = [`What the catalogue of ${database} shows:`];
+  for (const one of catalogue.findings)
+    lines.push(`- ${one.text}.${one.fix ? ` It would be mended by: ${one.fix}` : ''}`);
+  if (catalogue.findings.length === 0)
+    lines.push('- Nothing stands out: every key has an index, and no index is there twice.');
+  lines.push('', 'The tables, the largest first:');
+  for (const table of catalogue.tables.slice(0, 15))
+    lines.push(
+      `- ${table.name}: about ${countWords(table.rows)} rows, ${bytesWords(table.bytes)} with its indexes; read whole ${countWords(table.readWhole)} times, through an index ${countWords(table.readByIndex)} times`,
+    );
+  if (catalogue.tables.length > 15) lines.push(`- and ${catalogue.tables.length - 15} more`);
+  return { title: `The catalogue of ${database}: ${catalogueWords(catalogue).toLowerCase()}`, text: lines.join('\n') };
+}
+
+/** "The plan for any values, not run" and the like: how a plan was come by. */
+export function planWords(reading: Pick<PlanReading, 'analyzed' | 'generic' | 'took'>): string {
+  if (reading.analyzed)
+    return `The query was run for real${reading.took === null ? '' : `, in ${reading.took < 10 ? reading.took.toFixed(1) : Math.round(reading.took)} ms`}: what came stands beside what was expected.`;
+  return reading.generic
+    ? 'The query came without its values, so this is the plan for any values. It was not run.'
+    : 'The plan as the database means to run it. The query was not run.';
+}
+
+/** The plan of a query as text for the agent: the query, what is wrong with its plan, the plan. */
+export function planForAgent(sql: string, reading: PlanReading): { title: string; text: string } {
+  const lines = ['The plan of this query:', sql.trim(), '', planWords(reading)];
+  if (reading.findings.length > 0) lines.push('', 'What the plan shows:', ...reading.findings.map((one) => `- ${one}`));
+  else lines.push('', 'Nothing in the plan stands out.');
+  lines.push(
+    '',
+    'The plan, the outermost step first:',
+    ...reading.lines.map((line) => `${'  '.repeat(line.depth)}${line.text}`),
+  );
+  const short = sql.trim().replace(/\s+/g, ' ');
+  const title = `The plan of "${short.length > 60 ? `${short.slice(0, 60)}…` : short}"`;
+  return { title, text: lines.join('\n') };
 }
