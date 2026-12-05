@@ -16,6 +16,7 @@ import {
   parseIgnore,
   partCount,
   partsWords,
+  queriesChange,
   rangeWords,
   requestHeaders,
   requestPath,
@@ -24,6 +25,7 @@ import {
   runsWords,
   shownBody,
   sizeWords,
+  splitWords,
   spread,
   statusTone,
   timeChange,
@@ -469,5 +471,36 @@ describe('where the time of a request went', () => {
     );
     expect(traceEnv('http://localhost:50127/otlp/t', true)[0]).toContain('//host.docker.internal:50127/');
     expect(callStatus({ status: null })).toBe('no answer');
+  });
+});
+
+describe('what each service asked its database, in a set against the base', () => {
+  const asked = (queries: number, sql: number) => ({ total: 200, sql, queries, calls: 0, called: 0, own: 200 - sql });
+
+  it('is said for each side, and as a change when the two differ', () => {
+    expect(splitWords(asked(14, 21))).toBe('14 queries, 21 ms in the database');
+    expect(splitWords(asked(1, 0.4))).toBe('1 query, 0.4 ms in the database');
+    const both = row({
+      base: side([12, 13, 30], { split: asked(27, 34) }),
+      task: side([6, 7, 8], { split: asked(14, 21) }),
+    });
+    expect(queriesChange(both)).toBe('27 → 14 queries');
+    // The same number is no change; a side that said nothing leaves nothing to say.
+    expect(
+      queriesChange(row({ base: side([1], { split: asked(3, 1) }), task: side([1], { split: asked(3, 2) }) })),
+    ).toBeNull();
+    expect(queriesChange(row({ task: side([1], { split: asked(3, 2) }) }))).toBeNull();
+    expect(queriesChange(row({ base: null }))).toBeNull();
+  });
+
+  it('goes to the agent on a line under the times', () => {
+    const went = run({
+      rows: [
+        row({ base: side([12, 13, 30], { split: asked(27, 34) }), task: side([6, 7, 8], { split: asked(14, 21) }) }),
+      ],
+    });
+    expect(runForAgent(went).text).toContain(
+      '\n  Database: 27 queries, 34 ms in the database in the base; 14 queries, 21 ms in the database in the task.',
+    );
   });
 });

@@ -119,6 +119,8 @@ export type ApiSide = {
   times: number[];
   size: number;
   problem: string | null;
+  /** What the service said it did for the request of the last round, when it sends traces. Times in milliseconds. */
+  split?: { total: number; sql: number; queries: number; calls: number; called: number; own: number } | null;
 };
 
 /** One place where the answer of the task parts from the answer of the base. */
@@ -534,6 +536,8 @@ export function runForAgent(run: ApiRun): { title: string; text: string } {
     const doubt = change?.doubt ? ` (${doubtWords[change.doubt]})` : '';
     const said = change ? `, ${change.words}${doubt}` : '';
     lines.push(`${name}: base ${sideWords(row.base)}, task ${sideWords(row.task)}${said}.`);
+    if (row.base.split && row.task.split)
+      lines.push(`  Database: ${splitWords(row.base.split)} in the base; ${splitWords(row.task.split)} in the task.`);
     const moving = (row.unsteady ?? []).length > 0 ? ` (${row.unsteady!.join(', ')})` : '';
     if (row.answers === 'differs') lines.push('  The answers differ:');
     else if (row.answers === 'unsteady')
@@ -649,4 +653,16 @@ export function traceEnv(tracesTo: string, inContainer = false): string[] {
     // A trace is sent half a second after the request, not five: the view waits for it.
     'OTEL_BSP_SCHEDULE_DELAY=500',
   ];
+}
+
+/** "14 queries, 21 ms in the database": what a service said it asked its database for one request. */
+export function splitWords(split: NonNullable<ApiSide['split']>): string {
+  return `${split.queries} ${split.queries === 1 ? 'query' : 'queries'}, ${msWords(split.sql)} in the database`;
+}
+
+/** "27 → 20 queries": how the task differs from the base in what it asks the database. `null` when it does not, or nobody said. */
+export function queriesChange(row: Pick<ApiRunRow, 'base' | 'task'>): string | null {
+  const [before, after] = [row.base?.split, row.task.split];
+  if (!before || !after || before.queries === after.queries) return null;
+  return `${before.queries} → ${after.queries} queries`;
 }

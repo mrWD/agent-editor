@@ -208,7 +208,7 @@ test.describe('Running the project of a task', () => {
     await expect(app.bottom.getByRole('button', { name: 'Start all' })).toHaveCount(0);
   });
 
-  test('O-13 "Trace requests" is off until asked; on, a Python service is started with the instrumentation and told where to send its traces', async ({
+  test('RB-04 "Trace requests" is off until asked; on, a Python service is started with the instrumentation and told where to send its traces', async ({
     app,
     project,
   }) => {

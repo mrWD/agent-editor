@@ -61,9 +61,9 @@ type Service = {
 /**
  * What a service with instrumentation would send for one request, under the trace the request
  * named: the request took 200 ms; it read a list, then one row thirteen times; it called
- * another service, which answered 404.
+ * another service, which answered 404. The base reads one row twice as many times.
  */
-function spansOf(traceparent: string) {
+function spansOf(traceparent: string, ofTask: boolean) {
   const [, trace, parent] = traceparent.split('-');
   const ms = (n: number) => String(n * 1_000_000);
   const span = (id: string, under: string, kind: number, from: number, to: number, said: Record<string, string>) => ({
@@ -80,7 +80,7 @@ function spansOf(traceparent: string) {
   const spans = [
     span('aa', parent, 2, 0, 200, { 'http.route': '/traced' }),
     span('b0', 'aa', 3, 2, 10, read('select id from orders')),
-    ...Array.from({ length: 13 }, (_, at) =>
+    ...Array.from({ length: ofTask ? 13 : 26 }, (_, at) =>
       span(`c${at.toString(16)}`, 'aa', 3, 12 + at * 2, 13 + at * 2, read('select sku from orders where id = $1')),
     ),
     span('d0', 'aa', 3, 50, 80, {
@@ -123,7 +123,7 @@ async function startService(ofTask: boolean): Promise<Service> {
             void fetch(`${service.tracesTo}/v1/traces`, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(spansOf(named)),
+              body: JSON.stringify(spansOf(named, ofTask)),
             }).catch(() => undefined);
           }, 100);
         return say(200, { traced: true });
@@ -653,6 +653,40 @@ test.describe('The API of a task', () => {
     await help.getByLabel('The service runs in a container').check();
     await expect(values).toContainText(
       `OTEL_EXPORTER_OTLP_ENDPOINT=http://host.docker.internal:${app.core.port}/otlp/${app.taskId()}`,
+    );
+  });
+  test('API-23 against a base that sends traces too, the table says what each asked its database', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    task.tracesTo = base.tracesTo = `${app.core.url}/otlp/${app.taskId()}`;
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    await view.getByRole('button', { name: 'Set up' }).click();
+    const setup = view.getByRole('form', { name: 'How the API is read' });
+    await setup.getByLabel('A service that runs the base branch').fill(base.address);
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await expect(setup).toHaveCount(0);
+    await anyRequest(view, '/traced');
+    await addToSet(view, 'Traced');
+    await view.getByRole('region', { name: 'Request' }).getByRole('button', { name: 'Open the set' }).click();
+    const sets = view.getByRole('region', { name: 'Sets of requests' });
+
+    await sets.getByLabel('Rounds').selectOption({ label: '3 rounds' });
+    await sets.getByRole('button', { name: 'Compare with the base' }).click();
+    const went = sets.getByRole('region', { name: 'How the set went' });
+    await expect(went.getByRole('heading')).toHaveText('1 of 1 answer is the same');
+    const cells = went.getByRole('row').filter({ hasText: '/traced' }).locator('td');
+    // The clock may say "about the same" of two services on one computer; the queries do not.
+    await expect(cells.nth(0)).toContainText('27 queries, 34 ms in the database');
+    await expect(cells.nth(1)).toContainText('14 queries, 21 ms in the database');
+    await expect(cells.nth(2)).toContainText('27 → 14 queries');
+
+    await went.getByRole('button', { name: 'Show it to the agent' }).click();
+    const card = app.conversation.getByRole('region', { name: /From the preview: "Traced" against the base/ });
+    await expect(card).toContainText(
+      'Database: 27 queries, 34 ms in the database in the base; 14 queries, 21 ms in the database in the task.',
     );
   });
 });

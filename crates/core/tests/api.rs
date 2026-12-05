@@ -754,6 +754,25 @@ async fn a_service_that_sends_traces_has_the_time_of_a_request_split_and_weighed
         "75 % of the time is the service's own code and 11 % is the database: an index will not make this request faster"
     );
 
+    // A set sent to the task and to a base that both send traces: the last round names a trace for
+    // each, and the table can say what each asked its database, not only how long it took.
+    let base = instrumented(traces_to.clone()).await;
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": base })).await.unwrap();
+    let reads = json!({ "taskId": task_id, "name": "Traced", "requests": [request("GET", "/traced"), request("GET", "/plain")] });
+    asked(&state, "api.keepSet", reads).await.unwrap();
+    let run = json!({ "taskId": task_id, "address": address, "name": "Traced", "rounds": 2, "base": true });
+    let went = asked(&state, "api.run", run).await.unwrap();
+    for side in ["task", "base"] {
+        let split = &went["rows"][0][side]["split"];
+        assert_eq!(
+            (split["queries"].as_u64(), split["sql"].as_f64(), split["called"].as_u64()),
+            (Some(14), Some(21.0), Some(1))
+        );
+        // A request the service sent no trace for has none, and the run does not wait for ever for it.
+        assert_eq!(went["rows"][1][side]["split"], Value::Null);
+    }
+    assert!(went["took"].as_u64().unwrap() < 12_000, "the traces of a run are waited for together, not one by one");
+
     // A request that names its own trace is left to it.
     let own = send(
         "/plain",
