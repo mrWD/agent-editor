@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { Locator } from '@playwright/test';
 import { expect, test, unique, writeIn, type App } from './support/fixtures';
 
 const KEY = 'Bearer shop-key';
@@ -49,10 +50,19 @@ function description(ofTask: boolean) {
   };
 }
 
-/** A service of the test's own that describes itself the way FastAPI does and answers a few requests. */
-async function startService(ofTask: boolean): Promise<{ address: string; server: Server }> {
+type Service = { address: string; server: Server; asked: string[] };
+
+/**
+ * A service of the test's own that describes itself the way FastAPI does and answers a few requests.
+ * It writes down what it was asked. Two things it says are not in its description: a report whose
+ * sum the task's branch counts differently, and the number of the call, which is another every time.
+ */
+async function startService(ofTask: boolean): Promise<Service> {
+  const asked: string[] = [];
+  let calls = ofTask ? 100 : 0;
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://shop');
+    if (url.pathname !== '/openapi.json') asked.push(`${request.method} ${url.pathname}`);
     const say = (status: number, body: unknown) => {
       response.writeHead(status, { 'content-type': 'application/json', 'x-served-by': 'shop' });
       response.end(JSON.stringify(body));
@@ -62,6 +72,8 @@ async function startService(ofTask: boolean): Promise<{ address: string; server:
     request.on('end', () => {
       if (url.pathname === '/openapi.json') return say(200, description(ofTask));
       if (url.pathname === '/health') return say(200, { up: true });
+      if (url.pathname === '/report') return say(200, { rows: [{ day: 'Mon', sum: ofTask ? 41 : 40 }] });
+      if (url.pathname === '/now') return say(200, { made: calls++, zone: 'UTC' });
       if (url.pathname === '/orders' && request.method === 'POST') {
         if (request.headers.authorization !== KEY) return say(401, { detail: 'Not signed in' });
         const asked = JSON.parse(sent || '{}') as { sku?: string; count?: number };
@@ -74,7 +86,7 @@ async function startService(ofTask: boolean): Promise<{ address: string; server:
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return { address: `127.0.0.1:${(server.address() as AddressInfo).port}`, server };
+  return { address: `127.0.0.1:${(server.address() as AddressInfo).port}`, server, asked };
 }
 
 /** A task with the API of the Preview on show. */
@@ -91,8 +103,8 @@ async function openApi(app: App, folder: string) {
 }
 
 test.describe('The API of a task', () => {
-  let task: { address: string; server: Server };
-  let base: { address: string; server: Server };
+  let task: Service;
+  let base: Service;
   test.beforeEach(async () => {
     [task, base] = await Promise.all([startService(true), startService(false)]);
   });
@@ -299,5 +311,211 @@ test.describe('The API of a task', () => {
     await app.showView('Code');
     await app.showView('Preview');
     await expect(contract.getByRole('heading', { level: 2 })).toHaveText('2 breaking, 1 safe against main');
+  });
+  /** Puts the request on show into a set: one that is there, or a new one of this name. */
+  async function addToSet(view: Locator, name: string) {
+    const request = view.getByRole('region', { name: 'Request' });
+    await request.getByRole('button', { name: 'Add to a set' }).click();
+    const form = request.getByRole('form', { name: 'Add the request to a set' });
+    const which = form.getByLabel('Which set');
+    const known = await which.locator('option').allTextContents();
+    if (known.includes(name)) await which.selectOption({ label: name });
+    else {
+      await which.selectOption({ label: 'A new set' });
+      await form.getByLabel('Name of the new set').fill(name);
+    }
+    await form.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(request.getByRole('status')).toContainText(`Added to “${name}”.`);
+  }
+
+  /** Writes a request the description does not know, ready to be sent or kept. */
+  async function anyRequest(view: Locator, path: string) {
+    await view
+      .getByRole('navigation', { name: 'What the API offers' })
+      .getByRole('button', { name: 'Any request' })
+      .click();
+    await view.getByRole('region', { name: 'Request' }).getByLabel('Path of the request').fill(path);
+  }
+
+  test('API-09 a request is sent many times with one press, and the answer says its middle time and how far the times lie apart', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    const request = view.getByRole('region', { name: 'Request' });
+    await view
+      .getByRole('navigation', { name: 'What the API offers' })
+      .getByRole('button', { name: /health/ })
+      .click();
+    await expect(request.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+
+    await request.getByLabel('How many times to send').selectOption({ label: '5 times' });
+    await request.getByRole('button', { name: 'Send 5 times' }).click();
+    const answer = request.getByRole('region', { name: 'Answer' });
+    await expect(answer.locator('.tag')).toHaveText('200 OK');
+    await expect(answer).toContainText(/median [\d.]+ ms, [\d.]+(–[\d.]+)? ms over 5 · \d+ B/);
+    expect(task.asked.filter((one) => one === 'GET /health')).toHaveLength(5);
+
+    // Shown to the agent, the answer says that it is the last of five and how the times lay.
+    await answer.getByRole('button', { name: 'Show it to the agent' }).click();
+    const card = app.conversation.getByRole('region', { name: 'From the preview: GET /health answered 200' });
+    await expect(card).toContainText(/the last of 5 sendings \(median [\d.]+ ms/);
+  });
+
+  test('API-10 API-11 requests are kept together as a set, and the set is sent in rounds: only its readings, unless told otherwise', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    const list = view.getByRole('navigation', { name: 'What the API offers' });
+    const request = view.getByRole('region', { name: 'Request' });
+
+    // Before any request is kept, the view of sets says what a set is for.
+    await view.getByRole('button', { name: 'Sets', exact: true }).click();
+    const sets = view.getByRole('region', { name: 'Sets of requests' });
+    await expect(sets).toContainText('No requests are kept together yet.');
+    await view.getByRole('button', { name: 'Sets', exact: true }).click();
+
+    // A request whose path has a blank is not kept before the blank is filled.
+    await list.getByRole('button', { name: /orders\/\{id\}/ }).click();
+    await request.getByRole('button', { name: 'Add to a set' }).click();
+    const form = request.getByRole('form', { name: 'Add the request to a set' });
+    await form.getByLabel('Name of the new set').fill('Shop');
+    await expect(form.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
+    await expect(form).toContainText('Fill in id in the path.');
+    await request.getByLabel('id').fill('7');
+    await form.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(request.getByRole('status')).toContainText('Added to “Shop”.');
+    // The next ones go into the set that is there.
+    await list.getByRole('button', { name: /health/ }).click();
+    await addToSet(view, 'Shop');
+    await list.getByRole('button', { name: /POST/ }).click();
+    await addToSet(view, 'Shop');
+    await request.getByRole('button', { name: 'Open the set' }).click();
+
+    await expect(view.getByRole('button', { name: 'Sets 1' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(sets.getByLabel('Set', { exact: true })).toHaveValue('Shop');
+    await expect(sets).toContainText('3 requests, kept for the project');
+    const kept = sets.getByRole('list', { name: 'Requests of the set' }).getByRole('listitem');
+    await expect(kept).toHaveText([/GET\s*\/orders\/7/, /GET\s*\/health/, /POST\s*\/orders\s*changes data/]);
+    // There is no base to compare with yet, and the view says what to give.
+    await expect(sets.getByRole('button', { name: 'Compare with the base' })).toBeDisabled();
+    await expect(sets).toContainText(
+      'To compare with the base, give the address of a service that runs the base branch',
+    );
+
+    task.asked.length = 0;
+    await sets.getByLabel('Rounds').selectOption({ label: '3 rounds' });
+    await sets.getByRole('button', { name: 'Send to the task alone' }).click();
+    const went = sets.getByRole('region', { name: 'How the set went' });
+    await expect(went.getByRole('heading')).toHaveText(`Sent to the task at ${task.address}`);
+    const rows = went.getByRole('table').locator('tbody tr');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText(/GET\s*\/orders\/7\s*200\s*[\d.]+ ms/);
+    await expect(went).toContainText('3 rounds, after one more to warm it up.');
+    await expect(went).toContainText('Not sent, because it changes data: POST /orders');
+    // Three rounds and one to warm up, of the two readings; the request that changes data never went.
+    expect(task.asked.filter((one) => one === 'GET /health')).toHaveLength(4);
+    expect(task.asked).not.toContain('POST /orders');
+
+    // Told to, the set sends what changes data too, and says what that means.
+    await sets.getByLabel('Rounds').selectOption({ label: '1 round' });
+    await sets.getByLabel('Also the request that changes data').check();
+    await expect(sets).toContainText('A request that changes data is sent once in every round');
+    await sets.getByRole('button', { name: 'Send to the task alone' }).click();
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(2)).toContainText(/POST\s*\/orders\s*401/);
+    await expect(went).toContainText('1 round.');
+
+    // Left and come back to, the view opens on the set with how it went.
+    await app.showView('Code');
+    await app.showView('Preview');
+    await expect(rows).toHaveCount(3);
+
+    // A request is taken out; the set is removed with two presses.
+    await kept.nth(2).getByRole('button', { name: 'Take out of the set: POST /orders' }).click();
+    await expect(kept).toHaveCount(2);
+    await sets.getByRole('button', { name: 'Remove the set' }).click();
+    await expect(kept).toHaveCount(2);
+    await sets.getByRole('button', { name: 'Press again to remove' }).click();
+    await expect(sets).toContainText('No requests are kept together yet.');
+  });
+
+  test('API-12 API-13 API-14 against a service that runs the base, the times stand side by side and the answers are compared field by field', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    await view.getByRole('button', { name: 'Set up' }).click();
+    const setup = view.getByRole('form', { name: 'How the API is read' });
+    await setup.getByLabel('A service that runs the base branch').fill(base.address);
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await expect(setup).toHaveCount(0);
+
+    // With a base, the list holds what the task touched; the reading wanted here is in the whole API.
+    const list = view.getByRole('navigation', { name: 'What the API offers' });
+    await list.getByRole('button', { name: 'All 4' }).click();
+    await list.getByRole('button', { name: /health/ }).click();
+    await addToSet(view, 'Dashboard');
+    await anyRequest(view, '/report');
+    await addToSet(view, 'Dashboard');
+    await anyRequest(view, '/now');
+    await addToSet(view, 'Dashboard');
+    await view.getByRole('region', { name: 'Request' }).getByRole('button', { name: 'Open the set' }).click();
+    const sets = view.getByRole('region', { name: 'Sets of requests' });
+
+    base.asked.length = 0;
+    task.asked.length = 0;
+    await sets.getByLabel('Rounds').selectOption({ label: '3 rounds' });
+    await sets.getByRole('button', { name: 'Compare with the base' }).click();
+    const went = sets.getByRole('region', { name: 'How the set went' });
+    await expect(went.getByRole('heading')).toHaveText(
+      '2 of 3 answers are the same (1 but for what changes by itself), 1 differs',
+    );
+    // Both services were asked the same, four rounds each: three counted and one to warm up.
+    expect(base.asked).toHaveLength(12);
+    expect(task.asked).toEqual(base.asked);
+    await expect(went.getByRole('columnheader')).toHaveText(['Request', 'Base', 'Task', 'Time', 'Answers']);
+    const row = (path: string) => went.getByRole('row').filter({ hasText: path });
+    await expect(row('/health').locator('td').nth(3)).toHaveText('the same');
+    await expect(row('/report').locator('td').nth(0)).toContainText(/[\d.]+ ms/);
+    await expect(row('/report').locator('td').nth(3)).toHaveText('differ');
+    // Where the answers part is named by its path, with what each side has there.
+    await expect(
+      went.getByRole('list', { name: 'Where the answers to GET /report differ' }).getByRole('listitem'),
+    ).toHaveText(['rows[0].sum40 in the base, 41 in the task']);
+    // A number that is another with every call is not held against the task, and is said so.
+    await expect(row('/now').locator('td').nth(3)).toHaveText('the samebut for what changes by itself');
+    await expect(went).toContainText(
+      'Changes from call to call in one service alone, so it is not held against the task: made',
+    );
+    await expect(went).toContainText(
+      '3 rounds, after one more to warm both up. The task and the base took turns to go first.',
+    );
+    await expect(went).toContainText(`The base is at ${base.address}.`);
+
+    // A field named to be left out is left out: in one round too, where nothing shows that it moves.
+    await sets.getByLabel('Fields left out of the comparison').fill('sum, made');
+    await sets.getByLabel('Fields left out of the comparison').press('Enter');
+    await sets.getByLabel('Rounds').selectOption({ label: '1 round' });
+    await sets.getByRole('button', { name: 'Compare with the base' }).click();
+    await expect(went.getByRole('heading')).toHaveText('3 of 3 answers are the same');
+    await expect(row('/report').locator('td').nth(3)).toHaveText('the same1 left out');
+
+    // The table goes to the agent in words, with the next message.
+    await went.getByRole('button', { name: 'Show it to the agent' }).click();
+    await expect(went).toContainText('It goes along with your next message.');
+    const card = app.conversation.getByRole('region', {
+      name: /From the preview: "Dashboard" against the base: 3 of 3 answers are the same/,
+    });
+    await expect(card).toContainText(`a service that runs the base (${base.address})`);
+    await expect(card).toContainText(/GET \/report: base [\d.]+ ms/);
+    await expect(card).toContainText('Left out of the comparison: sum, made.');
   });
 });

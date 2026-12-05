@@ -204,6 +204,25 @@ things to look at, next to Web and the two devices.
   there is something to compare with, the list holds only the operations the
   task added or changed; "All" above it brings the whole API back, with what
   the task touched first.
+
+  A change that makes a service faster has two things to show: that it is
+  faster, and that it answers as before. For the first, **Send** can send a
+  request 5, 10, 20 or 50 times and say the middle time and how far the times
+  lie apart. For both, requests are kept together as a **set** ("Add to a
+  set" under a request; the reads of one screen, say), and **Sets** sends a
+  set in rounds: to the task's service alone, or, with **Compare with the
+  base**, to the service that runs the base branch as well. Each request then
+  goes to both one right after the other, who goes first changes with the
+  round, and a round before the first is not counted. The table has the time
+  of the base, the time of the task and the change, which is called faster or
+  slower only when it is a tenth or more; it says so when the times of the
+  two overlap. The first answers of the two are compared as JSON, and every
+  place where they part is named by its path (`rows[0].sum`: 40 in the base,
+  41 in the task). A field that one service gives differently to two calls of
+  its own is not held against the task, and fields can be named to be left
+  out. Only readings are sent unless you tick the box, and the base is
+  compared with only when it runs on this computer. "Show it to the agent"
+  hands the table over in words.
 - **Database.** The migrations the task added or changed, read from their
   text and said step by step, with the steps that can lose data or break the
   code that still runs marked and said why. Alembic, Django, Prisma, Rails,

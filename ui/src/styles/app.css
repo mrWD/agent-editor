@@ -4447,6 +4447,146 @@ button.api-change-op:hover {
   align-items: center;
   gap: 8px;
 }
+/* A request kept in a set, and a set sent in rounds */
+.preview-bar .btn .count {
+  margin-left: 6px;
+  color: var(--text-3);
+}
+.api-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.api-add .field {
+  min-width: 160px;
+  max-width: 360px;
+}
+.api-set-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.api-set-pick {
+  max-width: 100%;
+  font-family: var(--display);
+  font-size: 15px;
+  font-weight: 600;
+}
+.api-set-requests {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+}
+.api-set-requests li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 10px;
+  min-width: 0;
+}
+.api-set-requests li + li {
+  border-top: 1px solid var(--line-soft);
+}
+.api-run-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.api-set-ignore {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 12px;
+}
+.api-set-ignore .fine {
+  grid-column: 2;
+}
+.api-set-tick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.api-run-title {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 14px;
+  font-weight: 600;
+}
+.api-run-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+}
+.api-run {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.api-run th,
+.api-run td {
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+.api-run thead th {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.api-run tbody tr {
+  border-top: 1px solid var(--line-soft);
+}
+.api-run tbody th {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 180px;
+  font-weight: 400;
+}
+/* What is said under a request belongs to the row above it: no line between the two. */
+.api-run tbody tr.api-run-under {
+  border-top: 0;
+}
+.api-run-under td {
+  padding-top: 0;
+}
+.api-run-under p {
+  margin: 0 0 4px;
+}
+.api-run-range {
+  display: block;
+  white-space: nowrap;
+}
+.api-run-change {
+  white-space: nowrap;
+}
+.api-run-change[data-way='faster'] {
+  color: var(--green);
+}
+.api-run-change[data-way='slower'],
+.api-run-problem {
+  color: var(--red);
+}
+.api-differences {
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.api-differences li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- Preview of a service: its database ---------- */
 
 .db-body {

@@ -43,6 +43,10 @@ export type ApiState = {
   contract: { against: string; changes: ContractChange[] } | null;
   contractNote: string | null;
   settings: { address: string; spec: string; base: string; headers: [string, string][] };
+  /** The requests kept together for the project. */
+  sets: ApiSet[];
+  /** The service that runs the base, when it runs on this computer: what a set can be compared with. */
+  compareWith: string | null;
 };
 
 export type ApiAnswer = {
@@ -54,7 +58,65 @@ export type ApiAnswer = {
   size: number;
   cut: boolean;
   took: number;
+  /** The time of each sending, in milliseconds, when the request was sent more than once. */
+  runs?: number[] | null;
+  /** Every status that came, when the request was sent more than once. */
+  statuses?: number[] | null;
   sent: { method: string; url: string };
+};
+
+/** One request of a set, as it is sent. */
+export type ApiRequest = { method: string; path: string; headers: [string, string][]; body: string };
+
+/** Requests kept together under a name, and the fields of their answers that are left out of a comparison. */
+export type ApiSet = { name: string; requests: ApiRequest[]; ignore: string[] };
+
+/** What one service said to one request of a set, over the rounds. */
+export type ApiSide = {
+  status: number | null;
+  statuses: number[];
+  /** The time of each counted round, in milliseconds. */
+  times: number[];
+  size: number;
+  problem: string | null;
+};
+
+/** One place where the answer of the task parts from the answer of the base. */
+export type ApiDifference = { path: string; base: string | null; task: string | null };
+
+export type ApiRunRow = {
+  method: string;
+  path: string;
+  task: ApiSide;
+  base: ApiSide | null;
+  /** How the two answers compare. `null` when the set went to the task alone. */
+  answers: 'same' | 'unsteady' | 'differs' | 'unknown' | null;
+  differences?: ApiDifference[];
+  /** How many more differences there are than are listed. */
+  more?: number;
+  /** The fields that differ and change from call to call in one service alone. */
+  unsteady?: string[];
+  /** How many differences were in fields named to be left out. */
+  ignored?: number;
+  note?: string | null;
+};
+
+/** A set of requests as it went: in rounds, to the task alone or to the base as well. */
+export type ApiRun = {
+  name: string;
+  address: string;
+  against: string | null;
+  /** The rounds that were counted, and how many were asked for. */
+  rounds: number;
+  asked: number;
+  warmed: boolean;
+  stopped: boolean;
+  broke: string | null;
+  /** The requests left out because they change data. */
+  skipped: string[];
+  ignore: string[];
+  took: number;
+  rows: ApiRunRow[];
 };
 
 /** What the user typed for one operation, kept while they look at another. */
@@ -213,6 +275,14 @@ export const levelWord: Record<ContractChange['level'], string> = {
   safe: 'Safe',
 };
 
+/** ", the last of 10 sendings (median 12 ms, 9.1–31 ms over 10)": said of an answer to a request that was sent many times. */
+function sentMany(answer: Pick<ApiAnswer, 'runs' | 'statuses'>): string {
+  const runs = answer.runs ?? [];
+  if (runs.length < 2) return '';
+  const statuses = (answer.statuses ?? []).length > 1 ? `; the statuses were ${answer.statuses!.join(' and ')}` : '';
+  return `, the last of ${runs.length} sendings (${runsWords(runs)}${statuses})`;
+}
+
 /** How much of an answer is put before the agent. More than this is cut and said to be cut. */
 const MOST_FOR_AGENT = 6000;
 
@@ -234,9 +304,211 @@ export function answerForAgent(
   const cut = body.length > MOST_FOR_AGENT;
   lines.push(
     '',
-    `Answered ${answer.status}${answer.reason ? ` ${answer.reason}` : ''} in ${tookWords(answer.took)}:`,
+    `Answered ${answer.status}${answer.reason ? ` ${answer.reason}` : ''} in ${tookWords(answer.took)}${sentMany(answer)}:`,
     cut ? `${body.slice(0, MOST_FOR_AGENT)}\n… (cut: the answer is ${sizeWords(answer.size)})` : body,
   );
   const where = answer.sent.url.replace(/^https?:\/\/[^/]+/, '');
   return { title: `${answer.sent.method} ${where.split('?')[0]} answered ${answer.status}`, text: lines.join('\n') };
+}
+
+// ----- a request sent many times, and a set of requests against the base -----
+
+/** Whether sending a request may change what the service keeps. A reading can be sent any number of times. */
+export const changesData = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
+
+/** The fastest, the middle and the slowest of some times. `null` when there are none. */
+export function spread(times: number[]): { min: number; median: number; max: number } | null {
+  if (times.length === 0) return null;
+  const sorted = [...times].sort((a, b) => a - b);
+  const half = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 === 1 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2;
+  return { min: sorted[0], median, max: sorted[sorted.length - 1] };
+}
+
+/** "3.4 ms", "12 ms" or "1.4 s": a measured time. A service on this computer answers in a few milliseconds, so those keep a sign after the point. */
+export function msWords(ms: number): string {
+  if (ms >= 999.5) return `${(ms / 1000).toFixed(1)} s`;
+  return ms >= 9.95 ? `${Math.round(ms)} ms` : `${ms.toFixed(1)} ms`;
+}
+
+/** "9.1–31 ms": from the fastest to the slowest. One word when they are the same. */
+export function rangeWords(min: number, max: number): string {
+  const [low, high] = [msWords(min), msWords(max)];
+  if (low === high) return low;
+  // The unit is said once when both have the same one.
+  const [lowUnit, highUnit] = [low.split(' ')[1], high.split(' ')[1]];
+  return lowUnit === highUnit ? `${low.split(' ')[0]}–${high}` : `${low}–${high}`;
+}
+
+/** "median 12 ms, 9.1–31 ms over 10": a request that was sent many times. */
+export function runsWords(runs: number[]): string {
+  const found = spread(runs);
+  if (!found) return '';
+  return `median ${msWords(found.median)}, ${rangeWords(found.min, found.max)} over ${runs.length}`;
+}
+
+/** How the time of the task stands against the time of the base. */
+export type TimeChange = {
+  way: 'faster' | 'slower' | 'same';
+  /** "38 % faster", "2.4× slower", "about the same". */
+  words: string;
+  /** Why the word may not hold: too few rounds, or times of the two that overlap. `null` when it holds. */
+  doubt: 'few' | 'overlap' | null;
+};
+
+/**
+ * The middle time of the task against the middle time of the base. Less than a tenth, or
+ * less than half a millisecond, is not a change. The word holds when every time of the one
+ * is beyond every time of the other, over three rounds or more.
+ */
+export function timeChange(base: number[], task: number[]): TimeChange | null {
+  const [before, after] = [spread(base), spread(task)];
+  if (!before || !after) return null;
+  const by = after.median - before.median;
+  const share = before.median > 0 ? by / before.median : 0;
+  if (Math.abs(by) < 0.5 || Math.abs(share) < 0.1) return { way: 'same', words: 'about the same', doubt: null };
+  const way = by < 0 ? 'faster' : 'slower';
+  const times = by < 0 ? before.median / after.median : after.median / before.median;
+  const words =
+    Number.isFinite(times) && times >= 2
+      ? `${times.toFixed(1)}× ${way}`
+      : `${Math.round(Math.abs(share) * 100)} % ${way}`;
+  const apart = by < 0 ? after.max < before.min : after.min > before.max;
+  const doubt = Math.min(base.length, task.length) < 3 ? 'few' : apart ? null : 'overlap';
+  return { way, words, doubt };
+}
+
+export const doubtWords: Record<NonNullable<TimeChange['doubt']>, string> = {
+  few: 'too few rounds to be sure',
+  overlap: 'the times of the two overlap',
+};
+
+/**
+ * What stands for the answers of one request: the word, how sure a reader should feel, and
+ * what the word leaves out.
+ */
+export function answersWord(row: Pick<ApiRunRow, 'answers'>): {
+  words: string;
+  tone: 'good' | 'moved' | 'failed' | null;
+  but: string | null;
+} {
+  switch (row.answers) {
+    case 'same':
+      return { words: 'the same', tone: 'good', but: null };
+    case 'unsteady':
+      return { words: 'the same', tone: 'moved', but: 'but for what changes by itself' };
+    case 'differs':
+      return { words: 'differ', tone: 'failed', but: null };
+    case 'unknown':
+      return { words: 'not compared', tone: null, but: null };
+    default:
+      return { words: '', tone: null, but: null };
+  }
+}
+
+/** One difference in words: "40 in the base, 41 in the task". */
+export function differenceWords(one: ApiDifference): string {
+  if (one.base === null) return `only in the task: ${one.task ?? ''}`;
+  if (one.task === null) return `gone in the task; the base has ${one.base}`;
+  return `${one.base} in the base, ${one.task} in the task`;
+}
+
+/** The place of a difference as it is shown: the answer as a whole has no path. */
+export const differencePlace = (one: ApiDifference) => (one.path === '' ? 'the answer' : one.path);
+
+/** "3 of 4 answers are the same, 1 differs": how the answers of a run compare. `null` for a run without a base. */
+export function answersSummary(run: ApiRun): string | null {
+  if (!run.against) return null;
+  const count = (what: ApiRunRow['answers']) => run.rows.filter((row) => row.answers === what).length;
+  const [unsteady, differ, unknown] = [count('unsteady'), count('differs'), count('unknown')];
+  const same = count('same') + unsteady;
+  const parts = [`${same} of ${run.rows.length} ${run.rows.length === 1 ? 'answer is' : 'answers are'} the same`];
+  if (unsteady > 0) parts[0] += ` (${unsteady} but for what changes by itself)`;
+  if (differ > 0) parts.push(`${differ} ${differ === 1 ? 'differs' : 'differ'}`);
+  if (unknown > 0) parts.push(`${unknown} not compared`);
+  return parts.join(', ');
+}
+
+/** "2 faster, 1 slower, 1 about the same": how the times of a run compare. `null` for a run without a base. */
+export function timesSummary(run: ApiRun): string | null {
+  if (!run.against) return null;
+  const ways = run.rows.map((row) => (row.base ? timeChange(row.base.times, row.task.times)?.way : undefined));
+  const count = (way: TimeChange['way']) => ways.filter((one) => one === way).length;
+  const parts = [
+    [count('faster'), 'faster'],
+    [count('slower'), 'slower'],
+    [count('same'), 'about the same'],
+  ] as const;
+  const said = parts.filter(([n]) => n > 0).map(([n, word]) => `${n} ${word}`);
+  return said.length > 0 ? said.join(', ') : null;
+}
+
+/** How a run went, in a sentence: the rounds, the warming up, the turns. */
+export function runWords(run: ApiRun): string {
+  const rounds = `${run.rounds} ${run.rounds === 1 ? 'round' : 'rounds'}`;
+  const warmed = run.warmed ? `, after one more to warm ${run.against ? 'both' : 'it'} up` : '';
+  const turns = run.against ? ' The task and the base took turns to go first.' : '';
+  const short = run.rounds < run.asked ? ` It was asked for ${run.asked}.` : '';
+  return `${rounds}${warmed}.${turns}${short}`;
+}
+
+/** The fields named to be left out, as typed: one after another, with commas or lines between. */
+export function parseIgnore(text: string): string[] {
+  const seen = new Set<string>();
+  for (const part of text.split(/[,\n]/)) if (part.trim() !== '') seen.add(part.trim());
+  return [...seen];
+}
+
+const sideWords = (side: ApiSide): string => {
+  if (side.problem) return `no answer (${side.problem})`;
+  const found = spread(side.times);
+  if (!found) return 'not sent';
+  const status = side.statuses.length > 1 ? `, statuses ${side.statuses.join(' and ')}` : '';
+  return `${msWords(found.median)} (${rangeWords(found.min, found.max)})${status}`;
+};
+
+/**
+ * A run of a set as text for the agent: the times of each request and where the answers part.
+ * No header of any request is in it: one of them may be a key.
+ */
+export function runForAgent(run: ApiRun): { title: string; text: string } {
+  const lines: string[] = [];
+  const where = run.against
+    ? `to the task (${run.address}) and to a service that runs the base (${run.against})`
+    : `to the task (${run.address})`;
+  lines.push(
+    `The set of requests "${run.name}" was sent ${where}, one request at a time: ${runWords(run)}`,
+    'Times are the middle one of the rounds, with the fastest and the slowest.',
+    '',
+  );
+  for (const row of run.rows) {
+    const name = `${row.method} ${row.path}`;
+    if (!row.base) {
+      const status = row.task.status === null ? '' : `, answered ${row.task.status}`;
+      lines.push(`${name}: ${sideWords(row.task)}${status}`);
+      continue;
+    }
+    const change = timeChange(row.base.times, row.task.times);
+    const doubt = change?.doubt ? ` (${doubtWords[change.doubt]})` : '';
+    const said = change ? `, ${change.words}${doubt}` : '';
+    lines.push(`${name}: base ${sideWords(row.base)}, task ${sideWords(row.task)}${said}.`);
+    const moving = (row.unsteady ?? []).length > 0 ? ` (${row.unsteady!.join(', ')})` : '';
+    if (row.answers === 'differs') lines.push('  The answers differ:');
+    else if (row.answers === 'unsteady')
+      lines.push(`  The answers are the same but for what changes from call to call by itself${moving}.`);
+    else if (row.answers === 'unknown' && !row.base.problem && !row.task.problem)
+      lines.push(`  The answers were not compared. ${row.note ?? ''}`.trimEnd());
+    for (const one of row.differences ?? []) lines.push(`    ${differencePlace(one)}: ${differenceWords(one)}`);
+    if ((row.more ?? 0) > 0) lines.push(`    and ${row.more} more`);
+  }
+  if (run.ignore.length > 0 && run.against) lines.push('', `Left out of the comparison: ${run.ignore.join(', ')}.`);
+  if (run.skipped.length > 0) lines.push('', `Not sent, because they change data: ${run.skipped.join(', ')}.`);
+  if (run.broke) lines.push('', run.broke);
+  if (run.stopped) lines.push('', 'The run was stopped before its end.');
+  const requests = `${run.rows.length} ${run.rows.length === 1 ? 'request' : 'requests'}`;
+  const summary = [answersSummary(run), timesSummary(run)].filter(Boolean).join('; ');
+  const title = run.against
+    ? `"${run.name}" against the base: ${summary}`
+    : `"${run.name}": ${requests}, ${run.rounds} ${run.rounds === 1 ? 'round' : 'rounds'}`;
+  return { title, text: lines.join('\n') };
 }

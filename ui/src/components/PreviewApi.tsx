@@ -12,6 +12,7 @@ import {
   matching,
   requestHeaders,
   requestPath,
+  runsWords,
   shownBody,
   sizeWords,
   statusTone,
@@ -23,6 +24,7 @@ import {
   type ApiState,
   type ContractChange,
 } from '../core/api';
+import { ApiSets } from './ApiSets';
 import { core } from '../core/client';
 import { createKept } from '../core/kept';
 import { addShown } from '../core/previewState';
@@ -49,6 +51,10 @@ export function Marked(props: { text: string }): JSX.Element {
 export const SETTLE = 1500;
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
+/** How many times a request can be sent with one press. One time says little about how long it takes. */
+const TIMES = [1, 5, 10, 20, 50];
+/** What stands in the list of sets for a set that is not made yet: no set has an empty name. */
+const NEW_SET = '';
 const emptyDraft = (): ApiDraft => ({ values: {}, headers: '', body: '' });
 
 /**
@@ -75,7 +81,15 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     method: 'GET',
     path: '/',
   });
-  const [view, setView] = createKept<'request' | 'contract'>(`task:${taskId}:api.view`, 'request');
+  const [view, setView] = createKept<'request' | 'contract' | 'sets'>(`task:${taskId}:api.view`, 'request');
+  /** How many times "Send" sends. */
+  const [times, setTimes] = createKept<number>(`task:${taskId}:api.times`, 1);
+  /** The set a request is being added to, while the user chooses it. `null` when nobody is adding. */
+  const [adding, setAdding] = createSignal<{ to: string; name: string } | null>(null);
+  /** What was last added, to say so under the request. */
+  const [added, setAdded] = createSignal<string | null>(null);
+  /** The set on show in the view of sets: the one a request was just added to opens there. */
+  const [, setPickedSet] = createKept<string>(`task:${taskId}:api.set`, '');
   const [filter, setFilter] = createSignal('');
   /** Which operations the list holds. `null` until the user says: then what the task touched, if anything. */
   const [scope, setScope] = createKept<'touched' | 'all' | null>(`task:${taskId}:api.scope`, null);
@@ -199,7 +213,15 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     setSendProblem(null);
     setHanded(null);
     try {
-      const got = await core.request<ApiAnswer>('api.send', { taskId, address, method, path, headers, body });
+      const got = await core.request<ApiAnswer>('api.send', {
+        taskId,
+        address,
+        method,
+        path,
+        headers,
+        body,
+        times: times(),
+      });
       setAnswers((before) => ({ ...before, [at]: got }));
       setSentWith((before) => ({ ...before, [at]: { headers, body } }));
     } catch (error) {
@@ -215,6 +237,43 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     const made = answerForAgent(got, sentWith()[key()] ?? { headers: [], body: '' }, api()?.settings.headers ?? []);
     addShown(taskId, made.title, made.text);
     setHanded(made.title);
+  };
+
+  // ----- keeping a request in a set -----
+
+  const sets = () => api()?.sets ?? [];
+  /** Why the request on show cannot be kept in a set yet. `null` when it can. */
+  const cannotKeep = (): string | null => {
+    if (request().missing.length > 0) return `Fill in ${request().missing.join(', ')} in the path`;
+    if (!request().path.startsWith('/')) return 'The path starts with /';
+    return requestHeaders(operation(), draft()).problem;
+  };
+  const startAdding = () => {
+    setAdded(null);
+    setSendProblem(null);
+    setAdding(adding() ? null : { to: sets()[0]?.name ?? NEW_SET, name: '' });
+  };
+  const addToSet = async () => {
+    const choice = adding();
+    if (!choice || cannotKeep()) return;
+    const body = takesBody() ? draft().body : '';
+    const { headers } = requestHeaders(operation(), { ...draft(), body });
+    const one = { method: request().method, path: request().path, headers, body };
+    const into = sets().find((set) => set.name === choice.to);
+    const name = into ? into.name : choice.name.trim();
+    try {
+      await core.request('api.keepSet', {
+        taskId,
+        name,
+        requests: [...(into?.requests ?? []), one],
+        ignore: into?.ignore ?? [],
+      });
+      await load();
+      setAdding(null);
+      setAdded(name);
+    } catch (error) {
+      setSendProblem(said(error));
+    }
   };
 
   const keep = async (what: Record<string, unknown>) => {
@@ -284,6 +343,8 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                 setView('request');
                 setSendProblem(null);
                 setHanded(null);
+                setAdding(null);
+                setAdded(null);
               }}
             >
               <span class="api-method mono" data-method={shown().method}>
@@ -493,7 +554,21 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
 
       <div class="api-send">
         <button type="button" class="btn" disabled={sending() || refusal() !== null} onClick={() => void send()}>
-          {sending() ? 'Waiting for the answer' : 'Send'}
+          {sending() ? 'Waiting for the answer' : times() > 1 ? `Send ${times()} times` : 'Send'}
+        </button>
+        <label class="sr-only" for={`api-times-${taskId}`}>
+          How many times to send
+        </label>
+        <select
+          id={`api-times-${taskId}`}
+          class="issue-place"
+          value={String(times())}
+          onChange={(event) => setTimes(Number(event.currentTarget.value))}
+        >
+          <For each={TIMES}>{(n) => <option value={String(n)}>{n === 1 ? 'once' : `${n} times`}</option>}</For>
+        </select>
+        <button type="button" class="btn ghost" aria-expanded={adding() !== null} onClick={startAdding}>
+          Add to a set
         </button>
         <span class="mono api-url" aria-label="Where the request goes">
           {request().method} {api()?.address ? `http://${api()!.address}` : ''}
@@ -502,6 +577,73 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
       </div>
       <Show when={refusal() && api()?.address}>
         <p class="fine">{refusal()}.</p>
+      </Show>
+      <Show when={adding()}>
+        {(choice) => (
+          <form
+            class="api-add"
+            aria-label="Add the request to a set"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void addToSet();
+            }}
+          >
+            <label class="sr-only" for={`api-add-to-${taskId}`}>
+              Which set
+            </label>
+            <select
+              id={`api-add-to-${taskId}`}
+              class="issue-place"
+              value={choice().to}
+              onChange={(event) => setAdding({ ...choice(), to: event.currentTarget.value })}
+            >
+              <For each={sets()}>{(set) => <option value={set.name}>{set.name}</option>}</For>
+              <option value={NEW_SET}>A new set</option>
+            </select>
+            <Show when={choice().to === NEW_SET}>
+              <label class="sr-only" for={`api-add-name-${taskId}`}>
+                Name of the new set
+              </label>
+              <input
+                id={`api-add-name-${taskId}`}
+                class="field grow"
+                placeholder="The reads of the dashboard"
+                value={choice().name}
+                onInput={(event) => setAdding({ ...choice(), name: event.currentTarget.value })}
+              />
+            </Show>
+            <button
+              type="submit"
+              class="btn small"
+              disabled={cannotKeep() !== null || (choice().to === NEW_SET && choice().name.trim() === '')}
+            >
+              Add
+            </button>
+            <button type="button" class="btn small ghost" onClick={() => setAdding(null)}>
+              Cancel
+            </button>
+            <Show when={cannotKeep()}>
+              <span class="fine">{cannotKeep()}.</span>
+            </Show>
+          </form>
+        )}
+      </Show>
+      <Show when={added()}>
+        {(name) => (
+          <p class="fine" role="status">
+            Added to “{name()}”.{' '}
+            <button
+              type="button"
+              class="btn small ghost"
+              onClick={() => {
+                setPickedSet(name());
+                setView('sets');
+              }}
+            >
+              Open the set
+            </button>
+          </p>
+        )}
       </Show>
       <Show when={sendProblem()}>
         <p class="banner danger" role="alert">
@@ -517,9 +659,15 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                 {got().status} {got().reason}
               </span>
               <span class="fine">
-                {tookWords(got().took)} · {sizeWords(got().size)}
+                {(got().runs ?? []).length > 1 ? runsWords(got().runs!) : tookWords(got().took)} ·{' '}
+                {sizeWords(got().size)}
                 {got().cut ? ', the start of it' : ''}
               </span>
+              <Show when={(got().statuses ?? []).length > 1}>
+                <span class="tag" data-tone="refused">
+                  statuses {got().statuses!.join(', ')}
+                </span>
+              </Show>
               <span class="grow" />
               <Show when={handed()}>
                 <span class="fine">It goes along with your next message.</span>
@@ -588,6 +736,19 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
         </Show>
         <button
           type="button"
+          class="btn small"
+          classList={{ ghost: view() !== 'sets' }}
+          aria-pressed={view() === 'sets'}
+          title="Requests kept together, sent in rounds: alone, or against a service that runs the base branch"
+          onClick={() => setView(view() === 'sets' ? 'request' : 'sets')}
+        >
+          Sets
+          <Show when={sets().length > 0}>
+            <span class="count">{sets().length}</span>
+          </Show>
+        </button>
+        <button
+          type="button"
           class="btn small ghost"
           aria-expanded={setting()}
           onClick={() => (setting() ? setSetting(false) : openSettings())}
@@ -618,7 +779,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
             id={`api-base-${taskId}`}
             class="field mono"
             spellcheck={false}
-            placeholder="https://staging.example.com, to compare the contract with"
+            placeholder="localhost:8001 to compare times and answers too; https://staging.example.com for the contract alone"
             value={baseAt()}
             onInput={(event) => setBaseAt(event.currentTarget.value)}
           />
@@ -701,8 +862,10 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
             </ul>
           </nav>
           <Grip name="list" edge="right" label="Drag to make the list of operations wider or narrower" />
-          <Show when={view() === 'contract'} fallback={<Request />}>
-            <Contract />
+          <Show when={view() !== 'sets'} fallback={<ApiSets taskId={taskId} api={api} reload={load} />}>
+            <Show when={view() === 'contract'} fallback={<Request />}>
+              <Contract />
+            </Show>
           </Show>
         </div>
       </Show>

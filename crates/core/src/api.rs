@@ -20,8 +20,18 @@
 //!
 //! Requests go only to this computer, as with the page preview. The
 //! description of the base may be read from anywhere: it is only read.
+//!
+//! What the task changed in the contract is one question. What it changed in
+//! how the service behaves is another: a request can be sent many times to
+//! see how long it really takes, and requests kept together as a set (see
+//! `sets`) are sent to the task's service and to one that runs the base, in
+//! turns, to say how the times and the answers of the two compare (see
+//! `measure` and `answers`).
 
+pub mod answers;
 pub mod contract;
+pub mod measure;
+pub mod sets;
 pub mod spec;
 
 use crate::gitops;
@@ -67,6 +77,8 @@ const MOST_HEADERS: usize = 20;
 const MAX_HEADER: usize = 4096;
 /// The methods a request can be sent with.
 const SEND_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+/// How many times one request may be sent in a row, to see how long it takes.
+const MOST_TIMES: u64 = 50;
 
 fn address_key(task_id: &str) -> String {
     format!("task.{task_id}.api.address")
@@ -353,10 +365,14 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     }
 
     let settings = json!({ "address": set_address, "spec": set_spec, "base": set_base, "headers": headers });
+    let sets = sets::kept(manager, project_id);
+    // Times and answers are compared only with a base that runs on this computer.
+    let compare_with = measure::base_here(&set_base).ok().map(|base| base.authority());
     let Some((source, branch)) = found else {
         return Ok(json!({
             "address": address, "source": null, "title": "", "version": "", "prefix": "", "operations": [],
-            "note": note, "contract": null, "contractNote": null, "settings": settings
+            "note": note, "contract": null, "contractNote": null, "settings": settings,
+            "sets": sets, "compareWith": compare_with
         }));
     };
 
@@ -425,7 +441,9 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
         "note": if address.is_none() { Some("No service of this task is running. Start one in Run, or give its address, to send requests.".to_string()) } else { None },
         "contract": contract,
         "contractNote": contract_note,
-        "settings": settings
+        "settings": settings,
+        "sets": sets,
+        "compareWith": compare_with
     }))
 }
 
@@ -470,86 +488,197 @@ fn readable(kind: &str, bytes: &[u8]) -> bool {
     (said_text || kind.is_empty() || !bytes.contains(&0)) && std::str::from_utf8(bytes).is_ok()
 }
 
-/// Sends one request to the task's service and gives the answer with the time it took.
-fn send(manager: &Manager, params: &Value) -> Result<Value> {
-    let task_id = text(params, "taskId")?;
-    let task = manager.store().task(task_id)?;
-    let address = text(params, "address")?;
-    let target = Target::parse(address)?;
-    let method = text(params, "method")?.to_ascii_uppercase();
+/// A method as a request can be sent with it.
+fn request_method(given: &str) -> Result<String> {
+    let method = given.trim().to_ascii_uppercase();
     if !SEND_METHODS.contains(&method.as_str()) {
         bail!("{method} is not a method a request can be sent with here");
     }
-    let path = text(params, "path")?;
+    Ok(method)
+}
+
+/// A path as a request can go to it.
+fn request_path(path: &str) -> Result<()> {
     if !path.starts_with('/') || path.len() > 8192 || path.chars().any(|sign| sign.is_control() || sign == ' ') {
         bail!("The path of a request starts with / and has no spaces in it. Write a space as %20.");
     }
-    let body = params.get("body").and_then(Value::as_str).unwrap_or_default();
+    Ok(())
+}
 
-    // The headers kept for the project first, so the ones of this request can say otherwise.
-    let mut headers = kept_headers(manager, &task.project_id);
-    for (name, value) in headers_param(params)? {
-        headers.retain(|(known, _)| !known.eq_ignore_ascii_case(&name));
-        headers.push((name, value));
-    }
-    let url = format!("{}{path}", target.origin());
-    let mut request = ureq::http::Request::builder().method(method.as_str()).uri(&url);
-    for (name, value) in &headers {
-        request = request.header(name, value);
-    }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(SEND_PATIENCE))
+/// What sends requests: with this much patience for each, and with no redirect followed.
+/// One of these keeps its connection, so requests sent one after another do not each open their own.
+fn sender(patience: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(patience))
         .http_status_as_error(false)
         // A redirect is an answer to look at, not one to follow.
         .max_redirects(0)
         .max_redirects_will_error(false)
         .build()
-        .into();
+        .into()
+}
+
+/// What a request came back with.
+struct Got {
+    status: u16,
+    reason: &'static str,
+    headers: Vec<(String, String)>,
+    /// The body, up to what was asked for.
+    bytes: Vec<u8>,
+    /// There was more of it than was read.
+    cut: bool,
+    took: Duration,
+}
+
+/// Why a request got no answer.
+enum Failed {
+    /// Nothing came in the time given.
+    Late,
+    /// Nothing listens at the address.
+    Silent,
+    Other(String),
+}
+
+impl Failed {
+    /// The failure in words, for a service at `authority` asked with this much patience.
+    fn worded(&self, authority: &str, patience: Duration) -> String {
+        match self {
+            Failed::Late => format!("No answer came in {} seconds", patience.as_secs()),
+            Failed::Silent => {
+                format!("Nothing answers at {authority}. Start the service in Run, or give another address.")
+            }
+            Failed::Other(why) => why.clone(),
+        }
+    }
+}
+
+/// Sends one request and reads at most `most` bytes of the answer. The time is from the first
+/// byte sent to the last byte read.
+fn call(
+    agent: &ureq::Agent,
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: &str,
+    most: u64,
+) -> Result<Got, Failed> {
+    let mut request = ureq::http::Request::builder().method(method).uri(url);
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    let unmade = |error: ureq::http::Error| Failed::Other(format!("The request could not be made: {error}"));
     let started = Instant::now();
     let sent = match body.is_empty() {
-        true => agent.run(request.body(()).map_err(|error| anyhow!("The request could not be made: {error}"))?),
-        false => {
-            agent.run(request.body(body.as_bytes()).map_err(|error| anyhow!("The request could not be made: {error}"))?)
-        }
+        true => agent.run(request.body(()).map_err(unmade)?),
+        false => agent.run(request.body(body.as_bytes()).map_err(unmade)?),
     };
     let mut response = match sent {
         Ok(response) => response,
-        Err(ureq::Error::Timeout(_)) => bail!("No answer came in {} seconds", SEND_PATIENCE.as_secs()),
-        Err(ureq::Error::Io(_) | ureq::Error::ConnectionFailed) => {
-            bail!("Nothing answers at {}. Start the service in Run, or give another address.", target.authority())
-        }
-        Err(error) => bail!("The request could not be sent: {error}"),
+        Err(ureq::Error::Timeout(_)) => return Err(Failed::Late),
+        Err(ureq::Error::Io(_) | ureq::Error::ConnectionFailed) => return Err(Failed::Silent),
+        Err(error) => return Err(Failed::Other(format!("The request could not be sent: {error}"))),
     };
     let mut bytes = Vec::new();
-    let read = response.body_mut().as_reader().take(MAX_ANSWER + 1).read_to_end(&mut bytes);
-    let took = started.elapsed().as_millis() as u64;
+    let read = response.body_mut().as_reader().take(most + 1).read_to_end(&mut bytes);
+    let took = started.elapsed();
     if let Err(error) = read {
-        bail!("The answer broke off while it was read: {error}");
+        return Err(Failed::Other(format!("The answer broke off while it was read: {error}")));
     }
-    let cut = bytes.len() as u64 > MAX_ANSWER;
-    bytes.truncate(MAX_ANSWER as usize);
-    let answered: Vec<(String, String)> = response
+    let cut = bytes.len() as u64 > most;
+    bytes.truncate(most as usize);
+    let headers = response
         .headers()
         .iter()
         .map(|(name, value)| (name.as_str().to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned()))
         .collect();
+    Ok(Got {
+        status: response.status().as_u16(),
+        reason: response.status().canonical_reason().unwrap_or_default(),
+        headers,
+        bytes,
+        cut,
+        took,
+    })
+}
+
+/// A time in milliseconds with one sign after the point: a service on this computer answers in a few.
+fn millis(took: Duration) -> f64 {
+    (took.as_secs_f64() * 10_000.0).round() / 10.0
+}
+
+/// The headers a request of a project goes with: the ones kept for the project first, so the
+/// ones of the request itself can say otherwise.
+fn with_kept(manager: &Manager, project_id: &str, own: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut headers = kept_headers(manager, project_id);
+    for (name, value) in own {
+        headers.retain(|(known, _)| !known.eq_ignore_ascii_case(&name));
+        headers.push((name, value));
+    }
+    headers
+}
+
+/// Sends one request to the task's service and gives the answer with the time it took.
+/// With `times`, it is sent that many times one after another: the answer is the last one, and
+/// `runs` has the time of each, to see how much the time moves by itself.
+fn send(manager: &Manager, params: &Value) -> Result<Value> {
+    let task_id = text(params, "taskId")?;
+    let task = manager.store().task(task_id)?;
+    let address = text(params, "address")?;
+    let target = Target::parse(address)?;
+    let method = request_method(text(params, "method")?)?;
+    let path = text(params, "path")?;
+    request_path(path)?;
+    let body = params.get("body").and_then(Value::as_str).unwrap_or_default();
+    let times = params.get("times").and_then(Value::as_u64).unwrap_or(1);
+    if !(1..=MOST_TIMES).contains(&times) {
+        bail!("A request is sent between 1 and {MOST_TIMES} times");
+    }
+
+    let headers = with_kept(manager, &task.project_id, headers_param(params)?);
+    let url = format!("{}{path}", target.origin());
+    let agent = sender(SEND_PATIENCE);
+    let mut runs: Vec<f64> = Vec::new();
+    let mut statuses: Vec<u16> = Vec::new();
+    let mut last: Option<Got> = None;
+    for turn in 1..=times {
+        match call(&agent, &method, &url, &headers, body, MAX_ANSWER) {
+            Ok(got) => {
+                runs.push(millis(got.took));
+                if !statuses.contains(&got.status) {
+                    statuses.push(got.status);
+                }
+                last = Some(got);
+            }
+            Err(failed) => {
+                let why = failed.worded(&target.authority(), SEND_PATIENCE);
+                match times {
+                    1 => bail!("{why}"),
+                    _ => bail!("Request {turn} of {times}: {why}"),
+                }
+            }
+        }
+    }
+    let got = last.expect("a request is sent at least once");
     let kind =
-        answered.iter().find(|(name, _)| name == "content-type").map(|(_, value)| value.clone()).unwrap_or_default();
+        got.headers.iter().find(|(name, _)| name == "content-type").map(|(_, value)| value.clone()).unwrap_or_default();
     // A text cut in the middle of a sign is still text up to there.
-    let whole = match std::str::from_utf8(&bytes) {
-        Err(error) if cut => &bytes[..error.valid_up_to()],
-        _ => &bytes[..],
+    let whole = match std::str::from_utf8(&got.bytes) {
+        Err(error) if got.cut => &got.bytes[..error.valid_up_to()],
+        _ => &got.bytes[..],
     };
     let is_text = readable(&kind, whole);
     Ok(json!({
-        "status": response.status().as_u16(),
-        "reason": response.status().canonical_reason().unwrap_or_default(),
-        "headers": answered,
+        "status": got.status,
+        "reason": got.reason,
+        "headers": got.headers,
         "body": if is_text { String::from_utf8_lossy(whole).into_owned() } else { String::new() },
         "kind": if !is_text { "binary" } else if kind.contains("json") { "json" } else { "text" },
-        "size": bytes.len(),
-        "cut": cut,
-        "took": took,
+        "size": got.bytes.len(),
+        "cut": got.cut,
+        "took": got.took.as_millis() as u64,
+        // The time of each sending, and every status that came: only when it was sent more than once.
+        "runs": if times > 1 { json!(runs) } else { Value::Null },
+        "statuses": if times > 1 { json!(statuses) } else { Value::Null },
         "sent": { "method": method, "url": url }
     }))
 }
@@ -563,7 +692,15 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
 /// - `api.get { taskId, guess? }` gives the address, the operations and what the task changed.
 ///   `guess` is the addresses of the services that run, to ask when the user gave none.
 /// - `api.set { taskId, address?, spec?, base?, headers? }` keeps a choice.
-/// - `api.send { taskId, address, method, path, headers?, body? }` gives the answer of the service.
+/// - `api.send { taskId, address, method, path, headers?, body?, times? }` gives the answer of the
+///   service; with `times`, the last of that many, and the time of each.
+/// - `api.keepSet { taskId, name, was?, requests, ignore? }` keeps requests together under a name,
+///   for the project. `was` is the name the set had, when it is given another.
+/// - `api.dropSet { taskId, name }` forgets a set.
+/// - `api.run { taskId, address, name, rounds?, base?, changing? }` sends the requests of a set, in
+///   rounds; with `base`, to the service that runs the base as well, and compares the two.
+///   `api.progress` is broadcast while it goes.
+/// - `api.stop { taskId }` ends a run that is going after the request it is at.
 ///
 /// They wait for a service, so they run off the event loop.
 pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<Value> {
@@ -573,6 +710,10 @@ pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<V
         "api.get" => get(&manager, &params),
         "api.set" => set(&manager, &params),
         "api.send" => send(&manager, &params),
+        "api.keepSet" => sets::keep(&manager, &params),
+        "api.dropSet" => sets::drop(&manager, &params),
+        "api.run" => measure::run(&manager, &params),
+        "api.stop" => measure::stop(&params),
         other => bail!("Unknown method: {other}"),
     })
     .await?
