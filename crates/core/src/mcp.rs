@@ -99,6 +99,12 @@ impl Manager {
         *self.mcp_base.lock().unwrap() = Some(base);
     }
 
+    /// Where the core's own web server listens, such as `http://127.0.0.1:50127`. `None` when the
+    /// core serves nothing (a test without a listener).
+    pub fn own_address(&self) -> Option<String> {
+        self.mcp_base.lock().unwrap().clone()
+    }
+
     /// The server to name to a task's agent when its session opens: the
     /// core's own address with a key made for this task. `None` when the core
     /// serves nothing (a test without a listener).

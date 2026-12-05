@@ -27,12 +27,20 @@
 //! `sets`) are sent to the task's service and to one that runs the base, in
 //! turns, to say how the times and the answers of the two compare (see
 //! `measure` and `answers`).
+//!
+//! And where the time of a request went is a third: a service that runs with
+//! OpenTelemetry's instrumentation says what it did for a request, the core
+//! takes that in (see `traces` and `otlp`) and splits the time into the
+//! database, other services and the service's own code (see `breakdown`).
 
 pub mod answers;
+pub mod breakdown;
 pub mod contract;
 pub mod measure;
+pub mod otlp;
 pub mod sets;
 pub mod spec;
+pub mod traces;
 
 use crate::gitops;
 use crate::preview::Target;
@@ -368,11 +376,13 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     let sets = sets::kept(manager, project_id);
     // Times and answers are compared only with a base that runs on this computer.
     let compare_with = measure::base_here(&set_base).ok().map(|base| base.authority());
+    // Where a service of this task sends its traces, when the core listens at all.
+    let traces_to = manager.own_address().map(|base| traces::address(&base, task_id));
     let Some((source, branch)) = found else {
         return Ok(json!({
             "address": address, "source": null, "title": "", "version": "", "prefix": "", "operations": [],
             "note": note, "contract": null, "contractNote": null, "settings": settings,
-            "sets": sets, "compareWith": compare_with
+            "sets": sets, "compareWith": compare_with, "tracesTo": traces_to
         }));
     };
 
@@ -443,7 +453,8 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
         "contractNote": contract_note,
         "settings": settings,
         "sets": sets,
-        "compareWith": compare_with
+        "compareWith": compare_with,
+        "tracesTo": traces_to
     }))
 }
 
@@ -634,13 +645,22 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
         bail!("A request is sent between 1 and {MOST_TIMES} times");
     }
 
-    let headers = with_kept(manager, &task.project_id, headers_param(params)?);
+    let mut headers = with_kept(manager, &task.project_id, headers_param(params)?);
     let url = format!("{}{path}", target.origin());
     let agent = sender(SEND_PATIENCE);
     let mut runs: Vec<f64> = Vec::new();
     let mut statuses: Vec<u16> = Vec::new();
     let mut last: Option<Got> = None;
+    // The last sending says which trace it is: a service that runs with instrumentation then
+    // sends what it did for it (see `traces`). One that does not takes the header for nothing.
+    let mut trace: Option<String> = None;
+    let traced = !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("traceparent"));
     for turn in 1..=times {
+        if turn == times && traced {
+            let (id, header) = traces::begin(task_id);
+            headers.push(("traceparent".into(), header));
+            trace = Some(id);
+        }
         match call(&agent, &method, &url, &headers, body, MAX_ANSWER) {
             Ok(got) => {
                 runs.push(millis(got.took));
@@ -679,7 +699,30 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
         // The time of each sending, and every status that came: only when it was sent more than once.
         "runs": if times > 1 { json!(runs) } else { Value::Null },
         "statuses": if times > 1 { json!(statuses) } else { Value::Null },
+        "trace": trace,
         "sent": { "method": method, "url": url }
+    }))
+}
+
+/// How long the trace of a request is waited for: a service sends its spans in batches, a
+/// moment after it answers. One that was never heard from most likely sends none.
+const TRACE_PATIENCE: Duration = Duration::from_secs(7);
+const TRACE_PATIENCE_UNHEARD: Duration = Duration::from_millis(1500);
+/// A service heard from this lately is taken to be instrumented still.
+const HEARD_LATELY: Duration = Duration::from_secs(15 * 60);
+
+/// Where the time of a request went, once the service has said. `breakdown` is `null` when it
+/// did not say in time; `heard` then tells a service that sends traces from one that does not.
+fn trace(manager: &Manager, params: &Value) -> Result<Value> {
+    let task_id = text(params, "taskId")?;
+    manager.store().task(task_id)?;
+    let id = text(params, "trace")?;
+    let heard = traces::heard(task_id, HEARD_LATELY);
+    let found = traces::wait(task_id, id, if heard { TRACE_PATIENCE } else { TRACE_PATIENCE_UNHEARD });
+    Ok(json!({
+        "breakdown": found,
+        "heard": heard || traces::heard(task_id, HEARD_LATELY),
+        "tracesTo": manager.own_address().map(|base| traces::address(&base, task_id))
     }))
 }
 
@@ -701,6 +744,8 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
 ///   rounds; with `base`, to the service that runs the base as well, and compares the two.
 ///   `api.progress` is broadcast while it goes.
 /// - `api.stop { taskId }` ends a run that is going after the request it is at.
+/// - `api.trace { taskId, trace }` gives where the time of a request went, by the trace
+///   `api.send` named, once the service has sent it.
 ///
 /// They wait for a service, so they run off the event loop.
 pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<Value> {
@@ -714,6 +759,7 @@ pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<V
         "api.dropSet" => sets::drop(&manager, &params),
         "api.run" => measure::run(&manager, &params),
         "api.stop" => measure::stop(&params),
+        "api.trace" => trace(&manager, &params),
         other => bail!("Unknown method: {other}"),
     })
     .await?
