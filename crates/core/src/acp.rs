@@ -79,6 +79,9 @@ pub struct Connection {
     in_order: Arc<AtomicBool>,
     next_id: AtomicU64,
     child: Mutex<Option<Child>>,
+    /// Set once the agent is gone or going: it is being stopped, or its output has ended.
+    /// From then on nothing is asked of it. See `request`.
+    ended: Arc<AtomicBool>,
     /// A second way into the stream of what the agent sends, to say "closed"
     /// when the agent was stopped but something it started keeps its output open.
     closed: mpsc::UnboundedSender<Incoming>,
@@ -151,6 +154,8 @@ impl Connection {
         let reader_pending = pending.clone();
         let in_order = Arc::new(AtomicBool::new(false));
         let reader_in_order = in_order.clone();
+        let ended = Arc::new(AtomicBool::new(false));
+        let reader_ended = ended.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -163,7 +168,9 @@ impl Connection {
                 };
                 Self::dispatch(message, &reader_pending, &incoming_tx, reader_in_order.load(Ordering::SeqCst));
             }
-            // The agent is gone: nobody will answer what is still pending.
+            // The agent is gone: nobody will answer what is still pending. Said first, so that
+            // a question put from now on is not added to those that were just told.
+            reader_ended.store(true, Ordering::SeqCst);
             let waiting: Vec<_> = reader_pending.lock().unwrap().drain().collect();
             for (_, tx) in waiting {
                 let _ = tx.send(Err(RpcError::closed()));
@@ -177,6 +184,7 @@ impl Connection {
             in_order,
             next_id: AtomicU64::new(1),
             child: Mutex::new(Some(child)),
+            ended,
             closed,
         });
         Ok((connection, incoming_rx))
@@ -231,16 +239,31 @@ impl Connection {
     }
 
     /// Sends a request and waits for the agent's answer.
+    ///
+    /// An agent that has ended is asked nothing: the answer is "it stopped", at once. Everyone who
+    /// was waiting is told so when the agent ends, and a question put after that would wait for good.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, tx);
+        // Looked at after the question is on the list: the end is marked before the list is emptied,
+        // so a question either sees the mark here or is on the list when it is emptied.
+        if self.has_ended() {
+            self.pending.lock().unwrap().remove(&id);
+            return Err(RpcError::closed());
+        }
         let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string();
         if self.outgoing.send(line).is_err() {
             self.pending.lock().unwrap().remove(&id);
             return Err(RpcError::closed());
         }
         rx.await.unwrap_or_else(|_| Err(RpcError::closed()))
+    }
+
+    /// Whether the agent is gone or going: it was told to stop, or its output has ended.
+    /// Such an agent may still be on record for a moment, while what it left is written down.
+    pub fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 
     /// Sends a notification: no answer is expected.
@@ -269,6 +292,8 @@ impl Connection {
     /// Stops the agent process and everything it started. Safe to call more than once.
     pub async fn kill(&self) {
         let Some(mut child) = self.child.lock().await.take() else { return };
+        // From here on the agent is going: nothing more is asked of it.
+        self.ended.store(true, Ordering::SeqCst);
         if let Some(pid) = child.id() {
             kill_family(pid);
         }
