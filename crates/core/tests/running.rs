@@ -834,3 +834,82 @@ async fn a_script_waits_for_the_install_and_is_started_only_when_it_ended_well()
         state.terminals.find(&id, "run:worker").is_none() && state.terminals.last_exit(&id, "run:worker").is_none()
     );
 }
+
+#[tokio::test]
+async fn with_traces_switched_on_a_python_service_is_started_with_the_instrumentation_and_told_where_to_send() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new("run-trace");
+    let options = ae_core::Options { port: ae_core::Port::Free { prefer: None }, ..Default::default() };
+    let core = ae_core::startup::serve(sandbox.manager(), &options).await.unwrap();
+    let state = core.state().clone();
+    let project = state.manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let id = idle_task(&state, &project.id).await;
+    let folder = state.manager.cwd(&id).unwrap();
+
+    // A service of the project's own environment, and the wrapper beside it. Each writes down how it was started.
+    std::fs::create_dir_all(folder.join(".venv/bin")).unwrap();
+    let program = |name: &str, text: &str| {
+        let path = folder.join(".venv/bin").join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{text}\nsleep 30\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    program("uvicorn", "echo \"plain $*\" >> started.log; env | grep -c '^OTEL_' >> started.log");
+    std::fs::write(folder.join("Procfile"), "api: .venv/bin/uvicorn main:app\n").unwrap();
+    let log = folder.join("started.log");
+    let started = |wanted: usize| {
+        let log = log.clone();
+        async move {
+            for _ in 0..200 {
+                let text = std::fs::read_to_string(&log).unwrap_or_default();
+                if text.lines().count() >= wanted {
+                    return text;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("the service did not start: {}", std::fs::read_to_string(&log).unwrap_or_default());
+        }
+    };
+
+    // Off until the user says: the service is started exactly as the project says, with nothing added.
+    let before = dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(before["trace"]["on"], false);
+    let to = before["trace"]["to"].as_str().unwrap().to_string();
+    assert!(to.ends_with(&format!("/otlp/{id}")), "{to}");
+    dispatch(&state, "run.start", &json!({ "taskId": id, "service": "api" })).await.unwrap();
+    assert_eq!(started(2).await, "plain main:app\n0\n");
+
+    // Switched on without the wrapper in the environment: said, and the service still starts as it was.
+    let on = dispatch(&state, "run.trace", &json!({ "taskId": id, "on": true })).await.unwrap();
+    assert_eq!(on["trace"]["on"], true);
+    let note = on["trace"]["notes"][0].as_str().unwrap();
+    assert!(note.starts_with("opentelemetry-instrument is not in .venv/bin"), "{note}");
+
+    // With the wrapper there, a restart puts it before the command and gives the values that say where to send.
+    program("opentelemetry-instrument", "echo \"traced $*\" >> started.log; env | grep '^OTEL_' | sort >> started.log");
+    let ready = dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(ready["trace"]["notes"], json!([]));
+    std::fs::remove_file(&log).unwrap();
+    dispatch(&state, "run.restart", &json!({ "taskId": id, "service": "api" })).await.unwrap();
+    let text = started(7).await;
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "traced .venv/bin/uvicorn main:app");
+    assert_eq!(
+        lines[1..],
+        [
+            "OTEL_BSP_SCHEDULE_DELAY=500",
+            format!("OTEL_EXPORTER_OTLP_ENDPOINT={to}").as_str(),
+            "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf",
+            "OTEL_LOGS_EXPORTER=none",
+            "OTEL_METRICS_EXPORTER=none",
+            "OTEL_TRACES_EXPORTER=otlp"
+        ]
+    );
+
+    // Switched off again, the next start is the project's own.
+    dispatch(&state, "run.trace", &json!({ "taskId": id, "on": false })).await.unwrap();
+    std::fs::remove_file(&log).unwrap();
+    dispatch(&state, "run.restart", &json!({ "taskId": id, "service": "api" })).await.unwrap();
+    assert_eq!(started(2).await, "plain main:app\n0\n");
+    dispatch(&state, "run.stop", &json!({ "taskId": id })).await.unwrap();
+    core.stop().await.unwrap();
+}

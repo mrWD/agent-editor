@@ -15,6 +15,7 @@
 mod commands;
 pub mod env;
 pub mod resources;
+pub mod trace;
 
 pub use commands::command;
 pub(crate) use commands::place_of;
@@ -179,6 +180,19 @@ pub struct RunState {
     /// `None` for a project without a `package.json`.
     pub dependencies: Option<Dependencies>,
     pub databases: Vec<Database>,
+    /// Whether what is started is started to send traces, and where to.
+    pub trace: Traced,
+}
+
+/// The switch that starts services with OpenTelemetry's instrumentation (see `trace`).
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Traced {
+    pub on: bool,
+    /// Where the traces go. `None` when the core takes none.
+    pub to: Option<String>,
+    /// What could not be started with the instrumentation, and what to do about it.
+    pub notes: Vec<String>,
 }
 
 /// A task as the runner sees it: where it works and what its programs are given.
@@ -193,9 +207,21 @@ pub struct Place {
     pub env: Vec<(String, String)>,
     /// The values among them that must not be shown, to clean messages of.
     pub secrets: Vec<String>,
+    /// Where what is started sends its traces, when the user switched that on. The values that
+    /// say so are in `env` already; this also puts the instrumentation before a Python command.
+    pub trace: Option<String>,
 }
 
 impl Place {
+    /// The command a script is started with: its own, or, when traces are wanted and it is a
+    /// Python service, its own with the instrumentation before it.
+    pub(crate) fn started_as(&self, command: &str) -> String {
+        match &self.trace {
+            Some(_) => trace::command(&self.root, command).command,
+            None => command.to_string(),
+        }
+    }
+
     /// A task without its environment: enough for stopping and removing.
     pub fn bare(task_id: &str, project: &str, root: &Path) -> Self {
         Self {
@@ -204,6 +230,7 @@ impl Place {
             root: root.to_path_buf(),
             env: vec![],
             secrets: vec![],
+            trace: None,
         }
     }
 
@@ -771,6 +798,7 @@ impl Runner {
             profile: FULL_STACK.into(),
             dependencies,
             databases: found_databases,
+            trace: Traced::default(),
         }
     }
 
@@ -852,7 +880,7 @@ impl Runner {
                         self.terminals.run(
                             task_id,
                             root,
-                            &script.command,
+                            &place.started_as(&script.command),
                             &format!("run:{}", script.name),
                             &place.env,
                         )?;
@@ -893,6 +921,36 @@ impl Runner {
             .filter_map(|p| p.get("PublishedPort").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()))
             .collect();
         let moved = free_ports(&mut config, &|port| mine.contains(&port) || port_is_free(port));
+        // With traces switched on, every service that is not a database is told where to send them.
+        // Whether it does is the image's to say: nothing is put before a command inside a container.
+        if let Some(address) = &place.trace {
+            let given = trace::env(&trace::in_container(address));
+            for service in config.get_mut("services").and_then(Value::as_object_mut).into_iter().flatten() {
+                let image = service.1.get("image").and_then(Value::as_str).unwrap_or_default().to_string();
+                if is_database(&image) {
+                    continue;
+                }
+                let Some(service) = service.1.as_object_mut() else { continue };
+                let environment = service.entry("environment").or_insert_with(|| json!({}));
+                match environment {
+                    Value::Object(values) => {
+                        for (name, value) in &given {
+                            values.entry(name.clone()).or_insert_with(|| json!(value));
+                        }
+                    }
+                    Value::Array(lines) => {
+                        for (name, value) in &given {
+                            let named =
+                                |line: &Value| line.as_str().is_some_and(|line| line.split('=').next() == Some(name));
+                            if !lines.iter().any(named) {
+                                lines.push(json!(format!("{name}={value}")));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
 
         let task_file = self.task_file(task_id);
         std::fs::create_dir_all(task_file.parent().context("The data folder has no place for this task")?)?;
@@ -966,7 +1024,8 @@ impl Runner {
                     for script in scripts(&place.root).into_iter().filter(|script| names.contains(&script.name)) {
                         let purpose = format!("run:{}", script.name);
                         if terminals.find(task_id, &purpose).is_none() {
-                            let _ = terminals.run(task_id, &place.root, &script.command, &purpose, &place.env);
+                            let command = place.started_as(&script.command);
+                            let _ = terminals.run(task_id, &place.root, &command, &purpose, &place.env);
                         }
                     }
                 }

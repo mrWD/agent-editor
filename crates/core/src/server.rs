@@ -1263,8 +1263,8 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         }
 
         "run.state" | "run.start" | "run.restart" | "run.stop" | "run.logs" | "run.shell" | "run.profile"
-        | "run.saveProfile" | "run.removeProfile" | "env.get" | "env.set" | "deps.install" | "db.reset"
-        | "resources.get" | "resources.cleanUp" => crate::runner::command(state, method, params).await,
+        | "run.saveProfile" | "run.removeProfile" | "run.trace" | "env.get" | "env.set" | "deps.install"
+        | "db.reset" | "resources.get" | "resources.cleanUp" => crate::runner::command(state, method, params).await,
 
         "lsp.start" | "lsp.send" | "lsp.setFormatOnSave" => state.lsp.command(method, params).await,
         "preview.state" | "preview.open" | "preview.close" | "preview.remember" => {

@@ -19,7 +19,7 @@
 //! not hold up a press on "Stop".
 
 use super::env::{self, TaskEnv};
-use super::{FULL_STACK, Place, Profile, Runner, resources};
+use super::{FULL_STACK, Place, Profile, Runner, Traced, resources, trace};
 use crate::server::AppState;
 use crate::tasks::Manager;
 use anyhow::{Result, anyhow, bail};
@@ -61,9 +61,31 @@ fn wanted(manager: &Manager, project_id: &str) -> Option<Vec<String>> {
     kept.into_iter().find(|profile| profile.name == chosen).map(|profile| profile.services)
 }
 
+fn trace_key(task_id: &str) -> String {
+    format!("task.{task_id}.run.trace")
+}
+
+/// Whether the user switched traces on for what this task starts. Off until then.
+fn trace_wanted(manager: &Manager, task_id: &str) -> bool {
+    manager.store().setting(&trace_key(task_id)).ok().flatten().as_deref() == Some("on")
+}
+
 /// The state of a task's Run tab, with the project's profiles in it.
 fn shown(manager: &Manager, runner: &Runner, place: &Place, project_id: &str) -> Value {
     let mut state = runner.state(place);
+    let on = trace_wanted(manager, &place.task_id);
+    state.trace = Traced {
+        on,
+        to: manager.own_address().map(|base| crate::api::traces::address(&base, &place.task_id)),
+        // What a Python script could not be given, said before it is started and after.
+        notes: match on {
+            true => super::scripts(&place.root)
+                .iter()
+                .filter_map(|script| trace::command(&place.root, &script.command).note)
+                .collect(),
+            false => Vec::new(),
+        },
+    };
     let kept = kept_profiles(manager, project_id);
     let chosen = chosen_profile(manager, project_id, &kept);
     if let Some(profile) = kept.iter().find(|profile| profile.name == chosen) {
@@ -134,13 +156,25 @@ fn place_with_env(manager: &Manager, task_id: &str) -> Result<(Place, String, (T
     // A project that is gone from the list still has the task's folder to read from.
     let project_dir = project.as_ref().map_or_else(|| root.clone(), |project| PathBuf::from(&project.path));
     let task_env = TaskEnv::read(manager.data_dir(), task_id, &root, &project_dir);
-    let place = Place {
+    let mut place = Place {
         task_id: task_id.to_string(),
         project: project.map_or_else(|| "project".into(), |project| project.name),
         root,
         env: task_env.pairs(),
         secrets: task_env.secrets(),
+        trace: None,
     };
+    // Switched on by the user for this task, and only then: what is started is given where to
+    // send its traces. A value of the task's own environment says otherwise, if there is one.
+    let to = manager.own_address().filter(|_| trace_wanted(manager, task_id));
+    if let Some(address) = to.map(|base| crate::api::traces::address(&base, task_id)) {
+        for (name, value) in trace::env(&address) {
+            if !place.env.iter().any(|(known, _)| known == &name) {
+                place.env.push((name, value));
+            }
+        }
+        place.trace = Some(address);
+    }
     Ok((place, task.row.project_id, (task_env, project_dir)))
 }
 
@@ -177,6 +211,11 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
             manager.store().set_setting(&chosen_key(project_id), (name != FULL_STACK).then_some(name)).map(|()| None)
         }
         "run.saveProfile" => save_profile(manager, runner, &place, project_id, params).map(|()| None),
+        // Kept for the task. What runs already runs on as it was started: a restart takes the switch up.
+        "run.trace" => {
+            let on = params.get("on").and_then(Value::as_bool).unwrap_or(false);
+            manager.store().set_setting(&trace_key(task_id), on.then_some("on")).map(|()| None)
+        }
         "run.removeProfile" => {
             let name = text(params, "name")?;
             let mut kept = kept_profiles(manager, project_id);
