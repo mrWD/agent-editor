@@ -122,16 +122,29 @@ mod unix {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
+        use std::io::Write;
 
         /// A stand-in for a shell: a script that gets the same arguments a real shell would.
+        ///
+        /// Another program writes the script. Written from here, the file would be open for writing in
+        /// this process for a moment; a test that starts a program on another thread at that moment
+        /// hands the open file to what it starts, and Linux does not run a file that anyone still has
+        /// open for writing ("Text file busy"). The shell was then never started, and the test failed
+        /// now and then.
         fn fake_shell(name: &str, script: &str) -> PathBuf {
             let dir = std::env::temp_dir().join(format!("ae-shell-env-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("shell");
-            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut writer = Command::new("/bin/sh")
+                .args(["-c", r#"cat > "$0" && chmod 755 "$0""#])
+                .arg(&path)
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            // The pipe is closed as soon as the text is in it, and `cat` ends with it.
+            writer.stdin.take().unwrap().write_all(format!("#!/bin/sh\n{script}\n").as_bytes()).unwrap();
+            assert!(writer.wait().unwrap().success(), "the stand-in shell is written");
             path
         }
 
