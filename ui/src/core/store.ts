@@ -1691,7 +1691,13 @@ export type EnvValue = {
   project: { value: string; from: string } | null;
 };
 
-export type TaskEnv = { files: string[]; values: EnvValue[]; own: number };
+export type TaskEnv = {
+  files: string[];
+  values: EnvValue[];
+  own: number;
+  /** What the project's example names and nothing here gives a value. */
+  missing?: string[];
+};
 
 /** Something another task has running. */
 export type RunOther = {

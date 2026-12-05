@@ -3,6 +3,7 @@
 // It runs inside the app's page, which the interface cannot touch from outside,
 // and does three things when the interface asks: shows the page in a light or a
 // dark theme, lets the user pick an element, and lets the user draw on the page.
+// It also notes what the page asks its services for, to say so when asked.
 // It talks to the interface in messages between windows and to nobody else.
 //
 // Plain JavaScript without anything newer than every current browser engine
@@ -81,7 +82,143 @@
         // Asked after every load, so the interface knows whether this page can be talked to.
         say('here', {});
         break;
+      case 'requests':
+        say('requests', { list: asked.slice(), now: Math.round(clock()), full: asked.length >= MOST_ASKED });
+        break;
+      case 'forget':
+        // A new recording without a new load: what comes from now on is what is noted.
+        asked = [];
+        break;
     }
+  }
+
+  // ---------- what the page asks for ----------
+  //
+  // A person waits for a screen, not for a request, and a screen asks for many things at once.
+  // So every request the page makes with `fetch` or `XMLHttpRequest` is noted: where it went,
+  // when it began and ended, what it was answered, and what it was sent with, so the same
+  // requests can be sent again. The requests themselves go out and come back untouched.
+
+  /** The requests of this page since it loaded, or since it was told to forget. */
+  var asked = [];
+  var MOST_ASKED = 300;
+  /** A body longer than this is not kept: such a request is noted without it. */
+  var MOST_BODY = 64 * 1024;
+
+  function clock() {
+    return window.performance && typeof performance.now === 'function' ? performance.now() : Date.now();
+  }
+
+  function note(method, address) {
+    if (asked.length >= MOST_ASKED) return null;
+    var whole;
+    try {
+      whole = new URL(String(address), window.location.href).href;
+    } catch (error) {
+      return null;
+    }
+    // What the relay answers itself is ours, not the page's.
+    if (!/^https?:/.test(whole) || whole.indexOf('/__ae_preview/') >= 0) return null;
+    var one = {
+      method: String(method || 'GET').toUpperCase(),
+      url: whole,
+      start: Math.round(clock()),
+      took: null,
+      status: null,
+      headers: [],
+      body: '',
+    };
+    asked.push(one);
+    return one;
+  }
+
+  function ended(one, status) {
+    if (!one) return;
+    one.took = Math.max(0, Math.round(clock() - one.start));
+    one.status = status;
+  }
+
+  function keepHeaders(given, into) {
+    if (!given) return;
+    if (typeof given.forEach === 'function' && !Array.isArray(given)) {
+      given.forEach(function (value, name) {
+        into.push([String(name), String(value)]);
+      });
+    } else if (Array.isArray(given)) {
+      given.forEach(function (pair) {
+        if (pair && pair.length === 2) into.push([String(pair[0]), String(pair[1])]);
+      });
+    } else if (typeof given === 'object') {
+      for (var name in given) into.push([name, String(given[name])]);
+    }
+  }
+
+  if (typeof window.fetch === 'function') {
+    var nativeFetch = window.fetch;
+    window.fetch = function (input, init) {
+      var one = null;
+      try {
+        var isRequest = typeof Request === 'function' && input instanceof Request;
+        one = note((init && init.method) || (isRequest && input.method) || 'GET', isRequest ? input.url : input);
+        if (one) {
+          keepHeaders((init && init.headers) || (isRequest && input.headers), one.headers);
+          if (init && typeof init.body === 'string' && init.body.length <= MOST_BODY) one.body = init.body;
+        }
+      } catch (error) {
+        one = null;
+      }
+      var answered = nativeFetch.apply(this, arguments);
+      if (one && answered && typeof answered.then === 'function') {
+        answered.then(
+          function (response) {
+            ended(one, response.status);
+          },
+          function () {
+            ended(one, 0);
+          },
+        );
+      }
+      return answered;
+    };
+  }
+
+  if (typeof XMLHttpRequest === 'function') {
+    var requests = XMLHttpRequest.prototype;
+    var nativeOpen = requests.open;
+    var nativeHeader = requests.setRequestHeader;
+    var nativeSend = requests.send;
+    requests.open = function (method, address) {
+      try {
+        this.__aeAsked = note(method, address);
+      } catch (error) {
+        this.__aeAsked = null;
+      }
+      return nativeOpen.apply(this, arguments);
+    };
+    requests.setRequestHeader = function (name, value) {
+      try {
+        if (this.__aeAsked) this.__aeAsked.headers.push([String(name), String(value)]);
+      } catch (error) {
+        // The header still goes out: only the note of it is lost.
+      }
+      return nativeHeader.apply(this, arguments);
+    };
+    requests.send = function (body) {
+      var one = this.__aeAsked;
+      try {
+        if (one) {
+          // It begins when it is sent, not when it was opened.
+          one.start = Math.round(clock());
+          if (typeof body === 'string' && body.length <= MOST_BODY) one.body = body;
+          this.addEventListener('loadend', function () {
+            ended(one, this.status || 0);
+          });
+        }
+      } catch (error) {
+        // The request still goes out.
+      }
+      return nativeSend.apply(this, arguments);
+    };
   }
 
   // ---------- what the page is ----------

@@ -696,4 +696,49 @@ test.describe('The API of a task', () => {
       'Database: 27 queries, 34 ms in the database in the base; 14 queries, 21 ms in the database in the task.',
     );
   });
+  test('API-24 a set becomes a check of "Done when": the core sends it against the base and says what no longer holds', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    await view.getByRole('button', { name: 'Set up' }).click();
+    const setup = view.getByRole('form', { name: 'How the API is read' });
+    await setup.getByLabel('A service that runs the base branch').fill(base.address);
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await expect(setup).toHaveCount(0);
+    await anyRequest(view, '/health');
+    await addToSet(view, 'Shop');
+    await anyRequest(view, '/report');
+    await addToSet(view, 'Shop');
+    await view.getByRole('region', { name: 'Request' }).getByRole('button', { name: 'Open the set' }).click();
+    const sets = view.getByRole('region', { name: 'Sets of requests' });
+
+    // What is asked of the set: the answers, by default. It is kept as a line a person reads.
+    await sets.getByText('Keep it true: a check in “Done when”').click();
+    await expect(sets.getByLabel('The answers are those of the base')).toBeChecked();
+    await sets.getByRole('button', { name: 'Add to “Done when”' }).click();
+    await expect(sets.getByRole('status').filter({ hasText: 'Done when' })).toContainText(
+      'requests "Shop": answers as the base',
+    );
+    // The check goes where a request of the task last went.
+    await sets.getByLabel('Rounds').selectOption({ label: '1 round' });
+    await sets.getByRole('button', { name: 'Send to the task alone' }).click();
+    await expect(sets.getByRole('region', { name: 'How the set went' })).toBeVisible();
+
+    // Among the checks it stands like any other, and the core runs it itself.
+    await app.showView('Checks');
+    const doneWhen = app.page.getByRole('region', { name: 'Done when' });
+    const check = doneWhen.locator('.check-row', { hasText: 'Requests of "Shop" against the base' });
+    await expect(check).toContainText('not run yet');
+    await check.click();
+    await expect(app.page.locator('.check-command code')).toHaveText('requests "Shop": answers as the base');
+    await doneWhen.getByRole('button', { name: 'Run all', exact: true }).click();
+    await expect(check).toContainText('failed');
+    const output = app.page.getByLabel('Output of Requests of "Shop" against the base');
+    await expect(output).toContainText('GET /health: base ');
+    await expect(output).toContainText('answers differ (rows[0].sum: 40 in the base, 41 in the task)');
+    await expect(output).toContainText('FAILED: 1 answer differs from the base: GET /report');
+  });
 });

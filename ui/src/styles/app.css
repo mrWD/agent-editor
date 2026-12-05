@@ -4587,6 +4587,69 @@ button.api-change-op:hover {
   overflow-wrap: anywhere;
 }
 
+.api-budget-percent {
+  width: 72px;
+}
+.run-card-missing {
+  color: var(--accent);
+}
+
+/* What a page asked its services for, on one line of time */
+.screen-requests {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 45%;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  overflow-y: auto;
+  font-size: 13px;
+}
+.screen-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.screen-list li {
+  display: grid;
+  grid-template-columns: 52px minmax(120px, 2fr) minmax(80px, 3fr) 72px 76px;
+  align-items: center;
+  gap: 8px;
+}
+.screen-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.screen-line {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--veil-2);
+}
+.screen-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 3px;
+  border-radius: 4px;
+  background: var(--ansi-4);
+}
+.screen-bar.failed {
+  background: var(--red);
+}
+.screen-bar.waiting {
+  background: var(--accent);
+}
+.screen-took {
+  text-align: right;
+  white-space: nowrap;
+}
+
 /* Where the time of a request went */
 .api-trace {
   display: flex;

@@ -21,8 +21,10 @@ import { DatabaseView } from '../components/PreviewDatabase';
 import { DeviceView } from '../components/PreviewDevice';
 import { InfraView } from '../components/PreviewInfra';
 import { JobsView } from '../components/PreviewJobs';
+import { ScreenRequests } from '../components/ScreenRequests';
 import { core } from '../core/client';
 import { MAX_PICTURES } from '../core/pictures';
+import { readRequests, type PageRequest } from '../core/screen';
 import {
   BEZEL,
   cornerRadius,
@@ -442,6 +444,34 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     }, 300);
   };
 
+  // ----- what the page asks its services for -----
+
+  /** The width whose page is asked what it requested. `null` while nobody looks. */
+  const [asking, setAsking] = createSignal<number | null>(null);
+  const [requested, setRequested] = createSignal<{ list: PageRequest[]; full: boolean }>({
+    list: [],
+    full: false,
+  });
+  let askAgain: ReturnType<typeof setInterval> | undefined;
+  const stopAsking = () => {
+    clearInterval(askAgain);
+    setAsking(null);
+  };
+  /** The page is asked now and again while the list is on show: a screen goes on asking as it is used. */
+  const startAsking = () => {
+    const width = shown().find((one) => frames[String(one)]?.ready) ?? shown()[0];
+    if (width === undefined) return;
+    setRequested({ list: [], full: false });
+    setAsking(width);
+    post(width, { type: 'requests' });
+    clearInterval(askAgain);
+    askAgain = setInterval(() => {
+      const now = asking();
+      if (now !== null) post(now, { type: 'requests' });
+    }, 700);
+  };
+  onCleanup(() => clearInterval(askAgain));
+
   const onMessage = (event: MessageEvent) => {
     const data = event.data as { source?: string; type?: string; [key: string]: unknown } | null;
     if (!data || data.source !== FROM_PAGE || event.origin !== origin()) return;
@@ -488,6 +518,10 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       }
       case 'escape':
         setTool('none');
+        break;
+      case 'requests':
+        // Only the frame that was asked is listened to: every width asks its services for the same.
+        if (width === asking()) setRequested({ list: readRequests(data.list), full: data.full === true });
         break;
       case 'problem':
         // Our script failed at something inside the page. Worth a line for whoever looks into it.
@@ -1088,6 +1122,18 @@ export function PreviewView(props: { task: Task }): JSX.Element {
             </button>
             <button
               type="button"
+              aria-pressed={asking() !== null}
+              disabled={!pageUrl()}
+              title="What the page asks its services for: every request it makes, on one line of time"
+              onClick={() => (asking() === null ? startAsking() : stopAsking())}
+            >
+              Requests
+              <Show when={asking() !== null && requested().list.length > 0}>
+                <span class="count">{requested().list.length}</span>
+              </Show>
+            </button>
+            <button
+              type="button"
               disabled={
                 !pageUrl() || shotRefused() !== null || shooting() || shotPlan(shown(), shotRoom()).take.length === 0
               }
@@ -1109,6 +1155,22 @@ export function PreviewView(props: { task: Task }): JSX.Element {
             {shotLine()}
           </span>
         </div>
+      </Show>
+      <Show when={webOn() && loaded() && asking() !== null}>
+        <ScreenRequests
+          taskId={taskId}
+          list={requested().list}
+          full={requested().full}
+          relay={origin()}
+          app={address()}
+          page={frames[String(asking())]?.path ?? '/'}
+          onAnew={() => {
+            const width = asking();
+            if (width === null) return;
+            setRequested({ list: [], full: false });
+            reload(width, false);
+          }}
+        />
       </Show>
       <Show when={!isData() && (widthProblem() ?? problem())}>
         <p class="banner danger flush" role="alert">

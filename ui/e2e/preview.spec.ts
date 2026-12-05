@@ -506,6 +506,63 @@ test.describe('The Preview of a task', () => {
     await expect(preview.pageIn('Phone 320').getByRole('heading', { name: 'The app is not running' })).toBeVisible();
     await expect(preview.pageIn('Phone 320').getByText(`Nothing answers at ${nobody}.`)).toBeVisible();
   });
+
+  test('PV-43 what the page asks its service for is listed on one line of time, and kept as a set to send again', async ({
+    app,
+    project,
+  }) => {
+    const preview = await openPreview(app, (await project()).dir, shop.address, '/?asks=1');
+    await preview.view
+      .getByRole('group', { name: 'Tools' })
+      .getByRole('button', { name: /^Requests/ })
+      .click();
+    const asked = preview.view.getByRole('region', { name: 'What the page asked for' });
+
+    // Noted from the moment the page loaded: three requests, on their way together.
+    await expect(asked.getByRole('heading')).toHaveText(/^3 requests in \d+ ms, up to [23] at once$/);
+    const rows = asked.getByRole('list', { name: 'The requests, in the order they were sent' }).getByRole('listitem');
+    await expect(rows).toHaveText([
+      /GET\s*\/api\/orders\?page=1\s*\d+ ms\s*200/,
+      /GET\s*\/api\/buyers\s*\d+ ms\s*200/,
+      /POST\s*\/api\/orders\s*\d+ ms\s*201/,
+    ]);
+
+    // Loaded anew, the page is noted from its start again.
+    const before = await preview.servedIn('Phone 320');
+    await asked.getByRole('button', { name: 'Load the page anew' }).click();
+    await expect.poll(() => preview.servedIn('Phone 320')).toBeGreaterThan(before);
+    await expect(rows).toHaveCount(3);
+
+    // Kept as a set of the service the page really asked: the app itself, not the relay it is shown through.
+    const keep = asked.getByRole('form', { name: 'Keep the requests as a set' });
+    await expect(keep.getByLabel('Name of the set')).toHaveValue('The screen /');
+    await keep.getByLabel('Name of the set').fill('Sign in screen');
+    await keep.getByRole('button', { name: 'Keep as a set' }).click();
+    await expect(asked.getByRole('status')).toHaveText(
+      `Kept as “Sign in screen”: 3 requests to ${shop.address}, 1 of them changes data and is sent only when ticked. Send it from API, under Sets.`,
+    );
+
+    // The set is there in the API view, with what each request was sent with, and is sent the way the page sent it.
+    await preview.view
+      .getByRole('group', { name: 'What to preview on' })
+      .getByRole('button', { name: 'API', exact: true })
+      .click();
+    await preview.view.getByLabel('Address of the service').fill(shop.address);
+    await preview.view.getByLabel('Address of the service').press('Enter');
+    await preview.view.getByRole('button', { name: /^Sets/ }).click();
+    const sets = preview.view.getByRole('region', { name: 'Sets of requests' });
+    await expect(sets.getByRole('list', { name: 'Requests of the set' }).getByRole('listitem')).toHaveText([
+      /GET\s*\/api\/orders\?page=1/,
+      /GET\s*\/api\/buyers/,
+      /POST\s*\/api\/orders\s*changes data/,
+    ]);
+    await sets.getByLabel('Rounds').selectOption({ label: '3 rounds' });
+    await sets.getByRole('button', { name: 'Send to the task alone' }).click();
+    const went = sets.getByRole('region', { name: 'How the set went' });
+    await expect(went.getByRole('table').locator('tbody tr')).toHaveCount(2);
+    await expect(went).toContainText(/The screen as a whole, up to [23] requests at once: [\d.]+ ms/);
+    await expect(went).toContainText('One after another they take');
+  });
 });
 
 test.describe('The Preview on a system set to dark', () => {

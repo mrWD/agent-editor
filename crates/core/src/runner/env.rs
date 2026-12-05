@@ -321,7 +321,15 @@ impl TaskEnv {
             let (value, secret) = show(name, own);
             values.push(json!({ "name": name, "value": value, "secret": secret, "own": true, "project": null }));
         }
-        json!({ "files": self.files, "values": values, "own": self.own.len() })
+        // What the project's example names and nothing here gives a value: a service that needs
+        // one of them fails, or asks nobody, for that reason alone.
+        let missing: Vec<&str> = self
+            .given
+            .iter()
+            .filter(|given| given.from == EXAMPLE_FILE && given.value.is_empty() && !self.own.contains_key(&given.name))
+            .map(|given| given.name.as_str())
+            .collect();
+        json!({ "files": self.files, "values": values, "own": self.own.len(), "missing": missing })
     }
 }
 
@@ -443,6 +451,24 @@ mod tests {
         assert!(!own_file(&data, "t1").exists());
         let env = TaskEnv::read(&data, "t1", &cwd, &project);
         assert_eq!(env.pairs()[0], ("PORT".to_string(), "3000".to_string()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_the_example_names_and_nothing_here_gives_a_value_is_said_to_be_missing() {
+        let dir = std::env::temp_dir().join(format!("ae-env-missing-{}", std::process::id()));
+        let (data, cwd) = (dir.join("data"), dir.join("copy"));
+        for folder in [&data, &cwd] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(cwd.join(".env"), "PORT=3000\nMAIL_KEY=\n").unwrap();
+        std::fs::write(cwd.join(".env.example"), "PORT=8080\nSTATS_PASSWORD=\nSTATS_URL=\nMAIL_KEY=\nREGION=eu\n")
+            .unwrap();
+        // A value of the task's own is a value: the name is no longer missing.
+        set_own(&data, "t1", "STATS_URL", Some("http://localhost:9000")).unwrap();
+        let shown = TaskEnv::read(&data, "t1", &cwd, &cwd).shown();
+        // `MAIL_KEY` is empty in the project's own `.env`: that is the project's word, not a gap.
+        assert_eq!(shown["missing"], json!(["STATS_PASSWORD"]));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

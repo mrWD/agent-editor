@@ -23,6 +23,15 @@
 //! Requests are sent one at a time. This says how long a request takes, not
 //! how many a service can take at once.
 //!
+//! A set that was recorded off a screen is the exception: a person waits for
+//! the screen, not for a request, and a screen asks for many things at once.
+//! Such a set is sent as the page sent it, so many requests in flight
+//! together, and the time of the whole screen is measured beside the time of
+//! each request. The round that warms up still goes one request after
+//! another, and what the requests took alone is kept: when the screen takes
+//! as long as all of them one after another, the service is answering them
+//! one at a time, however many it was sent.
+//!
 //! Only readings are sent unless the user says otherwise: a request that
 //! changes data would change it once in every round, in both services.
 
@@ -89,7 +98,7 @@ impl Drop for Going {
 }
 
 /// Ends the run of a task after the request it is at. What it gathered so far is still given.
-pub(super) fn stop(params: &Value) -> Result<Value> {
+pub(crate) fn stop(params: &Value) -> Result<Value> {
     let found = GOING.lock().unwrap().get(text(params, "taskId")?).cloned();
     if let Some(stop) = &found {
         stop.store(true, Ordering::Relaxed);
@@ -113,6 +122,34 @@ pub(super) fn base_here(kept: &str) -> Result<Target> {
             kept.trim()
         )
     })
+}
+
+/// Sends some requests of a set to one service at the same time, at most `together` in flight, the
+/// way a page that loads sends them. Gives what each came back with, in the order of the set.
+fn at_once(
+    agent: &ureq::Agent,
+    origin: &str,
+    sent: &[&Request],
+    headers: &[Vec<(String, String)>],
+    wave: &[usize],
+    together: usize,
+) -> Vec<(usize, Result<Got, Failed>)> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let answers = Mutex::new(Vec::with_capacity(wave.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..together.min(wave.len()) {
+            scope.spawn(|| {
+                while let Some(&at) = wave.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let url = format!("{origin}{}", sent[at].path);
+                    let answer = call(agent, &sent[at].method, &url, &headers[at], &sent[at].body, MAX_COMPARED);
+                    answers.lock().unwrap().push((at, answer));
+                }
+            });
+        }
+    });
+    let mut answers = answers.into_inner().unwrap();
+    answers.sort_by_key(|(at, _)| *at);
+    answers
 }
 
 /// What one of the two services said to one request, over the rounds.
@@ -277,7 +314,7 @@ fn compare(base: &Side, task: &Side, ignore: &[String]) -> Compared {
 }
 
 /// Sends the requests of a set in rounds and says how they went.
-pub(super) fn run(manager: &Manager, params: &Value) -> Result<Value> {
+pub(crate) fn run(manager: &Manager, params: &Value) -> Result<Value> {
     let task_id = text(params, "taskId")?;
     let task = manager.store().task(task_id)?;
     let target = Target::parse(text(params, "address")?)?;
@@ -317,6 +354,7 @@ pub(super) fn run(manager: &Manager, params: &Value) -> Result<Value> {
     }
 
     let going = Going::begin(task_id)?;
+    let _ = manager.store().set_setting(&super::went_key(task_id), Some(&target.authority()));
     let started = Instant::now();
     // One sender for each service: it keeps its connection, as a client that asks for a screen does.
     let (to_task, to_base) = (sender(RUN_PATIENCE), sender(RUN_PATIENCE));
@@ -327,7 +365,13 @@ pub(super) fn run(manager: &Manager, params: &Value) -> Result<Value> {
     // A request one of the services gave no answer to in time is not asked again.
     let mut given_up: HashSet<usize> = HashSet::new();
     let mut held = 0usize;
-    let warm = rounds > 1;
+    // How many requests are in flight at once: more than one for a set recorded off a screen.
+    let together = set.together.max(1) as usize;
+    let as_a_screen = together > 1 && sent.len() > 1;
+    // A screen is always warmed up one request after another: that round says what each takes alone.
+    let warm = rounds > 1 || as_a_screen;
+    let mut alone: Vec<Option<f64>> = sent.iter().map(|_| None).collect();
+    let (mut screens_of_task, mut screens_of_base): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
     let sides = if base.is_some() { 2 } else { 1 };
     let all = sent.len() as u64 * (rounds + u64::from(warm)) * sides;
     let (mut done, mut counted) = (0u64, 0u64);
@@ -336,6 +380,65 @@ pub(super) fn run(manager: &Manager, params: &Value) -> Result<Value> {
     'rounds: for round in 0..rounds + u64::from(warm) {
         let counts = !warm || round > 0;
         let last = round + 1 == rounds + u64::from(warm);
+        if as_a_screen && counts {
+            // The whole screen at one service, then at the other; who goes first changes with the round.
+            let order: &[bool] = match (&base, round % 2) {
+                (None, _) => &[false],
+                (Some(_), 0) => &[false, true],
+                (Some(_), _) => &[true, false],
+            };
+            for &to_the_base in order {
+                if going.stopped() {
+                    break 'rounds;
+                }
+                let (agent, service) = match (to_the_base, &base) {
+                    (true, Some(base)) => (&to_base, base),
+                    _ => (&to_task, &target),
+                };
+                let wave: Vec<usize> = (0..sent.len()).filter(|at| !given_up.contains(at)).collect();
+                // In the last round each request says which trace it is, unless it names one itself.
+                let mut sent_with = headers.clone();
+                if last {
+                    for &at in &wave {
+                        if headers[at].iter().any(|(name, _)| name.eq_ignore_ascii_case("traceparent")) {
+                            continue;
+                        }
+                        let (id, header) = traces::begin(task_id);
+                        sent_with[at].push(("traceparent".into(), header));
+                        let side = if to_the_base { &mut of_base[at] } else { &mut of_task[at] };
+                        side.trace = Some(id);
+                    }
+                }
+                let began = Instant::now();
+                let answers = at_once(agent, &service.origin(), &sent, &sent_with, &wave, together);
+                let whole = millis(began.elapsed());
+                done += sent.len() as u64;
+                let mut silent = false;
+                for (at, answer) in answers {
+                    let side = if to_the_base { &mut of_base[at] } else { &mut of_task[at] };
+                    match answer {
+                        Ok(got) => side.take(got, &mut held),
+                        Err(Failed::Silent) => silent = true,
+                        Err(failed) => {
+                            side.problem = Some(failed.worded(&service.authority(), RUN_PATIENCE));
+                            given_up.insert(at);
+                        }
+                    }
+                }
+                if silent {
+                    let whose = if to_the_base { ", where the base should run" } else { "" };
+                    broke = Some(format!("Nothing answers at {}{whose}. The run ended there.", service.authority()));
+                    break 'rounds;
+                }
+                match to_the_base {
+                    true => screens_of_base.push(whole),
+                    false => screens_of_task.push(whole),
+                }
+                manager.broadcast("api.progress", json!({ "taskId": task_id, "done": done, "of": all }));
+            }
+            counted += 1;
+            continue;
+        }
         for (at, request) in sent.iter().enumerate() {
             // The task first in one round, the base first in the next.
             let order: &[bool] = match (&base, round % 2) {
@@ -368,7 +471,12 @@ pub(super) fn run(manager: &Manager, params: &Value) -> Result<Value> {
                 let sent_with = with_trace.as_ref().unwrap_or(&headers[at]);
                 match call(agent, &request.method, &url, sent_with, &request.body, MAX_COMPARED) {
                     Ok(got) if counts => side.take(got, &mut held),
-                    Ok(_) => {}
+                    // The round that warms up: what the task's service took for this request alone.
+                    Ok(got) => {
+                        if !to_the_base {
+                            alone[at] = Some(millis(got.took));
+                        }
+                    }
                     Err(Failed::Silent) => {
                         let whose = if to_the_base { ", where the base should run" } else { "" };
                         let why = format!("Nothing answers at {}{whose}.", service.authority());
@@ -440,8 +548,19 @@ pub(super) fn run(manager: &Manager, params: &Value) -> Result<Value> {
             row
         })
         .collect();
+    // What the requests took one after another, when every one of them was answered alone.
+    let one_by_one: Option<f64> = alone.iter().copied().sum::<Option<f64>>().filter(|_| as_a_screen);
+    let screen = as_a_screen.then(|| {
+        json!({
+            "together": together,
+            "task": screens_of_task,
+            "base": base.as_ref().map(|_| json!(screens_of_base)),
+            "alone": one_by_one.map(|sum| (sum * 10.0).round() / 10.0)
+        })
+    });
     Ok(json!({
         "name": set.name,
+        "screen": screen,
         "address": target.authority(),
         "against": base.map(|base| base.authority()),
         "rounds": counted,

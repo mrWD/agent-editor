@@ -759,7 +759,7 @@ impl Runner {
                             .find(|(service, ..)| service == name && matches!(state, "running" | "starting"))
                             .map(|(_, wanted, given)| format!("Port {wanted} was taken, so this task uses {given}."));
                         if state == "failed" {
-                            note = Some(env::scrub(&self.why_failed(task_id, name, container), &place.secrets));
+                            note = Some(env::scrub(&self.why_failed(task_id, name, container, root), &place.secrets));
                         }
                         let logs = self.terminals.find(task_id, &format!("logs:{name}")).or(starting.clone());
                         let image = service.get("image").and_then(Value::as_str);
@@ -809,9 +809,16 @@ impl Runner {
     }
 
     /// Why a container is not running, in a sentence: Docker's own words when it gave any.
-    fn why_failed(&self, task_id: &str, service: &str, container: Option<&Value>) -> String {
+    fn why_failed(&self, task_id: &str, service: &str, container: Option<&Value>, root: &Path) -> String {
         if let Some(code) = container.and_then(|c| c.get("ExitCode")).and_then(Value::as_i64).filter(|code| *code != 0)
         {
+            // 137 is what a program that was killed leaves behind. Docker knows whether it was for
+            // memory, and the log of the program never says: it was given no time to.
+            if code == 137
+                && let Some(why) = container.and_then(|container| self.out_of_memory(container, root))
+            {
+                return why;
+            }
             return format!("It stopped with code {code}. The log says why.");
         }
         // Docker's complaint is in what the start printed; the line naming this service is the one to show.
@@ -829,6 +836,27 @@ impl Runner {
             .find(|line| line.to_lowercase().contains("error") && (line.contains(service) || !line.contains("service")))
             .map(|line| line.trim_start_matches("Error response from daemon: ").to_string())
             .unwrap_or_else(|| "It did not start. The log says why.".into())
+    }
+
+    /// Whether a container that was killed was killed for memory, in a sentence. `None` when it was
+    /// not, or when Docker does not say.
+    fn out_of_memory(&self, container: &Value, root: &Path) -> Option<String> {
+        let id = ["ID", "Id", "Name"].iter().find_map(|name| container.get(*name).and_then(Value::as_str))?;
+        let said =
+            self.docker(&["inspect", "--format", "{{.State.OOMKilled}} {{.HostConfig.Memory}}", id], root).ok()?;
+        let mut parts = said.split_whitespace();
+        if parts.next()? != "true" {
+            return None;
+        }
+        // The most it may use, in bytes; 0 when it was given no limit of its own.
+        let limit = parts.next().and_then(|bytes| bytes.parse::<u64>().ok()).unwrap_or(0);
+        Some(match limit {
+            0 => "It was killed because Docker ran out of memory, which all its containers share. Stop what else runs, or give Docker more. The log does not say this.".to_string(),
+            bytes => format!(
+                "It was killed for running out of memory: it may use {} MB. Give it more, or make it need less. The log does not say this.",
+                bytes / 1024 / 1024
+            ),
+        })
     }
 
     /// Starts what is named in `only`, or everything when it is `None`.

@@ -230,6 +230,14 @@ export function RunCards(props: {
               <Show when={own().length > OWN_SHOWN}>
                 <span class="fine">and {own().length - OWN_SHOWN} more</span>
               </Show>
+              <Show when={(env().missing ?? []).length > 0}>
+                <span
+                  class="run-card-text run-card-missing"
+                  title="A service that needs one of these fails, or asks nobody, for that reason alone: what is measured here then says nothing"
+                >
+                  Empty here, named in .env.example: {(env().missing ?? []).join(', ')}
+                </span>
+              </Show>
               <span class="grow" />
               <button
                 type="button"

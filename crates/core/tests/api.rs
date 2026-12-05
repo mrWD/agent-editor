@@ -323,6 +323,16 @@ async fn counted(name: &'static str, quick: bool, asked: Arc<Mutex<Vec<String>>>
             }),
         )
         .route(
+            "/queued",
+            // A service with one worker: whoever asks waits for whoever asked before.
+            get(|| async {
+                static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+                let _turn = ONE_AT_A_TIME.lock().await;
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                "{}"
+            }),
+        )
+        .route(
             "/now",
             get(move || {
                 let calls = calls.clone();
@@ -399,11 +409,11 @@ async fn requests_are_kept_together_as_a_set_of_the_project() {
     assert_eq!(
         kept["sets"],
         json!([
-            { "name": "Dashboard reads", "ignore": ["made"], "requests": [
+            { "name": "Dashboard reads", "ignore": ["made"], "together": 1, "requests": [
                 { "method": "GET", "path": "/orders", "headers": [], "body": "" },
                 { "method": "GET", "path": "/now", "headers": [], "body": "" }
             ] },
-            { "name": "Writes", "ignore": [], "requests": [
+            { "name": "Writes", "ignore": [], "together": 1, "requests": [
                 { "method": "POST", "path": "/orders", "headers": [["X-Try", "1"]], "body": "{}" }
             ] }
         ])
@@ -798,4 +808,173 @@ async fn a_service_that_sends_traces_has_the_time_of_a_request_split_and_weighed
     let elsewhere = traces_to.replace(&task_id, "no-such-task");
     assert_eq!(post(format!("{elsewhere}/v1/traces"), "{}").await.unwrap(), 404);
     core.stop().await.unwrap();
+}
+
+/// Runs one check of a task and gives how it ended, with what it printed.
+async fn check_ran(state: &AppState, task_id: &str, title: &str) -> (String, String) {
+    let listed = asked(state, "checks.state", json!({ "taskId": task_id })).await.unwrap();
+    let id = listed["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["title"] == title)
+        .unwrap_or_else(|| panic!("no check called {title}: {listed}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    asked(state, "checks.run", json!({ "taskId": task_id, "id": id })).await.unwrap();
+    for _ in 0..400 {
+        let now = asked(state, "checks.state", json!({ "taskId": task_id })).await.unwrap();
+        let check = now["checks"].as_array().unwrap().iter().find(|check| check["id"] == id.as_str()).unwrap().clone();
+        if matches!(check["state"].as_str(), Some("passed" | "failed")) {
+            return (
+                check["state"].as_str().unwrap().to_string(),
+                check["tail"].as_str().unwrap_or_default().to_string(),
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the check {title} did not end");
+}
+
+#[tokio::test]
+async fn a_budget_over_a_set_of_requests_is_a_check_of_done_when_that_the_core_runs_itself() {
+    let sandbox = Sandbox::new("api-budget");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    let asked_of = Arc::new(Mutex::new(Vec::new()));
+    let (base, branch) =
+        (counted("base", false, asked_of.clone()).await, counted("task", true, asked_of.clone()).await);
+    let keep = |name: &str, paths: &[&str]| {
+        let requests: Vec<Value> = paths.iter().map(|path| request("GET", path)).collect();
+        json!({ "taskId": task_id, "name": name, "requests": requests })
+    };
+    asked(&state, "api.keepSet", keep("Orders", &["/orders", "/now"])).await.unwrap();
+    asked(&state, "api.keepSet", keep("Report", &["/orders", "/report"])).await.unwrap();
+    let budget = |set: &str, extra: Value| {
+        let mut params = json!({ "taskId": task_id, "set": set, "answers": true });
+        params.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+        params
+    };
+
+    // What cannot be a budget is refused before it is kept.
+    for (params, words) in [
+        (budget("Nope", json!({})), "There is no set called \"Nope\""),
+        (json!({ "taskId": task_id, "set": "Orders" }), "at least one thing"),
+    ] {
+        let error = asked(&state, "checks.addRequests", params).await.unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    }
+
+    asked(&state, "checks.addRequests", budget("Orders", json!({}))).await.unwrap();
+    let listed = asked(&state, "checks.state", json!({ "taskId": task_id })).await.unwrap();
+    let kept = listed["checks"].as_array().unwrap().iter().find(|check| check["kind"] == "requests").unwrap();
+    assert_eq!(kept["title"], "Requests of \"Orders\" against the base");
+    assert_eq!(kept["command"], "requests \"Orders\": answers as the base");
+    assert_eq!((kept["from"].as_str(), kept["on"].as_bool()), (Some("you"), Some(true)));
+
+    // Before the core knows where the service answers, the check fails and says what to do.
+    let (state_of, said) = check_ran(&state, &task_id, "Requests of \"Orders\" against the base").await;
+    assert_eq!(state_of, "failed");
+    assert!(said.contains("Where the service of this task answers is not known yet"), "{said}");
+    // A request sent from the API view tells it; without a base there is nothing to compare with.
+    asked(&state, "api.send", json!({ "taskId": task_id, "address": branch, "method": "GET", "path": "/now" }))
+        .await
+        .unwrap();
+    let (state_of, said) = check_ran(&state, &task_id, "Requests of \"Orders\" against the base").await;
+    assert_eq!(state_of, "failed");
+    assert!(
+        said.contains("could not be sent") && said.contains("Give the address of a service that runs the base branch"),
+        "{said}"
+    );
+
+    // With a base: the same orders pass, and a number that changes by itself is not held against the task.
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": base })).await.unwrap();
+    let (state_of, said) = check_ran(&state, &task_id, "Requests of \"Orders\" against the base").await;
+    assert_eq!(state_of, "passed", "{said}");
+    assert!(said.contains("GET /orders: base ") && said.contains("answers the same"), "{said}");
+    assert!(said.contains("GET /now: ") && said.contains("answers the same but for what changes by itself"), "{said}");
+    assert!(said.ends_with("PASSED: the answers are those of the base."), "{said}");
+
+    // Asked for again with more, the budget of a set takes the place of the one that was there.
+    asked(&state, "checks.addRequests", budget("Orders", json!({ "queries": true, "slower": 50 }))).await.unwrap();
+    let listed = asked(&state, "checks.state", json!({ "taskId": task_id })).await.unwrap();
+    let budgets: Vec<&Value> =
+        listed["checks"].as_array().unwrap().iter().filter(|check| check["kind"] == "requests").collect();
+    assert_eq!(budgets.len(), 1);
+    assert_eq!(
+        budgets[0]["command"],
+        "requests \"Orders\": answers as the base, no more queries than the base, at most 50 % slower than the base"
+    );
+    // These services send no traces: how many queries they make cannot be told, and that fails in words.
+    let (state_of, said) = check_ran(&state, &task_id, "Requests of \"Orders\" against the base").await;
+    assert_eq!(state_of, "failed");
+    assert!(said.contains("FAILED: How many queries 2 requests make cannot be told"), "{said}");
+
+    // A report the task counts differently fails, and says where the answers part.
+    asked(&state, "checks.addRequests", budget("Report", json!({}))).await.unwrap();
+    let (state_of, said) = check_ran(&state, &task_id, "Requests of \"Report\" against the base").await;
+    assert_eq!(state_of, "failed");
+    assert!(said.contains("answers differ (rows[0].sum: 40 in the base, 41 in the task)"), "{said}");
+    assert!(said.ends_with("FAILED: 1 answer differs from the base: GET /report"), "{said}");
+    // It counts among the checks of "Done when" like any other.
+    let now = asked(&state, "checks.state", json!({ "taskId": task_id })).await.unwrap();
+    assert!(now["failed"].as_u64().unwrap() >= 2, "{now}");
+}
+
+#[tokio::test]
+async fn a_set_recorded_off_a_screen_is_sent_as_the_screen_sends_it_and_a_service_that_queues_is_seen() {
+    let sandbox = Sandbox::new("api-screen");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    let address = counted("task", true, Arc::new(Mutex::new(Vec::new()))).await;
+    let four = |path: &str| -> Vec<Value> { (1..=4).map(|n| request("GET", &format!("{path}?n={n}"))).collect() };
+    let keep =
+        |name: &str, path: &str| json!({ "taskId": task_id, "name": name, "requests": four(path), "together": 4 });
+    asked(&state, "api.keepSet", keep("Side by side", "/slow")).await.unwrap();
+    asked(&state, "api.keepSet", keep("In a queue", "/queued")).await.unwrap();
+    let kept = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(kept["sets"][0]["together"], 4);
+    // Changing the requests of a set does not change how it is sent; a number no page reaches is refused.
+    asked(&state, "api.keepSet", json!({ "taskId": task_id, "name": "Side by side", "requests": four("/slow") }))
+        .await
+        .unwrap();
+    assert_eq!(asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap()["sets"][0]["together"], 4);
+    let many = json!({ "taskId": task_id, "name": "Side by side", "requests": four("/slow"), "together": 99 });
+    assert!(asked(&state, "api.keepSet", many).await.unwrap_err().to_string().contains("between 1 and 32"));
+
+    let run = |name: &str| json!({ "taskId": task_id, "address": address, "name": name, "rounds": 2 });
+    // A service that answers four at once: the screen takes about as long as one request.
+    let apart = asked(&state, "api.run", run("Side by side")).await.unwrap();
+    let screen = &apart["screen"];
+    assert_eq!(screen["together"], 4);
+    let wholes: Vec<f64> = screen["task"].as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+    assert_eq!(wholes.len(), 2, "one time of the whole screen for each counted round");
+    let alone = screen["alone"].as_f64().unwrap();
+    assert!((390.0..700.0).contains(&alone), "four requests of 100 ms one after another: {alone}");
+    assert!(wholes.iter().all(|whole| *whole < alone * 0.6), "at once they take far less: {wholes:?} of {alone}");
+    assert_eq!((apart["warmed"].as_bool(), apart["rounds"].as_u64()), (Some(true), Some(2)));
+    assert_eq!(apart["rows"][0]["task"]["times"].as_array().unwrap().len(), 2);
+
+    // A service that answers one at a time: sent at once, the four still take four times as long.
+    let queued = asked(&state, "api.run", run("In a queue")).await.unwrap();
+    let wholes: Vec<f64> = queued["screen"]["task"].as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+    let alone = queued["screen"]["alone"].as_f64().unwrap();
+    assert!(wholes.iter().all(|whole| *whole >= alone * 0.8), "the screen waits in the queue: {wholes:?} of {alone}");
+    // The last of them waited for the three before it.
+    let slowest = queued["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["task"]["times"][0].as_f64())
+        .fold(0.0, f64::max);
+    assert!(slowest >= 240.0, "{slowest}");
+
+    // A set put together by hand goes one request after another, and has no screen to speak of.
+    asked(&state, "api.keepSet", json!({ "taskId": task_id, "name": "By hand", "requests": four("/slow") }))
+        .await
+        .unwrap();
+    let plain =
+        asked(&state, "api.run", json!({ "taskId": task_id, "address": address, "name": "By hand", "rounds": 1 }))
+            .await
+            .unwrap();
+    assert_eq!((plain["screen"].clone(), plain["warmed"].as_bool()), (Value::Null, Some(false)));
 }

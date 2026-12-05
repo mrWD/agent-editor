@@ -239,6 +239,22 @@ things to look at, next to Web and the two devices.
   of a task are kept, in memory. A set compared with the base says the same
   of both services when both send traces: how many queries each made for a
   request, and "27 → 14 queries" where the two differ.
+
+  What was measured once stays true only while somebody looks, so a set can
+  be added to **Done when** as a check ("Keep it true" under the set): the
+  answers are those of the base; no request makes more queries than in the
+  base; no request is more than so many percent slower than the base, in the
+  same run. The core runs the check itself, beside the project's lint and
+  tests, and what it prints is a line for each request and the verdict.
+
+  A person waits for a screen, not for a request. **Requests**, among the
+  tools of the page in Preview, lists every request the page made with
+  `fetch` or `XMLHttpRequest` on one line of time, with how many were on
+  their way at once, and keeps the requests of one service as a set. Such a
+  set is sent the way the page sent it, so many requests together, and the
+  time of the whole screen stands beside the time of each request. When the
+  screen takes as long as all its requests one after another, the service is
+  answering them one at a time, and the view says so.
 - **Database.** The migrations the task added or changed, read from their
   text and said step by step, with the steps that can lose data or break the
   code that still runs marked and said why. Alembic, Django, Prisma, Rails,
@@ -313,6 +329,12 @@ already, and the tab says what to install when they are not. A service in
 a container is given the address only: nothing is put before a command
 inside a container. Unchecked, everything starts exactly as the project
 says.
+
+A container that was killed for running out of memory is said to have been,
+with the limit it had: the log of the program never says so, and "it stopped
+with code 137" sends one looking in the wrong place. The Environment card
+names the values the project's `.env.example` has and nothing here gives: a
+service that needs one of them fails for that reason alone.
 
 ## Infrastructure in Preview
 

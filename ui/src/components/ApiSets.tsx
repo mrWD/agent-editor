@@ -12,6 +12,7 @@ import {
 import {
   answersSummary,
   answersWord,
+  budgetWords,
   changesData,
   differencePlace,
   differenceWords,
@@ -22,6 +23,7 @@ import {
   rangeWords,
   runForAgent,
   runWords,
+  screenRunWords,
   splitWords,
   spread,
   timeChange,
@@ -104,6 +106,13 @@ export function ApiSets(props: {
   const [problem, setProblem] = createSignal<string | null>(null);
   const [handed, setHanded] = createSignal(false);
   const [removing, setRemoving] = createSignal(false);
+  /** What a budget asks of the set: kept while the view is open, as the last one was asked. */
+  const [asks, setAsks] = createKept<{ answers: boolean; queries: boolean; slower: boolean; percent: number }>(
+    `task:${taskId}:api.budget`,
+    { answers: true, queries: false, slower: false, percent: 20 },
+  );
+  /** The line the budget was kept as, to say so. */
+  const [budgeted, setBudgeted] = createSignal<string | null>(null);
 
   const sets = () => props.api()?.sets ?? [];
   const set = (): ApiSet | null => sets().find((one) => one.name === picked()) ?? sets()[0] ?? null;
@@ -126,7 +135,26 @@ export function ApiSets(props: {
     setHanded(false);
     setRemoving(false);
     setProblem(null);
+    setBudgeted(null);
   });
+
+  const addBudget = async () => {
+    const now = set();
+    if (!now) return;
+    setProblem(null);
+    try {
+      await core.request('checks.addRequests', {
+        taskId,
+        set: now.name,
+        answers: asks().answers,
+        queries: asks().queries,
+        slower: asks().slower ? asks().percent : undefined,
+      });
+      setBudgeted(budgetWords(now.name, asks()));
+    } catch (error) {
+      setProblem(said(error));
+    }
+  };
 
   const keep = async (next: Partial<ApiSet>) => {
     const now = set();
@@ -481,6 +509,79 @@ export function ApiSets(props: {
               </p>
             </Show>
 
+            <details class="api-more api-budget">
+              <summary>Keep it true: a check in “Done when”</summary>
+              <p class="fine">
+                The set is sent to the task and to the base whenever the checks run, and the check fails when what is
+                ticked no longer holds.
+              </p>
+              <div class="api-send">
+                <label class="api-set-tick">
+                  <input
+                    type="checkbox"
+                    checked={asks().answers}
+                    onChange={(event) => setAsks({ ...asks(), answers: event.currentTarget.checked })}
+                  />
+                  The answers are those of the base
+                </label>
+                <label class="api-set-tick">
+                  <input
+                    type="checkbox"
+                    checked={asks().queries}
+                    onChange={(event) => setAsks({ ...asks(), queries: event.currentTarget.checked })}
+                  />
+                  No more queries than the base
+                </label>
+                <label class="api-set-tick">
+                  <input
+                    type="checkbox"
+                    checked={asks().slower}
+                    onChange={(event) => setAsks({ ...asks(), slower: event.currentTarget.checked })}
+                  />
+                  At most
+                </label>
+                <label class="sr-only" for={`api-budget-percent-${taskId}`}>
+                  Percent slower than the base
+                </label>
+                <input
+                  id={`api-budget-percent-${taskId}`}
+                  class="field mono api-budget-percent"
+                  type="number"
+                  min="0"
+                  max="1000"
+                  value={asks().percent}
+                  disabled={!asks().slower}
+                  onInput={(event) =>
+                    setAsks({ ...asks(), percent: Math.max(0, Math.round(Number(event.currentTarget.value) || 0)) })
+                  }
+                />
+                <span>% slower than the base</span>
+              </div>
+              <div class="api-send">
+                <button
+                  type="button"
+                  class="btn small"
+                  disabled={!asks().answers && !asks().queries && !asks().slower}
+                  onClick={() => void addBudget()}
+                >
+                  Add to “Done when”
+                </button>
+                <Show when={budgeted()}>
+                  {(line) => (
+                    <span class="fine" role="status">
+                      It is a check of “Done when” now: <span class="mono">{line()}</span>
+                    </span>
+                  )}
+                </Show>
+              </div>
+              <Show when={asks().queries}>
+                <p class="fine">
+                  Queries are counted from traces: both services must send them (“Trace requests” in Run, and the same
+                  values for the base).
+                </p>
+              </Show>
+            </details>
+
             <Show when={run()}>
               {(went) => (
                 <section class="api-answer" aria-label="How the set went">
@@ -537,9 +638,19 @@ export function ApiSets(props: {
                       </tbody>
                     </table>
                   </div>
+                  <Show when={screenRunWords(went())}>
+                    {(screen) => (
+                      <p class="api-screen-words" role="note">
+                        {screen().whole}
+                        <Show when={screen().queue}> {screen().queue}</Show>
+                      </p>
+                    )}
+                  </Show>
                   <p class="fine">
-                    {runWords(went())} Requests went one at a time: this says how long each takes, not how many the
-                    service can take at once.
+                    {runWords(went())}{' '}
+                    {went().screen
+                      ? 'The requests of a round went at once, as the page sent them; the round that warms up went one after another.'
+                      : 'Requests went one at a time: this says how long each takes, not how many the service can take at once.'}
                     <Show when={went().against}>
                       {' '}
                       The base is at <span class="mono">{went().against}</span>.
