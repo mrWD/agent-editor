@@ -406,6 +406,11 @@ async fn type_until(
                 if let Ok(TermEvent::Data { term_id: from, bytes, .. }) = events.recv().await
                     && from == term_id
                 {
+                    // The console of Windows asks where the cursor is and prints nothing until it is told.
+                    // In the app the terminal on the screen answers; here nobody else does.
+                    if bytes.windows(4).any(|part| part == b"\x1b[6n") {
+                        terminals.input(term_id, b"\x1b[1;1R").unwrap();
+                    }
                     printed.push_str(&String::from_utf8_lossy(&bytes));
                     if printed.contains(wanted) {
                         break;
