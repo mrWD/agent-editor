@@ -47,6 +47,8 @@ export type ApiState = {
   sets: ApiSet[];
   /** The service that runs the base, when it runs on this computer: what a set can be compared with. */
   compareWith: string | null;
+  /** Where a service of this task sends its traces. `null` when the core takes none. */
+  tracesTo: string | null;
 };
 
 export type ApiAnswer = {
@@ -62,7 +64,45 @@ export type ApiAnswer = {
   runs?: number[] | null;
   /** Every status that came, when the request was sent more than once. */
   statuses?: number[] | null;
+  /** The trace the request named: what the service did for it is asked for by this. */
+  trace?: string | null;
   sent: { method: string; url: string };
+};
+
+/** One query as the service sent it, however many times for one request. */
+export type ApiQuery = { text: string; times: number; took: number; rows: number | null };
+
+/** One address of another service the service called, with the status it was answered. */
+export type ApiCall = { method: string; url: string; status: number | null; times: number; took: number };
+
+/** Something the numbers of a request show, said by rule. */
+export type ApiFinding = { kind: string; text: string };
+
+/** Where the time of one request went, as the service itself measured it. Times in milliseconds. */
+export type ApiBreakdown = {
+  name: string;
+  total: number;
+  /** The time some query was going, and how many were sent. */
+  sql: number;
+  queries: number;
+  /** The time some call to another service was going, and how many were made. */
+  calls: number;
+  called: number;
+  /** What is left: the service's own code. */
+  own: number;
+  byQuery: ApiQuery[];
+  moreQueries: number;
+  byCall: ApiCall[];
+  moreCalls: number;
+  findings: ApiFinding[];
+};
+
+/** What the core says when asked for the trace of a request. */
+export type ApiTrace = {
+  breakdown: ApiBreakdown | null;
+  /** The service of the task has sent traces lately, of this request or of another. */
+  heard: boolean;
+  tracesTo: string | null;
 };
 
 /** One request of a set, as it is sent. */
@@ -294,6 +334,7 @@ export function answerForAgent(
   answer: ApiAnswer,
   sent: { headers: [string, string][]; body: string },
   kept: [string, string][],
+  breakdown: ApiBreakdown | null = null,
 ): { title: string; text: string } {
   const secret = new Set(kept.map(([name]) => name.toLowerCase()));
   const lines = [`${answer.sent.method} ${answer.sent.url}`];
@@ -307,6 +348,7 @@ export function answerForAgent(
     `Answered ${answer.status}${answer.reason ? ` ${answer.reason}` : ''} in ${tookWords(answer.took)}${sentMany(answer)}:`,
     cut ? `${body.slice(0, MOST_FOR_AGENT)}\n… (cut: the answer is ${sizeWords(answer.size)})` : body,
   );
+  if (breakdown) lines.push('', ...breakdownForAgent(breakdown));
   const where = answer.sent.url.replace(/^https?:\/\/[^/]+/, '');
   return { title: `${answer.sent.method} ${where.split('?')[0]} answered ${answer.status}`, text: lines.join('\n') };
 }
@@ -511,4 +553,100 @@ export function runForAgent(run: ApiRun): { title: string; text: string } {
     ? `"${run.name}" against the base: ${summary}`
     : `"${run.name}": ${requests}, ${run.rounds} ${run.rounds === 1 ? 'round' : 'rounds'}`;
   return { title, text: lines.join('\n') };
+}
+
+// ----- where the time of a request went -----
+
+/** A part of the time of a request, for the bar and the line under it. */
+export type TimePart = {
+  key: 'own' | 'sql' | 'calls';
+  label: string;
+  ms: number;
+  /** Of the whole request, in percent. */
+  share: number;
+  /** How many queries or calls it was. `null` for the service's own code. */
+  count: number | null;
+};
+
+const percent = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
+
+/** The three parts of a request: its own code, the database, other services. A part of no time is left out. */
+export function timeParts(found: ApiBreakdown): TimePart[] {
+  const parts: TimePart[] = [
+    { key: 'own', label: 'Its own code', ms: found.own, share: percent(found.own, found.total), count: null },
+    { key: 'sql', label: 'Database', ms: found.sql, share: percent(found.sql, found.total), count: found.queries },
+    {
+      key: 'calls',
+      label: 'Other services',
+      ms: found.calls,
+      share: percent(found.calls, found.total),
+      count: found.called,
+    },
+  ];
+  return parts.filter((part) => part.ms > 0 || (part.count ?? 0) > 0);
+}
+
+/** "12 queries" or "1 call": how many of a part there were. */
+export function partCount(part: TimePart): string {
+  if (part.count === null) return '';
+  const [one, many] = part.key === 'sql' ? ['query', 'queries'] : ['call', 'calls'];
+  return `${part.count} ${part.count === 1 ? one : many}`;
+}
+
+/** "Its own code 75 %, database 11 %, other services 15 %": the bar, for those who do not see it. */
+export function partsWords(parts: TimePart[]): string {
+  return parts.map((part) => `${part.label.toLowerCase()} ${part.share} %`).join(', ');
+}
+
+/** What a call was answered with: its status, or that nothing came. */
+export const callStatus = (call: Pick<ApiCall, 'status'>) => (call.status === null ? 'no answer' : String(call.status));
+
+/** How many queries and calls go to the agent. The rest are counted. */
+const MOST_ROWS_FOR_AGENT = 12;
+
+/** The breakdown of a request as lines for the agent: the parts, what the numbers show, the heaviest queries and calls. */
+export function breakdownForAgent(found: ApiBreakdown): string[] {
+  const lines = [`Where the ${msWords(found.total)} went, as the service itself measured (${found.name}):`];
+  for (const part of timeParts(found)) {
+    const count = partCount(part);
+    lines.push(`- ${part.label}: ${msWords(part.ms)}, ${part.share} %${count ? `, ${count}` : ''}`);
+  }
+  if (found.findings.length > 0)
+    lines.push('', 'What the numbers show:', ...found.findings.map((one) => `- ${one.text}`));
+  if (found.byQuery.length > 0) {
+    lines.push('', 'Queries, the longest first (their text comes without the values):');
+    for (const query of found.byQuery.slice(0, MOST_ROWS_FOR_AGENT)) {
+      const rows = query.rows === null ? '' : `, ${query.rows} rows`;
+      lines.push(`- ${query.times}× ${msWords(query.took)}${rows}: ${query.text}`);
+    }
+    const more = found.byQuery.length - MOST_ROWS_FOR_AGENT + found.moreQueries;
+    if (more > 0) lines.push(`- and ${more} more`);
+  }
+  if (found.byCall.length > 0) {
+    lines.push('', 'Calls to other services:');
+    for (const call of found.byCall.slice(0, MOST_ROWS_FOR_AGENT))
+      lines.push(`- ${call.times}× ${msWords(call.took)}: ${call.method} ${call.url} answered ${callStatus(call)}`);
+    const more = found.byCall.length - MOST_ROWS_FOR_AGENT + found.moreCalls;
+    if (more > 0) lines.push(`- and ${more} more`);
+  }
+  return lines;
+}
+
+/**
+ * What a service is started with to send its traces to the editor: the values OpenTelemetry's
+ * SDKs read, whatever the language. In a container this computer has another name.
+ */
+export function traceEnv(tracesTo: string, inContainer = false): string[] {
+  const address = inContainer
+    ? tracesTo.replace(/\/\/(127\.0\.0\.1|localhost)(?=[:/])/, '//host.docker.internal')
+    : tracesTo;
+  return [
+    `OTEL_EXPORTER_OTLP_ENDPOINT=${address}`,
+    'OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf',
+    'OTEL_TRACES_EXPORTER=otlp',
+    'OTEL_METRICS_EXPORTER=none',
+    'OTEL_LOGS_EXPORTER=none',
+    // A trace is sent half a second after the request, not five: the view waits for it.
+    'OTEL_BSP_SCHEDULE_DELAY=500',
+  ];
 }

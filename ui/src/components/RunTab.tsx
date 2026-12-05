@@ -11,6 +11,7 @@ import {
   runPickProfile,
   runRemoveProfile,
   runRestart,
+  runTrace,
   runSaveProfile,
   runShell,
   runStart,
@@ -24,6 +25,7 @@ import {
   type TaskEnv,
 } from '../core/store';
 import { setWork } from '../core/work';
+import { Marked } from './PreviewApi';
 import { RunCards } from './RunCards';
 
 const TerminalView = lazy(() => import('./Terminal').then((module) => ({ default: module.TerminalView })));
@@ -370,6 +372,23 @@ export function RunTab(props: { task: Task; visible: boolean }): JSX.Element {
                     .
                   </Show>
                 </span>
+                <Show when={state().trace.to}>
+                  <label
+                    class="api-set-tick"
+                    title="Off: everything starts exactly as the project says. On, a service is started to say where the time of a request goes, and the API view splits it into the database, other services and its own code."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={state().trace.on}
+                      disabled={Boolean(busy())}
+                      onChange={(event) => {
+                        const on = event.currentTarget.checked;
+                        void act('trace', () => runTrace(taskId, on));
+                      }}
+                    />
+                    Trace requests
+                  </label>
+                </Show>
                 <Show
                   when={anyActive()}
                   fallback={
@@ -402,6 +421,25 @@ export function RunTab(props: { task: Task; visible: boolean }): JSX.Element {
                 </button>
               </Show>
             </div>
+
+            <Show when={services().length > 0 && state().trace.on}>
+              <p class="fine run-trace">
+                What is started from now on sends its traces to the editor: a Python service gets OpenTelemetry’s
+                instrumentation before its command, every service gets the address.
+                <Show when={anyActive()}> Restart what is running to take it up.</Show>
+              </p>
+              <Show when={state().trace.notes.length > 0}>
+                <ul class="run-trace-notes" aria-label="What starts without the instrumentation">
+                  <For each={state().trace.notes}>
+                    {(note) => (
+                      <li class="fine">
+                        <Marked text={note} />
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            </Show>
 
             <Show when={editing() !== null}>
               <form

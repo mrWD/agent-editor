@@ -50,7 +50,47 @@ function description(ofTask: boolean) {
   };
 }
 
-type Service = { address: string; server: Server; asked: string[] };
+type Service = {
+  address: string;
+  server: Server;
+  asked: string[];
+  /** Where the service sends its traces, as one that runs with OpenTelemetry's instrumentation does. */
+  tracesTo: string | null;
+};
+
+/**
+ * What a service with instrumentation would send for one request, under the trace the request
+ * named: the request took 200 ms; it read a list, then one row thirteen times; it called
+ * another service, which answered 404.
+ */
+function spansOf(traceparent: string) {
+  const [, trace, parent] = traceparent.split('-');
+  const ms = (n: number) => String(n * 1_000_000);
+  const span = (id: string, under: string, kind: number, from: number, to: number, said: Record<string, string>) => ({
+    traceId: trace,
+    spanId: id.padStart(16, '0'),
+    parentSpanId: under.padStart(16, '0'),
+    name: 'GET /traced',
+    kind,
+    startTimeUnixNano: ms(from),
+    endTimeUnixNano: ms(to),
+    attributes: Object.entries(said).map(([key, value]) => ({ key, value: { stringValue: value } })),
+  });
+  const read = (text: string) => ({ 'db.system': 'postgresql', 'db.statement': text });
+  const spans = [
+    span('aa', parent, 2, 0, 200, { 'http.route': '/traced' }),
+    span('b0', 'aa', 3, 2, 10, read('select id from orders')),
+    ...Array.from({ length: 13 }, (_, at) =>
+      span(`c${at.toString(16)}`, 'aa', 3, 12 + at * 2, 13 + at * 2, read('select sku from orders where id = $1')),
+    ),
+    span('d0', 'aa', 3, 50, 80, {
+      'http.method': 'GET',
+      'http.url': 'http://prices.local/now?key=k',
+      'http.status_code': '404',
+    }),
+  ];
+  return { resourceSpans: [{ scopeSpans: [{ scope: { name: 'stand-in' }, spans }] }] };
+}
 
 /**
  * A service of the test's own that describes itself the way FastAPI does and answers a few requests.
@@ -59,6 +99,7 @@ type Service = { address: string; server: Server; asked: string[] };
  */
 async function startService(ofTask: boolean): Promise<Service> {
   const asked: string[] = [];
+  const service: Service = { address: '', server: undefined as unknown as Server, asked, tracesTo: null };
   let calls = ofTask ? 100 : 0;
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://shop');
@@ -74,6 +115,19 @@ async function startService(ofTask: boolean): Promise<Service> {
       if (url.pathname === '/health') return say(200, { up: true });
       if (url.pathname === '/report') return say(200, { rows: [{ day: 'Mon', sum: ofTask ? 41 : 40 }] });
       if (url.pathname === '/now') return say(200, { made: calls++, zone: 'UTC' });
+      if (url.pathname === '/traced') {
+        const named = request.headers.traceparent;
+        // The trace goes out a moment after the answer, as an exporter sends it.
+        if (typeof named === 'string' && service.tracesTo)
+          setTimeout(() => {
+            void fetch(`${service.tracesTo}/v1/traces`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(spansOf(named)),
+            }).catch(() => undefined);
+          }, 100);
+        return say(200, { traced: true });
+      }
       if (url.pathname === '/orders' && request.method === 'POST') {
         if (request.headers.authorization !== KEY) return say(401, { detail: 'Not signed in' });
         const asked = JSON.parse(sent || '{}') as { sku?: string; count?: number };
@@ -86,7 +140,9 @@ async function startService(ofTask: boolean): Promise<Service> {
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return { address: `127.0.0.1:${(server.address() as AddressInfo).port}`, server, asked };
+  service.address = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  service.server = server;
+  return service;
 }
 
 /** A task with the API of the Preview on show. */
@@ -517,5 +573,86 @@ test.describe('The API of a task', () => {
     await expect(card).toContainText(`a service that runs the base (${base.address})`);
     await expect(card).toContainText(/GET \/report: base [\d.]+ ms/);
     await expect(card).toContainText('Left out of the comparison: sum, made.');
+  });
+  test('API-17 API-18 a service that sends traces has the time of a request split into its own code, the database and other services, and what the numbers show is said', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    task.tracesTo = `${app.core.url}/otlp/${app.taskId()}`;
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    await anyRequest(view, '/traced');
+    const request = view.getByRole('region', { name: 'Request' });
+    await request.getByRole('button', { name: 'Send', exact: true }).click();
+    const answer = request.getByRole('region', { name: 'Answer' });
+    await expect(answer.locator('.tag').first()).toHaveText('200 OK');
+
+    // The trace comes a moment after the answer, and is shown beside it.
+    const split = answer.getByRole('region', { name: 'Where the time went' });
+    await expect(split.getByRole('heading')).toHaveText('Where the time went 200 ms, as the service measured');
+    await expect(split.getByRole('img')).toHaveAccessibleName('its own code 75 %, database 11 %, other services 15 %');
+    await expect(split.locator('.api-parts li')).toHaveText([
+      /Its own code\s*149 ms\s*75 %/,
+      /Database\s*21 ms\s*11 % · 14 queries/,
+      /Other services\s*30 ms\s*15 % · 1 call/,
+    ]);
+    // By rule, not by guess: one query again and again, the time not in the database, a call that failed.
+    await expect(split.getByRole('list', { name: 'What the numbers show' }).getByRole('listitem')).toHaveText([
+      'One query was sent 13 times for this one request, 13 ms in all: select sku from orders where id = $1',
+      "75 % of the time is the service's own code and 11 % is the database: an index will not make this request faster",
+      'GET http://prices.local/now answered 404',
+    ]);
+    // Every query and every call is one press away. The key in the address of the call is not shown.
+    await split.getByText('Queries: 14 sent, 2 different').click();
+    const queries = split.getByRole('table', { name: 'The queries of this request, the longest first' });
+    await expect(queries.locator('tbody tr')).toHaveText([
+      /select sku from orders where id = \$1\s*13\s*13 ms/,
+      /select id from orders\s*1\s*8\.0 ms/,
+    ]);
+    await split.getByText('Calls to other services: 1').click();
+    const calls = split.getByRole('table', { name: /The calls this request made/ });
+    await expect(calls.locator('tbody tr')).toHaveText([/GET http:\/\/prices\.local\/now\s*404\s*1\s*30 ms/]);
+    await expect(split).not.toContainText('key=k');
+
+    // The agent gets the split with the answer.
+    await answer.getByRole('button', { name: 'Show it to the agent' }).click();
+    const card = app.conversation.getByRole('region', { name: 'From the preview: GET /traced answered 200' });
+    await expect(card).toContainText('Where the 200 ms went, as the service itself measured (GET /traced):');
+    await expect(card).toContainText('- Database: 21 ms, 11 %, 14 queries');
+    await expect(card).toContainText('- 13× 13 ms: select sku from orders where id = $1');
+  });
+
+  test('API-19 a service that sends no trace gets no split, and the view says what to start it with', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    await view
+      .getByRole('navigation', { name: 'What the API offers' })
+      .getByRole('button', { name: /health/ })
+      .click();
+    const request = view.getByRole('region', { name: 'Request' });
+    await request.getByRole('button', { name: 'Send', exact: true }).click();
+    const answer = request.getByRole('region', { name: 'Answer' });
+    await expect(answer.getByLabel('Body of the answer')).toHaveText('{\n  "up": true\n}');
+    await expect(answer.getByRole('region', { name: 'Where the time went' })).toHaveCount(0);
+
+    // Closed until asked: a service without traces is the usual one, and the answer is what was asked for.
+    const help = answer.locator('details.api-trace-help');
+    await expect(help.getByText('Where the time went')).toBeVisible();
+    await expect(help).not.toHaveAttribute('open', '');
+    await help.getByText('Where the time went').click();
+    await expect(help).toContainText('The service sent no trace of this request.');
+    const values = help.getByLabel('What to start the service with');
+    await expect(values).toContainText(`OTEL_EXPORTER_OTLP_ENDPOINT=${app.core.url}/otlp/${app.taskId()}`);
+    await expect(values).toContainText('OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf');
+    // In a container this computer goes by another name.
+    await help.getByLabel('The service runs in a container').check();
+    await expect(values).toContainText(
+      `OTEL_EXPORTER_OTLP_ENDPOINT=http://host.docker.internal:${app.core.port}/otlp/${app.taskId()}`,
+    );
   });
 });

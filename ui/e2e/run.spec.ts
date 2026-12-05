@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:net';
-import { rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test, unique, type App } from './support/fixtures';
 
@@ -206,6 +206,62 @@ test.describe('Running the project of a task', () => {
       'Nothing to run was found: no dev script in package.json and no compose file.',
     );
     await expect(app.bottom.getByRole('button', { name: 'Start all' })).toHaveCount(0);
+  });
+
+  test('O-13 "Trace requests" is off until asked; on, a Python service is started with the instrumentation and told where to send its traces', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(app.taskId());
+    // A service of the project's own Python environment. It writes down how it was started.
+    mkdirSync(path.join(folder, '.venv/bin'), { recursive: true });
+    const program = (name: string, text: string) => {
+      writeFileSync(path.join(folder, '.venv/bin', name), `#!/bin/sh\n${text}\nsleep 60\n`);
+      chmodSync(path.join(folder, '.venv/bin', name), 0o755);
+    };
+    program('uvicorn', 'echo "plain $*" >> started.log; env | grep -c "^OTEL_" >> started.log');
+    writeFileSync(path.join(folder, 'Procfile'), 'api: .venv/bin/uvicorn main:app\n');
+    const log = path.join(folder, 'started.log');
+    const started = () => (existsSync(log) ? readFileSync(log, 'utf8') : '');
+    await openRun(app);
+    const api = app.service('api');
+    await expect(api).toContainText('.venv/bin/uvicorn main:app');
+
+    // Off: the service starts exactly as the project says, with nothing added to its environment.
+    const trace = app.bottom.getByLabel('Trace requests');
+    await expect(trace).not.toBeChecked();
+    await expect(app.bottom.getByTitle(/^Off: everything starts exactly as the project says\./)).toBeVisible();
+    await api.getByRole('button', { name: 'Start' }).click();
+    await expect.poll(started).toBe('plain main:app\n0\n');
+
+    // On, without the wrapper in the environment: that is said, with what to install.
+    await trace.check();
+    await expect(app.bottom).toContainText('What is started from now on sends its traces to the editor');
+    await expect(app.bottom).toContainText('Restart what is running to take it up.');
+    const notes = app.bottom.getByRole('list', { name: 'What starts without the instrumentation' });
+    await expect(notes).toContainText('opentelemetry-instrument is not in .venv/bin');
+
+    // With the wrapper there, a restart puts it before the command and gives the address of the editor.
+    program(
+      'opentelemetry-instrument',
+      'echo "traced $*" >> started.log; env | grep "^OTEL_EXPORTER_OTLP_ENDPOINT" >> started.log',
+    );
+    rmSync(log);
+    await api.getByRole('button', { name: 'Restart' }).click();
+    await expect
+      .poll(started)
+      .toBe(`traced .venv/bin/uvicorn main:app\nOTEL_EXPORTER_OTLP_ENDPOINT=${app.core.url}/otlp/${app.taskId()}\n`);
+    await expect(notes).toHaveCount(0);
+
+    // Off again: the next start is the project's own.
+    await trace.uncheck();
+    rmSync(log);
+    await api.getByRole('button', { name: 'Restart' }).click();
+    await expect.poll(started).toBe('plain main:app\n0\n');
+    await api.getByRole('button', { name: 'Stop' }).click();
   });
 });
 

@@ -22,9 +22,11 @@ import {
   type ApiDraft,
   type ApiOperation,
   type ApiState,
+  type ApiTrace,
   type ContractChange,
 } from '../core/api';
 import { ApiSets } from './ApiSets';
+import { Breakdown, TraceHelp } from './ApiTrace';
 import { core } from '../core/client';
 import { createKept } from '../core/kept';
 import { addShown } from '../core/previewState';
@@ -76,6 +78,8 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     `task:${taskId}:api.sent`,
     {},
   );
+  /** Where the time of each answer went, once the service has said: by the trace the request named. */
+  const [traces, setTraces] = createKept<Record<string, ApiTrace & { of: string }>>(`task:${taskId}:api.traces`, {});
   /** The request that is not in the description. */
   const [free, setFree] = createKept<{ method: string; path: string }>(`task:${taskId}:api.free`, {
     method: 'GET',
@@ -182,6 +186,11 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
   };
   const setValue = (name: string, value: string) => change({ values: { ...draft().values, [name]: value } });
   const answer = (): ApiAnswer | null => answers()[key()] ?? null;
+  /** What the service said of the answer on show. `null` until it has said, and for an answer that named no trace. */
+  const traced = (): ApiTrace | null => {
+    const [got, found] = [answer(), traces()[key()]];
+    return got?.trace && found?.of === got.trace ? found : null;
+  };
   const changesOf = (id: string): ContractChange[] =>
     api()?.contract?.changes.filter((one) => one.operation === id) ?? [];
 
@@ -224,6 +233,13 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
       });
       setAnswers((before) => ({ ...before, [at]: got }));
       setSentWith((before) => ({ ...before, [at]: { headers, body } }));
+      // The service says what it did a moment after it answers: asked for beside the answer, not before it.
+      const named = got.trace;
+      if (named)
+        void core
+          .request<ApiTrace>('api.trace', { taskId, trace: named })
+          .then((found) => setTraces((before) => ({ ...before, [at]: { ...found, of: named } })))
+          .catch(() => undefined);
     } catch (error) {
       setSendProblem(said(error));
     } finally {
@@ -234,7 +250,12 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
   const showAgent = () => {
     const got = answer();
     if (!got) return;
-    const made = answerForAgent(got, sentWith()[key()] ?? { headers: [], body: '' }, api()?.settings.headers ?? []);
+    const made = answerForAgent(
+      got,
+      sentWith()[key()] ?? { headers: [], body: '' },
+      api()?.settings.headers ?? [],
+      traced()?.breakdown ?? null,
+    );
     addShown(taskId, made.title, made.text);
     setHanded(made.title);
   };
@@ -676,6 +697,16 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                 Show it to the agent
               </button>
             </div>
+            <Show when={traced()}>
+              {(found) => (
+                <Show
+                  when={found().breakdown}
+                  fallback={<TraceHelp tracesTo={found().tracesTo} heard={found().heard} />}
+                >
+                  {(split) => <Breakdown found={split()} />}
+                </Show>
+              )}
+            </Show>
             <Show
               when={got().kind !== 'binary'}
               fallback={<p class="soft">The answer is {sizeWords(got().size)} that are not text.</p>}
