@@ -780,7 +780,10 @@ def not_a_task():
         }
     }
 
+    // The lines are compared as a POSIX shell reads them. On Windows `quote` wraps a word the other
+    // way, so every line here would be spelled differently, and no job has been started there yet.
     #[test]
+    #[cfg_attr(windows, ignore = "the lines are spelled for a POSIX shell")]
     fn a_job_is_started_the_way_a_person_would_start_it() {
         let project = Folder::new("lines");
         project.write("uv.lock", "");
