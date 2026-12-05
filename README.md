@@ -255,6 +255,18 @@ things to look at, next to Web and the two devices.
   time of the whole screen stands beside the time of each request. When the
   screen takes as long as all its requests one after another, the service is
   answering them one at a time, and the view says so.
+
+  "Most of it is the service's own code" asks the next question: which code.
+  For a Python service started with **Profile Python code** (see Run, below)
+  the answer stands under the breakdown as **Which of its own code**: the
+  functions of the project the request spent its time in, the heaviest
+  first, each with the time the processor worked in it and the time it only
+  waited; how long the collector of garbage ran; how busy the processor was.
+  Send the request 10 or 20 times with one press and the profile is of all
+  the sendings together, with surer shares. **Write a task from this** opens
+  a new task on Home whose text is everything that was measured, so the
+  agent starts from numbers, not from "it is slow"; nothing starts until you
+  start it.
 - **Database.** The migrations the task added or changed, read from their
   text and said step by step, with the steps that can lose data or break the
   code that still runs marked and said why. Alembic, Django, Prisma, Rails,
@@ -335,6 +347,16 @@ with the limit it had: the log of the program never says so, and "it stopped
 with code 137" sends one looking in the wrong place. The Environment card
 names the values the project's `.env.example` has and nothing here gives: a
 service that needs one of them fails for that reason alone.
+
+**Profile Python code**, beside it, is off until you check it too. Checked,
+a Python service started as a command gets a small sampler of the editor's:
+a thread of the service's own that notes, every few milliseconds, where the
+other threads stand, and posts that to the editor on this computer. It uses
+only Python's standard library, needs no rights of an administrator, and
+changes nothing in the project: Python imports it by itself from a folder
+put first on `PYTHONPATH`. With both boxes checked the sampler starts
+OpenTelemetry's instrumentation itself, because both get into a service the
+same way and only one can be first. It is not loaded into a container.
 
 ## Infrastructure in Preview
 
