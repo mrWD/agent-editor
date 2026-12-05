@@ -97,9 +97,9 @@ async fn the_migrations_of_a_task_are_read_tried_and_taken_back_on_its_own_datab
     assert_eq!(
         read["migrations"][1]["steps"],
         json!([
-            { "text": "Creates table `gifts`", "danger": null },
-            { "text": "Adds `orders.count` (integer not null default 1)", "danger": null },
-            { "text": "Drops `orders.note`", "danger": "What it held is gone, and code that still reads it breaks." }
+            { "text": "Creates table `gifts`", "danger": null, "locks": null },
+            { "text": "Adds `orders.count` (integer not null default 1)", "danger": null, "locks": null },
+            { "text": "Drops `orders.note`", "danger": "What it held is gone, and code that still reads it breaks.", "locks": null }
         ])
     );
 

@@ -228,14 +228,7 @@ fn far_off(node: &Value) -> bool {
     high >= FAR_OFF_FROM as f64 && high / low >= FAR_OFF
 }
 
-fn walk(
-    node: &Value,
-    depth: usize,
-    under_limit: bool,
-    sizes: &HashMap<String, u64>,
-    analyzed: bool,
-    out: &mut Reading,
-) {
+fn walk(node: &Value, depth: usize, under_limit: bool, sizes: &HashMap<String, u64>, out: &mut Reading) {
     if depth > DEEPEST {
         return;
     }
@@ -303,21 +296,21 @@ fn walk(
         ));
     }
     // For every row of the one side, all of a large table on the other.
-    if kind == "Nested Loop" {
-        if let Some(inner) = children.get(1) {
-            let inner_relation = text_of(inner, "Relation Name");
-            let inner_size = sizes.get(inner_relation).copied().unwrap_or(0);
-            if text_of(inner, "Node Type") == "Seq Scan" && inner_size >= LARGE {
-                out.findings.push(format!(
-                    "For every row of the one side, all of `{inner_relation}` is read ({}): the join has no index to go by",
-                    rows_words(inner_size)
-                ));
-            }
+    if kind == "Nested Loop"
+        && let Some(inner) = children.get(1)
+    {
+        let inner_relation = text_of(inner, "Relation Name");
+        let inner_size = sizes.get(inner_relation).copied().unwrap_or(0);
+        if text_of(inner, "Node Type") == "Seq Scan" && inner_size >= LARGE {
+            out.findings.push(format!(
+                "For every row of the one side, all of `{inner_relation}` is read ({}): the join has no index to go by",
+                rows_words(inner_size)
+            ));
         }
     }
     let limited = under_limit || kind == "Limit";
     for child in children {
-        walk(child, depth + 1, limited, sizes, analyzed, out);
+        walk(child, depth + 1, limited, sizes, out);
     }
 }
 
@@ -344,7 +337,7 @@ pub fn read(plan: &str, sizes: &HashMap<String, u64>, generic: bool) -> Result<R
         generic,
         took: top.get("Execution Time").and_then(Value::as_f64),
     };
-    walk(root, 0, false, sizes, analyzed, &mut out);
+    walk(root, 0, false, sizes, &mut out);
     // A step that stands under a nested loop is walked once and may be found twice by two rules.
     let mut seen = Vec::new();
     out.findings.retain(|one| {
