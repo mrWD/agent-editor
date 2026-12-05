@@ -98,6 +98,8 @@ fn processes() -> HashMap<u32, (u32, u64)> {
 }
 
 /// Reads what `ps` printed: three numbers a line, the last in kilobytes of 1024.
+/// Nothing calls it on Windows but its own test, which reads a text and needs no `ps`.
+#[cfg(any(unix, test))]
 fn process_table(text: &str) -> HashMap<u32, (u32, u64)> {
     text.lines()
         .filter_map(|line| {
