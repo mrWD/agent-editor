@@ -60,7 +60,8 @@ pub fn place(given: &str, keep_out_of: &[&Path]) -> Result<PathBuf> {
         }
         None => PathBuf::from(given),
     };
-    if !path.is_absolute() || given.ends_with('/') || path.file_name().is_none() {
+    // A path that ends in a separator names a folder, in either spelling of the separator.
+    if !path.is_absolute() || given.ends_with(['/', std::path::MAIN_SEPARATOR]) || path.file_name().is_none() {
         bail!("Give the whole path of a file, such as ~/snapshots/shop.dump");
     }
     if let Some(folder) = keep_out_of.iter().find(|folder| path.starts_with(folder)) {
@@ -330,16 +331,21 @@ mod tests {
 
     #[test]
     fn a_snapshot_is_kept_at_a_whole_path_outside_the_project() {
-        let project = Path::new("/work/shop");
-        assert_eq!(place("/data/snapshots/shop.dump", &[project]).unwrap(), Path::new("/data/snapshots/shop.dump"));
+        // A whole path starts at a disk on Windows and at the root everywhere else.
+        let whole =
+            |rest: &str| if cfg!(windows) { format!("C:\\{}", rest.replace('/', "\\")) } else { format!("/{rest}") };
+        let project = PathBuf::from(whole("work/shop"));
+        let project = project.as_path();
+        let kept = whole("data/snapshots/shop.dump");
+        assert_eq!(place(&kept, &[project]).unwrap(), Path::new(&kept));
         let home = dirs_home().unwrap();
         assert_eq!(place(" ~/snapshots/shop.dump ", &[project]).unwrap(), home.join("snapshots/shop.dump"));
         for (given, words) in [
-            ("snapshots/shop.dump", "whole path"),
-            ("/data/snapshots/", "whole path"),
-            ("/work/shop/data/shop.dump", "keep it outside the project"),
+            ("snapshots/shop.dump".to_string(), "whole path"),
+            (whole("data/snapshots/"), "whole path"),
+            (whole("work/shop/data/shop.dump"), "keep it outside the project"),
         ] {
-            let error = place(given, &[project]).unwrap_err().to_string();
+            let error = place(&given, &[project]).unwrap_err().to_string();
             assert!(error.contains(words), "{given}: {error}");
         }
     }
