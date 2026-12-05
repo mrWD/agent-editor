@@ -365,6 +365,8 @@ async fn search_looks_in_every_task_and_lists_a_file_once_for_its_copies() {
 }
 
 /// Collects what a terminal prints until `wanted` shows up.
+/// Only the tests that are not built on Windows call it, and an unused name there is an error.
+#[cfg(unix)]
 async fn output_until(events: &mut tokio::sync::broadcast::Receiver<TermEvent>, term_id: u32, wanted: &str) -> String {
     let mut printed = String::new();
     let wait = async {
