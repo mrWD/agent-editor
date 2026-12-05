@@ -28,8 +28,12 @@ function withMigrations(shop: Project) {
   shop.git(['commit', '-q', '-m', 'Keep the migrations']);
 }
 
-/** A task with the task's own database made, its own migration written, and the Database of the Preview on show. */
-async function openDatabase(app: App, shop: Project) {
+/**
+ * A task with the task's own database made, its own migration written, and the Database of the Preview on show.
+ * `more` are further files of the task, written before the view opens: nothing tells the view about a file
+ * that is written past the editor, so one written after it would be seen only by chance.
+ */
+async function openDatabase(app: App, shop: Project, more: Record<string, string> = {}) {
   await app.openHome();
   const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
   const folder = await app.folderOf(taskId);
@@ -37,6 +41,7 @@ async function openDatabase(app: App, shop: Project) {
     "create table orders (id integer primary key, sku text not null, note text); insert into orders (sku, note) values ('tea-1', 'fragile'), ('cup-2', null);";
   execFileSync('sqlite3', [path.join(folder, 'app.db'), sql]);
   writeIn(folder, 'migrations/0002_gifts.sql', GIFTS);
+  for (const [file, text] of Object.entries(more)) writeIn(folder, file, text);
   await app.showView('Preview');
   const view = app.page.getByRole('region', { name: 'Preview', exact: true });
   await view
@@ -194,12 +199,10 @@ test.describe('The database of a task', () => {
   }) => {
     const shop = await project();
     withMigrations(shop);
-    const { view, folder } = await openDatabase(app, shop);
-    writeIn(
-      folder,
-      'migrations/0003_faster.sql',
-      'create index ix_orders_sku on orders (sku);\ncreate index concurrently ix_orders_note on orders (note);\nalter table orders alter column sku type varchar(40);\n',
-    );
+    const { view } = await openDatabase(app, shop, {
+      'migrations/0003_faster.sql':
+        'create index ix_orders_sku on orders (sku);\ncreate index concurrently ix_orders_note on orders (note);\nalter table orders alter column sku type varchar(40);\n',
+    });
     const migrations = view.getByRole('region', { name: 'Migrations of this task' });
     await expect(migrations.getByText('2 that stop a table')).toBeVisible();
     const steps = migrations.locator('.db-steps li');
