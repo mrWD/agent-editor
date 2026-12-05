@@ -666,3 +666,16 @@ export function queriesChange(row: Pick<ApiRunRow, 'base' | 'task'>): string | n
   if (!before || !after || before.queries === after.queries) return null;
   return `${before.queries} → ${after.queries} queries`;
 }
+
+/** The line a budget over a set is kept as: the same words the core writes and reads back. */
+export function budgetWords(
+  set: string,
+  asks: { answers: boolean; queries: boolean; slower: boolean; percent: number },
+): string {
+  const asked = [
+    asks.answers ? 'answers as the base' : '',
+    asks.queries ? 'no more queries than the base' : '',
+    asks.slower ? `at most ${asks.percent} % slower than the base` : '',
+  ].filter(Boolean);
+  return `requests "${set}": ${asked.join(', ')}`;
+}

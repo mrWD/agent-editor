@@ -5,6 +5,7 @@ import {
   answersWord,
   bodyProblem,
   breakdownForAgent,
+  budgetWords,
   callStatus,
   changesData,
   contractWords,
@@ -501,6 +502,17 @@ describe('what each service asked its database, in a set against the base', () =
     });
     expect(runForAgent(went).text).toContain(
       '\n  Database: 27 queries, 34 ms in the database in the base; 14 queries, 21 ms in the database in the task.',
+    );
+  });
+});
+
+describe('a budget over a set', () => {
+  it('is written as the line the core keeps it as', () => {
+    expect(budgetWords('Dashboard', { answers: true, queries: true, slower: true, percent: 20 })).toBe(
+      'requests "Dashboard": answers as the base, no more queries than the base, at most 20 % slower than the base',
+    );
+    expect(budgetWords('Dashboard', { answers: true, queries: false, slower: false, percent: 20 })).toBe(
+      'requests "Dashboard": answers as the base',
     );
   });
 });

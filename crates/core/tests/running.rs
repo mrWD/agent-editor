@@ -67,6 +67,7 @@ case "$*" in
     printf '{"Service":"worker","State":"exited","ExitCode":3,"Publishers":[]}\n' >> "$running" ;;
   *" rm --stop --force --volumes "*) rm -f "$running" ;;
   *" down"*|*" stop "*) off; rm -f "$running" ;;
+  "inspect --format "*) [ -f "$here/inspect.txt" ] && cat "$here/inspect.txt" || exit 1 ;;
   *) echo "unexpected call: $*" >&2; exit 2 ;;
 esac
 "#,
@@ -912,4 +913,55 @@ async fn with_traces_switched_on_a_python_service_is_started_with_the_instrument
     assert_eq!(started(2).await, "plain main:app\n0\n");
     dispatch(&state, "run.stop", &json!({ "taskId": id })).await.unwrap();
     core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_container_killed_for_memory_is_said_so_and_not_left_as_a_code() {
+    let sandbox = Sandbox::new("run-oom");
+    let (state, tools, _, id) = shop_with_docker(&sandbox, None).await;
+    dispatch(&state, "run.start", &json!({ "taskId": id })).await.unwrap();
+    let up = run_state_until(&state, &id, |s| service(s, "db")["state"] == "running").await;
+    // The stand-in leaves the worker stopped with a code of its own: that is all there is to say.
+    assert_eq!(service(&up, "worker")["note"], "It stopped with code 3. The log says why.");
+
+    // Killed, with a limit of its own: Docker says it was for memory, and the note says how much it had.
+    let project = up["composeProject"].as_str().unwrap();
+    let running = tools.join(format!("running-{project}.json"));
+    let listed = |code: i64| {
+        format!(
+            "{{\"Service\":\"db\",\"State\":\"running\",\"ExitCode\":0,\"Publishers\":[]}}\n{{\"ID\":\"abc123\",\"Service\":\"worker\",\"State\":\"exited\",\"ExitCode\":{code},\"Publishers\":[]}}\n"
+        )
+    };
+    std::fs::write(&running, listed(137)).unwrap();
+    std::fs::write(tools.join("inspect.txt"), "true 536870912\n").unwrap();
+    let killed = dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(
+        service(&killed, "worker")["note"],
+        "It was killed for running out of memory: it may use 512 MB. Give it more, or make it need less. The log does not say this."
+    );
+    assert!(calls(&tools).contains("inspect --format {{.State.OOMKilled}} {{.HostConfig.Memory}} abc123"));
+
+    // With no limit of its own, it was Docker that ran out.
+    std::fs::write(tools.join("inspect.txt"), "true 0\n").unwrap();
+    let shared = dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
+    assert!(
+        service(&shared, "worker")["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("It was killed because Docker ran out of memory"),
+        "{shared}"
+    );
+
+    // Killed for another reason, or with Docker silent about it: the code, as before.
+    std::fs::write(tools.join("inspect.txt"), "false 536870912\n").unwrap();
+    let other = dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(service(&other, "worker")["note"], "It stopped with code 137. The log says why.");
+    std::fs::remove_file(tools.join("inspect.txt")).unwrap();
+    let silent = dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(service(&silent, "worker")["note"], "It stopped with code 137. The log says why.");
+    // A code that is not a kill is not asked about at all.
+    let before = calls(&tools).matches("inspect --format").count();
+    std::fs::write(&running, listed(3)).unwrap();
+    dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(calls(&tools).matches("inspect --format").count(), before);
 }

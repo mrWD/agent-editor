@@ -4587,6 +4587,13 @@ button.api-change-op:hover {
   overflow-wrap: anywhere;
 }
 
+.api-budget-percent {
+  width: 72px;
+}
+.run-card-missing {
+  color: var(--accent);
+}
+
 /* Where the time of a request went */
 .api-trace {
   display: flex;
