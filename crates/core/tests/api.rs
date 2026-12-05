@@ -1,4 +1,5 @@
-//! The API of a task's service: its description, a request to try, and what the task changed.
+//! The API of a task's service: its description, a request to try, what the task changed in the
+//! contract, and how a set of requests goes against the base.
 //!
 //! "The service" is a small server of the test's own. It describes itself at
 //! `/openapi.json` the way FastAPI does, and answers a few requests.
@@ -11,6 +12,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use common::*;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 
 /// The description of the shop's API. `with_gift` is how the task's branch has it: a field more
@@ -279,4 +282,311 @@ async fn a_description_kept_as_a_file_is_compared_with_the_file_where_the_branch
     asked(&state, "api.set", json!({ "taskId": task_id, "spec": "missing.yaml" })).await.unwrap();
     let missing = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
     assert_eq!(missing["note"], "There is no file missing.yaml in the task's folder");
+}
+
+/// A second stand-in, for what a set of requests is sent to. It writes down every request it
+/// gets under its own name, so the order the two services were asked in can be read back.
+/// `quick` is how the task's branch answers: the same orders, and a report with another total.
+async fn counted(name: &'static str, quick: bool, asked: Arc<Mutex<Vec<String>>>) -> String {
+    let note = move |asked: &Arc<Mutex<Vec<String>>>, what: &str| asked.lock().unwrap().push(format!("{name} {what}"));
+    // Each service counts its own calls, from a number of its own.
+    let calls = Arc::new(AtomicU64::new(if quick { 100 } else { 0 }));
+    let (a, b, c, d) = (asked.clone(), asked.clone(), asked.clone(), asked.clone());
+    let app = Router::new()
+        .route(
+            "/orders",
+            get(move || async move {
+                note(&a, "GET /orders");
+                // The same orders, with the keys in another order and a whole number written another way.
+                match quick {
+                    true => r#"{"total": 2.0, "items": [{"sku": "tea", "id": 1}, {"sku": "cup", "id": 2}]}"#,
+                    false => r#"{"items": [{"id": 1, "sku": "tea"}, {"id": 2, "sku": "cup"}], "total": 2}"#,
+                }
+            })
+            .post(move || async move {
+                note(&b, "POST /orders");
+                (StatusCode::CREATED, "{}")
+            }),
+        )
+        .route(
+            "/report",
+            get(move || async move {
+                note(&c, "GET /report");
+                axum::Json(json!({ "rows": [{ "day": "Mon", "sum": if quick { 41 } else { 40 } }] }))
+            }),
+        )
+        .route(
+            "/now",
+            get(move || {
+                let calls = calls.clone();
+                async move {
+                    note(&d, "GET /now");
+                    // A field that is another with every call, and one that holds still.
+                    axum::Json(json!({ "made": calls.fetch_add(1, Ordering::Relaxed), "zone": "UTC" }))
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    address
+}
+
+fn request(method: &str, path: &str) -> Value {
+    json!({ "method": method, "path": path })
+}
+
+#[tokio::test]
+async fn a_request_sent_many_times_gives_the_time_of_each() {
+    let sandbox = Sandbox::new("api-times");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    let asked_of = Arc::new(Mutex::new(Vec::new()));
+    let address = counted("task", true, asked_of.clone()).await;
+    let send = |times: Value| json!({ "taskId": task_id, "address": address, "method": "GET", "path": "/now", "times": times });
+
+    // Once, as before: one time, and nothing said about runs.
+    let once = asked(&state, "api.send", send(Value::Null)).await.unwrap();
+    assert_eq!((once["runs"].clone(), once["statuses"].clone()), (Value::Null, Value::Null));
+
+    let many = asked(&state, "api.send", send(json!(4))).await.unwrap();
+    assert_eq!(many["runs"].as_array().unwrap().len(), 4);
+    assert!(many["runs"].as_array().unwrap().iter().all(|one| one.as_f64().is_some_and(|ms| ms >= 0.0)));
+    assert_eq!(many["statuses"], json!([200]));
+    // The answer on show is the last one.
+    assert_eq!(serde_json::from_str::<Value>(many["body"].as_str().unwrap()).unwrap()["made"], 104);
+    assert_eq!(asked_of.lock().unwrap().len(), 5);
+
+    for times in [0, 51] {
+        let error = asked(&state, "api.send", send(json!(times))).await.unwrap_err().to_string();
+        assert!(error.contains("between 1 and 50 times"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn requests_are_kept_together_as_a_set_of_the_project() {
+    let sandbox = Sandbox::new("api-sets");
+    let state = AppState::new(sandbox.manager());
+    let project_id = state.manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap().id;
+    let task_id = idle_task(&state, &project_id).await;
+    let keep = |name: &str, extra: Value| {
+        let mut params = json!({ "taskId": task_id, "name": name });
+        params.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+        params
+    };
+    assert_eq!(asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap()["sets"], json!([]));
+
+    // The same request twice is kept once; the method is written the usual way.
+    let reads = json!({ "requests": [request("get", "/orders"), request("GET", "/orders"), request("GET", "/now")], "ignore": [" made ", ""] });
+    asked(&state, "api.keepSet", keep(" Dashboard reads ", reads)).await.unwrap();
+    asked(
+        &state,
+        "api.keepSet",
+        keep(
+            "Writes",
+            json!({ "requests": [{ "method": "POST", "path": "/orders", "headers": [["X-Try", "1"]], "body": "{}" }] }),
+        ),
+    )
+    .await
+    .unwrap();
+    let kept = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(
+        kept["sets"],
+        json!([
+            { "name": "Dashboard reads", "ignore": ["made"], "requests": [
+                { "method": "GET", "path": "/orders", "headers": [], "body": "" },
+                { "method": "GET", "path": "/now", "headers": [], "body": "" }
+            ] },
+            { "name": "Writes", "ignore": [], "requests": [
+                { "method": "POST", "path": "/orders", "headers": [["X-Try", "1"]], "body": "{}" }
+            ] }
+        ])
+    );
+
+    // A set is given another name in its place; a name that is taken is refused, and so is what cannot be sent.
+    asked(
+        &state,
+        "api.keepSet",
+        keep("Reads", json!({ "was": "Dashboard reads", "requests": [request("GET", "/report")] })),
+    )
+    .await
+    .unwrap();
+    let renamed = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    let names: Vec<_> = renamed["sets"].as_array().unwrap().iter().map(|set| set["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Reads", "Writes"]);
+    for (params, words) in [
+        (keep("Writes", json!({ "was": "Reads", "requests": [] })), "already"),
+        (keep("", json!({ "requests": [] })), "Give the set a name"),
+        (keep("Odd", json!({ "requests": [request("GET", "orders")] })), "starts with /"),
+        (keep("Odd", json!({ "requests": [request("TRACE", "/orders")] })), "not a method"),
+    ] {
+        let error = asked(&state, "api.keepSet", params).await.unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    }
+
+    // The sets are the project's: another task of it has them. A set that is dropped is gone.
+    let other = idle_task(&state, &project_id).await;
+    assert_eq!(asked(&state, "api.get", json!({ "taskId": other })).await.unwrap()["sets"], renamed["sets"]);
+    asked(&state, "api.dropSet", json!({ "taskId": other, "name": "Reads" })).await.unwrap();
+    let left = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(left["sets"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_set_is_sent_in_rounds_and_only_its_readings_unless_told_otherwise() {
+    let sandbox = Sandbox::new("api-run");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    let asked_of = Arc::new(Mutex::new(Vec::new()));
+    let address = counted("task", true, asked_of.clone()).await;
+    let requests = json!([request("GET", "/orders"), request("POST", "/orders"), request("GET", "/report")]);
+    asked(&state, "api.keepSet", json!({ "taskId": task_id, "name": "Shop", "requests": requests })).await.unwrap();
+    let run = |extra: Value| {
+        let mut params = json!({ "taskId": task_id, "address": address, "name": "Shop" });
+        params.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+        params
+    };
+
+    let mut events = state.manager.subscribe();
+    let went = asked(&state, "api.run", run(json!({ "rounds": 3 }))).await.unwrap();
+    assert_eq!(
+        (went["rounds"].as_u64(), went["warmed"].as_bool(), went["against"].clone()),
+        (Some(3), Some(true), Value::Null)
+    );
+    assert_eq!(went["skipped"], json!(["POST /orders"]), "what changes data is left out and said");
+    let rows = went["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0]["method"].as_str(), rows[0]["path"].as_str()), (Some("GET"), Some("/orders")));
+    assert_eq!(rows[0]["task"]["times"].as_array().unwrap().len(), 3, "the round that warms up is not counted");
+    assert_eq!(
+        (rows[0]["task"]["status"].as_u64(), rows[0]["base"].clone(), rows[0]["answers"].clone()),
+        (Some(200), Value::Null, Value::Null)
+    );
+    // Four rounds of two readings went out, the first of them to warm up; the writing never did.
+    let sent = asked_of.lock().unwrap().clone();
+    assert_eq!(sent.len(), 8);
+    assert!(sent.iter().all(|one| one != "task POST /orders"));
+    // How far it is was said along the way.
+    let mut last = Value::Null;
+    while let Ok(event) = events.try_recv() {
+        if event["event"] == "api.progress" && event["data"]["taskId"] == task_id.as_str() {
+            last = event["data"].clone();
+        }
+    }
+    assert_eq!((last["done"].as_u64(), last["of"].as_u64()), (Some(8), Some(8)));
+
+    // Told to, it sends what changes data too. One round is one sending, with nothing to warm up.
+    asked_of.lock().unwrap().clear();
+    let all = asked(&state, "api.run", run(json!({ "rounds": 1, "changing": true }))).await.unwrap();
+    assert_eq!(
+        (all["rows"].as_array().unwrap().len(), all["warmed"].as_bool(), all["skipped"].clone()),
+        (3, Some(false), json!([]))
+    );
+    assert_eq!(all["rows"][1]["task"]["status"], 201);
+    assert_eq!(asked_of.lock().unwrap().as_slice(), ["task GET /orders", "task POST /orders", "task GET /report"]);
+
+    // What cannot be run is said in words.
+    for (params, words) in [
+        (run(json!({ "name": "Nope" })), "There is no set called \"Nope\""),
+        (run(json!({ "rounds": 0 })), "1 to 50 rounds"),
+        (run(json!({ "base": true })), "Give the address of a service that runs the base branch"),
+        (run(json!({ "address": "127.0.0.1:9" })), "Nothing answers at 127.0.0.1:9"),
+    ] {
+        let error = asked(&state, "api.run", params).await.unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    }
+    asked(
+        &state,
+        "api.keepSet",
+        json!({ "taskId": task_id, "name": "Writes", "requests": [request("POST", "/orders")] }),
+    )
+    .await
+    .unwrap();
+    let error = asked(&state, "api.run", run(json!({ "name": "Writes" }))).await.unwrap_err().to_string();
+    assert!(error.contains("changes data"), "{error}");
+}
+
+#[tokio::test]
+async fn a_set_is_sent_to_the_base_and_to_the_task_in_turns_and_their_answers_are_compared() {
+    let sandbox = Sandbox::new("api-compare");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    let asked_of = Arc::new(Mutex::new(Vec::new()));
+    let (base, branch) =
+        (counted("base", false, asked_of.clone()).await, counted("task", true, asked_of.clone()).await);
+    let requests = json!([request("GET", "/orders"), request("GET", "/report"), request("GET", "/now")]);
+    asked(&state, "api.keepSet", json!({ "taskId": task_id, "name": "Shop", "requests": requests })).await.unwrap();
+    let run = json!({ "taskId": task_id, "address": branch, "name": "Shop", "rounds": 2, "base": true });
+
+    // A base somewhere else is not compared with: the times would be the network's.
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": "https://staging.example.com" })).await.unwrap();
+    assert_eq!(asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap()["compareWith"], Value::Null);
+    let far = asked(&state, "api.run", run.clone()).await.unwrap_err().to_string();
+    assert!(far.contains("not on this computer"), "{far}");
+    // Nor is the task with itself.
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": branch })).await.unwrap();
+    let itself = asked(&state, "api.run", run.clone()).await.unwrap_err().to_string();
+    assert!(itself.contains("one service"), "{itself}");
+
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": format!("http://{base}/openapi.json") }))
+        .await
+        .unwrap();
+    assert_eq!(asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap()["compareWith"], base.as_str());
+    asked_of.lock().unwrap().clear();
+    let went = asked(&state, "api.run", run.clone()).await.unwrap();
+    assert_eq!((went["against"].as_str(), went["address"].as_str()), (Some(base.as_str()), Some(branch.as_str())));
+    assert_eq!(
+        (went["rounds"].as_u64(), went["stopped"].as_bool(), went["broke"].clone()),
+        (Some(2), Some(false), Value::Null)
+    );
+
+    // Each request goes to both, one right after the other, and who goes first changes with the round.
+    let sent = asked_of.lock().unwrap().clone();
+    assert_eq!(sent.len(), 18, "three requests, two services, two rounds and one to warm up");
+    assert_eq!(
+        sent[..6],
+        [
+            "task GET /orders",
+            "base GET /orders",
+            "task GET /report",
+            "base GET /report",
+            "task GET /now",
+            "base GET /now"
+        ]
+    );
+    assert_eq!(sent[6..8], ["base GET /orders", "task GET /orders"]);
+    assert_eq!(sent[12..14], ["task GET /orders", "base GET /orders"]);
+
+    let rows = went["rows"].as_array().unwrap();
+    for row in rows {
+        assert_eq!(
+            (row["task"]["times"].as_array().unwrap().len(), row["base"]["times"].as_array().unwrap().len()),
+            (2, 2)
+        );
+    }
+    // The same orders in another order of keys are the same answer.
+    assert_eq!((rows[0]["answers"].as_str(), rows[0]["differences"].clone()), (Some("same"), json!([])));
+    // A number that is another is a difference, named by where it is.
+    assert_eq!(rows[1]["answers"], "differs");
+    assert_eq!(rows[1]["differences"], json!([{ "path": "rows[0].sum", "base": "40", "task": "41" }]));
+    // What each service gives differently to two calls of its own is not held against the task.
+    assert_eq!((rows[2]["answers"].as_str(), rows[2]["unsteady"].clone()), (Some("unsteady"), json!(["made"])));
+    assert_eq!(rows[2]["differences"], json!([]));
+
+    // A field named to be left out is left out, in one round as well, where nothing shows that it moves.
+    asked(
+        &state,
+        "api.keepSet",
+        json!({ "taskId": task_id, "name": "Shop", "requests": requests, "ignore": ["made", "sum"] }),
+    )
+    .await
+    .unwrap();
+    let mut once = run.clone();
+    once["rounds"] = json!(1);
+    let went = asked(&state, "api.run", once).await.unwrap();
+    let rows = went["rows"].as_array().unwrap();
+    assert_eq!((rows[1]["answers"].as_str(), rows[1]["ignored"].as_u64()), (Some("same"), Some(1)));
+    assert_eq!((rows[2]["answers"].as_str(), rows[2]["ignored"].as_u64()), (Some("same"), Some(1)));
+
+    // A base that does not answer is said before anything is measured.
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": "127.0.0.1:9" })).await.unwrap();
+    let silent = asked(&state, "api.run", run).await.unwrap_err().to_string();
+    assert!(silent.contains("Nothing answers at 127.0.0.1:9, where the base should run"), "{silent}");
 }

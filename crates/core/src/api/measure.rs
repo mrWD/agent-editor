@@ -1,0 +1,512 @@
+//! A set of requests sent in rounds: how long each takes, and whether the task answers as the base does.
+//!
+//! Making a service faster ends in the same work every time: the old code and
+//! the new are run in turns, the times are put side by side, and the answers
+//! are shown to be the same. This is that work.
+//!
+//! - **Rounds.** Every request of the set is sent once in a round, and there
+//!   are several rounds: one time says little, the middle one of several says
+//!   more. A round before the first is not counted: it wakes both services up.
+//! - **Turns.** With a base, each request goes to both services one right
+//!   after the other, and which of them goes first changes with every round.
+//!   Whatever else loads the computer then falls on both alike.
+//! - **Answers.** The first answers of the two are compared as JSON (see
+//!   `answers`). A field that one service gives differently to two calls of
+//!   its own is not a difference between the two: it is said to change from
+//!   call to call.
+//!
+//! Requests are sent one at a time. This says how long a request takes, not
+//! how many a service can take at once.
+//!
+//! Only readings are sent unless the user says otherwise: a request that
+//! changes data would change it once in every round, in both services.
+
+use super::answers::{self, Difference};
+use super::sets::{self, Request};
+use super::{Failed, Got, base_address, call, millis, project_key, sender, text, with_kept};
+use crate::preview::Target;
+use crate::tasks::Manager;
+use anyhow::{Result, anyhow, bail};
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+/// How many rounds a set is sent in when nobody says, and at most.
+const USUAL_ROUNDS: u64 = 5;
+const MOST_ROUNDS: u64 = 50;
+/// How long one request of a run may take. Less than a request tried by hand: there are many.
+const RUN_PATIENCE: Duration = Duration::from_secs(30);
+/// This much of an answer is compared. A longer one is said not to have been.
+const MAX_COMPARED: u64 = 4 * 1024 * 1024;
+/// How much of all the answers of a run is held to compare. Past it, the rest are not compared.
+const MAX_HELD: usize = 256 * 1024 * 1024;
+/// How many differences of one request are given. The rest are counted.
+const MOST_GIVEN: usize = 20;
+
+/// The runs that are going, by task, each with the word that ends it.
+static GOING: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = LazyLock::new(Default::default);
+
+/// A run that is going. When it is dropped the task can start another.
+struct Going {
+    task_id: String,
+    stop: Arc<AtomicBool>,
+}
+
+impl Going {
+    /// One run of a task at a time: two would load the services for each other.
+    fn begin(task_id: &str) -> Result<Going> {
+        let mut going = GOING.lock().unwrap();
+        if going.contains_key(task_id) {
+            bail!("A set of this task is being sent already. Wait for it, or stop it.");
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        going.insert(task_id.to_string(), stop.clone());
+        Ok(Going { task_id: task_id.to_string(), stop })
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Going {
+    fn drop(&mut self) {
+        GOING.lock().unwrap().remove(&self.task_id);
+    }
+}
+
+/// Ends the run of a task after the request it is at. What it gathered so far is still given.
+pub(super) fn stop(params: &Value) -> Result<Value> {
+    let found = GOING.lock().unwrap().get(text(params, "taskId")?).cloned();
+    if let Some(stop) = &found {
+        stop.store(true, Ordering::Relaxed);
+    }
+    Ok(json!({ "stopped": found.is_some() }))
+}
+
+/// The service that runs the base, when it runs on this computer. Times measured against a
+/// service somewhere else are times of the network, and the headers kept for the project would
+/// leave this computer with every request.
+pub(super) fn base_here(kept: &str) -> Result<Target> {
+    if kept.trim().is_empty() {
+        bail!(
+            "Give the address of a service that runs the base branch, in Set up: the project's own folder started on another port."
+        );
+    }
+    let (origin, _) = base_address(kept)?;
+    Target::parse(&origin).map_err(|_| {
+        anyhow!(
+            "The base is at {}, which is not on this computer. Times and answers are compared only with a service that runs here: start the base branch on another port and give its address in Set up.",
+            kept.trim()
+        )
+    })
+}
+
+/// What one of the two services said to one request, over the rounds.
+#[derive(Default)]
+struct Side {
+    /// The time of each counted round, in milliseconds.
+    times: Vec<f64>,
+    /// Every status that came, the first one first.
+    statuses: Vec<u16>,
+    size: usize,
+    /// Why there is no answer, when there is none.
+    problem: Option<String>,
+    /// The body of the first counted answer, to compare. `None` when it is too long to hold.
+    first: Option<Vec<u8>>,
+    answered: bool,
+    /// Where this service's own answers differed from call to call.
+    unsteady: BTreeSet<String>,
+    /// The same, for answers that are not JSON: they are compared as text.
+    unsteady_text: bool,
+}
+
+/// A body as it is compared: JSON when it reads as JSON, else the text, else only the bytes.
+enum Body<'a> {
+    Json(Value),
+    Text(&'a str),
+    Bytes,
+}
+
+fn body(bytes: &[u8]) -> Body<'_> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Body::Text("");
+    }
+    match serde_json::from_slice::<Value>(bytes) {
+        Ok(read) => Body::Json(read),
+        Err(_) => std::str::from_utf8(bytes).map_or(Body::Bytes, Body::Text),
+    }
+}
+
+impl Side {
+    /// Takes in one counted answer. `held` is how much all the answers held so far come to.
+    fn take(&mut self, got: Got, held: &mut usize) {
+        self.times.push(millis(got.took));
+        if !self.statuses.contains(&got.status) {
+            self.statuses.push(got.status);
+        }
+        if !self.answered {
+            self.answered = true;
+            self.size = got.bytes.len();
+            if !got.cut && *held + got.bytes.len() <= MAX_HELD {
+                *held += got.bytes.len();
+                self.first = Some(got.bytes);
+            }
+            return;
+        }
+        // A later answer of the same service: where it differs from the first, the field moves by itself.
+        let Some(first) = self.first.as_deref().filter(|_| !got.cut) else { return };
+        if first == got.bytes.as_slice() {
+            return;
+        }
+        match (body(first), body(&got.bytes)) {
+            (Body::Json(before), Body::Json(after)) => {
+                self.unsteady.extend(answers::differences(&before, &after).iter().map(|one| answers::open(&one.path)));
+            }
+            _ => self.unsteady_text = true,
+        }
+    }
+
+    fn shown(&self) -> Value {
+        json!({
+            "status": self.statuses.first(),
+            "statuses": self.statuses,
+            "times": self.times,
+            "size": self.size,
+            "problem": self.problem
+        })
+    }
+}
+
+/// How the answers of the two services to one request compare.
+struct Compared {
+    /// "same", "unsteady" (the same but for what changes from call to call), "differs", or "unknown".
+    answers: &'static str,
+    differences: Vec<Difference>,
+    /// How many more differences there are than are given.
+    more: usize,
+    /// The fields that differ and change from call to call in one service alone.
+    unsteady: Vec<String>,
+    /// How many differences were in fields the user named to be left out.
+    ignored: usize,
+    note: Option<String>,
+}
+
+fn compare(base: &Side, task: &Side, ignore: &[String]) -> Compared {
+    let mut out =
+        Compared { answers: "unknown", differences: Vec::new(), more: 0, unsteady: Vec::new(), ignored: 0, note: None };
+    if base.problem.is_some() || task.problem.is_some() || !base.answered || !task.answered {
+        return out;
+    }
+    let mut found: Vec<Difference> = Vec::new();
+    if base.statuses.first() != task.statuses.first() {
+        let said = |side: &Side| side.statuses.first().map(u16::to_string);
+        found.push(Difference { path: "status".into(), base: said(base), task: said(task) });
+    }
+    let mut moving: BTreeSet<String> = BTreeSet::new();
+    match (base.first.as_deref(), task.first.as_deref()) {
+        (Some(before), Some(after)) if before == after => {}
+        (Some(before), Some(after)) => match (body(before), body(after)) {
+            (Body::Json(before), Body::Json(after)) => {
+                let moves: Vec<&String> = base.unsteady.iter().chain(&task.unsteady).collect();
+                for one in answers::differences(&before, &after) {
+                    let place = answers::open(&one.path);
+                    let under = |top: &str| {
+                        place == top || place.strip_prefix(top).is_some_and(|rest| rest.starts_with(['.', '[']))
+                    };
+                    if answers::left_out(&one.path, ignore) {
+                        out.ignored += 1;
+                    } else if let Some(top) = moves.iter().find(|top| under(top.as_str())) {
+                        moving.insert(if top.is_empty() { "the whole answer".to_string() } else { (*top).clone() });
+                    } else {
+                        found.push(one);
+                    }
+                }
+            }
+            (Body::Text(before), Body::Text(after)) => match answers::first_line(before, after) {
+                Some(_) if base.unsteady_text || task.unsteady_text => {
+                    moving.insert("the text of the answer".into());
+                }
+                Some(one) => found.push(one),
+                None => {}
+            },
+            _ => {
+                let said = |side: &Side| Some(format!("{} bytes", side.size));
+                found.push(Difference { path: String::new(), base: said(base), task: said(task) });
+                out.note = Some("The two answers are not the same kind of thing, or are not text.".into());
+            }
+        },
+        // One of them was too long to hold: what was read of it says nothing about the rest.
+        _ if found.is_empty() => {
+            out.note = Some(format!(
+                "The answers are longer than {} MB, or there were too many to hold, and were not compared.",
+                MAX_COMPARED / 1024 / 1024
+            ));
+            return out;
+        }
+        _ => {}
+    }
+    out.unsteady = moving.into_iter().collect();
+    out.answers = match (found.is_empty(), out.unsteady.is_empty()) {
+        (false, _) => "differs",
+        (true, false) => "unsteady",
+        (true, true) => "same",
+    };
+    out.more = found.len().saturating_sub(MOST_GIVEN);
+    found.truncate(MOST_GIVEN);
+    out.differences = found;
+    out
+}
+
+/// Sends the requests of a set in rounds and says how they went.
+pub(super) fn run(manager: &Manager, params: &Value) -> Result<Value> {
+    let task_id = text(params, "taskId")?;
+    let task = manager.store().task(task_id)?;
+    let target = Target::parse(text(params, "address")?)?;
+    let name = text(params, "name")?.trim();
+    let set = sets::kept(manager, &task.project_id)
+        .into_iter()
+        .find(|set| set.name == name)
+        .ok_or_else(|| anyhow!("There is no set called \"{name}\""))?;
+    let rounds = params.get("rounds").and_then(Value::as_u64).unwrap_or(USUAL_ROUNDS);
+    if !(1..=MOST_ROUNDS).contains(&rounds) {
+        bail!("A set is sent in 1 to {MOST_ROUNDS} rounds");
+    }
+    let flag = |name: &str| params.get(name).and_then(Value::as_bool).unwrap_or(false);
+    let base = match flag("base") {
+        true => {
+            let kept = manager.store().setting(&project_key(&task.project_id, "base"))?.unwrap_or_default();
+            let base = base_here(&kept)?;
+            if base.port == target.port {
+                bail!(
+                    "The base and the task are one service, at port {}: there is nothing to compare. Start the base branch on another port.",
+                    base.port
+                );
+            }
+            Some(base)
+        }
+        false => None,
+    };
+
+    // A request that changes data would change it in every round, in both services.
+    let (sent, skipped): (Vec<&Request>, Vec<&Request>) =
+        set.requests.iter().partition(|request| flag("changing") || !request.changes_data());
+    if sent.is_empty() {
+        bail!(match skipped.is_empty() {
+            true => format!("The set \"{name}\" has no requests in it yet"),
+            false => format!("Every request of \"{name}\" changes data, and those are sent only when you say so"),
+        });
+    }
+
+    let going = Going::begin(task_id)?;
+    let started = Instant::now();
+    // One sender for each service: it keeps its connection, as a client that asks for a screen does.
+    let (to_task, to_base) = (sender(RUN_PATIENCE), sender(RUN_PATIENCE));
+    let headers: Vec<Vec<(String, String)>> =
+        sent.iter().map(|request| with_kept(manager, &task.project_id, request.headers.clone())).collect();
+    let mut of_task: Vec<Side> = sent.iter().map(|_| Side::default()).collect();
+    let mut of_base: Vec<Side> = sent.iter().map(|_| Side::default()).collect();
+    // A request one of the services gave no answer to in time is not asked again.
+    let mut given_up: HashSet<usize> = HashSet::new();
+    let mut held = 0usize;
+    let warm = rounds > 1;
+    let sides = if base.is_some() { 2 } else { 1 };
+    let all = sent.len() as u64 * (rounds + u64::from(warm)) * sides;
+    let (mut done, mut counted) = (0u64, 0u64);
+    let mut broke: Option<String> = None;
+
+    'rounds: for round in 0..rounds + u64::from(warm) {
+        let counts = !warm || round > 0;
+        for (at, request) in sent.iter().enumerate() {
+            // The task first in one round, the base first in the next.
+            let order: &[bool] = match (&base, round % 2) {
+                (None, _) => &[false],
+                (Some(_), 0) => &[false, true],
+                (Some(_), _) => &[true, false],
+            };
+            for &to_the_base in order {
+                if going.stopped() {
+                    break 'rounds;
+                }
+                done += 1;
+                if given_up.contains(&at) {
+                    continue;
+                }
+                let (agent, service, side) = match (to_the_base, &base) {
+                    (true, Some(base)) => (&to_base, base, &mut of_base[at]),
+                    _ => (&to_task, &target, &mut of_task[at]),
+                };
+                let url = format!("{}{}", service.origin(), request.path);
+                match call(agent, &request.method, &url, &headers[at], &request.body, MAX_COMPARED) {
+                    Ok(got) if counts => side.take(got, &mut held),
+                    Ok(_) => {}
+                    Err(Failed::Silent) => {
+                        let whose = if to_the_base { ", where the base should run" } else { "" };
+                        let why = format!("Nothing answers at {}{whose}.", service.authority());
+                        // Before anything was measured there is nothing to give; later, a service that
+                        // fell over in the middle is something to know, with what came before.
+                        if counted == 0 && of_task.iter().chain(&of_base).all(|side| side.times.is_empty()) {
+                            bail!("{why} Start the service, or give another address.");
+                        }
+                        broke = Some(format!("{why} The run ended there."));
+                        break 'rounds;
+                    }
+                    Err(failed) => {
+                        side.problem = Some(failed.worded(&service.authority(), RUN_PATIENCE));
+                        given_up.insert(at);
+                    }
+                }
+                manager.broadcast("api.progress", json!({ "taskId": task_id, "done": done, "of": all }));
+            }
+        }
+        counted += u64::from(counts);
+    }
+
+    let rows: Vec<Value> = sent
+        .iter()
+        .enumerate()
+        .map(|(at, request)| {
+            let mut row = json!({
+                "method": request.method,
+                "path": request.path,
+                "task": of_task[at].shown(),
+                "base": Value::Null,
+                "answers": Value::Null
+            });
+            if base.is_some() {
+                let compared = compare(&of_base[at], &of_task[at], &set.ignore);
+                row["base"] = of_base[at].shown();
+                row["answers"] = json!(compared.answers);
+                row["differences"] = json!(compared.differences);
+                row["more"] = json!(compared.more);
+                row["unsteady"] = json!(compared.unsteady);
+                row["ignored"] = json!(compared.ignored);
+                row["note"] = json!(compared.note);
+            }
+            row
+        })
+        .collect();
+    Ok(json!({
+        "name": set.name,
+        "address": target.authority(),
+        "against": base.map(|base| base.authority()),
+        "rounds": counted,
+        "asked": rounds,
+        "warmed": warm,
+        "stopped": going.stopped(),
+        "broke": broke,
+        "skipped": skipped.iter().map(|request| request.name()).collect::<Vec<_>>(),
+        "ignore": set.ignore,
+        "took": started.elapsed().as_millis() as u64,
+        "rows": rows
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn side(status: u16, body: &str) -> Side {
+        let mut side = Side::default();
+        let got = Got {
+            status,
+            reason: "",
+            headers: Vec::new(),
+            bytes: body.as_bytes().to_vec(),
+            cut: false,
+            took: Duration::from_millis(3),
+        };
+        side.take(got, &mut 0);
+        side
+    }
+
+    fn again(side: &mut Side, body: &str) {
+        let got = Got {
+            status: 200,
+            reason: "",
+            headers: Vec::new(),
+            bytes: body.as_bytes().to_vec(),
+            cut: false,
+            took: Duration::from_millis(4),
+        };
+        side.take(got, &mut 0);
+    }
+
+    #[test]
+    fn answers_that_say_the_same_are_the_same_and_a_field_that_parts_is_named() {
+        let same = compare(&side(200, r#"{"a": 1, "b": [1, 2]}"#), &side(200, r#"{"b": [1, 2], "a": 1.0}"#), &[]);
+        assert_eq!((same.answers, same.differences.len()), ("same", 0));
+
+        let parted = compare(&side(200, r#"{"total": 12}"#), &side(200, r#"{"total": 13}"#), &[]);
+        assert_eq!(parted.answers, "differs");
+        assert_eq!(parted.differences[0].path, "total");
+
+        // Another status is a difference whatever the bodies say.
+        let refused = compare(&side(200, "{}"), &side(500, "{}"), &[]);
+        assert_eq!((refused.answers, refused.differences[0].path.as_str()), ("differs", "status"));
+    }
+
+    #[test]
+    fn a_field_named_to_be_left_out_is_counted_and_not_a_difference() {
+        let named = ["made_at".to_string()];
+        let found = compare(&side(200, r#"{"made_at": 1, "n": 2}"#), &side(200, r#"{"made_at": 9, "n": 2}"#), &named);
+        assert_eq!((found.answers, found.ignored), ("same", 1));
+    }
+
+    #[test]
+    fn a_field_one_service_gives_differently_to_two_calls_of_its_own_is_not_a_difference() {
+        let mut base = side(200, r#"{"items": [{"id": 1, "seen": "10:00"}], "total": 5}"#);
+        again(&mut base, r#"{"items": [{"id": 1, "seen": "10:01"}], "total": 5}"#);
+        assert_eq!(base.unsteady.iter().collect::<Vec<_>>(), ["items[].seen"]);
+        assert_eq!(base.times.len(), 2);
+
+        let task = side(200, r#"{"items": [{"id": 1, "seen": "10:02"}], "total": 5}"#);
+        let found = compare(&base, &task, &[]);
+        assert_eq!((found.answers, found.unsteady.as_slice()), ("unsteady", &["items[].seen".to_string()][..]));
+
+        // A field that holds still and differs is a difference all the same.
+        let other = side(200, r#"{"items": [{"id": 1, "seen": "10:02"}], "total": 6}"#);
+        let found = compare(&base, &other, &[]);
+        assert_eq!((found.answers, found.differences[0].path.as_str()), ("differs", "total"));
+        assert_eq!(found.unsteady, ["items[].seen"]);
+    }
+
+    #[test]
+    fn answers_that_are_not_json_are_compared_as_text() {
+        let found = compare(&side(200, "up\nfast"), &side(200, "up\nslow"), &[]);
+        assert_eq!((found.answers, found.differences[0].path.as_str()), ("differs", "line 2"));
+        assert_eq!(compare(&side(204, ""), &side(204, " \n"), &[]).answers, "same");
+    }
+
+    #[test]
+    fn an_answer_too_long_to_hold_is_said_not_to_have_been_compared() {
+        let mut long = Side::default();
+        let got =
+            Got { status: 200, reason: "", headers: Vec::new(), bytes: vec![b'x'; 8], cut: true, took: Duration::ZERO };
+        long.take(got, &mut 0);
+        let found = compare(&long, &side(200, "x"), &[]);
+        assert_eq!(found.answers, "unknown");
+        assert!(found.note.unwrap().contains("were not compared"));
+    }
+
+    #[test]
+    fn the_base_is_compared_with_only_on_this_computer() {
+        assert_eq!(base_here("localhost:8001").unwrap().authority(), "localhost:8001");
+        assert_eq!(base_here("http://127.0.0.1:8001/openapi.json").unwrap().port, 8001);
+        assert!(base_here("https://staging.example.com").unwrap_err().to_string().contains("not on this computer"));
+        assert!(base_here(" ").unwrap_err().to_string().contains("Give the address"));
+    }
+
+    #[test]
+    fn a_task_sends_one_set_at_a_time_and_a_run_that_ended_frees_it() {
+        let first = Going::begin("measure-test").unwrap();
+        assert!(Going::begin("measure-test").is_err());
+        assert_eq!(stop(&json!({ "taskId": "measure-test" })).unwrap()["stopped"], true);
+        assert!(first.stopped());
+        std::mem::drop(first);
+        assert_eq!(stop(&json!({ "taskId": "measure-test" })).unwrap()["stopped"], false);
+        assert!(Going::begin("measure-test").is_ok());
+    }
+}

@@ -1242,7 +1242,9 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         "preview.state" | "preview.open" | "preview.close" | "preview.remember" => {
             crate::preview::command(&state.previews, manager, method, params).await
         }
-        "api.get" | "api.set" | "api.send" => crate::api::command(state, method, params).await,
+        "api.get" | "api.set" | "api.send" | "api.keepSet" | "api.dropSet" | "api.run" | "api.stop" => {
+            crate::api::command(state, method, params).await
+        }
         "jobs.get" | "jobs.set" | "jobs.run" | "jobs.state" | "jobs.stop" => {
             crate::jobs::command(state, method, params).await
         }
