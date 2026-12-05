@@ -316,6 +316,13 @@ async fn counted(name: &'static str, quick: bool, asked: Arc<Mutex<Vec<String>>>
             }),
         )
         .route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                "{}"
+            }),
+        )
+        .route(
             "/now",
             get(move || {
                 let calls = calls.clone();
@@ -589,4 +596,40 @@ async fn a_set_is_sent_to_the_base_and_to_the_task_in_turns_and_their_answers_ar
     asked(&state, "api.set", json!({ "taskId": task_id, "base": "127.0.0.1:9" })).await.unwrap();
     let silent = asked(&state, "api.run", run).await.unwrap_err().to_string();
     assert!(silent.contains("Nothing answers at 127.0.0.1:9, where the base should run"), "{silent}");
+}
+
+#[tokio::test]
+async fn a_run_that_is_stopped_gives_what_it_gathered_and_frees_the_task() {
+    let sandbox = Sandbox::new("api-stop");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    let address = counted("task", true, Arc::new(Mutex::new(Vec::new()))).await;
+    asked(&state, "api.keepSet", json!({ "taskId": task_id, "name": "Slow", "requests": [request("GET", "/slow")] }))
+        .await
+        .unwrap();
+    let run = json!({ "taskId": task_id, "address": address, "name": "Slow", "rounds": 40 });
+
+    // Nothing is going: there is nothing to stop.
+    assert_eq!(asked(&state, "api.stop", json!({ "taskId": task_id })).await.unwrap()["stopped"], false);
+
+    let going = {
+        let (state, run) = (state.clone(), run.clone());
+        tokio::spawn(async move { asked(&state, "api.run", run).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+    // While it goes, the task sends no other set.
+    let second = asked(&state, "api.run", run.clone()).await.unwrap_err().to_string();
+    assert!(second.contains("being sent already"), "{second}");
+    assert_eq!(asked(&state, "api.stop", json!({ "taskId": task_id })).await.unwrap()["stopped"], true);
+
+    let went = going.await.unwrap().unwrap();
+    assert_eq!(went["stopped"], true);
+    let counted = went["rounds"].as_u64().unwrap();
+    assert!((1..40).contains(&counted), "it ended early, with what it had: {counted} rounds");
+    assert!(went["rows"][0]["task"]["times"].as_array().unwrap().len() as u64 >= counted);
+    assert_eq!(went["asked"], 40);
+
+    // The task is free again.
+    let mut short = run;
+    short["rounds"] = json!(1);
+    assert_eq!(asked(&state, "api.run", short).await.unwrap()["stopped"], false);
 }
