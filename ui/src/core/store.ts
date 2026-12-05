@@ -1512,7 +1512,14 @@ export type RunState = {
   /** Null for a project without a package.json. */
   dependencies: RunDependencies | null;
   databases: RunDatabase[];
+  /** Whether what is started is started to send traces, where to, and what could not be. */
+  trace: { on: boolean; to: string | null; notes: string[] };
 };
+
+/** Switches on or off that what the task starts sends traces to the editor. A restart takes it up. */
+export function runTrace(taskId: string, on: boolean) {
+  return core.request<RunState>('run.trace', { taskId, on });
+}
 
 export function runState(taskId: string) {
   return core.request<RunState>('run.state', { taskId });

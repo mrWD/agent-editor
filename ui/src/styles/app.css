@@ -4587,6 +4587,87 @@ button.api-change-op:hover {
   overflow-wrap: anywhere;
 }
 
+/* Where the time of a request went */
+.api-trace {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.api-shares {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+}
+.api-share {
+  flex: 1 1 0;
+  min-width: 3px;
+  border-radius: 3px;
+}
+.api-share[data-part='own'],
+.api-part-dot[data-part='own'] {
+  background: var(--accent);
+}
+.api-share[data-part='sql'],
+.api-part-dot[data-part='sql'] {
+  background: var(--ansi-4);
+}
+.api-share[data-part='calls'],
+.api-part-dot[data-part='calls'] {
+  background: var(--ansi-6);
+}
+.api-parts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+.api-parts li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.api-part-dot {
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.api-findings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.api-findings li {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.api-findings li[data-kind='failing-call'] {
+  border-left-color: var(--red);
+}
+.api-more .api-run-wrap {
+  margin-top: 6px;
+}
+.api-queries td,
+.api-queries th {
+  white-space: nowrap;
+}
+.api-queries td.api-query {
+  width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.api-trace-help > * + * {
+  margin-top: 8px;
+}
+
 /* ---------- Preview of a service: its database ---------- */
 
 .db-body {
@@ -6514,6 +6595,18 @@ button.picked-source:hover {
 .run-head .btn {
   height: 30px;
   font-size: 13px;
+}
+/* The switch that starts services to send traces, and what it could not do */
+.run-trace {
+  margin: 0;
+}
+.run-head .api-set-tick {
+  font-size: 13px;
+  white-space: nowrap;
+}
+.run-trace-notes {
+  margin: 0;
+  padding: 0 0 0 22px;
 }
 .run-profile {
   display: flex;

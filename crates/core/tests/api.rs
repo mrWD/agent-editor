@@ -633,3 +633,169 @@ async fn a_run_that_is_stopped_gives_what_it_gathered_and_frees_the_task() {
     short["rounds"] = json!(1);
     assert_eq!(asked(&state, "api.run", short).await.unwrap()["stopped"], false);
 }
+
+/// A stand-in for a service that runs with OpenTelemetry's instrumentation. Asked at `/traced`,
+/// it posts what it "did" for the request to where it was started to send traces, under the
+/// trace the request named: a list read, one row read thirteen times, a call that got a 404.
+/// Asked at `/plain`, it sends nothing, as a service without instrumentation does.
+async fn instrumented(traces_to: String) -> String {
+    let app = Router::new().route("/plain", get(|| async { "{}" })).route(
+        "/traced",
+        get(move |headers: HeaderMap| {
+            let traces_to = traces_to.clone();
+            async move {
+                let parent = headers.get("traceparent").and_then(|value| value.to_str().ok()).unwrap_or_default();
+                let parts: Vec<String> = parent.split('-').map(str::to_string).collect();
+                // A request that names no trace gets one of the service's own, which nobody here asked for.
+                if parts.len() < 4 {
+                    return "{}";
+                }
+                let span = |id: &str, parent: &str, kind: u8, from: u64, to: u64, said: Value| {
+                    let attributes: Vec<Value> = said
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .map(|(key, value)| json!({ "key": key, "value": { "stringValue": value } }))
+                        .collect();
+                    json!({
+                        "traceId": parts[1], "spanId": id, "parentSpanId": parent, "name": "GET /traced", "kind": kind,
+                        "startTimeUnixNano": (from * 1_000_000).to_string(),
+                        "endTimeUnixNano": (to * 1_000_000).to_string(),
+                        "attributes": attributes
+                    })
+                };
+                let mut spans = vec![span("00000000000000aa", &parts[2], 2, 0, 200, json!({ "http.route": "/traced" }))];
+                let read = |text: &str| json!({ "db.system": "postgresql", "db.statement": text });
+                spans.push(span("00000000000000b0", "00000000000000aa", 3, 2, 10, read("select id from orders")));
+                for at in 0..13u64 {
+                    let id = format!("00000000000000c{at:x}");
+                    let one = read("select sku from orders where id = $1");
+                    spans.push(span(&id, "00000000000000aa", 3, 12 + at * 2, 13 + at * 2, one));
+                }
+                let called = json!({ "http.method": "GET", "http.url": "http://prices.local/now?key=k", "http.status_code": "404" });
+                spans.push(span("00000000000000d0", "00000000000000aa", 3, 50, 80, called));
+                let body = json!({ "resourceSpans": [{ "scopeSpans": [{ "scope": { "name": "stand-in" }, "spans": spans }] }] });
+                // A real exporter sends a moment after the answer has gone.
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    tokio::task::spawn_blocking(move || {
+                        ureq::post(format!("{traces_to}/v1/traces")).send_json(&body).expect("the core takes the trace");
+                    });
+                });
+                "{}"
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    address
+}
+
+#[tokio::test]
+async fn a_service_that_sends_traces_has_the_time_of_a_request_split_and_weighed() {
+    let sandbox = Sandbox::new("api-trace");
+    let options = ae_core::Options { port: ae_core::Port::Free { prefer: None }, ..Default::default() };
+    let core = ae_core::startup::serve(sandbox.manager(), &options).await.unwrap();
+    let state = core.state().clone();
+    let project = state.manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let task_id = idle_task(&state, &project.id).await;
+
+    // The view says where a service of this task sends its traces: the core's own address, under the task.
+    let found = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    let traces_to = found["tracesTo"].as_str().expect("a core that listens takes traces").to_string();
+    assert!(traces_to.starts_with("http://127.0.0.1:") && traces_to.ends_with(&format!("/otlp/{task_id}")));
+    let address = instrumented(traces_to.clone()).await;
+    let send = |path: &str, extra: Value| {
+        let mut params = json!({ "taskId": task_id, "address": address, "method": "GET", "path": path });
+        params.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+        params
+    };
+
+    // A service that sends no traces: the request names a trace all the same, and none comes.
+    let plain = asked(&state, "api.send", send("/plain", json!({}))).await.unwrap();
+    let trace = plain["trace"].as_str().unwrap();
+    assert_eq!(trace.len(), 32);
+    let none = asked(&state, "api.trace", json!({ "taskId": task_id, "trace": trace })).await.unwrap();
+    assert_eq!((none["breakdown"].clone(), none["heard"].as_bool()), (Value::Null, Some(false)));
+    assert_eq!(none["tracesTo"], traces_to.as_str());
+
+    // One that does: the time is split, the queries are counted by their text, and what the numbers show is said.
+    let traced = asked(&state, "api.send", send("/traced", json!({ "times": 3 }))).await.unwrap();
+    let trace = traced["trace"].as_str().unwrap();
+    let got = asked(&state, "api.trace", json!({ "taskId": task_id, "trace": trace })).await.unwrap();
+    assert_eq!(got["heard"], true);
+    let split = &got["breakdown"];
+    assert_eq!(split["name"], "GET /traced");
+    assert_eq!(
+        (split["total"].as_f64(), split["sql"].as_f64(), split["calls"].as_f64()),
+        (Some(200.0), Some(21.0), Some(30.0))
+    );
+    assert_eq!(
+        (split["own"].as_f64(), split["queries"].as_u64(), split["called"].as_u64()),
+        (Some(149.0), Some(14), Some(1))
+    );
+    assert_eq!(
+        split["byQuery"],
+        json!([
+            { "text": "select sku from orders where id = $1", "times": 13, "took": 13.0, "rows": null },
+            { "text": "select id from orders", "times": 1, "took": 8.0, "rows": null }
+        ])
+    );
+    assert_eq!(
+        split["byCall"],
+        json!([{ "method": "GET", "url": "http://prices.local/now", "status": 404, "times": 1, "took": 30.0 }])
+    );
+    let kinds: Vec<&str> =
+        split["findings"].as_array().unwrap().iter().map(|one| one["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["repeated", "not-database", "failing-call"]);
+    assert_eq!(
+        split["findings"][1]["text"],
+        "75 % of the time is the service's own code and 11 % is the database: an index will not make this request faster"
+    );
+
+    // A set sent to the task and to a base that both send traces: the last round names a trace for
+    // each, and the table can say what each asked its database, not only how long it took.
+    let base = instrumented(traces_to.clone()).await;
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": base })).await.unwrap();
+    let reads = json!({ "taskId": task_id, "name": "Traced", "requests": [request("GET", "/traced"), request("GET", "/plain")] });
+    asked(&state, "api.keepSet", reads).await.unwrap();
+    let run = json!({ "taskId": task_id, "address": address, "name": "Traced", "rounds": 2, "base": true });
+    let went = asked(&state, "api.run", run).await.unwrap();
+    for side in ["task", "base"] {
+        let split = &went["rows"][0][side]["split"];
+        assert_eq!(
+            (split["queries"].as_u64(), split["sql"].as_f64(), split["called"].as_u64()),
+            (Some(14), Some(21.0), Some(1))
+        );
+        // A request the service sent no trace for has none, and the run does not wait for ever for it.
+        assert_eq!(went["rows"][1][side]["split"], Value::Null);
+    }
+    assert!(went["took"].as_u64().unwrap() < 12_000, "the traces of a run are waited for together, not one by one");
+
+    // A request that names its own trace is left to it.
+    let own = send(
+        "/plain",
+        json!({ "headers": [["traceparent", "00-11111111111111111111111111111111-2222222222222222-01"]] }),
+    );
+    assert_eq!(asked(&state, "api.send", own).await.unwrap()["trace"], Value::Null);
+
+    // The address takes traces for a task that is there, and only what reads as traces.
+    let post = |url: String, body: &str| {
+        let body = body.to_string();
+        tokio::task::spawn_blocking(move || {
+            let sent = ureq::post(url)
+                .config()
+                .http_status_as_error(false)
+                .build()
+                .header("content-type", "application/json")
+                .send(body.as_bytes());
+            sent.unwrap().status().as_u16()
+        })
+    };
+    assert_eq!(post(format!("{traces_to}/v1/traces"), "{}").await.unwrap(), 200);
+    assert_eq!(post(format!("{traces_to}/v1/traces"), "{").await.unwrap(), 400);
+    let elsewhere = traces_to.replace(&task_id, "no-such-task");
+    assert_eq!(post(format!("{elsewhere}/v1/traces"), "{}").await.unwrap(), 404);
+    core.stop().await.unwrap();
+}

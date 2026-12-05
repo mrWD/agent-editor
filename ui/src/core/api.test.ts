@@ -4,6 +4,8 @@ import {
   answersSummary,
   answersWord,
   bodyProblem,
+  breakdownForAgent,
+  callStatus,
   changesData,
   contractWords,
   differencePlace,
@@ -12,6 +14,9 @@ import {
   matching,
   msWords,
   parseIgnore,
+  partCount,
+  partsWords,
+  queriesChange,
   rangeWords,
   requestHeaders,
   requestPath,
@@ -20,12 +25,16 @@ import {
   runsWords,
   shownBody,
   sizeWords,
+  splitWords,
   spread,
   statusTone,
   timeChange,
+  timeParts,
   timesSummary,
+  traceEnv,
   tookWords,
   type ApiAnswer,
+  type ApiBreakdown,
   type ApiOperation,
   type ApiRun,
   type ApiRunRow,
@@ -381,5 +390,117 @@ describe('a set of requests against the base', () => {
     );
     expect(alone.title).toBe('"Dashboard reads": 1 request, 1 round');
     expect(alone.text).toContain('GET /orders: 7.0 ms (6.0–8.0 ms), answered 200');
+  });
+});
+
+const split = (over: Partial<ApiBreakdown> = {}): ApiBreakdown => ({
+  name: 'GET /orders',
+  total: 200,
+  sql: 21,
+  queries: 14,
+  calls: 30,
+  called: 1,
+  own: 149,
+  byQuery: [
+    { text: 'select sku from orders where id = $1', times: 13, took: 13, rows: null },
+    { text: 'select id from orders', times: 1, took: 8, rows: 50 },
+  ],
+  moreQueries: 0,
+  byCall: [{ method: 'GET', url: 'http://prices.local/now', status: 404, times: 1, took: 30 }],
+  moreCalls: 0,
+  findings: [{ kind: 'repeated', text: 'One query was sent 13 times for this one request' }],
+  ...over,
+});
+
+describe('where the time of a request went', () => {
+  it('is three parts of the whole, and a part of no time is left out', () => {
+    const parts = timeParts(split());
+    expect(parts.map((part) => [part.key, part.ms, part.share, part.count])).toEqual([
+      ['own', 149, 75, null],
+      ['sql', 21, 11, 14],
+      ['calls', 30, 15, 1],
+    ]);
+    expect(partsWords(parts)).toBe('its own code 75 %, database 11 %, other services 15 %');
+    expect(parts.map(partCount)).toEqual(['', '14 queries', '1 call']);
+    // A request that asked nobody: its own code alone.
+    const alone = timeParts(split({ sql: 0, queries: 0, calls: 0, called: 0, own: 200 }));
+    expect(alone.map((part) => part.key)).toEqual(['own']);
+    expect(timeParts(split({ total: 0, own: 0, sql: 0, queries: 1, calls: 0, called: 0 }))[0].share).toBe(0);
+  });
+
+  it('goes to the agent as the parts, what the numbers show, and the heaviest queries and calls', () => {
+    expect(breakdownForAgent(split())).toEqual([
+      'Where the 200 ms went, as the service itself measured (GET /orders):',
+      '- Its own code: 149 ms, 75 %',
+      '- Database: 21 ms, 11 %, 14 queries',
+      '- Other services: 30 ms, 15 %, 1 call',
+      '',
+      'What the numbers show:',
+      '- One query was sent 13 times for this one request',
+      '',
+      'Queries, the longest first (their text comes without the values):',
+      '- 13× 13 ms: select sku from orders where id = $1',
+      '- 1× 8.0 ms, 50 rows: select id from orders',
+      '',
+      'Calls to other services:',
+      '- 1× 30 ms: GET http://prices.local/now answered 404',
+    ]);
+    // Past a dozen, the rest are counted; a call that got no answer says so.
+    const many = split({
+      byQuery: Array.from({ length: 15 }, (_, at) => ({ text: `select ${at}`, times: 1, took: 1, rows: null })),
+      moreQueries: 4,
+      byCall: [{ method: 'POST', url: 'http://mail.local/send', status: null, times: 2, took: 60 }],
+      findings: [],
+    });
+    const lines = breakdownForAgent(many);
+    expect(lines).toContain('- and 7 more');
+    expect(lines).toContain('- 2× 60 ms: POST http://mail.local/send answered no answer');
+    expect(lines).not.toContain('What the numbers show:');
+    // With the answer, it stands under it.
+    const made = answerForAgent(answer(), { headers: [], body: '' }, [], split());
+    expect(made.text).toContain('\n\nWhere the 200 ms went, as the service itself measured (GET /orders):');
+  });
+
+  it('names what a service is started with to send its traces, and the other name of this computer in a container', () => {
+    const here = traceEnv('http://127.0.0.1:50127/otlp/task-1');
+    expect(here[0]).toBe('OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:50127/otlp/task-1');
+    expect(here).toContain('OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf');
+    expect(here).toContain('OTEL_TRACES_EXPORTER=otlp');
+    expect(traceEnv('http://127.0.0.1:50127/otlp/task-1', true)[0]).toBe(
+      'OTEL_EXPORTER_OTLP_ENDPOINT=http://host.docker.internal:50127/otlp/task-1',
+    );
+    expect(traceEnv('http://localhost:50127/otlp/t', true)[0]).toContain('//host.docker.internal:50127/');
+    expect(callStatus({ status: null })).toBe('no answer');
+  });
+});
+
+describe('what each service asked its database, in a set against the base', () => {
+  const asked = (queries: number, sql: number) => ({ total: 200, sql, queries, calls: 0, called: 0, own: 200 - sql });
+
+  it('is said for each side, and as a change when the two differ', () => {
+    expect(splitWords(asked(14, 21))).toBe('14 queries, 21 ms in the database');
+    expect(splitWords(asked(1, 0.4))).toBe('1 query, 0.4 ms in the database');
+    const both = row({
+      base: side([12, 13, 30], { split: asked(27, 34) }),
+      task: side([6, 7, 8], { split: asked(14, 21) }),
+    });
+    expect(queriesChange(both)).toBe('27 → 14 queries');
+    // The same number is no change; a side that said nothing leaves nothing to say.
+    expect(
+      queriesChange(row({ base: side([1], { split: asked(3, 1) }), task: side([1], { split: asked(3, 2) }) })),
+    ).toBeNull();
+    expect(queriesChange(row({ task: side([1], { split: asked(3, 2) }) }))).toBeNull();
+    expect(queriesChange(row({ base: null }))).toBeNull();
+  });
+
+  it('goes to the agent on a line under the times', () => {
+    const went = run({
+      rows: [
+        row({ base: side([12, 13, 30], { split: asked(27, 34) }), task: side([6, 7, 8], { split: asked(14, 21) }) }),
+      ],
+    });
+    expect(runForAgent(went).text).toContain(
+      '\n  Database: 27 queries, 34 ms in the database in the base; 14 queries, 21 ms in the database in the task.',
+    );
   });
 });

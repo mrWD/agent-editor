@@ -1,0 +1,475 @@
+//! Where the time of one request went: the database, other services, the service's own code.
+//!
+//! "It is slow" says little. "Four fifths of it is the service's own code"
+//! says where to look, and that an index will not help. The spans a service
+//! sends for one request (see `otlp`) are enough to say it: the request as a
+//! whole is one span, every query and every call to another service is a span
+//! inside it, and what is left of the whole is the service's own work.
+//!
+//! The findings under the numbers are rules, not guesses: the same query sent
+//! many times in one request, a request that asks other services dozens of
+//! times, a call that is answered with an error. Each is said with the numbers
+//! it was made of.
+//!
+//! What the spans do not carry is not made up. The instrumentation of
+//! SQLAlchemy, for one, gives the text of a query without its values and
+//! without the number of rows it read: so "read far more rows than it gave
+//! back" is said only when a span does carry the number.
+
+use super::otlp::{Kind, Span};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
+
+/// From how many sendings of one query in one request it is worth saying.
+const MANY_OF_ONE_QUERY: usize = 5;
+/// From how many calls to other services in one request it is worth saying.
+const MANY_CALLS: usize = 10;
+/// A request shorter than this has nowhere to look yet, in milliseconds.
+const WORTH_SPLITTING: f64 = 20.0;
+/// This much of a query or an address is shown.
+const MOST_SHOWN: usize = 300;
+/// How many queries and calls are listed. The rest are counted.
+const MOST_LISTED: usize = 50;
+
+/// One query as it was sent, however many times.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Query {
+    /// The text, without its values: that is how the instrumentation gives it.
+    pub text: String,
+    pub times: usize,
+    /// The time of all its sendings together, in milliseconds.
+    pub took: f64,
+    /// The rows it read, when the spans say. Most do not.
+    pub rows: Option<u64>,
+}
+
+/// One address of another service, with the status it answered.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Call {
+    pub method: String,
+    /// The address without its query.
+    pub url: String,
+    /// `None` when the call got no answer at all.
+    pub status: Option<u16>,
+    pub times: usize,
+    pub took: f64,
+}
+
+/// Something the numbers show, said in words.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Finding {
+    /// "repeated", "not-database", "many-calls", "failing-call", "rows".
+    pub kind: &'static str,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Breakdown {
+    /// The request as the service saw it, such as `GET /orders/{id}`.
+    pub name: String,
+    /// All of it, in milliseconds, as the service measured.
+    pub total: f64,
+    /// The time some query was going. Queries that ran at once are counted once.
+    pub sql: f64,
+    pub queries: usize,
+    /// The time some call to another service was going.
+    pub calls: f64,
+    pub called: usize,
+    /// What is left: the service's own code, and whatever it waited for that no span covers.
+    pub own: f64,
+    pub by_query: Vec<Query>,
+    pub more_queries: usize,
+    pub by_call: Vec<Call>,
+    pub more_calls: usize,
+    pub findings: Vec<Finding>,
+}
+
+fn ms(nanos: u64) -> f64 {
+    (nanos as f64 / 100_000.0).round() / 10.0
+}
+
+fn cut(text: &str) -> String {
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match one_line.char_indices().nth(MOST_SHOWN) {
+        Some((at, _)) => format!("{}…", &one_line[..at]),
+        None => one_line,
+    }
+}
+
+/// The first of some names a span has something said under. Names changed between the
+/// versions of the conventions: `db.statement` became `db.query.text`, and so on.
+fn said<'a>(span: &'a Span, names: &[&str]) -> Option<&'a str> {
+    names.iter().find_map(|name| span.attributes.get(*name)).map(String::as_str)
+}
+
+fn is_query(span: &Span) -> bool {
+    span.kind == Kind::Client && said(span, &["db.system", "db.system.name", "db.statement", "db.query.text"]).is_some()
+}
+
+fn is_call(span: &Span) -> bool {
+    span.kind == Kind::Client
+        && !is_query(span)
+        && said(span, &["http.method", "http.request.method", "http.url", "url.full"]).is_some()
+}
+
+/// How long some of these spans was going, in nanoseconds, inside `from..to`: two that ran at
+/// once are counted once.
+fn covered(spans: &[&Span], from: u64, to: u64) -> u64 {
+    let mut parts: Vec<(u64, u64)> = spans
+        .iter()
+        .map(|span| (span.start.clamp(from, to), span.end.clamp(from, to)))
+        .filter(|(start, end)| end > start)
+        .collect();
+    parts.sort_unstable();
+    let (mut sum, mut until) = (0u64, from);
+    for (start, end) in parts {
+        if end > until {
+            sum += end - start.max(until);
+            until = end;
+        }
+    }
+    sum
+}
+
+/// An address without its query and without a name and password, should it carry them.
+fn plain_address(url: &str) -> String {
+    let without_query = url.split(['?', '#']).next().unwrap_or_default();
+    match without_query.split_once("://") {
+        Some((scheme, rest)) => {
+            let (host, path) = rest.split_once('/').map_or((rest, ""), |(host, path)| (host, path));
+            let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+            format!("{scheme}://{host}{}{path}", if rest.contains('/') { "/" } else { "" })
+        }
+        None => without_query.to_string(),
+    }
+}
+
+/// The spans of one request, split into where its time went. `None` when the span of the
+/// request itself is not among them yet: a service sends its spans a moment after it answers.
+pub fn of(spans: &[Span], trace: &str) -> Option<Breakdown> {
+    let mine: Vec<&Span> = spans.iter().filter(|span| span.trace == trace).collect();
+    let by_id: HashMap<&str, &Span> = mine.iter().map(|span| (span.id.as_str(), *span)).collect();
+    // The request: the server span whose parent is not one of these. Its parent is the request
+    // the editor sent, which is no span of the service.
+    let root = mine
+        .iter()
+        .filter(|span| span.kind == Kind::Server && !by_id.contains_key(span.parent.as_str()))
+        .min_by_key(|span| span.start)?;
+    // What the service did for this request itself: a request it sent to itself is a request
+    // of its own, and what happened inside that one is counted there.
+    let direct = |span: &&&Span| {
+        let mut at = **span;
+        for _ in 0..64 {
+            if at.id == root.id {
+                return true;
+            }
+            match by_id.get(at.parent.as_str()) {
+                Some(parent) if parent.kind == Kind::Server && parent.id != root.id => return false,
+                Some(parent) => at = parent,
+                None => return false,
+            }
+        }
+        false
+    };
+    let inside: Vec<&Span> = mine.iter().filter(direct).copied().collect();
+    let queries: Vec<&Span> = inside.iter().filter(|span| is_query(span)).copied().collect();
+    let calls: Vec<&Span> = inside.iter().filter(|span| is_call(span)).copied().collect();
+    let both: Vec<&Span> = queries.iter().chain(&calls).copied().collect();
+
+    let total = root.end.saturating_sub(root.start);
+    let sql = covered(&queries, root.start, root.end);
+    let called = covered(&calls, root.start, root.end);
+    let own = total.saturating_sub(covered(&both, root.start, root.end));
+
+    // The queries, by their text. A span with no text (a connection being opened) is time, not a query.
+    let mut by_text: BTreeMap<String, Query> = BTreeMap::new();
+    for span in &queries {
+        let Some(text) = said(span, &["db.statement", "db.query.text"]) else { continue };
+        let text = cut(text);
+        let rows = said(span, &["db.response.returned_rows"]).and_then(|rows| rows.parse::<u64>().ok());
+        let one = by_text.entry(text.clone()).or_insert(Query { text, times: 0, took: 0.0, rows: None });
+        one.times += 1;
+        one.took += ms(span.end.saturating_sub(span.start));
+        if let Some(rows) = rows {
+            one.rows = Some(one.rows.unwrap_or(0) + rows);
+        }
+    }
+    let mut by_query: Vec<Query> = by_text.into_values().collect();
+    for one in &mut by_query {
+        one.took = (one.took * 10.0).round() / 10.0;
+    }
+    by_query.sort_by(|a, b| b.took.total_cmp(&a.took).then(b.times.cmp(&a.times)));
+    let sent: usize = by_query.iter().map(|one| one.times).sum();
+
+    let mut by_address: BTreeMap<(String, String, Option<u16>), Call> = BTreeMap::new();
+    for span in &calls {
+        let method = said(span, &["http.method", "http.request.method"]).unwrap_or("GET").to_string();
+        let url = cut(&plain_address(said(span, &["http.url", "url.full"]).unwrap_or(&span.name)));
+        let status =
+            said(span, &["http.status_code", "http.response.status_code"]).and_then(|code| code.parse::<u16>().ok());
+        let one = by_address.entry((method.clone(), url.clone(), status)).or_insert(Call {
+            method,
+            url,
+            status,
+            times: 0,
+            took: 0.0,
+        });
+        one.times += 1;
+        one.took += ms(span.end.saturating_sub(span.start));
+    }
+    let mut by_call: Vec<Call> = by_address.into_values().collect();
+    for one in &mut by_call {
+        one.took = (one.took * 10.0).round() / 10.0;
+    }
+    by_call.sort_by(|a, b| b.took.total_cmp(&a.took).then(b.times.cmp(&a.times)));
+
+    let mut found = Breakdown {
+        name: root.name.clone(),
+        total: ms(total),
+        sql: ms(sql),
+        queries: sent,
+        calls: ms(called),
+        called: calls.len(),
+        own: ms(own),
+        more_queries: by_query.len().saturating_sub(MOST_LISTED),
+        more_calls: by_call.len().saturating_sub(MOST_LISTED),
+        by_query,
+        by_call,
+        findings: Vec::new(),
+    };
+    found.findings = findings(&found);
+    found.by_query.truncate(MOST_LISTED);
+    found.by_call.truncate(MOST_LISTED);
+    Some(found)
+}
+
+fn share(part: f64, whole: f64) -> u32 {
+    if whole <= 0.0 { 0 } else { (part / whole * 100.0).round() as u32 }
+}
+
+/// What the numbers of a request show, by rule.
+fn findings(found: &Breakdown) -> Vec<Finding> {
+    let mut out = Vec::new();
+    // The same query, sent again and again: one query for a list, then one more for each of its rows.
+    for query in found.by_query.iter().filter(|query| query.times >= MANY_OF_ONE_QUERY) {
+        out.push(Finding {
+            kind: "repeated",
+            text: format!(
+                "One query was sent {} times for this one request, {} ms in all: `{}`",
+                query.times, query.took, query.text
+            ),
+        });
+    }
+    // More rows read than a request can have a use for is only known when the spans count rows.
+    let rows: Option<u64> =
+        found.by_query.iter().filter_map(|query| query.rows).reduce(|sum, rows| sum.saturating_add(rows));
+    if let Some(rows) = rows.filter(|rows| *rows >= 10_000) {
+        out.push(Finding { kind: "rows", text: format!("The queries of this one request read {rows} rows") });
+    }
+    if found.total >= WORTH_SPLITTING && share(found.sql, found.total) < 25 && share(found.own, found.total) >= 50 {
+        out.push(Finding {
+            kind: "not-database",
+            text: format!(
+                "{} % of the time is the service's own code and {} % is the database: an index will not make this request faster",
+                share(found.own, found.total),
+                share(found.sql, found.total)
+            ),
+        });
+    }
+    if found.called >= MANY_CALLS {
+        out.push(Finding {
+            kind: "many-calls",
+            text: format!(
+                "The service called other services {} times for this one request, {} ms in all",
+                found.called, found.calls
+            ),
+        });
+    }
+    for call in &found.by_call {
+        let failed = match call.status {
+            Some(status) if status >= 400 => format!("answered {status}"),
+            None => "got no answer".to_string(),
+            Some(_) => continue,
+        };
+        out.push(Finding {
+            kind: "failing-call",
+            text: format!(
+                "{} {} {failed}{}",
+                call.method,
+                call.url,
+                if call.times > 1 { format!(", {} times", call.times) } else { String::new() }
+            ),
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::otlp;
+
+    const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
+    const MS: u64 = 1_000_000;
+
+    /// A span of the trace, from `start` to `end` in milliseconds, with what is said about it.
+    fn span(id: &str, parent: &str, kind: Kind, start: u64, end: u64, said: &[(&str, &str)]) -> Span {
+        Span {
+            trace: TRACE.into(),
+            id: id.into(),
+            parent: parent.into(),
+            name: id.into(),
+            kind,
+            start: start * MS,
+            end: end * MS,
+            attributes: said.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+            failed: false,
+            scope: String::new(),
+        }
+    }
+
+    fn query(id: &str, start: u64, end: u64, text: &str) -> Span {
+        span(id, "request", Kind::Client, start, end, &[("db.system", "postgresql"), ("db.statement", text)])
+    }
+
+    fn call(id: &str, start: u64, end: u64, url: &str, status: &str) -> Span {
+        span(
+            id,
+            "request",
+            Kind::Client,
+            start,
+            end,
+            &[("http.method", "GET"), ("http.url", url), ("http.status_code", status)],
+        )
+    }
+
+    fn request(end: u64) -> Span {
+        span("request", "the editor", Kind::Server, 0, end, &[])
+    }
+
+    fn kinds(found: &Breakdown) -> Vec<&str> {
+        found.findings.iter().map(|one| one.kind).collect()
+    }
+
+    #[test]
+    fn the_time_of_a_real_request_is_split_into_the_database_other_services_and_its_own_code() {
+        let spans = otlp::from_protobuf(include_bytes!("../../tests/fixtures/otlp-orders.bin")).unwrap();
+        let found = of(&spans, TRACE).unwrap();
+        assert_eq!(found.name, "GET /orders");
+        assert_eq!((found.queries, found.called), (6, 2));
+        // The parts never come to more than the whole, and this request was mostly its own code.
+        assert!(found.sql + found.calls + found.own <= found.total + 0.3, "{found:?}");
+        assert!(found.own > found.total / 2.0, "{found:?}");
+        let texts: Vec<(&str, usize)> = found.by_query.iter().map(|query| (query.text.as_str(), query.times)).collect();
+        assert!(texts.contains(&("select sku from orders where id = ?", 5)), "{texts:?}");
+        assert!(texts.contains(&("select id from orders", 1)));
+        assert_eq!(found.by_query[0].rows, None, "this instrumentation does not count rows");
+        // What it did inside the request it sent to itself is that request's, not this one's.
+        let statuses: Vec<Option<u16>> = found.by_call.iter().map(|call| call.status).collect();
+        assert!(statuses.contains(&Some(200)) && statuses.contains(&Some(404)), "{statuses:?}");
+        assert_eq!(kinds(&found), ["repeated", "not-database", "failing-call"]);
+        assert!(found.findings[0].text.starts_with("One query was sent 5 times for this one request"));
+        assert!(found.findings[2].text.contains("/nope answered 404"));
+    }
+
+    #[test]
+    fn what_ran_at_once_is_counted_once_and_the_rest_is_the_services_own() {
+        let spans = [
+            request(100),
+            // Two queries that overlap from 10 to 40, and a call from 50 to 70.
+            query("q1", 10, 30, "select 1"),
+            query("q2", 20, 40, "select 2"),
+            call("c1", 50, 70, "http://prices.local/v1/now?key=secret", "200"),
+        ];
+        let found = of(&spans, TRACE).unwrap();
+        assert_eq!((found.total, found.sql, found.calls, found.own), (100.0, 30.0, 20.0, 50.0));
+        assert_eq!((found.queries, found.called), (2, 1));
+        assert_eq!(found.by_call[0].url, "http://prices.local/v1/now", "the query of an address may hold a key");
+        assert_eq!(kinds(&found), Vec::<&str>::new(), "three tenths of it is the database: that is still worth a look");
+    }
+
+    #[test]
+    fn a_request_that_is_mostly_the_database_is_not_told_that_an_index_will_not_help() {
+        let found = of(&[request(100), query("q1", 5, 85, "select * from big")], TRACE).unwrap();
+        assert_eq!((found.sql, found.own), (80.0, 20.0));
+        assert_eq!(kinds(&found), Vec::<&str>::new());
+        // A request too short to split has nowhere to look yet.
+        let short = of(&[request(10)], TRACE).unwrap();
+        assert_eq!((short.own, kinds(&short)), (10.0, Vec::new()));
+    }
+
+    #[test]
+    fn one_query_sent_again_and_again_and_dozens_of_calls_are_said_with_their_numbers() {
+        let mut spans = vec![request(400)];
+        for at in 0..13 {
+            spans.push(query(&format!("q{at}"), at * 10, at * 10 + 4, "select  *\n  from lines where order_id = ?"));
+        }
+        for at in 0..12 {
+            let status = if at < 3 { "404" } else { "200" };
+            spans.push(call(
+                &format!("c{at}"),
+                200 + at * 10,
+                205 + at * 10,
+                "https://user:pw@stats.local/item",
+                status,
+            ));
+        }
+        let found = of(&spans, TRACE).unwrap();
+        assert_eq!(found.by_query.len(), 1);
+        assert_eq!((found.by_query[0].times, found.by_query[0].took), (13, 52.0));
+        assert_eq!(found.by_query[0].text, "select * from lines where order_id = ?", "on one line");
+        assert_eq!(kinds(&found), ["repeated", "not-database", "many-calls", "failing-call"]);
+        assert_eq!(
+            found.findings[2].text,
+            "The service called other services 12 times for this one request, 60 ms in all"
+        );
+        assert_eq!(
+            found.findings[3].text, "GET https://stats.local/item answered 404, 3 times",
+            "no name and password"
+        );
+    }
+
+    #[test]
+    fn rows_are_said_only_when_the_spans_count_them() {
+        let mut big = query("q1", 0, 50, "select * from events");
+        big.attributes.insert("db.response.returned_rows".into(), "82000".into());
+        let found = of(&[request(60), big], TRACE).unwrap();
+        assert_eq!(found.by_query[0].rows, Some(82_000));
+        assert_eq!(kinds(&found), ["rows"]);
+    }
+
+    #[test]
+    fn there_is_no_breakdown_before_the_span_of_the_request_itself_has_come() {
+        // The queries are sent first; the request ends last and comes last.
+        assert_eq!(of(&[query("q1", 0, 5, "select 1")], TRACE), None);
+        assert_eq!(of(&[request(10)], "another trace"), None);
+    }
+
+    #[test]
+    fn the_names_of_the_newer_conventions_are_read_as_well() {
+        let newer = span(
+            "q1",
+            "request",
+            Kind::Client,
+            0,
+            10,
+            &[("db.system.name", "postgresql"), ("db.query.text", "select 1")],
+        );
+        let called = span(
+            "c1",
+            "request",
+            Kind::Client,
+            10,
+            20,
+            &[
+                ("http.request.method", "POST"),
+                ("url.full", "http://mail.local/send"),
+                ("http.response.status_code", "503"),
+            ],
+        );
+        let found = of(&[request(30), newer, called], TRACE).unwrap();
+        assert_eq!((found.queries, found.called), (1, 1));
+        assert_eq!((found.by_call[0].method.as_str(), found.by_call[0].status), ("POST", Some(503)));
+    }
+}

@@ -15,6 +15,11 @@
 //!   its own is not a difference between the two: it is said to change from
 //!   call to call.
 //!
+//! - **Queries.** In the last round every request names a trace. A service
+//!   that runs with instrumentation then says what it did for it (see
+//!   `traces`), and the two can be compared by more than the clock: 27
+//!   queries in the base, 20 in the task.
+//!
 //! Requests are sent one at a time. This says how long a request takes, not
 //! how many a service can take at once.
 //!
@@ -23,7 +28,7 @@
 
 use super::answers::{self, Difference};
 use super::sets::{self, Request};
-use super::{Failed, Got, base_address, call, millis, project_key, sender, text, with_kept};
+use super::{Failed, Got, HEARD_LATELY, base_address, call, millis, project_key, sender, text, traces, with_kept};
 use crate::preview::Target;
 use crate::tasks::Manager;
 use anyhow::{Result, anyhow, bail};
@@ -44,6 +49,12 @@ const MAX_COMPARED: u64 = 4 * 1024 * 1024;
 const MAX_HELD: usize = 256 * 1024 * 1024;
 /// How many differences of one request are given. The rest are counted.
 const MOST_GIVEN: usize = 20;
+/// How long the traces of the last round are waited for, all of them together.
+const TRACES_PATIENCE: Duration = Duration::from_secs(4);
+/// How long a service that was never heard from is given to send its first trace. Every run
+/// against a service without instrumentation ends this much later, so it is short: enough for
+/// one that sends half a second after a request, as "Trace requests" starts it.
+const FIRST_TRACE_PATIENCE: Duration = Duration::from_millis(800);
 
 /// The runs that are going, by task, each with the word that ends it.
 static GOING: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = LazyLock::new(Default::default);
@@ -121,6 +132,10 @@ struct Side {
     unsteady: BTreeSet<String>,
     /// The same, for answers that are not JSON: they are compared as text.
     unsteady_text: bool,
+    /// The trace the request of the last round named.
+    trace: Option<String>,
+    /// What the service said it did for that request: how many queries, how long in the database.
+    split: Option<Value>,
 }
 
 /// A body as it is compared: JSON when it reads as JSON, else the text, else only the bytes.
@@ -175,7 +190,8 @@ impl Side {
             "statuses": self.statuses,
             "times": self.times,
             "size": self.size,
-            "problem": self.problem
+            "problem": self.problem,
+            "split": self.split
         })
     }
 }
@@ -319,6 +335,7 @@ pub(super) fn run(manager: &Manager, params: &Value) -> Result<Value> {
 
     'rounds: for round in 0..rounds + u64::from(warm) {
         let counts = !warm || round > 0;
+        let last = round + 1 == rounds + u64::from(warm);
         for (at, request) in sent.iter().enumerate() {
             // The task first in one round, the base first in the next.
             let order: &[bool] = match (&base, round % 2) {
@@ -339,7 +356,17 @@ pub(super) fn run(manager: &Manager, params: &Value) -> Result<Value> {
                     _ => (&to_task, &target, &mut of_task[at]),
                 };
                 let url = format!("{}{}", service.origin(), request.path);
-                match call(agent, &request.method, &url, &headers[at], &request.body, MAX_COMPARED) {
+                // In the last round the request says which trace it is, unless it names one itself.
+                let mut with_trace = None;
+                if last && !headers[at].iter().any(|(name, _)| name.eq_ignore_ascii_case("traceparent")) {
+                    let (id, header) = traces::begin(task_id);
+                    let mut named = headers[at].clone();
+                    named.push(("traceparent".into(), header));
+                    side.trace = Some(id);
+                    with_trace = Some(named);
+                }
+                let sent_with = with_trace.as_ref().unwrap_or(&headers[at]);
+                match call(agent, &request.method, &url, sent_with, &request.body, MAX_COMPARED) {
                     Ok(got) if counts => side.take(got, &mut held),
                     Ok(_) => {}
                     Err(Failed::Silent) => {
@@ -362,6 +389,31 @@ pub(super) fn run(manager: &Manager, params: &Value) -> Result<Value> {
             }
         }
         counted += u64::from(counts);
+    }
+
+    // What each service did for its last request, when it says. Traces come a moment after the
+    // answers. A service that was never heard from is given a short while to send its first: a
+    // quick run ends before an instrumented service has sent anything at all. Once one trace has
+    // come, the rest are waited for as those of a service that sends them.
+    let asked_at = Instant::now();
+    let mut until = asked_at
+        + match traces::heard(task_id, HEARD_LATELY) {
+            true => TRACES_PATIENCE,
+            false => FIRST_TRACE_PATIENCE,
+        };
+    for side in of_task.iter_mut().chain(of_base.iter_mut()) {
+        let Some(id) = side.trace.clone() else { continue };
+        let left = until.saturating_duration_since(Instant::now());
+        let found = traces::wait(task_id, &id, left);
+        if found.is_some() {
+            until = until.max(asked_at + TRACES_PATIENCE);
+        }
+        side.split = found.map(|found| {
+            json!({
+                "total": found.total, "sql": found.sql, "queries": found.queries,
+                "calls": found.calls, "called": found.called, "own": found.own
+            })
+        });
     }
 
     let rows: Vec<Value> = sent

@@ -18,9 +18,11 @@ import {
   doubtWords,
   msWords,
   parseIgnore,
+  queriesChange,
   rangeWords,
   runForAgent,
   runWords,
+  splitWords,
   spread,
   timeChange,
   timesSummary,
@@ -62,6 +64,9 @@ function Times(props: { side: ApiSide }): JSX.Element {
               <span class="tag" data-tone="refused">
                 statuses {props.side.statuses.join(', ')}
               </span>
+            </Show>
+            <Show when={props.side.split}>
+              {(split) => <span class="fine api-run-range">{splitWords(split())}</span>}
             </Show>
           </>
         )}
@@ -251,6 +256,9 @@ export function ApiSets(props: {
                     </Show>
                   </>
                 )}
+              </Show>
+              <Show when={queriesChange(row.one)}>
+                {(change) => <span class="fine api-run-range">{change()}</span>}
               </Show>
             </td>
             <td>

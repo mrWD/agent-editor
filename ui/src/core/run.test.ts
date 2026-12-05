@@ -37,6 +37,7 @@ const run = (services: RunService[], composeFile: string | null = null): RunStat
   profile: 'Full stack',
   dependencies: null,
   databases: [],
+  trace: { on: false, to: null, notes: [] },
 });
 
 const deps = (state: RunDependencies['state'], more: Partial<RunDependencies> = {}): RunDependencies => ({

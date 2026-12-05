@@ -190,6 +190,10 @@ pub fn router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/api/health", get(health))
         .route("/ws", get(upgrade))
         .route("/mcp/{key}", axum::routing::post(mcp))
+        .route(
+            "/otlp/{task}/v1/traces",
+            axum::routing::post(traces).layer(axum::extract::DefaultBodyLimit::max(crate::api::traces::MAX_BODY)),
+        )
         .route("/api/picture/{task}/{id}", get(picture))
         .route("/api/tracker/picture", get(tracker_picture))
         .with_state(state);
@@ -256,6 +260,30 @@ async fn mcp(
         Some(answer) => Json(answer).into_response(),
         // A message that wants no answer is only taken note of.
         None => axum::http::StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+/// What a task's service did for the requests the editor sent it: OpenTelemetry's traces, posted
+/// the way its exporters post them. Only the traces the editor asked for are kept.
+async fn traces(
+    State(state): State<AppState>,
+    axum::extract::Path(task): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    if state.manager.cwd(&task).is_err() {
+        return (axum::http::StatusCode::NOT_FOUND, "No such task").into_response();
+    }
+    let said = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_string();
+    let (kind, encoding) = (said("content-type"), said("content-encoding"));
+    let json = kind.to_ascii_lowercase().contains("json");
+    let taken = tokio::task::spawn_blocking(move || crate::api::traces::take_in(&task, &body, &kind, &encoding)).await;
+    match taken {
+        // The answer is an empty message in the encoding that was sent: nothing was refused.
+        Ok(Ok(_)) if json => ([(CONTENT_TYPE, "application/json")], "{}").into_response(),
+        Ok(Ok(_)) => ([(CONTENT_TYPE, "application/x-protobuf")], Vec::<u8>::new()).into_response(),
+        Ok(Err(error)) => (axum::http::StatusCode::BAD_REQUEST, format!("{error:#}")).into_response(),
+        Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -1235,14 +1263,14 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         }
 
         "run.state" | "run.start" | "run.restart" | "run.stop" | "run.logs" | "run.shell" | "run.profile"
-        | "run.saveProfile" | "run.removeProfile" | "env.get" | "env.set" | "deps.install" | "db.reset"
-        | "resources.get" | "resources.cleanUp" => crate::runner::command(state, method, params).await,
+        | "run.saveProfile" | "run.removeProfile" | "run.trace" | "env.get" | "env.set" | "deps.install"
+        | "db.reset" | "resources.get" | "resources.cleanUp" => crate::runner::command(state, method, params).await,
 
         "lsp.start" | "lsp.send" | "lsp.setFormatOnSave" => state.lsp.command(method, params).await,
         "preview.state" | "preview.open" | "preview.close" | "preview.remember" => {
             crate::preview::command(&state.previews, manager, method, params).await
         }
-        "api.get" | "api.set" | "api.send" | "api.keepSet" | "api.dropSet" | "api.run" | "api.stop" => {
+        "api.get" | "api.set" | "api.send" | "api.keepSet" | "api.dropSet" | "api.run" | "api.stop" | "api.trace" => {
             crate::api::command(state, method, params).await
         }
         "jobs.get" | "jobs.set" | "jobs.run" | "jobs.state" | "jobs.stop" => {
