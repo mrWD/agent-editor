@@ -137,9 +137,70 @@ pub fn env(address: &str) -> Vec<(String, String)> {
     .collect()
 }
 
-/// The address as a container reaches it: this computer has another name in there.
-pub fn in_container(address: &str) -> String {
-    address.replacen("//127.0.0.1", "//host.docker.internal", 1).replacen("//localhost", "//host.docker.internal", 1)
+/// The name a container has for this computer.
+pub const HOST_IN_CONTAINER: &str = "host.docker.internal";
+
+/// The address as a container reaches it: this computer has another name in there. Where the
+/// editor opened a door for containers (see `Runner::door_for_containers`), that is where they
+/// come in, and it has a port of its own.
+pub fn in_container(address: &str, door: Option<u16>) -> String {
+    let named = format!("//{HOST_IN_CONTAINER}");
+    let address = address.replacen("//127.0.0.1", &named, 1).replacen("//localhost", &named, 1);
+    let (Some(door), Some(at)) = (door, address.find(&named)) else { return address };
+    let (before, rest) = address.split_at(at + named.len());
+    // The port that was there, if one was, gives way to the door's.
+    let after = rest.strip_prefix(':').map_or(rest, |rest| rest.trim_start_matches(|c: char| c.is_ascii_digit()));
+    format!("{before}:{door}{after}")
+}
+
+/// The address of this computer on Docker's own network, out of what
+/// `docker network inspect bridge` says of it: one line for each range, the gateway and then the
+/// range. A Docker that was never told its gateway says only the range; the gateway is then the
+/// first address in it.
+pub fn bridge_gateway(said: &str) -> Option<std::net::Ipv4Addr> {
+    use std::net::Ipv4Addr;
+    said.lines().find_map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let gateway = words.iter().find_map(|word| word.parse::<Ipv4Addr>().ok());
+        gateway.or_else(|| {
+            words.iter().find_map(|word| {
+                let network: Ipv4Addr = word.split_once('/')?.0.parse().ok()?;
+                Some(Ipv4Addr::from(u32::from(network).checked_add(1)?))
+            })
+        })
+    })
+}
+
+/// Gives a service of a compose file the name a container has for this computer.
+///
+/// Docker Desktop gives every container that name by itself. A Docker that runs on this computer
+/// itself, as on Linux, does not: the service is told that the name stands for "the computer the
+/// container runs on", which Docker knows the address of. A service that names it already is
+/// left as it is.
+pub fn name_the_host(service: &mut serde_json::Map<String, serde_json::Value>) {
+    use serde_json::{Value, json};
+    let names_it = |line: &str| {
+        line.strip_prefix(HOST_IN_CONTAINER).is_some_and(|rest| rest.starts_with(':') || rest.starts_with('='))
+    };
+    match service.entry("extra_hosts").or_insert_with(|| json!([])) {
+        Value::Array(lines) => {
+            if !lines.iter().filter_map(Value::as_str).any(names_it) {
+                lines.push(json!(format!("{HOST_IN_CONTAINER}:host-gateway")));
+            }
+        }
+        Value::Object(hosts) => {
+            if !hosts.contains_key(HOST_IN_CONTAINER) {
+                // Compose writes the addresses of a name as a list in its newer versions and as
+                // one word in the older ones, and reads back what it wrote.
+                let as_list = hosts.values().any(Value::is_array);
+                hosts.insert(
+                    HOST_IN_CONTAINER.into(),
+                    if as_list { json!(["host-gateway"]) } else { json!("host-gateway") },
+                );
+            }
+        }
+        other => *other = json!([format!("{HOST_IN_CONTAINER}:host-gateway")]),
+    }
 }
 
 /// The settings of a Django service, as the file its command starts from names them:
@@ -263,6 +324,52 @@ mod tests {
 
     fn wrapped(root: &Path, line: &str) -> String {
         command(root, line).command
+    }
+
+    #[test]
+    fn the_address_of_this_computer_on_docker_s_network_is_read_from_what_docker_says() {
+        let at = |said: &str| bridge_gateway(said).map(|found| found.to_string());
+        assert_eq!(at("172.17.0.1 172.17.0.0/16\n").as_deref(), Some("172.17.0.1"));
+        // A Docker that was never told its gateway says the range alone.
+        assert_eq!(at(" 172.17.0.0/16\n").as_deref(), Some("172.17.0.1"));
+        assert_eq!(at("<no value> 10.200.0.0/24\n").as_deref(), Some("10.200.0.1"));
+        // An address of the newer kind is passed over for the older one after it.
+        assert_eq!(at("fd00::1 fd00::/80\n192.168.5.1 192.168.5.0/24\n").as_deref(), Some("192.168.5.1"));
+        assert_eq!(at(""), None);
+        assert_eq!(at("no such network"), None);
+    }
+
+    #[test]
+    fn a_service_is_given_the_name_of_this_computer_unless_it_has_it() {
+        use serde_json::json;
+        let named = |service: serde_json::Value| {
+            let mut service = service.as_object().unwrap().clone();
+            name_the_host(&mut service);
+            service["extra_hosts"].clone()
+        };
+        assert_eq!(named(json!({})), json!(["host.docker.internal:host-gateway"]));
+        assert_eq!(
+            named(json!({ "extra_hosts": ["db.test:10.0.0.4"] })),
+            json!(["db.test:10.0.0.4", "host.docker.internal:host-gateway"])
+        );
+        // As Compose writes them back, in its older and its newer way.
+        assert_eq!(
+            named(json!({ "extra_hosts": { "db.test": "10.0.0.4" } })),
+            json!({ "db.test": "10.0.0.4", "host.docker.internal": "host-gateway" })
+        );
+        assert_eq!(
+            named(json!({ "extra_hosts": { "db.test": ["10.0.0.4"] } })),
+            json!({ "db.test": ["10.0.0.4"], "host.docker.internal": ["host-gateway"] })
+        );
+        // The project's own word for it stays.
+        assert_eq!(
+            named(json!({ "extra_hosts": ["host.docker.internal:172.17.0.1"] })),
+            json!(["host.docker.internal:172.17.0.1"])
+        );
+        assert_eq!(
+            named(json!({ "extra_hosts": { "host.docker.internal": "172.17.0.1" } })),
+            json!({ "host.docker.internal": "172.17.0.1" })
+        );
     }
 
     #[test]
@@ -392,7 +499,18 @@ mod tests {
 
     #[test]
     fn a_container_reaches_this_computer_by_another_name() {
-        assert_eq!(in_container("http://127.0.0.1:50127/otlp/t1"), "http://host.docker.internal:50127/otlp/t1");
+        assert_eq!(in_container("http://127.0.0.1:50127/otlp/t1", None), "http://host.docker.internal:50127/otlp/t1");
+        // Through a door of the editor's, the port is the door's.
+        assert_eq!(
+            in_container("http://127.0.0.1:50127/otlp/t1", Some(40001)),
+            "http://host.docker.internal:40001/otlp/t1"
+        );
+        assert_eq!(
+            in_container("http://localhost/profile/t1", Some(40001)),
+            "http://host.docker.internal:40001/profile/t1"
+        );
+        // An address that is not of this computer is left as it is, door or no door.
+        assert_eq!(in_container("http://10.0.0.7:50127/otlp/t1", Some(40001)), "http://10.0.0.7:50127/otlp/t1");
         let given = env("http://127.0.0.1:50127/otlp/t1");
         assert_eq!(given[0], ("OTEL_EXPORTER_OTLP_ENDPOINT".into(), "http://127.0.0.1:50127/otlp/t1".into()));
         assert!(given.iter().any(|(name, value)| name == "OTEL_TRACES_EXPORTER" && value == "otlp"));

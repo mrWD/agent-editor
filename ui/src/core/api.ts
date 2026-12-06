@@ -53,6 +53,8 @@ export type ApiState = {
   profileTo?: string | null;
   /** The folder of the sampler: what a service started by hand has first on its `PYTHONPATH` to be profiled. */
   samplerFolder?: string;
+  /** The port containers reach the editor at, where it has a door of its own for them. */
+  door?: number | null;
 };
 
 export type ApiAnswer = {
@@ -128,6 +130,8 @@ export type ApiTrace = {
   /** The service of the task has sent traces lately, of this request or of another. */
   heard: boolean;
   tracesTo: string | null;
+  /** The port containers reach the editor at, where it has a door of its own for them. */
+  door?: number | null;
 };
 
 /** One request of a set, as it is sent. */
@@ -732,13 +736,23 @@ export function breakdownForAgent(found: ApiBreakdown): string[] {
 }
 
 /**
- * What a service is started with to send its traces to the editor: the values OpenTelemetry's
- * SDKs read, whatever the language. In a container this computer has another name.
+ * The address of the editor as a container reaches it: this computer has another name in there.
+ * Where Docker runs on this computer itself, as on Linux, the editor has a door for containers
+ * on a port of its own, and that port is the one to come in at.
  */
-export function traceEnv(tracesTo: string, inContainer = false): string[] {
-  const address = inContainer
-    ? tracesTo.replace(/\/\/(127\.0\.0\.1|localhost)(?=[:/])/, '//host.docker.internal')
-    : tracesTo;
+export function inContainer(address: string, door: number | null = null): string {
+  return address.replace(/\/\/(127\.0\.0\.1|localhost)(:\d+)?(?=\/|$)/, (_, _host, port: string | undefined) => {
+    const at = door === null ? (port ?? '') : `:${door}`;
+    return `//host.docker.internal${at}`;
+  });
+}
+
+/**
+ * What a service is started with to send its traces to the editor: the values OpenTelemetry's
+ * SDKs read, whatever the language. In a container the address is the one a container reaches.
+ */
+export function traceEnv(tracesTo: string, container = false, door: number | null = null): string[] {
+  const address = container ? inContainer(tracesTo, door) : tracesTo;
   return [
     `OTEL_EXPORTER_OTLP_ENDPOINT=${address}`,
     'OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf',

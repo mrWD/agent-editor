@@ -156,6 +156,8 @@ pub async fn serve(manager: Arc<Manager>, options: &Options) -> Result<Core> {
 
     let mut state = AppState::listening_on(manager, Some(addr.port()));
     state.desktop = options.desktop.clone();
+    // Where containers cannot reach the address above, the runner has a door opened for them.
+    state.runner.lend_door(server::door_for_containers(state.manager.clone(), addr.port()));
     if let Some(desktop) = &options.desktop {
         state.manager.notify_through(desktop.notify.clone());
     }

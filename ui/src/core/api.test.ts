@@ -45,6 +45,7 @@ import {
   timeParts,
   timesSummary,
   timesWords,
+  inContainer,
   traceEnv,
   tookWords,
   type ApiAnswer,
@@ -497,6 +498,13 @@ describe('where the time of a request went', () => {
       'OTEL_EXPORTER_OTLP_ENDPOINT=http://host.docker.internal:50127/otlp/task-1',
     );
     expect(traceEnv('http://localhost:50127/otlp/t', true)[0]).toContain('//host.docker.internal:50127/');
+    // Where the editor has a door for containers, they come in at its port.
+    expect(traceEnv('http://127.0.0.1:50127/otlp/task-1', true, 40001)[0]).toBe(
+      'OTEL_EXPORTER_OTLP_ENDPOINT=http://host.docker.internal:40001/otlp/task-1',
+    );
+    expect(traceEnv('http://127.0.0.1:50127/otlp/task-1', false, 40001)[0]).toContain('//127.0.0.1:50127/');
+    expect(inContainer('http://localhost/profile/t', 40001)).toBe('http://host.docker.internal:40001/profile/t');
+    expect(inContainer('http://10.0.0.7:50127/otlp/t', 40001)).toBe('http://10.0.0.7:50127/otlp/t');
     expect(callStatus({ status: null })).toBe('no answer');
   });
 });

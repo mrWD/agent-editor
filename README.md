@@ -342,6 +342,17 @@ a container is given the address only: nothing is put before a command
 inside a container. Unchecked, everything starts exactly as the project
 says.
 
+A container reaches the editor by the name `host.docker.internal`. Docker
+Desktop carries what is sent there over to this computer's own address,
+where the editor listens. A Docker that runs on the computer itself, as on
+Linux, carries nothing over, so there the editor also listens at the
+computer's address on Docker's network, for traces and for what the sampler
+posts and for nothing else, and gives the service that name itself
+(`extra_hosts`, `host-gateway`). Which of the two it is is found by asking
+Docker, not guessed from the system. A firewall that lets nothing in from
+Docker's networks (`ufw` with its usual rules does not) has to let that
+port in: the core's log names the address and the port.
+
 A container that was killed for running out of memory is said to have been,
 with the limit it had: the log of the program never says so, and "it stopped
 with code 137" sends one looking in the wrong place. The Environment card
@@ -356,7 +367,8 @@ only Python's standard library, needs no rights of an administrator, and
 changes nothing in the project: Python imports it by itself from a folder
 put first on `PYTHONPATH`. With both boxes checked the sampler starts
 OpenTelemetry's instrumentation itself, because both get into a service the
-same way and only one can be first. It is not loaded into a container.
+same way and only one can be first. A service in a container gets the
+sampler too: its folder is mounted into the container, read only.
 
 ## Infrastructure in Preview
 

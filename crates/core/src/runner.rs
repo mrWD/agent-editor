@@ -568,14 +568,79 @@ pub struct Runner {
     /// The tasks whose new database is being filled before the rest is started, each with the
     /// words that say so.
     filling: Arc<Mutex<HashMap<String, String>>>,
+    /// How a way in for containers is opened. Lent by the server, which is the one that listens.
+    door: Arc<OnceLock<Door>>,
+    /// The ways in that are open: the address of this computer on Docker's network, and the port.
+    doors: Arc<Mutex<HashMap<std::net::IpAddr, u16>>>,
 }
 
 /// A way to say "what this task runs has changed".
 pub type Told = Box<dyn Fn(&str) + Send + Sync>;
 
+/// Opens a way in for containers at an address of this computer, and says the port it is on.
+/// Fails when the address is not this computer's.
+pub type Door = Box<dyn Fn(std::net::IpAddr) -> std::io::Result<u16> + Send + Sync>;
+
 impl Runner {
     pub fn new(terminals: Arc<Terminals>, docker: PathBuf, data_dir: PathBuf) -> Self {
-        Self { terminals, docker, data_dir, waiting: Arc::default(), told: Arc::default(), filling: Arc::default() }
+        Self {
+            terminals,
+            docker,
+            data_dir,
+            waiting: Arc::default(),
+            told: Arc::default(),
+            filling: Arc::default(),
+            door: Arc::default(),
+            doors: Arc::default(),
+        }
+    }
+
+    /// Gives the runner its way to open a door for containers, unless it has one already.
+    pub fn lend_door(&self, door: Door) {
+        let _ = self.door.set(door);
+    }
+
+    /// The port containers come in at, when a door is open for them.
+    pub fn door_known(&self) -> Option<u16> {
+        self.doors.lock().unwrap().values().next().copied()
+    }
+
+    /// The door containers reach the editor through, where they need one: its port.
+    ///
+    /// The editor listens on this computer's own address, 127.0.0.1, and nowhere else. Docker
+    /// Desktop runs containers in a machine of its own and carries what they send to
+    /// `host.docker.internal` over to that address: nothing more is needed, and nothing is done.
+    ///
+    /// A Docker that runs on this computer itself, as on Linux, carries nothing over. A container
+    /// reaches this computer at its address on Docker's own network, and nobody listens there.
+    /// So the editor listens there too, for what a container has to send and for nothing else
+    /// (see `server::router_for_containers`): that is the door.
+    ///
+    /// Which of the two it is is not guessed from the system. Docker is asked for the address of
+    /// this computer on its network, and the door is opened there. Where that address belongs to
+    /// a machine of Docker Desktop's, it cannot be listened on, and there is no door: `None`.
+    pub(crate) fn door_for_containers(&self, cwd: &Path) -> Option<u16> {
+        let open = self.door.get()?;
+        let said = self
+            .docker(
+                &[
+                    "network",
+                    "inspect",
+                    "bridge",
+                    "--format",
+                    "{{range .IPAM.Config}}{{.Gateway}} {{.Subnet}}{{println}}{{end}}",
+                ],
+                cwd,
+            )
+            .ok()?;
+        let at = std::net::IpAddr::V4(trace::bridge_gateway(&said)?);
+        let mut doors = self.doors.lock().unwrap();
+        if let Some(port) = doors.get(&at) {
+            return Some(*port);
+        }
+        let port = open(at).ok()?;
+        doors.insert(at, port);
+        Some(port)
     }
 
     /// Whether the Docker services of a task are being started right now.
@@ -1029,13 +1094,20 @@ impl Runner {
             .filter_map(|p| p.get("PublishedPort").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()))
             .collect();
         let moved = free_ports(&mut config, &|port| mine.contains(&port) || port_is_free(port));
+        // What a container sends to the editor comes in through a door, where Docker runs on this
+        // computer itself. A service that is told the editor's address is then told the door's,
+        // and the name this computer has in a container.
+        let door = (place.trace.is_some() || place.sampler).then(|| self.door_for_containers(root)).flatten();
         // With traces switched on, every service that is not a database is told where to send them.
         // Whether it does is the image's to say: nothing is put before a command inside a container.
         if let Some(address) = &place.trace {
-            let given = trace::env(&trace::in_container(address));
+            let given = trace::env(&trace::in_container(address, door));
             for service in services_to_look_into(&mut config) {
                 for (name, value) in &given {
                     give(service, name, value, false);
+                }
+                if door.is_some() {
+                    trace::name_the_host(service);
                 }
             }
         }
@@ -1054,7 +1126,10 @@ impl Runner {
                     None => trace::SAMPLER_IN_CONTAINER.to_string(),
                 };
                 give(service, "PYTHONPATH", &path, true);
-                give(service, "AE_PROFILE_TO", &trace::in_container(&post_to), true);
+                give(service, "AE_PROFILE_TO", &trace::in_container(&post_to, door), true);
+                if door.is_some() {
+                    trace::name_the_host(service);
+                }
                 // Which files are the project's own is told by the folder the service works in.
                 // One that leaves it to its image is taken at where it starts.
                 if let Some(folder) = service.get("working_dir").and_then(Value::as_str).map(str::to_string) {
