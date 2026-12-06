@@ -1064,3 +1064,101 @@ async fn a_container_killed_for_memory_is_said_so_and_not_left_as_a_code() {
     dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
     assert_eq!(calls(&tools).matches("inspect --format").count(), before);
 }
+
+#[tokio::test]
+async fn with_the_sampler_switched_on_a_service_in_a_container_has_it_mounted_and_first_on_its_path() {
+    let sandbox = Sandbox::new("run-sampler-docker");
+    let tools = sandbox.0.join("tools");
+    let config = json!({ "name": "__PROJECT__", "services": {
+        "db": { "image": "postgres:16" },
+        "api": {
+            "build": { "context": "." }, "working_dir": "/srv/shop",
+            "environment": { "PYTHONPATH": "/srv/shop/lib", "DEBUG": "1" },
+            "volumes": [{ "type": "bind", "source": "/tmp/shop", "target": "/srv/shop" }]
+        },
+        "worker": { "build": { "context": "." }, "environment": ["DEBUG=1"] }
+    } });
+    let docker = fake_docker_with(&tools, config);
+    let options = ae_core::Options { port: ae_core::Port::Free { prefer: None }, ..Default::default() };
+    let core = ae_core::startup::serve(sandbox.manager_with(hosts_with_docker(docker)), &options).await.unwrap();
+    let state = core.state().clone();
+    let project_dir = sandbox.project();
+    std::fs::write(project_dir.join("compose.yaml"), "services:\n  db:\n    image: postgres:16\n").unwrap();
+    let project = state.manager.add_project(&project_dir.to_string_lossy(), None).unwrap();
+    let id = idle_task(&state, &project.id).await;
+    let written = || -> Value {
+        let file = sandbox.data().join("run").join(&id).join("compose.json");
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    };
+    // Starts everything anew, once the start before it has ended, and waits for the database.
+    let restarted = || async {
+        for _ in 0..200 {
+            if dispatch(&state, "run.restart", &json!({ "taskId": id })).await.is_ok() {
+                run_state_until(&state, &id, |s| service(s, "db")["state"] == "running").await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the start before never ended");
+    };
+
+    // Off: the file Docker is given is the project's own, with nothing added.
+    dispatch(&state, "run.start", &json!({ "taskId": id })).await.unwrap();
+    run_state_until(&state, &id, |s| service(s, "db")["state"] == "running").await;
+    let plain = written();
+    assert_eq!(plain["services"]["api"]["environment"], json!({ "PYTHONPATH": "/srv/shop/lib", "DEBUG": "1" }));
+    assert_eq!(plain["services"]["api"]["volumes"].as_array().unwrap().len(), 1);
+    assert_eq!(plain["services"]["worker"].get("volumes"), None);
+
+    // On: the folder of the sampler is mounted into every service that is not a database, read
+    // only, and put first on its path; the service is told where to post by the name a container
+    // has for this computer, and which folder is the project's when the file says where it works.
+    let on = dispatch(&state, "run.sampler", &json!({ "taskId": id, "on": true })).await.unwrap();
+    let to = on["trace"]["to"].as_str().unwrap().replace("/otlp/", "/profile/");
+    let in_container = to.replace("//127.0.0.1", "//host.docker.internal");
+    restarted().await;
+    let given = written();
+    let folder = sandbox.data().join("python-sampler");
+    let mount = json!({
+        "type": "bind", "source": folder.to_string_lossy(), "target": "/ae-python-sampler", "read_only": true
+    });
+    let api = &given["services"]["api"];
+    assert_eq!(
+        api["environment"],
+        json!({
+            "PYTHONPATH": "/ae-python-sampler:/srv/shop/lib", "DEBUG": "1",
+            "AE_PROFILE_TO": in_container, "AE_PROFILE_ROOT": "/srv/shop"
+        })
+    );
+    assert_eq!(api["volumes"], json!([{ "type": "bind", "source": "/tmp/shop", "target": "/srv/shop" }, mount]));
+    // An environment written as lines stays lines; a service that says no folder is taken at where it starts.
+    let worker = &given["services"]["worker"];
+    assert_eq!(
+        worker["environment"],
+        json!(["DEBUG=1", "PYTHONPATH=/ae-python-sampler", format!("AE_PROFILE_TO={in_container}")])
+    );
+    assert_eq!(worker["volumes"], json!([mount]));
+    assert!(folder.join("sitecustomize.py").is_file());
+    // A database runs none of the project's code: it is left as it is.
+    assert_eq!(given["services"]["db"], json!({ "image": "postgres:16" }));
+
+    // With traces on as well, the sampler is told to start the instrumentation itself.
+    dispatch(&state, "run.trace", &json!({ "taskId": id, "on": true })).await.unwrap();
+    restarted().await;
+    let both = written();
+    assert_eq!(both["services"]["api"]["environment"]["AE_PROFILE_OTEL"], "1");
+    assert!(
+        both["services"]["api"]["environment"]["OTEL_EXPORTER_OTLP_ENDPOINT"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://host.docker.internal:")
+    );
+
+    // Off again, the next start is the project's own.
+    dispatch(&state, "run.sampler", &json!({ "taskId": id, "on": false })).await.unwrap();
+    dispatch(&state, "run.trace", &json!({ "taskId": id, "on": false })).await.unwrap();
+    restarted().await;
+    assert_eq!(written()["services"]["api"], plain["services"]["api"]);
+    dispatch(&state, "run.stop", &json!({ "taskId": id })).await.unwrap();
+    core.stop().await.unwrap();
+}

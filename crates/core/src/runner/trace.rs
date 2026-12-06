@@ -25,6 +25,10 @@
 //! switches on, that command is left out and the sampler starts the
 //! instrumentation itself (see [`for_sampler`]).
 //!
+//! A service in a container gets the sampler the same way: the folder is
+//! mounted into it, read-only, and put first on its path. It posts to the
+//! editor by the name a container has for this computer.
+//!
 //! With `uv` the program is started as a module (`python -m uvicorn`), not by
 //! its name. Tried on a real project: the program by its name is the one of
 //! the project's own environment, and that one does not see the packages
@@ -35,6 +39,9 @@ use std::path::{Path, PathBuf};
 
 /// The sampler, as the file Python imports by itself.
 const SAMPLER: &str = include_str!("../profile_sampler.py");
+
+/// Where the folder of the sampler is mounted in a container.
+pub const SAMPLER_IN_CONTAINER: &str = "/ae-python-sampler";
 
 /// The folder the sampler lies in, made when it is first wanted. It is put first on `PYTHONPATH`.
 pub fn sampler_folder(data_dir: &Path) -> Result<PathBuf> {

@@ -79,6 +79,9 @@ struct Posted {
     /// When the collector of garbage ran, and for how long.
     #[serde(default)]
     collections: Vec<(u64, u64)>,
+    /// When this was posted, by the clock of the service.
+    #[serde(default)]
+    now: Option<u64>,
 }
 
 #[derive(Default)]
@@ -86,6 +89,38 @@ struct OfProcess {
     samples: VecDeque<Sample>,
     ticks: VecDeque<(u64, u64)>,
     collections: VecDeque<(u64, u64)>,
+    /// How far the clock of the service was behind this computer's at each of its last posts,
+    /// in nanoseconds; ahead, when below nothing. With the time the post took to get here in it.
+    behind: VecDeque<i64>,
+}
+
+/// How many posts back the clock of a service is judged by.
+const POSTS_JUDGED: usize = 24;
+/// A clock this close to this computer's is the same clock: the difference is the post's way here.
+const SAME_CLOCK: i64 = 20_000_000;
+
+impl OfProcess {
+    /// Notes how the clock of the service stood against this computer's when it posted, and
+    /// gives by how much its times are to be moved to be times of this computer.
+    ///
+    /// A service of this computer goes by the same clock as the editor, and a request is found
+    /// among the samples by when the editor sent it. A container has a clock of its own, which
+    /// may be a moment off, or seconds after the computer slept. Every post says when it was
+    /// made; it arrives a little later than that, never earlier, so the smallest difference of
+    /// the last posts is the nearest to how far the clocks are apart.
+    fn moved_by(&mut self, posted_at: Option<u64>, arrived: u64) -> i64 {
+        let Some(posted_at) = posted_at else { return 0 };
+        self.behind.push_back(arrived as i64 - posted_at as i64);
+        while self.behind.len() > POSTS_JUDGED {
+            self.behind.pop_front();
+        }
+        let nearest = self.behind.iter().copied().min().unwrap_or(0);
+        if nearest.abs() < SAME_CLOCK { 0 } else { nearest }
+    }
+}
+
+fn now_nanos() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos() as u64)
 }
 
 #[derive(Default)]
@@ -115,6 +150,11 @@ pub fn heard(task_id: &str, within: Duration) -> bool {
 
 /// Takes in what a sampler posted. Gives how many samples it was.
 pub fn take_in(task_id: &str, body: &[u8]) -> Result<usize> {
+    take_in_at(task_id, body, now_nanos())
+}
+
+/// The same, for a post that arrived at `arrived`, in nanoseconds since 1970.
+fn take_in_at(task_id: &str, body: &[u8], arrived: u64) -> Result<usize> {
     let posted: Posted = serde_json::from_slice(body).map_err(|error| anyhow!("These are not samples: {error}"))?;
     let count = posted.samples.len();
     {
@@ -122,9 +162,14 @@ pub fn take_in(task_id: &str, body: &[u8]) -> Result<usize> {
         let of_task = tasks.entry(task_id.to_string()).or_default();
         of_task.heard = Some(Instant::now());
         let process = of_task.processes.entry(posted.pid).or_default();
-        process.samples.extend(posted.samples);
-        process.ticks.extend(posted.ticks);
-        process.collections.extend(posted.collections);
+        // The times of a service whose clock is another are made times of this computer.
+        let by = process.moved_by(posted.now, arrived);
+        let moved = |at: u64| at.saturating_add_signed(by);
+        process
+            .samples
+            .extend(posted.samples.into_iter().map(|Sample(at, doing, stack)| Sample(moved(at), doing, stack)));
+        process.ticks.extend(posted.ticks.into_iter().map(|(at, used)| (moved(at), used)));
+        process.collections.extend(posted.collections.into_iter().map(|(at, took)| (moved(at), took)));
         // What is older than a request anybody would still ask about is let go.
         let newest = process.ticks.back().map_or(0, |tick| tick.0);
         let oldest = newest.saturating_sub(KEEP_FOR);
@@ -469,6 +514,40 @@ mod tests {
         );
         forget(task);
         assert_eq!(wait(task, 100 * MS, 300 * MS, Duration::from_millis(5)), None);
+    }
+
+    #[test]
+    fn a_service_whose_clock_is_another_has_its_times_made_times_of_this_computer() {
+        let task = "profile-test-clock";
+        // A container whose clock is three seconds behind: what it saw from 100 to 300 by its own
+        // clock happened from 3100 to 3300 by this computer's. Each post says when it was made,
+        // and arrives a few milliseconds after that.
+        let behind = 3_000;
+        let post = |from: u64, to: u64, took: u64| {
+            let mut body: serde_json::Value = serde_json::from_slice(&posted(1, from, to, &report)).unwrap();
+            body["now"] = json!(to * MS);
+            take_in_at(task, body.to_string().as_bytes(), (to + behind + took) * MS).unwrap();
+        };
+        // The first post was slow on its way, the later ones quick: the quickest says how far the clocks are apart.
+        post(0, 50, 40);
+        post(55, 200, 2);
+        post(205, 400, 9);
+        assert_eq!(wait(task, 100 * MS, 300 * MS, Duration::from_millis(5)).map(|found| found.looks), None);
+        let found = wait(task, (behind + 102) * MS, (behind + 302) * MS, Duration::from_millis(10)).unwrap();
+        assert_eq!(found.functions[0].name, "pairs");
+        // All of the walk is there. A look or two at the seam of two posts may count as a wait:
+        // this stand-in counts the processor's time anew in each post.
+        let walk = &found.functions[0];
+        assert!((115.0..=122.0).contains(&(walk.took + walk.waited)), "{walk:?}");
+        forget(task);
+
+        // A service of this computer posts a moment after it looked: its times are left as they are.
+        let near = "profile-test-same-clock";
+        let mut body: serde_json::Value = serde_json::from_slice(&posted(1, 0, 400, &report)).unwrap();
+        body["now"] = json!(400 * MS);
+        take_in_at(near, body.to_string().as_bytes(), 412 * MS).unwrap();
+        assert_eq!(wait(near, 100 * MS, 300 * MS, Duration::from_millis(10)).unwrap().looks, 41);
+        forget(near);
     }
 
     #[test]

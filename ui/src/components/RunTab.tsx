@@ -441,7 +441,8 @@ export function RunTab(props: { task: Task; visible: boolean }): JSX.Element {
             <Show when={services().length > 0 && state().trace.sampler === true}>
               <p class="fine run-trace">
                 A Python service started as a command from now on has the editor’s sampler in it: every few milliseconds
-                it notes where the service stands, and posts that to the editor on this computer. Not in a container.
+                it notes where the service stands, and posts that to the editor on this computer. A service in a
+                container gets it too: the folder of the sampler is mounted into it.
                 <Show when={anyActive()}> Restart what is running to take it up.</Show>
               </p>
             </Show>

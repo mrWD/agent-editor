@@ -124,8 +124,10 @@ def _ae_start():
         with lock:
             if not ticks:
                 return
+            # When this is posted, by the clock here: a container's clock may be off the editor's,
+            # and the editor sets the two against each other by this.
             body = {"pid": os.getpid(), "every": every * 1000, "samples": samples[:], "ticks": ticks[:],
-                    "collections": collections[:]}
+                    "collections": collections[:], "now": time.time_ns()}
             del samples[:], ticks[:], collections[:]
         try:
             request = urllib.request.Request(to, data=json.dumps(body).encode(), method="POST",
