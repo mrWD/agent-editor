@@ -648,8 +648,57 @@ async fn a_run_that_is_stopped_gives_what_it_gathered_and_frees_the_task() {
 /// it posts what it "did" for the request to where it was started to send traces, under the
 /// trace the request named: a list read, one row read thirteen times, a call that got a 404.
 /// Asked at `/plain`, it sends nothing, as a service without instrumentation does.
+/// Asked at `/read`, it is a service the editor's sampler runs in: its spans also say how many
+/// rows a query gave back and carry a mark of its values. It read 4 800 rows three times over,
+/// with the same values each time, and answers with a sum.
 async fn instrumented(traces_to: String) -> String {
-    let app = Router::new().route("/plain", get(|| async { "{}" })).route(
+    let read_to = traces_to.clone();
+    let read = get(move |headers: HeaderMap| {
+        let traces_to = read_to.clone();
+        async move {
+            let parent = headers.get("traceparent").and_then(|value| value.to_str().ok()).unwrap_or_default();
+            let parts: Vec<String> = parent.split('-').map(str::to_string).collect();
+            if parts.len() >= 4 {
+                let span = |id: &str, parent: &str, kind: u8, from: u64, to: u64, attributes: Value| {
+                    json!({
+                        "traceId": parts[1], "spanId": id, "parentSpanId": parent, "name": "GET /read", "kind": kind,
+                        "startTimeUnixNano": (from * 1_000_000).to_string(),
+                        "endTimeUnixNano": (to * 1_000_000).to_string(),
+                        "attributes": attributes
+                    })
+                };
+                let mut spans = vec![span("00000000000000aa", &parts[2], 2, 0, 100, json!([]))];
+                for at in 0..3u64 {
+                    // The rows are a number on the span, as the sampler sets it; the mark is text.
+                    let said = json!([
+                        { "key": "db.system", "value": { "stringValue": "postgresql" } },
+                        { "key": "db.statement", "value": { "stringValue": "select * from events where day = $1" } },
+                        { "key": "db.response.returned_rows", "value": { "intValue": "4800" } },
+                        { "key": "ae.db.values", "value": { "stringValue": "8d62dc863706f4d6" } }
+                    ]);
+                    spans.push(span(
+                        &format!("00000000000000b{at}"),
+                        "00000000000000aa",
+                        3,
+                        at * 20,
+                        at * 20 + 15,
+                        said,
+                    ));
+                }
+                let body = json!({ "resourceSpans": [{ "scopeSpans": [{ "scope": { "name": "stand-in" }, "spans": spans }] }] });
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    tokio::task::spawn_blocking(move || {
+                        ureq::post(format!("{traces_to}/v1/traces"))
+                            .send_json(&body)
+                            .expect("the core takes the trace");
+                    });
+                });
+            }
+            axum::Json(json!({ "sum": 12, "days": [1, 2, 3] }))
+        }
+    });
+    let app = Router::new().route("/read", read).route("/plain", get(|| async { "{}" })).route(
         "/traced",
         get(move |headers: HeaderMap| {
             let traces_to = traces_to.clone();
@@ -762,6 +811,28 @@ async fn a_service_that_sends_traces_has_the_time_of_a_request_split_and_weighed
     assert_eq!(
         split["findings"][1]["text"],
         "75 % of the time is the service's own code and 11 % is the database: an index will not make this request faster"
+    );
+
+    // A service the sampler runs in says more on its spans: the rows of a query and a mark of its
+    // values. Then the two things no trace says by itself are said: the same query went three
+    // times with the same values, and far more was read than the answer, which the editor read
+    // itself, holds.
+    let read = asked(&state, "api.send", send("/read", json!({}))).await.unwrap();
+    let trace = read["trace"].as_str().unwrap();
+    let got = asked(&state, "api.trace", json!({ "taskId": task_id, "trace": trace })).await.unwrap();
+    let split = &got["breakdown"];
+    assert_eq!(
+        split["byQuery"],
+        json!([{ "text": "select * from events where day = $1", "times": 3, "took": 45.0, "rows": 14_400, "same": 3 }])
+    );
+    let said: Vec<&str> =
+        split["findings"].as_array().unwrap().iter().map(|one| one["text"].as_str().unwrap()).collect();
+    assert_eq!(
+        said,
+        [
+            "One query was sent 3 times with the very same values for this one request: after the first the answer was known. `select * from events where day = $1`",
+            "The queries of this one request read 14400 rows, and its answer holds 4 things: most of what was read was not given back"
+        ]
     );
 
     // A set sent to the task and to a base that both send traces: the last round names a trace for

@@ -12,6 +12,10 @@
 # this computer and to nobody else. A request is not marked in any way: the
 # editor knows when it sent one, and takes the samples of that time.
 #
+# With "Trace requests" on as well, the spans of SQLAlchemy's queries are
+# given two things more from here: how many rows a query gave back, and a
+# hash of the values it went with (see `_ae_mark_queries`).
+#
 # What a sample keeps is the functions of the project on the stack, from the
 # outermost in, and what the thread was doing at its innermost: running the
 # project's code, running a library the project called, or waiting.
@@ -160,7 +164,48 @@ def _ae_instrument():
         initialize()
     except Exception:
         # The packages are not in this environment: the service runs without traces.
+        return
+    try:
+        _ae_mark_queries()
+    except Exception:
         pass
+
+
+def _ae_mark_queries():
+    """Two things the instrumentation of SQLAlchemy leaves out of the span of a query, put
+    there from here: how many rows the query gave back, and a mark of the values it went with.
+
+    The editor needs them for two findings no trace can make by itself: "the same query with
+    the same values was sent again" and "far more rows were read than the answer holds". The
+    mark is a hash made here, in the service: the values themselves are never sent anywhere.
+
+    The instrumentation keeps the span of a query on the execution context and ends it in its
+    own listener, which it sets on each engine. A listener on the class of all engines runs
+    before those, so the span is still open when this one writes to it."""
+    try:
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+    except Exception:
+        # The service does not use SQLAlchemy: there is nothing to mark.
+        return
+    import hashlib
+
+    def after(conn, cursor, statement, parameters, context, executemany):
+        try:
+            span = getattr(context, "_otel_span", None)
+            if span is None or not span.is_recording():
+                return
+            # A driver counts the rows of a statement that gives rows back. Some do not count
+            # at all and say -1: then nothing is said.
+            rows = getattr(cursor, "rowcount", -1)
+            if isinstance(rows, int) and rows >= 0 and getattr(cursor, "description", None) is not None:
+                span.set_attribute("db.response.returned_rows", rows)
+            mark = hashlib.blake2b(repr(parameters).encode("utf-8", "replace"), digest_size=8)
+            span.set_attribute("ae.db.values", mark.hexdigest())
+        except Exception:
+            pass
+
+    event.listen(Engine, "after_cursor_execute", after)
 
 
 try:

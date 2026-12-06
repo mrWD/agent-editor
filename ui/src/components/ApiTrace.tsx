@@ -7,6 +7,7 @@ import {
   partsWords,
   statusTone,
   timeParts,
+  timesWords,
   traceEnv,
   profileWords,
   type ApiBreakdown,
@@ -110,7 +111,7 @@ export function Breakdown(props: { found: ApiBreakdown; taskId: string }): JSX.E
                     <>
                       <tr>
                         <td class="mono api-query">{query.text}</td>
-                        <td class="mono">{query.times}</td>
+                        <td class="mono">{timesWords(query)}</td>
                         <td class="mono">{msWords(query.took)}</td>
                         <Show when={counted()}>
                           <td class="mono">{query.rows ?? ''}</td>

@@ -13,8 +13,13 @@
 //!
 //! What the spans do not carry is not made up. The instrumentation of
 //! SQLAlchemy, for one, gives the text of a query without its values and
-//! without the number of rows it read: so "read far more rows than it gave
-//! back" is said only when a span does carry the number.
+//! without the number of rows it read. Two rules need exactly those: "the
+//! same query with the same values was sent again" and "far more rows were
+//! read than the answer holds". They are said only when a span does carry
+//! what they are made of, and the editor's own sampler makes the spans of a
+//! Python service carry it (see `profile_sampler.py`): the number of rows a
+//! query gave back, and a mark of its values. The mark is a hash made inside
+//! the service. The values themselves never come here.
 
 use super::otlp::{Kind, Span};
 use serde::Serialize;
@@ -22,6 +27,13 @@ use std::collections::{BTreeMap, HashMap};
 
 /// From how many sendings of one query in one request it is worth saying.
 const MANY_OF_ONE_QUERY: usize = 5;
+/// From how many sendings of one query with the same values it is worth saying: the second
+/// may be a check, the third is a habit.
+const MANY_OF_THE_SAME: usize = 3;
+/// From how many rows read it is worth setting them against what the answer holds.
+const MANY_ROWS: u64 = 1_000;
+/// How many times more rows than the answer holds things is "far more".
+const FAR_MORE: u64 = 20;
 /// From how many calls to other services in one request it is worth saying.
 const MANY_CALLS: usize = 10;
 /// A request shorter than this has nowhere to look yet, in milliseconds.
@@ -48,6 +60,9 @@ pub struct Query {
     pub took: f64,
     /// The rows it read, when the spans say. Most do not.
     pub rows: Option<u64>,
+    /// The most times it was sent with one and the same values, when the spans mark the values.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same: Option<usize>,
 }
 
 /// One address of another service, with the status it answered.
@@ -65,7 +80,7 @@ pub struct Call {
 /// Something the numbers show, said in words.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Finding {
-    /// "repeated", "not-database", "many-calls", "failing-call", "rows".
+    /// "repeated", "same-values", "not-database", "many-calls", "failing-call", "rows".
     pub kind: &'static str,
     pub text: String,
 }
@@ -201,9 +216,29 @@ fn plain_address(url: &str) -> String {
     }
 }
 
+/// How many things an answer holds, for setting against the rows that were read for it: every
+/// object in it, and every value of a list that holds no objects. A list of forty orders with
+/// three lines each is 160 things; a sum in one object is one.
+pub fn things(answer: &serde_json::Value) -> u64 {
+    use serde_json::Value;
+    match answer {
+        Value::Object(fields) => 1 + fields.values().map(things).sum::<u64>(),
+        Value::Array(items) => {
+            items.iter().map(|item| if item.is_object() || item.is_array() { things(item) } else { 1 }).sum()
+        }
+        _ => 0,
+    }
+}
+
 /// The spans of one request, split into where its time went. `None` when the span of the
 /// request itself is not among them yet: a service sends its spans a moment after it answers.
 pub fn of(spans: &[Span], trace: &str) -> Option<Breakdown> {
+    of_answered(spans, trace, None)
+}
+
+/// The same, for a request whose answer is known to hold `answered` things (see [`things`]):
+/// the rows that were read for it can then be set against what was given back.
+pub fn of_answered(spans: &[Span], trace: &str, answered: Option<u64>) -> Option<Breakdown> {
     let mine: Vec<&Span> = spans.iter().filter(|span| span.trace == trace).collect();
     let by_id: HashMap<&str, &Span> = mine.iter().map(|span| (span.id.as_str(), *span)).collect();
     // The request: the server span whose parent is not one of these. Its parent is the request
@@ -240,17 +275,27 @@ pub fn of(spans: &[Span], trace: &str) -> Option<Breakdown> {
 
     // The queries, by their text. A span with no text (a connection being opened) is time, not a query.
     let mut by_text: BTreeMap<String, Query> = BTreeMap::new();
+    // How many times each query went with each mark of its values.
+    let mut by_values: HashMap<(String, &str), usize> = HashMap::new();
     for span in &each_once(&queries) {
         // By all of the text: two queries that start alike and end differently are two queries.
         let Some(all) = text_of(span) else { continue };
         let text = cut_line(&all);
         let whole = (text != all && all.len() <= MOST_KEPT).then(|| all.clone());
         let rows = said(span, &["db.response.returned_rows"]).and_then(|rows| rows.parse::<u64>().ok());
-        let one = by_text.entry(all).or_insert(Query { text, whole, times: 0, took: 0.0, rows: None });
+        if let Some(mark) = said(span, &["ae.db.values"]) {
+            *by_values.entry((all.clone(), mark)).or_default() += 1;
+        }
+        let one = by_text.entry(all).or_insert(Query { text, whole, times: 0, took: 0.0, rows: None, same: None });
         one.times += 1;
         one.took += ms(span.end.saturating_sub(span.start));
         if let Some(rows) = rows {
             one.rows = Some(one.rows.unwrap_or(0) + rows);
+        }
+    }
+    for ((text, _), times) in by_values {
+        if let Some(one) = by_text.get_mut(&text) {
+            one.same = one.same.max(Some(times));
         }
     }
     let mut by_query: Vec<Query> = by_text.into_values().collect();
@@ -296,7 +341,7 @@ pub fn of(spans: &[Span], trace: &str) -> Option<Breakdown> {
         by_call,
         findings: Vec::new(),
     };
-    found.findings = findings(&found);
+    found.findings = findings(&found, answered);
     found.by_query.truncate(MOST_LISTED);
     found.by_call.truncate(MOST_LISTED);
     Some(found)
@@ -316,12 +361,30 @@ fn frames_a_transaction(text: &str) -> bool {
         .any(|word| first.eq_ignore_ascii_case(word))
 }
 
-/// What the numbers of a request show, by rule.
-fn findings(found: &Breakdown) -> Vec<Finding> {
+/// What the numbers of a request show, by rule. `answered` is how many things its answer holds,
+/// when that is known.
+fn findings(found: &Breakdown, answered: Option<u64>) -> Vec<Finding> {
     let mut out = Vec::new();
+    // The same query with the same values, sent again: the answer was there after the first.
+    let asked_again =
+        |query: &&Query| query.same.is_some_and(|same| same >= MANY_OF_THE_SAME) && !frames_a_transaction(&query.text);
+    for query in found.by_query.iter().filter(asked_again) {
+        let same = query.same.unwrap_or_default();
+        out.push(Finding {
+            kind: "same-values",
+            text: format!(
+                "One query was sent {same} times with the very same values for this one request: after the first the answer was known. `{}`",
+                query.text
+            ),
+        });
+    }
     // The same query, sent again and again: one query for a list, then one more for each of its rows.
-    let again_and_again =
-        found.by_query.iter().filter(|query| query.times >= MANY_OF_ONE_QUERY && !frames_a_transaction(&query.text));
+    // One that went with the same values every time has been said already, and said better.
+    let again_and_again = found.by_query.iter().filter(|query| {
+        query.times >= MANY_OF_ONE_QUERY
+            && !frames_a_transaction(&query.text)
+            && !(asked_again(query) && query.same == Some(query.times))
+    });
     for query in again_and_again {
         out.push(Finding {
             kind: "repeated",
@@ -334,8 +397,21 @@ fn findings(found: &Breakdown) -> Vec<Finding> {
     // More rows read than a request can have a use for is only known when the spans count rows.
     let rows: Option<u64> =
         found.by_query.iter().filter_map(|query| query.rows).reduce(|sum, rows| sum.saturating_add(rows));
-    if let Some(rows) = rows.filter(|rows| *rows >= 10_000) {
-        out.push(Finding { kind: "rows", text: format!("The queries of this one request read {rows} rows") });
+    match (rows, answered) {
+        // Set against what was given back: read, and then summed up, picked from or thrown away.
+        (Some(rows), Some(held)) if rows >= MANY_ROWS && rows >= held.max(1).saturating_mul(FAR_MORE) => {
+            out.push(Finding {
+                kind: "rows",
+                text: format!(
+                    "The queries of this one request read {rows} rows, and its answer holds {held} {}: most of what was read was not given back",
+                    if held == 1 { "thing" } else { "things" }
+                ),
+            });
+        }
+        (Some(rows), _) if rows >= 10_000 => {
+            out.push(Finding { kind: "rows", text: format!("The queries of this one request read {rows} rows") });
+        }
+        _ => {}
     }
     if found.total >= WORTH_SPLITTING && share(found.sql, found.total) < 25 && share(found.own, found.total) >= 50 {
         out.push(Finding {
@@ -570,7 +646,10 @@ mod tests {
         let by_id = "select sku from orders where id = %(id)s";
         let mut spans = vec![request(200)];
         for at in 0..7u64 {
-            spans.push(seen(&format!("o{at}"), orm, at * 10, at * 10 + 6, by_id));
+            let mut outer = seen(&format!("o{at}"), orm, at * 10, at * 10 + 6, by_id);
+            outer.attributes.insert("ae.db.values".into(), "aa".into());
+            outer.attributes.insert("db.response.returned_rows".into(), "1".into());
+            spans.push(outer);
             spans.push(seen(
                 &format!("d{at}"),
                 driver,
@@ -587,10 +666,87 @@ mod tests {
         let found = of(&spans, TRACE).unwrap();
         assert_eq!(found.queries, 10, "seven, two and one: {:?}", found.by_query);
         let asked = found.by_query.iter().find(|query| query.text == by_id).unwrap();
-        assert_eq!((asked.times, asked.took), (7, 42.0));
+        assert_eq!((asked.times, asked.took, asked.rows, asked.same), (7, 42.0, Some(7), Some(7)));
         // The time in the database is what it was: spans that overlap were always counted once.
         assert_eq!(found.sql, 42.0 + 20.0 + 5.0);
-        assert_eq!(kinds(&found), ["repeated"]);
+        assert_eq!(kinds(&found), ["same-values"]);
+    }
+
+    #[test]
+    fn rows_are_set_against_what_the_answer_holds_when_that_is_known() {
+        let read = |rows: &str| {
+            let mut big = query("q1", 0, 50, "select * from events");
+            big.attributes.insert("db.response.returned_rows".into(), rows.into());
+            [request(60), big]
+        };
+        // 4 800 rows for an answer of 12 things: far fewer rows than are worth a word by
+        // themselves, and still four hundred times what was given back.
+        let found = of_answered(&read("4800"), TRACE, Some(12)).unwrap();
+        assert_eq!(
+            found.findings[0].text,
+            "The queries of this one request read 4800 rows, and its answer holds 12 things: most of what was read was not given back"
+        );
+        // A list that gives back what it read is as it should be, however long.
+        assert_eq!(kinds(&of_answered(&read("4800"), TRACE, Some(4801)).unwrap()), Vec::<&str>::new());
+        // A handful of rows is never worth it, and an empty answer is not a division by nothing.
+        assert_eq!(kinds(&of_answered(&read("900"), TRACE, Some(0)).unwrap()), Vec::<&str>::new());
+        assert!(of_answered(&read("2000"), TRACE, Some(0)).unwrap().findings[0].text.contains("holds 0 things"));
+        // Without the answer, a great many rows are still said by themselves.
+        assert_eq!(
+            of_answered(&read("82000"), TRACE, None).unwrap().findings[0].text,
+            "The queries of this one request read 82000 rows"
+        );
+
+        let answer = serde_json::json!({ "total": 2, "orders": [
+            { "id": 1, "lines": [{ "sku": "tea" }, { "sku": "cup" }], "tags": ["new", "gift"] },
+            { "id": 2, "lines": [], "tags": [] }
+        ] });
+        assert_eq!(things(&answer), 7, "the answer, two orders, two lines and two tags");
+        assert_eq!(things(&serde_json::json!([1, 2, 3])), 3);
+        assert_eq!(things(&serde_json::json!("up")), 0);
+    }
+
+    #[test]
+    fn one_query_sent_again_with_the_same_values_is_said_when_the_spans_mark_the_values() {
+        let marked = |id: &str, at: u64, text: &str, mark: &str| {
+            let mut one = query(id, at, at + 2, text);
+            one.attributes.insert("ae.db.values".into(), mark.into());
+            one
+        };
+        let by_id = "select sku from orders where id = $1";
+        let mut spans = vec![request(200)];
+        // The same order asked for four times, and two others once each.
+        for (at, mark) in ["aa", "aa", "bb", "aa", "cc", "aa"].into_iter().enumerate() {
+            spans.push(marked(&format!("q{at}"), at as u64 * 10, by_id, mark));
+        }
+        // A setting read twice is not a habit yet; a transaction opened many times is how sessions are handed out.
+        spans.push(marked("s1", 100, "select value from settings where name = $1", "dd"));
+        spans.push(marked("s2", 110, "select value from settings where name = $1", "dd"));
+        for at in 0..4 {
+            spans.push(marked(&format!("b{at}"), 120 + at * 5, "BEGIN;", "ee"));
+        }
+        let found = of(&spans, TRACE).unwrap();
+        let asked = found.by_query.iter().find(|query| query.text == by_id).unwrap();
+        assert_eq!((asked.times, asked.same), (6, Some(4)));
+        // Six sendings of which four were the same: both are true, and both are said.
+        assert_eq!(kinds(&found), ["same-values", "repeated", "not-database"]);
+        assert_eq!(
+            found.findings[0].text,
+            format!(
+                "One query was sent 4 times with the very same values for this one request: after the first the answer was known. `{by_id}`"
+            )
+        );
+
+        // Sent five times, every time with the same values: said once, as what it is.
+        let mut spans = vec![request(200)];
+        for at in 0..5 {
+            spans.push(marked(&format!("q{at}"), at * 10, by_id, "aa"));
+        }
+        assert_eq!(kinds(&of(&spans, TRACE).unwrap()), ["same-values", "not-database"]);
+        // Spans that mark no values say nothing of them, and the field is not there at all.
+        let plain = of(&[request(60), query("q1", 0, 5, "select 1")], TRACE).unwrap();
+        assert_eq!(plain.by_query[0].same, None);
+        assert!(!serde_json::to_string(&plain.by_query[0]).unwrap().contains("same"));
     }
 
     #[test]

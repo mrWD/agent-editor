@@ -37,6 +37,7 @@ import {
   timeChange,
   timeParts,
   timesSummary,
+  timesWords,
   traceEnv,
   tookWords,
   type ApiAnswer,
@@ -463,6 +464,18 @@ describe('where the time of a request went', () => {
     expect(lines).toContain('- and 7 more');
     expect(lines).toContain('- 2× 60 ms: POST http://mail.local/send answered no answer');
     expect(lines).not.toContain('What the numbers show:');
+    // A service that marks the values of its queries: how many sendings went with the same ones is said.
+    const marked = split({
+      byQuery: [{ text: 'select sku from orders where id = $1', times: 13, took: 13, rows: 13, same: 9 }],
+    });
+    expect(breakdownForAgent(marked)).toContain(
+      '- 13× 13 ms, 13 rows, 9 of them with the same values: select sku from orders where id = $1',
+    );
+    expect(timesWords({ times: 13, same: 9 })).toBe('13, 9 with the same values');
+    expect(timesWords({ times: 5, same: 5 })).toBe('5, all with the same values');
+    // Once with each of its values, or not marked at all: the number alone.
+    expect(timesWords({ times: 4, same: 1 })).toBe('4');
+    expect(timesWords({ times: 4 })).toBe('4');
     // With the answer, it stands under it.
     const made = answerForAgent(answer(), { headers: [], body: '' }, [], split());
     expect(made.text).toContain('\n\nWhere the 200 ms went, as the service itself measured (GET /orders):');

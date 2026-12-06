@@ -709,6 +709,13 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
         }
     }
     let got = last.expect("a request is sent at least once");
+    // What the answer holds, for the trace of the request: the rows the service read for it are
+    // set against it. Only an answer that was read whole, and reads as JSON, is counted.
+    if let Some(trace) = trace.as_deref().filter(|_| !got.cut)
+        && let Ok(answer) = serde_json::from_slice::<Value>(&got.bytes)
+    {
+        traces::answered(task_id, trace, breakdown::things(&answer));
+    }
     let kind =
         got.headers.iter().find(|(name, _)| name == "content-type").map(|(_, value)| value.clone()).unwrap_or_default();
     // A text cut in the middle of a sign is still text up to there.

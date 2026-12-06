@@ -77,7 +77,23 @@ export type ApiAnswer = {
  * One query as the service sent it, however many times for one request. `text` is cut where a
  * table would no longer show it; `whole` is then all of it, which is what a plan is asked for.
  */
-export type ApiQuery = { text: string; whole?: string; times: number; took: number; rows: number | null };
+export type ApiQuery = {
+  text: string;
+  whole?: string;
+  times: number;
+  took: number;
+  rows: number | null;
+  /** The most times it went with one and the same values, when the service marks the values of its queries. */
+  same?: number;
+};
+
+/** "13", or "13, 4 with the same values" for a query that was sent again with values it had been sent with. */
+export function timesWords(query: Pick<ApiQuery, 'times' | 'same'>): string {
+  if (!query.same || query.same < 2) return String(query.times);
+  return query.same === query.times
+    ? `${query.times}, all with the same values`
+    : `${query.times}, ${query.same} with the same values`;
+}
 
 /** One address of another service the service called, with the status it was answered. */
 export type ApiCall = { method: string; url: string; status: number | null; times: number; took: number };
@@ -636,7 +652,8 @@ export function breakdownForAgent(found: ApiBreakdown): string[] {
     lines.push('', 'Queries, the longest first (their text comes without the values):');
     for (const query of found.byQuery.slice(0, MOST_ROWS_FOR_AGENT)) {
       const rows = query.rows === null ? '' : `, ${query.rows} rows`;
-      lines.push(`- ${query.times}× ${msWords(query.took)}${rows}: ${query.text}`);
+      const same = query.same && query.same > 1 ? `, ${query.same} of them with the same values` : '';
+      lines.push(`- ${query.times}× ${msWords(query.took)}${rows}${same}: ${query.text}`);
     }
     const more = found.byQuery.length - MOST_ROWS_FOR_AGENT + found.moreQueries;
     if (more > 0) lines.push(`- and ${more} more`);
