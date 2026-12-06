@@ -464,6 +464,31 @@ async fn a_terminal_runs_commands_in_the_tasks_folder() {
     assert!(terminals.input(info.term_id, b"x").is_err());
 }
 
+/// A shell that was told not to hear a hang-up does not end when its terminal is closed with
+/// one. It is ended all the same: a terminal the user closed does not stay.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_program_that_does_not_heed_a_hang_up_is_ended_when_its_terminal_is_closed() {
+    let sandbox = Sandbox::new("terminal-deaf");
+    let terminals = Arc::new(Terminals::new());
+    let mut events = terminals.subscribe();
+    let info = terminals.open("task-1", &sandbox.project(), 100, 30).unwrap();
+    type_until(&terminals, &mut events, info.term_id, "trap '' HUP; echo ae-$((6*7))-deaf\n", "ae-42-deaf").await;
+
+    terminals.close(info.term_id).unwrap();
+    let ended = async {
+        loop {
+            if let Ok(TermEvent::Exit { term_id, .. }) = events.recv().await
+                && term_id == info.term_id
+            {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), ended).await.expect("the shell is ended though it would not hear");
+    assert!(terminals.list("task-1").is_empty());
+}
+
 /// True while some process on this machine has exactly this command line.
 #[cfg(unix)]
 fn is_running(command_line: &str) -> bool {

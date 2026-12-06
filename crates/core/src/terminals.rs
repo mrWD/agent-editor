@@ -22,6 +22,9 @@ use tokio::sync::broadcast;
 
 /// How much output of one terminal is kept for late joiners.
 const SCROLLBACK_BYTES: usize = 256 * 1024;
+/// How long a program that was told to end has to end by itself.
+#[cfg(unix)]
+const GRACE: Duration = Duration::from_secs(2);
 /// How much recent text of a command is looked through for the address it serves on.
 const SNIFF_CHARS: usize = 4096;
 /// How long a command must be seen in front of a shell before the shell is
@@ -96,6 +99,35 @@ struct Term {
     address: Mutex<Option<String>>,
     /// Set when the user stopped it on purpose: then how it ended is not worth remembering.
     stopped_on_purpose: std::sync::atomic::AtomicBool,
+    /// Set once the program has ended, so nothing is sent to a process that is no longer it.
+    gone: std::sync::atomic::AtomicBool,
+}
+
+impl Term {
+    /// Tells the program to end, and ends it if it does not.
+    ///
+    /// The first word is a hang-up, the one a terminal that is closed gives. A program may take
+    /// its time over it, or not hear it at all: a shell that traps it, a server started with
+    /// `nohup`, a shell that is redrawing its line after a resize and puts the signal off until
+    /// a key is pressed. A terminal the user closed must not stay because of that, so after a
+    /// short while the program is ended without being asked.
+    fn end(self: &Arc<Self>) {
+        let _ = self.killer.lock().unwrap().kill();
+        #[cfg(unix)]
+        if let Some(pid) = self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) {
+            let term = self.clone();
+            let waited = std::thread::Builder::new().name("term-end".into()).spawn(move || {
+                std::thread::sleep(GRACE);
+                // Only while it is still this program: a number may be given to another process later.
+                if !term.gone.load(Ordering::SeqCst) {
+                    // SAFETY: `kill` takes two integers and touches no memory of this process.
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            });
+            // With no thread to wait in, the hang-up is all there is: as it was before.
+            drop(waited);
+        }
+    }
 }
 
 /// The tail of a terminal's output and how much it printed in all.
@@ -408,6 +440,7 @@ impl Terminals {
             kept: Arc::new(Mutex::new(Kept::default())),
             address: Mutex::new(None),
             stopped_on_purpose: std::sync::atomic::AtomicBool::new(false),
+            gone: std::sync::atomic::AtomicBool::new(false),
         });
         self.terms.lock().unwrap().insert(term_id, term.clone());
         self.ended.lock().unwrap().remove(&(task_id.to_string(), purpose.to_string()));
@@ -461,6 +494,7 @@ impl Terminals {
             .name(format!("term-{term_id}-wait"))
             .spawn(move || {
                 let code = child.wait().map(|status| status.exit_code()).unwrap_or(1);
+                watched.gone.store(true, Ordering::SeqCst);
                 // How it ended is known before the terminal is gone: whoever waits for
                 // "gone" can then ask "how" without a gap in between.
                 let closed = watched.stopped_on_purpose.load(Ordering::SeqCst);
@@ -505,7 +539,7 @@ impl Terminals {
     /// Ends the program. The terminal disappears once the program is gone.
     pub fn close(&self, term_id: u32) -> Result<()> {
         let term = self.get(term_id)?;
-        let _ = term.killer.lock().unwrap().kill();
+        term.end();
         Ok(())
     }
 
@@ -513,7 +547,7 @@ impl Terminals {
     pub fn stop(&self, term_id: u32) -> Result<()> {
         let term = self.get(term_id)?;
         term.stopped_on_purpose.store(true, Ordering::SeqCst);
-        let _ = term.killer.lock().unwrap().kill();
+        term.end();
         Ok(())
     }
 
