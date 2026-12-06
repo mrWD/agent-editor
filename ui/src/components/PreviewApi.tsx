@@ -6,6 +6,7 @@ import {
   answerForAgent,
   bodyProblem,
   contractWords,
+  deployedWords,
   draftOf,
   guessKind,
   levelWord,
@@ -20,6 +21,7 @@ import {
   tookWords,
   valueKey,
   type ApiAnswer,
+  type ApiDeployed,
   type ApiDraft,
   type ApiOperation,
   type ApiProfile,
@@ -87,6 +89,14 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
   /** Which of the project's own code each answer's time went to, once the sampler in the service has said: by when the request went. */
   const [profiles, setProfiles] = createKept<Record<string, { profile: ApiProfile | null; of: number }>>(
     `task:${taskId}:api.profiles`,
+    {},
+  );
+  /**
+   * How long the endpoint of each answer takes where the app is deployed, as Sentry has it: by
+   * the request it was asked for. A refusal of Sentry's is kept as words, to be said and not hidden.
+   */
+  const [deployed, setDeployed] = createKept<Record<string, { found: ApiDeployed | string; of: string }>>(
+    `task:${taskId}:api.deployed`,
     {},
   );
   /** The request that is not in the description. */
@@ -205,11 +215,23 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     const [got, found] = [answer(), profiles()[key()]];
     return got?.at && found?.of === got.at.from ? found.profile : null;
   };
+  /** What Sentry says of the endpoint of the answer on show, in a line. `null` when it says nothing. */
+  const deployedLine = (): string | null => {
+    const [got, kept] = [answer(), deployed()[key()]];
+    if (!got || !kept || kept.of !== `${got.sent.method} ${got.sent.url}`) return null;
+    if (typeof kept.found === 'string')
+      return `Sentry was not asked how long this takes where it is deployed: ${kept.found}`;
+    const runs = got.runs ?? [];
+    const here = runs.length > 1 ? [...runs].sort((a, b) => a - b)[Math.floor(runs.length / 2)]! : got.took;
+    return deployedWords(kept.found, here);
+  };
   /** What was measured of the answer on show becomes the text of a new task, on Home, for the user to start. */
   const writeTask = () => {
     const got = answer();
     if (!got) return;
-    const made = taskFromMeasure(got, traced()?.breakdown ?? null, profiled());
+    const said = deployedLine();
+    // Only what Sentry said: a refusal of Sentry's is no number.
+    const made = taskFromMeasure(got, traced()?.breakdown ?? null, profiled(), said?.startsWith('Where') ? said : null);
     remember(TASK_DRAFT, { ...made, taskId });
     location.hash = '#/';
   };
@@ -262,6 +284,13 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
           .request<ApiTrace>('api.trace', { taskId, trace: named })
           .then((found) => setTraces((before) => ({ ...before, [at]: { ...found, of: named } })))
           .catch(() => undefined);
+      // And what Sentry has of the same endpoint where the app is deployed, for a project joined to one of Sentry's.
+      const template = operation() ? `${api()?.prefix ?? ''}${operation()!.path}` : '';
+      const asked = `${got.sent.method} ${got.sent.url}`;
+      void core
+        .request<ApiDeployed>('sentry.times', { taskId, method, path, template })
+        .then((found) => setDeployed((before) => ({ ...before, [at]: { found, of: asked } })))
+        .catch((error) => setDeployed((before) => ({ ...before, [at]: { found: said(error), of: asked } })));
       // The same for the sampler of a Python service: it knows the request only by its time.
       const when = got.at;
       if (when)
@@ -727,6 +756,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                 Show it to the agent
               </button>
             </div>
+            <Show when={deployedLine()}>{(line) => <p class="fine api-deployed">{line()}</p>}</Show>
             <Show when={traced()}>
               {(found) => (
                 <Show

@@ -276,6 +276,54 @@ export function sizeWords(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** How long an endpoint takes where the app is deployed, as Sentry has it. */
+export type ApiDeployed = {
+  /** The project of Sentry the editor's project is joined to. Null when it is joined to none. */
+  slug: string | null;
+  /** The time looked back over, as Sentry writes it: "14d". */
+  period?: string;
+  /** The transaction that was found for the endpoint. Null when Sentry has none of that path. */
+  name?: string | null;
+  /** How many transactions of the project were looked through, when none was found. */
+  seen?: number;
+  /** The busiest environments first. Times in milliseconds. */
+  environments?: { environment: string; p50: number; p95: number; count: number }[];
+};
+
+/** "14d" as words: "the last 14 days". */
+function periodWords(period: string | undefined): string {
+  const found = /^(\d+)([dhw])$/.exec(period ?? '');
+  if (!found) return 'lately';
+  const unit = { d: 'day', h: 'hour', w: 'week' }[found[2] as 'd' | 'h' | 'w'];
+  return `the last ${found[1]} ${unit}${found[1] === '1' ? '' : 's'}`;
+}
+
+/**
+ * What Sentry says of an endpoint, in a line under the time measured here: the middle time and
+ * the 95th percentile of each environment, and how the busiest stands against `local`, the time
+ * of this computer in milliseconds. Null for a project that is joined to no project of Sentry.
+ */
+export function deployedWords(found: ApiDeployed, local: number | null): string | null {
+  if (!found.slug) return null;
+  const over = periodWords(found.period);
+  const rows = found.environments ?? [];
+  if (!found.name || rows.length === 0)
+    return `Sentry has no transaction of this path in ${found.slug} over ${over}, among the ${found.seen ?? 0} it has most of.`;
+  const each = rows.map(
+    (row) =>
+      `${row.environment || 'no environment'} median ${msWords(row.p50)}, 95th percentile ${msWords(row.p95)} over ${row.count.toLocaleString('en-US')} ${row.count === 1 ? 'request' : 'requests'}`,
+  );
+  let words = `Where it is deployed, by Sentry over ${over}: ${each.join(' · ')}.`;
+  // A time of this computer that is far from the deployed one says little about what people wait for.
+  const busiest = rows[0]!;
+  if (local !== null && local > 0 && busiest.p50 >= local * 1.5) {
+    const times = busiest.p50 / local;
+    const place = busiest.environment || 'there';
+    words += ` The middle time in ${place} is ${times >= 10 ? Math.round(times) : times.toFixed(1)}× the time here.`;
+  }
+  return words;
+}
+
 /** "12 ms" or "1.4 s". */
 export function tookWords(ms: number): string {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
@@ -795,13 +843,14 @@ export function profileForAgent(profile: ApiProfile): string[] {
 
 /**
  * A task for an agent, made of what was measured of one request: every number in it comes from
- * the measurement. What "done" means beyond the two lines a machine can check is the person's
+ * the measurement, and `deployed` is what Sentry says of the same endpoint where the app runs. What "done" means beyond the two lines a machine can check is the person's
  * to add: that is the one thing here no measurement says.
  */
 export function taskFromMeasure(
   answer: Pick<ApiAnswer, 'sent' | 'status' | 'took' | 'runs'>,
   breakdown: ApiBreakdown | null,
   profile: ApiProfile | null,
+  deployed: string | null = null,
 ): { title: string; text: string } {
   const where = answer.sent.url.replace(/^https?:\/\/[^/]+/, '').split('?')[0];
   const name = `${answer.sent.method} ${where}`;
@@ -817,6 +866,8 @@ export function taskFromMeasure(
     '',
     'Everything below was measured, not guessed.',
   ];
+  // The time above is of this computer. What people wait for is the time where the app is deployed.
+  if (deployed) lines.push('', deployed);
   if (breakdown) lines.push('', ...breakdownForAgent(breakdown));
   if (profile) lines.push('', ...profileForAgent(profile));
   lines.push(

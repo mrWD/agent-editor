@@ -838,4 +838,82 @@ test.describe('The API of a task', () => {
     await expect(app.conversation.locator('.bubble').first()).toContainText("Which of the project's own code the");
     await expect(app.conversation.locator('.bubble').first()).toContainText('Done when:');
   });
+
+  test('a project joined to Sentry says how long the endpoint takes where it is deployed, under the time measured here', async ({
+    app,
+    project,
+  }) => {
+    // A Sentry of the test's own: one transaction it knows by the path of the description, with its times.
+    const asked: string[] = [];
+    const sentry = createServer((request, response) => {
+      const url = new URL(request.url ?? '/', 'http://sentry');
+      asked.push(url.pathname + url.search);
+      const say = (status: number, body: unknown) => {
+        response.writeHead(status, { 'content-type': 'application/json' });
+        response.end(JSON.stringify(body));
+      };
+      if (request.headers.authorization !== 'Bearer sntryu_good') return say(401, { detail: 'Invalid token' });
+      if (url.pathname === '/api/0/organizations/acme/') return say(200, { slug: 'acme' });
+      if (url.pathname !== '/api/0/organizations/acme/events/') return say(404, { detail: 'no' });
+      if (url.searchParams.getAll('field').includes('environment'))
+        return say(200, {
+          data: [
+            { environment: 'production', 'p50(span.duration)': 4200, 'p95(span.duration)': 9100.4, 'count()': 18204 },
+            { environment: 'staging', 'p50(span.duration)': 97, 'p95(span.duration)': 240, 'count()': 311 },
+          ],
+        });
+      return say(200, { data: [{ transaction: '/orders/{order_id}', 'transaction.method': 'GET', 'count()': 18515 }] });
+    });
+    await new Promise<void>((resolve) => sentry.listen(0, '127.0.0.1', resolve));
+    try {
+      const shop = await project();
+      const projectId = await app.addProject(shop.dir);
+      const url = `http://127.0.0.1:${(sentry.address() as AddressInfo).port}`;
+      await app.core.request('sentry.connect', { token: 'sntryu_good', org: 'acme', url });
+      await app.core.request('sentry.join', { projectId, slug: 'shop-api' });
+
+      const view = await openApi(app, shop.dir);
+      await view.getByLabel('Address of the service').fill(task.address);
+      await view.getByLabel('Address of the service').press('Enter');
+      const list = view.getByRole('navigation', { name: 'What the API offers' });
+      const request = view.getByRole('region', { name: 'Request' });
+      await list.getByRole('button', { name: /orders\/\{id\}/ }).click();
+      await request.getByLabel('id').fill('7');
+      await request.getByRole('button', { name: 'Send' }).click();
+      const answer = request.getByRole('region', { name: 'Answer' });
+      await expect(answer.locator('.tag')).toHaveText('200 OK');
+      // Found by the shape of the path, whatever the two call the value in it. The stand-in answers
+      // in a few milliseconds, so the deployed time is many times the one here, and that is said.
+      await expect(answer.locator('.api-deployed')).toHaveText(
+        /^Where it is deployed, by Sentry over the last 14 days: production median 4\.2 s, 95th percentile 9\.1 s over 18,204 requests · staging median 97 ms, 95th percentile 240 ms over 311 requests\. The middle time in production is \d+× the time here\.$/,
+      );
+      expect(asked.some((one) => one.includes('project=shop-api') && one.includes('dataset=spans'))).toBe(true);
+
+      // An endpoint Sentry has no transaction of says so; the line belongs to the answer on show.
+      await list.getByRole('button', { name: /health/ }).click();
+      await request.getByRole('button', { name: 'Send' }).click();
+      await expect(answer.locator('.api-deployed')).toHaveText(
+        'Sentry has no transaction of this path in shop-api over the last 14 days, among the 1 it has most of.',
+      );
+      await list.getByRole('button', { name: /orders\/\{id\}/ }).click();
+      await expect(answer.locator('.api-deployed')).toContainText('production median 4.2 s');
+    } finally {
+      await new Promise((resolve) => sentry.close(resolve));
+    }
+  });
+
+  test('a project that is joined to no project of Sentry says nothing of where it is deployed', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    await anyRequest(view, '/health');
+    const request = view.getByRole('region', { name: 'Request' });
+    await request.getByRole('button', { name: 'Send', exact: true }).click();
+    const answer = request.getByRole('region', { name: 'Answer' });
+    await expect(answer.getByLabel('Body of the answer')).toContainText('"up": true');
+    await expect(answer.locator('.api-deployed')).toHaveCount(0);
+  });
 });

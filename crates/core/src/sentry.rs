@@ -16,6 +16,8 @@
 //! The token is kept with the other settings on this computer. It needs to
 //! read events and projects (`event:read`, `project:read`, `org:read`).
 
+mod times;
+
 use crate::store::TaskIssue;
 use crate::tasks::{Manager, TaskInfo};
 use anyhow::{Result, anyhow, bail};
@@ -436,6 +438,10 @@ impl Manager {
 /// - `sentry.issues { projectId }` gives `{ slug, issues: [{ id, key, title, culprit, level, count,
 ///   users, firstSeen, lastSeen, url, taskId }] }`.
 /// - `sentry.start { projectId, issueId, agentId }` starts the task and gives it.
+/// - `sentry.times { projectId | taskId, method, path, template? }` gives how long an endpoint takes where
+///   the app is deployed (see `times`): `{ slug, period, name, environments: [{ environment, p50,
+///   p95, count }] }`, with `slug: null` for a project joined to none of Sentry's and `name: null`
+///   when Sentry has no transaction of that path.
 pub async fn command(manager: &Arc<Manager>, method: &str, params: &Value) -> Result<Value> {
     let word = |name: &str| params.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
     let needed = |name: &str| {
@@ -456,6 +462,16 @@ pub async fn command(manager: &Arc<Manager>, method: &str, params: &Value) -> Re
         "sentry.issues" => {
             let project = needed("projectId")?;
             return tokio::task::spawn_blocking(move || asking.sentry_issues(&project)).await?;
+        }
+        "sentry.times" => {
+            // Asked from a task's view of its service: the project is the task's.
+            let project = match word("taskId").as_str() {
+                "" => needed("projectId")?,
+                task => manager.store().task(task)?.project_id,
+            };
+            let (method, path, template) = (needed("method")?, needed("path")?, word("template"));
+            return tokio::task::spawn_blocking(move || asking.sentry_times(&project, &method, &[&path, &template]))
+                .await?;
         }
         "sentry.start" => {
             let task = manager.sentry_start(&needed("projectId")?, &needed("issueId")?, &needed("agentId")?).await?;

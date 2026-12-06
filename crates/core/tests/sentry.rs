@@ -8,11 +8,12 @@ mod common;
 
 use ae_core::server::{AppState, dispatch};
 use axum::Router;
-use axum::extract::Path;
+use axum::extract::{Path, RawQuery};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
 use common::*;
 use serde_json::{Value, json};
+use std::sync::Mutex;
 use tokio::net::TcpListener;
 
 fn allowed(headers: &HeaderMap) -> bool {
@@ -36,9 +37,62 @@ fn guarded(headers: HeaderMap, body: Value) -> (StatusCode, axum::Json<Value>) {
     }
 }
 
+/// Every question about transactions the stand-in was asked, as it stood in the address.
+static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// What the stand-in says about transactions. The project `shop-web` is asked the way of today,
+/// by spans; `shop-old` is a Sentry that knows only the older way and refuses the other.
+fn transactions(query: &str) -> (StatusCode, axum::Json<Value>) {
+    ASKED.lock().unwrap().push(query.to_string());
+    let old = query.contains("project=shop-old");
+    let by_spans = query.contains("dataset=spans");
+    if old && by_spans {
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({ "detail": "Invalid dataset" })));
+    }
+    let (method, duration) = match by_spans {
+        true => ("transaction.method", "span.duration"),
+        false => ("http.method", "transaction.duration"),
+    };
+    let marked = if by_spans { "is_transaction%3Atrue" } else { "event.type%3Atransaction" };
+    if !query.contains(marked) || !query.contains("statsPeriod=14d") {
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({ "detail": "not asked as expected" })));
+    }
+    // The times of one transaction, by environment.
+    if query.contains("field=environment") {
+        let wanted = "transaction%3A%22%2Forders%2F%7Border_id%7D%22%20";
+        if !query.contains(&format!("{wanted}{method}%3AGET")) {
+            return (StatusCode::OK, axum::Json(json!({ "data": [] })));
+        }
+        let row = |environment: &str, p50: f64, p95: f64, count: u64| json!({ "environment": environment, format!("p50({duration})"): p50, format!("p95({duration})"): p95, "count()": count });
+        return (
+            StatusCode::OK,
+            axum::Json(
+                json!({ "data": [row("production", 412.26, 1890.0, 18_204), row("staging", 97.0, 240.44, 311)] }),
+            ),
+        );
+    }
+    // The names of the project's transactions.
+    let named = |name: &str, of: &str, count: u64| json!({ "transaction": name, method: of, "count()": count });
+    (
+        StatusCode::OK,
+        axum::Json(json!({ "data": [
+            named("/orders", "GET", 40_112),
+            named("/orders/{order_id}", "GET", 18_515),
+            named("/orders/{order_id}", "DELETE", 12),
+            named("shop.jobs.nightly", "", 14)
+        ] })),
+    )
+}
+
 /// Starts the stand-in and gives its address.
 async fn sentry() -> String {
     let app = Router::new()
+        .route("/api/0/organizations/acme/events/", get(|RawQuery(query): RawQuery, headers: HeaderMap| async move {
+            match allowed(&headers) {
+                true => transactions(&query.unwrap_or_default()),
+                false => (StatusCode::UNAUTHORIZED, axum::Json(json!({ "detail": "Invalid token" }))),
+            }
+        }))
         .route("/api/0/organizations/{org}/", get(|Path(org): Path<String>, headers: HeaderMap| async move {
             if org != "acme" {
                 return (StatusCode::NOT_FOUND, axum::Json(json!({ "detail": "The requested resource does not exist" })));
@@ -188,4 +242,65 @@ async fn an_issue_of_sentry_becomes_a_task_whose_first_message_is_the_issue_with
             .await;
     assert_eq!(odd.unwrap_err().to_string(), "That is not the number of an issue of Sentry");
     manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn an_endpoint_says_how_long_it_takes_where_the_app_is_deployed() {
+    let sandbox = Sandbox::new("sentry-times");
+    let state = AppState::new(sandbox.manager());
+    let url = sentry().await;
+    let project = state.manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let times = |method: &str, path: &str, template: &str| {
+        asked(
+            &state,
+            "sentry.times",
+            json!({ "projectId": project.id, "method": method, "path": path, "template": template }),
+        )
+    };
+
+    // A project that is joined to nothing has nothing to say, and Sentry is not asked.
+    assert_eq!(times("GET", "/orders/7", "").await.unwrap(), json!({ "slug": null }));
+    asked(&state, "sentry.join", json!({ "projectId": project.id, "slug": "shop-web" })).await.unwrap();
+    assert_eq!(times("GET", "/orders/7", "").await.unwrap_err().to_string(), "Sentry is not connected yet");
+    asked(&state, "sentry.connect", json!({ "token": "sntryu_good", "org": "acme", "url": url })).await.unwrap();
+
+    // Found by the shape of the path as it was sent: the middle time and the 95th percentile of
+    // each environment, the busiest first.
+    let found = times("GET", "/orders/7?full=1", "").await.unwrap();
+    assert_eq!(
+        found,
+        json!({ "slug": "shop-web", "period": "14d", "name": "/orders/{order_id}", "environments": [
+            { "environment": "production", "p50": 412.3, "p95": 1890.0, "count": 18_204 },
+            { "environment": "staging", "p50": 97.0, "p95": 240.4, "count": 311 }
+        ] })
+    );
+    // Sentry has no transaction of this path, of which it was shown four; one named after a
+    // function is never taken for a path.
+    let none = times("GET", "/reports/monthly", "/reports/{period}").await.unwrap();
+    assert_eq!(none, json!({ "slug": "shop-web", "period": "14d", "name": null, "seen": 4 }));
+    // A transaction Sentry lists and then has no times for is the same to the user.
+    assert_eq!(times("DELETE", "/orders/7", "").await.unwrap()["name"], Value::Null);
+    // The names were asked for once for all of these, by spans.
+    let of_web = |asked: &str| asked.contains("project=shop-web") && asked.contains("field=transaction");
+    let names: Vec<String> = ASKED.lock().unwrap().iter().filter(|asked| of_web(asked)).cloned().collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert!(names[0].starts_with("dataset=spans&project=shop-web&statsPeriod=14d&per_page=100&sort=-count()"));
+
+    // A Sentry that does not know spans is asked the older way, for the names and for the times.
+    asked(&state, "sentry.join", json!({ "projectId": project.id, "slug": "shop-old" })).await.unwrap();
+    let older = times("GET", "/orders/alice", "/orders/{id}").await.unwrap();
+    assert_eq!(
+        (older["name"].as_str(), older["environments"][0]["p95"].as_f64()),
+        (Some("/orders/{order_id}"), Some(1890.0))
+    );
+    let of_old: Vec<String> =
+        ASKED.lock().unwrap().iter().filter(|asked| asked.contains("project=shop-old")).cloned().collect();
+    assert_eq!(of_old.len(), 3, "refused by spans once, then the names and the times the older way: {of_old:?}");
+    assert!(of_old[2].contains("field=p95%28transaction.duration%29") && !of_old[2].contains("dataset="));
+
+    // A token Sentry no longer takes is said, not hidden behind "no numbers".
+    asked(&state, "sentry.join", json!({ "projectId": project.id, "slug": "shop-new" })).await.unwrap();
+    sandbox.store().set_setting("sentry.token", Some("sntryu_old")).unwrap();
+    let refused = times("GET", "/orders/7", "").await.unwrap_err().to_string();
+    assert!(refused.starts_with("Sentry did not accept the token"), "{refused}");
 }
