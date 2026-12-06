@@ -28,14 +28,21 @@ const MANY_CALLS: usize = 10;
 const WORTH_SPLITTING: f64 = 20.0;
 /// This much of a query or an address is shown.
 const MOST_SHOWN: usize = 300;
+/// A query longer than this is not kept whole: it is shown cut, and no plan can be asked for it.
+const MOST_KEPT: usize = 20_000;
 /// How many queries and calls are listed. The rest are counted.
 const MOST_LISTED: usize = 50;
 
 /// One query as it was sent, however many times.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Query {
-    /// The text, without its values: that is how the instrumentation gives it.
+    /// The text, without its values: that is how the instrumentation gives it. On one line, and
+    /// cut where a table would no longer show it.
     pub text: String,
+    /// All of the text, when `text` is cut: the database is asked for the plan of a whole query,
+    /// and the queries a real service sends are mostly longer than what a table shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whole: Option<String>,
     pub times: usize,
     /// The time of all its sendings together, in milliseconds.
     pub took: f64,
@@ -90,10 +97,17 @@ fn ms(nanos: u64) -> f64 {
 }
 
 fn cut(text: &str) -> String {
-    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    cut_line(&on_one_line(text))
+}
+
+fn on_one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn cut_line(one_line: &str) -> String {
     match one_line.char_indices().nth(MOST_SHOWN) {
         Some((at, _)) => format!("{}…", &one_line[..at]),
-        None => one_line,
+        None => one_line.to_string(),
     }
 }
 
@@ -186,9 +200,12 @@ pub fn of(spans: &[Span], trace: &str) -> Option<Breakdown> {
     let mut by_text: BTreeMap<String, Query> = BTreeMap::new();
     for span in &queries {
         let Some(text) = said(span, &["db.statement", "db.query.text"]) else { continue };
-        let text = cut(text);
+        // By all of the text: two queries that start alike and end differently are two queries.
+        let all = on_one_line(text);
+        let text = cut_line(&all);
+        let whole = (text != all && all.len() <= MOST_KEPT).then(|| all.clone());
         let rows = said(span, &["db.response.returned_rows"]).and_then(|rows| rows.parse::<u64>().ok());
-        let one = by_text.entry(text.clone()).or_insert(Query { text, times: 0, took: 0.0, rows: None });
+        let one = by_text.entry(all).or_insert(Query { text, whole, times: 0, took: 0.0, rows: None });
         one.times += 1;
         one.took += ms(span.end.saturating_sub(span.start));
         if let Some(rows) = rows {
@@ -248,11 +265,23 @@ fn share(part: f64, whole: f64) -> u32 {
     if whole <= 0.0 { 0 } else { (part / whole * 100.0).round() as u32 }
 }
 
+/// True for a statement that only opens or closes a transaction. A request that asks for a
+/// session six times sends `BEGIN` and `ROLLBACK` six times: that is how its sessions are
+/// handed out, not one query for each row of a list, and there is nothing in it to rewrite.
+fn frames_a_transaction(text: &str) -> bool {
+    let first = text.trim_start().split(|c: char| c.is_whitespace() || c == ';').next().unwrap_or_default();
+    ["begin", "commit", "rollback", "savepoint", "release", "start", "end"]
+        .iter()
+        .any(|word| first.eq_ignore_ascii_case(word))
+}
+
 /// What the numbers of a request show, by rule.
 fn findings(found: &Breakdown) -> Vec<Finding> {
     let mut out = Vec::new();
     // The same query, sent again and again: one query for a list, then one more for each of its rows.
-    for query in found.by_query.iter().filter(|query| query.times >= MANY_OF_ONE_QUERY) {
+    let again_and_again =
+        found.by_query.iter().filter(|query| query.times >= MANY_OF_ONE_QUERY && !frames_a_transaction(&query.text));
+    for query in again_and_again {
         out.push(Finding {
             kind: "repeated",
             text: format!(
@@ -397,6 +426,54 @@ mod tests {
         // A request too short to split has nowhere to look yet.
         let short = of(&[request(10)], TRACE).unwrap();
         assert_eq!((short.own, kinds(&short)), (10.0, Vec::new()));
+    }
+
+    #[test]
+    fn a_long_query_is_shown_cut_and_kept_whole_for_its_plan() {
+        // Longer than a table shows, as most queries of a real service are; two that differ only at the end.
+        let columns: Vec<String> = (0..60).map(|at| format!("orders.column_{at}")).collect();
+        let long = |end: &str| format!("select {}\n  from orders where {end}", columns.join(", "));
+        let spans = vec![
+            request(400),
+            query("q1", 0, 10, &long("id = ?")),
+            query("q2", 20, 30, &long("id = ?")),
+            query("q3", 40, 50, &long("buyer_id = ?")),
+            query("q4", 60, 70, "select 1"),
+        ];
+        let found = of(&spans, TRACE).unwrap();
+        assert_eq!(found.by_query.len(), 3, "the two long ones are not one, though they are shown alike");
+        let twice = found.by_query.iter().find(|query| query.times == 2).unwrap();
+        assert!(twice.text.ends_with('…') && twice.text.chars().count() == MOST_SHOWN + 1);
+        let whole = twice.whole.as_deref().unwrap();
+        assert!(whole.ends_with("from orders where id = ?") && !whole.contains('\n'), "{whole}");
+        // A query that is shown whole has nothing more to keep.
+        let short = found.by_query.iter().find(|query| query.text == "select 1").unwrap();
+        assert_eq!(short.whole, None);
+        assert!(!serde_json::to_string(short).unwrap().contains("whole"));
+    }
+
+    #[test]
+    fn opening_and_closing_a_transaction_many_times_is_not_a_query_sent_again_and_again() {
+        // What SQLAlchemy sends for a request that takes a session six times, as seen on a real service.
+        let mut spans = vec![request(400)];
+        for at in 0..6 {
+            spans.push(query(&format!("b{at}"), at * 30, at * 30 + 1, "BEGIN;"));
+            spans.push(query(&format!("q{at}"), at * 30 + 2, at * 30 + 20, &format!("select name from table_{at}")));
+            spans.push(query(&format!("r{at}"), at * 30 + 21, at * 30 + 22, "ROLLBACK;"));
+        }
+        let found = of(&spans, TRACE).unwrap();
+        // They are still listed with their time: only the rule passes them over.
+        assert!(found.by_query.iter().any(|query| query.text == "BEGIN;" && query.times == 6));
+        assert!(!kinds(&found).contains(&"repeated"), "{:?}", kinds(&found));
+
+        for framing in
+            ["begin", "COMMIT", " Rollback;", "SAVEPOINT sa_savepoint_1", "RELEASE SAVEPOINT x", "START TRANSACTION"]
+        {
+            assert!(frames_a_transaction(framing), "{framing}");
+        }
+        for query in ["select 1", "UPDATE begin_log SET n = 1", "ENDPOINTS", "WITH x AS (SELECT 1) SELECT * FROM x"] {
+            assert!(!frames_a_transaction(query), "{query}");
+        }
     }
 
     #[test]

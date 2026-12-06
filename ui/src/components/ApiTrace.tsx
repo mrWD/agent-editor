@@ -28,6 +28,8 @@ export function Breakdown(props: { found: ApiBreakdown; taskId: string }): JSX.E
   /** The plans asked for, by the text of the query: read, or the words of why it could not be. */
   const [plans, setPlans] = createSignal<Record<string, PlanReading | string>>({});
   const [asking, setAsking] = createSignal<string | null>(null);
+  /** All of a query: what its plan is asked for and kept by. What a row shows may be cut short. */
+  const whole = (query: { text: string; whole?: string }) => query.whole ?? query.text;
   const explain = async (sql: string) => {
     if (asking()) return;
     // A second press puts the plan away.
@@ -118,15 +120,15 @@ export function Breakdown(props: { found: ApiBreakdown; taskId: string }): JSX.E
                             type="button"
                             class="btn tiny ghost"
                             aria-label={`The plan of: ${query.text}`}
-                            aria-expanded={plans()[query.text] !== undefined}
+                            aria-expanded={plans()[whole(query)] !== undefined}
                             disabled={asking() !== null}
-                            onClick={() => void explain(query.text)}
+                            onClick={() => void explain(whole(query))}
                           >
-                            {asking() === query.text ? 'Asking' : 'Plan'}
+                            {asking() === whole(query) ? 'Asking' : 'Plan'}
                           </button>
                         </td>
                       </tr>
-                      <Show when={plans()[query.text]}>
+                      <Show when={plans()[whole(query)]}>
                         {(plan) => (
                           <tr class="api-run-under">
                             <td colSpan={counted() ? 5 : 4}>

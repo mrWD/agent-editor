@@ -73,8 +73,11 @@ export type ApiAnswer = {
   sent: { method: string; url: string };
 };
 
-/** One query as the service sent it, however many times for one request. */
-export type ApiQuery = { text: string; times: number; took: number; rows: number | null };
+/**
+ * One query as the service sent it, however many times for one request. `text` is cut where a
+ * table would no longer show it; `whole` is then all of it, which is what a plan is asked for.
+ */
+export type ApiQuery = { text: string; whole?: string; times: number; took: number; rows: number | null };
 
 /** One address of another service the service called, with the status it was answered. */
 export type ApiCall = { method: string; url: string; status: number | null; times: number; took: number };

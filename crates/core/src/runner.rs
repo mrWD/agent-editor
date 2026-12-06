@@ -598,7 +598,10 @@ impl Runner {
         let project = place.compose_project();
         let args = ["compose", "-p", &project, "-f", &file.to_string_lossy(), "config", "--format", "json"];
         let text = self.docker_with(&args, &place.root, &place.env)?;
-        serde_json::from_str(&text).context("Docker's reading of the compose file could not be understood")
+        let mut config =
+            serde_json::from_str(&text).context("Docker's reading of the compose file could not be understood")?;
+        made_to_stand_alone(&mut config);
+        Ok(config)
     }
 
     /// Where the core keeps what it needs for running one task.
@@ -743,23 +746,28 @@ impl Runner {
                     let starting = self.terminals.find(task_id, UP);
                     let last_start = self.terminals.last_exit(task_id, UP);
                     let moved = self.moved_ports(task_id);
+                    let asked = started_with(&config, &self.last_asked(task_id));
                     for (name, service) in config.get("services").and_then(Value::as_object).into_iter().flatten() {
                         let container =
                             containers.iter().find(|c| c.get("Service").and_then(Value::as_str) == Some(name));
                         let running = container.and_then(|c| c.get("State")).and_then(Value::as_str) == Some("running");
-                        let state = match (running, &starting, container, last_start) {
+                        // A job that did its work and left, like one that makes a bucket for the
+                        // others, has not failed: it is not running, and that is all.
+                        let ended_well = !running && container.is_some_and(ended_with_nothing_wrong);
+                        // A start of one service says nothing about the others: one that was not
+                        // asked for, and that the one asked for does not need, is neither starting
+                        // with it nor failed with it.
+                        let wanted = asked.as_ref().is_none_or(|names| names.contains(name));
+                        let state = match (running, starting.as_ref().filter(|_| wanted), container, last_start) {
                             (true, ..) => "running",
                             (false, Some(_), ..) => "starting",
-                            (false, None, Some(_), _) | (false, None, None, Some(1..)) => "failed",
+                            (false, None, Some(_), _) if ended_well => "stopped",
+                            (false, None, Some(_), _) => "failed",
+                            (false, None, None, Some(1..)) if wanted => "failed",
                             _ => "stopped",
                         };
                         let address = container
-                            .and_then(|c| c.get("Publishers"))
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|p| p.get("PublishedPort").and_then(Value::as_u64))
-                            .find(|port| *port > 0)
+                            .and_then(|container| port_to_open(service, container))
                             .map(|port| format!("localhost:{port}"));
                         // A moved port is worth saying only while the service is up on it.
                         let mut note = moved
@@ -768,6 +776,8 @@ impl Runner {
                             .map(|(_, wanted, given)| format!("Port {wanted} was taken, so this task uses {given}."));
                         if state == "failed" {
                             note = Some(env::scrub(&self.why_failed(task_id, name, container, root), &place.secrets));
+                        } else if ended_well && state == "stopped" {
+                            note = Some("It ran and ended with nothing wrong.".into());
                         }
                         let logs = self.terminals.find(task_id, &format!("logs:{name}")).or(starting.clone());
                         let image = service.get("image").and_then(Value::as_str);
@@ -816,6 +826,13 @@ impl Runner {
         std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     }
 
+    /// The services the last start named, as it named them. None when it named none, which
+    /// starts them all, and when nothing was started yet.
+    fn last_asked(&self, task_id: &str) -> Vec<String> {
+        let path = self.task_file(task_id).with_file_name("asked.json");
+        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
     /// Why a container is not running, in a sentence: Docker's own words when it gave any.
     fn why_failed(&self, task_id: &str, service: &str, container: Option<&Value>, root: &Path) -> String {
         if let Some(code) = container.and_then(|c| c.get("ExitCode")).and_then(Value::as_i64).filter(|code| *code != 0)
@@ -837,11 +854,14 @@ impl Runner {
             .map(|(bytes, _)| strip_codes(&String::from_utf8_lossy(&bytes)))
             .or_else(|| self.terminals.last_output(task_id, UP))
             .unwrap_or_default();
-        printed
-            .lines()
-            .rev()
-            .map(str::trim)
+        let said = || printed.lines().rev().map(str::trim).filter(|line| !line.is_empty());
+        // A start that ended badly by itself said why in its last line, whatever the words: a file
+        // Compose will not read is refused with no "error" in the sentence, and no service has a
+        // log to look in, since none was started.
+        let ended_badly = self.terminals.last_exit(task_id, UP).is_some_and(|code| code != 0);
+        said()
             .find(|line| line.to_lowercase().contains("error") && (line.contains(service) || !line.contains("service")))
+            .or_else(|| said().next().filter(|_| ended_badly))
             .map(|line| line.trim_start_matches("Error response from daemon: ").to_string())
             .unwrap_or_else(|| "It did not start. The log says why.".into())
     }
@@ -993,6 +1013,8 @@ impl Runner {
         // The file holds the task's values wherever the compose file uses them: it is for this user only.
         env::write_private(&task_file, &serde_json::to_string_pretty(&config)?)?;
         std::fs::write(task_file.with_file_name("moved.json"), serde_json::to_string(&moved)?)?;
+        // Which services this start is of, to say later what is starting and what failed with it.
+        std::fs::write(task_file.with_file_name("asked.json"), serde_json::to_string(&in_docker)?)?;
         // Kept so the containers and volumes can still be found once the task itself is gone.
         std::fs::write(task_file.with_file_name("project"), &project)?;
 
@@ -1221,6 +1243,83 @@ impl Runner {
     }
 }
 
+/// The services a start is of: the ones it named and all they need to be up before them, as
+/// the compose file says. `None` when it named none: then it is a start of them all.
+fn started_with(config: &Value, named: &[String]) -> Option<std::collections::BTreeSet<String>> {
+    if named.is_empty() {
+        return None;
+    }
+    let mut all: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut left: Vec<String> = named.to_vec();
+    while let Some(name) = left.pop() {
+        if !all.insert(name.clone()) {
+            continue;
+        }
+        // `depends_on` is a list of names in a file, and names with conditions as Docker reads it.
+        match config.get("services").and_then(|services| services.get(&name)).and_then(|one| one.get("depends_on")) {
+            Some(Value::Object(needs)) => left.extend(needs.keys().cloned()),
+            Some(Value::Array(needs)) => left.extend(needs.iter().filter_map(Value::as_str).map(str::to_string)),
+            _ => {}
+        }
+    }
+    Some(all)
+}
+
+/// True for a container that ended by itself with code 0.
+fn ended_with_nothing_wrong(container: &Value) -> bool {
+    container.get("State").and_then(Value::as_str) == Some("exited")
+        && container.get("ExitCode").and_then(Value::as_i64) == Some(0)
+}
+
+/// The port of a running container to open on this computer: the one the compose file names
+/// first, where it is published. Docker lists what a container publishes by number, so a
+/// debugger on 5678 comes before the service itself on 8080; the file is written by a person,
+/// who puts the service first. A file that names no port leaves Docker's first.
+fn port_to_open(service: &Value, container: &Value) -> Option<u64> {
+    let published: Vec<(u64, u64)> = container
+        .get("Publishers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p.get("TargetPort")?.as_u64()?, p.get("PublishedPort")?.as_u64()?)))
+        .filter(|(_, on_this_computer)| *on_this_computer > 0)
+        .collect();
+    let inside = |port: &Value| match port.get("target") {
+        Some(Value::String(text)) => text.parse().ok(),
+        Some(number) => number.as_u64(),
+        None => None,
+    };
+    service
+        .get("ports")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(inside)
+        .find_map(|target| published.iter().find(|(in_container, _)| *in_container == target))
+        .or(published.first())
+        .map(|(_, on_this_computer)| *on_this_computer)
+}
+
+/// Makes Docker's reading of a compose file a file Docker reads again, whatever its version.
+/// Compose 2.15 prints two things it then stumbles over:
+///
+/// - a field that is not set as `null`, and refuses the file it printed: "services.s3.entrypoint
+///   must be a string". A field that is left out is read by all.
+/// - the `extends` of a service, though what it printed is the service with the other one
+///   already merged in. The file it names is looked for beside the task's file, where it is not:
+///   "open …/docker-compose.base.yml: no such file or directory".
+///
+/// Only the fields of a service itself go. Deeper down a `null` is a value: a variable taken from
+/// the environment as it is, the default network with nothing said about it.
+fn made_to_stand_alone(config: &mut Value) {
+    let Some(services) = config.get_mut("services").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for service in services.values_mut().filter_map(Value::as_object_mut) {
+        service.retain(|name, value| name != "extends" && !value.is_null());
+    }
+}
+
 /// Wraps a word so a shell reads it as one word.
 pub(crate) fn quote(word: &str) -> String {
     if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=".contains(c)) {
@@ -1242,6 +1341,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_start_is_of_the_services_it_named_and_of_what_they_need() {
+        let config = json!({ "services": {
+            "api": { "depends_on": { "db": { "condition": "service_healthy" }, "init": {} } },
+            "init": { "depends_on": ["store"] },
+            "db": {}, "store": {}, "worker": { "depends_on": { "db": {} } }, "mail": {}
+        } });
+        let names = |named: &[&str]| {
+            let named: Vec<String> = named.iter().map(|name| name.to_string()).collect();
+            started_with(&config, &named).map(|all| all.into_iter().collect::<Vec<_>>().join(" "))
+        };
+        assert_eq!(names(&["api"]).as_deref(), Some("api db init store"));
+        assert_eq!(names(&["mail"]).as_deref(), Some("mail"));
+        assert_eq!(names(&[]), None, "a start that names nothing is a start of them all");
+    }
+
+    #[test]
+    fn the_port_to_open_is_the_one_the_compose_file_names_first() {
+        // Docker lists by number: the debugger's port comes before the service's own.
+        let container = json!({ "Publishers": [
+            { "TargetPort": 5678, "PublishedPort": 5680 },
+            { "TargetPort": 8080, "PublishedPort": 8081 },
+            { "TargetPort": 9229, "PublishedPort": 0 }
+        ] });
+        let service =
+            json!({ "ports": [{ "target": 8080, "published": "8080" }, { "target": 5678, "published": "5678" }] });
+        assert_eq!(port_to_open(&service, &container), Some(8081));
+
+        // A port the file names first but that is not published on this computer is passed over.
+        let service = json!({ "ports": [{ "target": 9229 }, { "target": "5678" }] });
+        assert_eq!(port_to_open(&service, &container), Some(5680));
+
+        // With no port in the file, Docker's first stands; with nothing published there is none.
+        assert_eq!(port_to_open(&json!({ "image": "shop" }), &container), Some(5680));
+        assert_eq!(port_to_open(&service, &json!({ "Publishers": [] })), None);
+    }
+
+    #[test]
+    fn what_an_older_compose_prints_and_will_not_read_again_is_left_out_of_the_tasks_file() {
+        // What Compose 2.15 prints: fields that are not set, and where a merged service came from.
+        let mut config = json!({
+            "name": "ae-shop-1",
+            "services": {
+                "s3": {
+                    "command": ["posix", "/tmp"],
+                    "entrypoint": null,
+                    "environment": { "VGW_PORT": ":9000", "TAKEN_AS_IT_IS": null },
+                    "networks": { "default": null }
+                },
+                "api": { "command": null, "entrypoint": null, "image": "shop",
+                         "extends": { "file": "compose.base.yaml", "service": "api" } }
+            }
+        });
+        made_to_stand_alone(&mut config);
+        assert_eq!(
+            config,
+            json!({
+                "name": "ae-shop-1",
+                "services": {
+                    "s3": {
+                        "command": ["posix", "/tmp"],
+                        // Below a service a null is a value, and stays.
+                        "environment": { "VGW_PORT": ":9000", "TAKEN_AS_IT_IS": null },
+                        "networks": { "default": null }
+                    },
+                    "api": { "image": "shop" }
+                }
+            })
+        );
+
+        // A file with no services at all is left as it is.
+        let mut bare = json!({ "name": "ae-shop-1" });
+        made_to_stand_alone(&mut bare);
+        assert_eq!(bare, json!({ "name": "ae-shop-1" }));
     }
 
     #[test]

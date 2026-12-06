@@ -60,6 +60,10 @@ case "$*" in
     if [ -f "$here/no-volume" ]; then echo "Error response from daemon: get $3: no such volume" >&2; exit 1; fi ;;
   *" up -d"*)
     if [ -f "$here/fail-up" ]; then cat "$here/fail-up" >&2; exit 1; fi
+    # Compose 2.15 prints a field that is not set as null, and will not read a file that has one.
+    if grep -q '"entrypoint": *null' "$file"; then echo "services.db.entrypoint must be a string" >&2; exit 15; fi
+    # It also prints where a merged service came from, and then looks for that file beside this one.
+    if grep -q '"extends"' "$file"; then echo "open $(dirname "$file")/compose.base.yaml: no such file or directory" >&2; exit 14; fi
     # The task's own file is the one after -f; the port in it is the one "published".
     port=$(grep -o '"published": *"[0-9]*"' "$file" | head -1 | grep -o '[0-9]*')
     echo "Container db  Started"
@@ -935,6 +939,79 @@ async fn with_traces_switched_on_a_python_service_is_started_with_the_instrument
     assert_eq!(started(2).await, "plain main:app\n0\n");
     dispatch(&state, "run.stop", &json!({ "taskId": id })).await.unwrap();
     core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_an_older_compose_prints_does_not_stop_the_start_and_a_refusal_is_shown_as_docker_put_it() {
+    let sandbox = Sandbox::new("run-unset");
+    // What Compose 2.15 answers for a service that sets no entrypoint and no command, and for one
+    // that extends a service of another file.
+    let config = json!({ "name": "__PROJECT__", "services": {
+        "db": { "image": "postgres:16", "command": null, "entrypoint": null,
+                "extends": { "file": "compose.base.yaml", "service": "db" },
+                "ports": [{ "target": 5432, "published": free_port().to_string(), "protocol": "tcp" }] },
+        "worker": { "build": { "context": "." }, "entrypoint": null }
+    } });
+    let (state, tools, _, id) = shop_with_docker(&sandbox, Some(config)).await;
+
+    dispatch(&state, "run.start", &json!({ "taskId": id })).await.unwrap();
+    let up = run_state_until(&state, &id, |s| {
+        service(s, "db")["state"] == "running" || service(s, "db")["state"] == "failed"
+    })
+    .await;
+    assert_eq!(service(&up, "db")["state"], "running", "{up}");
+    let file = std::fs::read_to_string(sandbox.data().join("run").join(&id).join("compose.json")).unwrap();
+    assert!(!file.contains("null") && !file.contains("extends"), "{file}");
+
+    // A start Docker refuses says so in one line with no "error" in it, and no service has a log
+    // to look in. The line is shown, not a pointer to a log that is empty.
+    dispatch(&state, "run.stop", &json!({ "taskId": id })).await.unwrap();
+    std::fs::write(tools.join("fail-up"), "services.db.volumes must be a list\n").unwrap();
+    dispatch(&state, "run.start", &json!({ "taskId": id })).await.unwrap();
+    let failed = run_state_until(&state, &id, |s| service(s, "db")["state"] == "failed").await;
+    assert_eq!(service(&failed, "db")["note"], "services.db.volumes must be a list");
+    assert_eq!(service(&failed, "worker")["state"], "failed", "it was a start of them all");
+
+    // A start of one service that fails leaves the others as they were: not started, not failed.
+    dispatch(&state, "run.stop", &json!({ "taskId": id })).await.unwrap();
+    dispatch(&state, "run.start", &json!({ "taskId": id, "service": "db" })).await.unwrap();
+    let one = run_state_until(&state, &id, |s| service(s, "db")["state"] == "failed").await;
+    assert_eq!(
+        (service(&one, "worker")["state"].as_str(), service(&one, "worker")["note"].as_str()),
+        (Some("stopped"), None)
+    );
+}
+
+#[tokio::test]
+async fn a_service_is_opened_on_the_port_its_file_names_first_and_a_job_that_ended_well_has_not_failed() {
+    let sandbox = Sandbox::new("run-ports");
+    let (web, debugger) = (free_port(), free_port());
+    let config = json!({ "name": "__PROJECT__", "services": {
+        "db": { "build": { "context": "." }, "ports": [
+            { "target": 8080, "published": web.to_string(), "protocol": "tcp" },
+            { "target": 5678, "published": debugger.to_string(), "protocol": "tcp" }
+        ] },
+        "worker": { "build": { "context": "." } }
+    } });
+    let (state, tools, _, id) = shop_with_docker(&sandbox, Some(config)).await;
+    dispatch(&state, "run.start", &json!({ "taskId": id })).await.unwrap();
+    let up = run_state_until(&state, &id, |s| service(s, "db")["state"] == "running").await;
+
+    // Docker lists what is published by number, the debugger first; the worker was a job that is done.
+    let project = up["composeProject"].as_str().unwrap();
+    std::fs::write(
+        tools.join(format!("running-{project}.json")),
+        format!(
+            "{{\"Service\":\"db\",\"State\":\"running\",\"ExitCode\":0,\"Publishers\":[{{\"PublishedPort\":{debugger},\"TargetPort\":5678}},{{\"PublishedPort\":{web},\"TargetPort\":8080}}]}}\n{{\"Service\":\"worker\",\"State\":\"exited\",\"ExitCode\":0,\"Publishers\":[]}}\n"
+        ),
+    )
+    .unwrap();
+    let shown = dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(service(&shown, "db")["address"], format!("localhost:{web}"));
+    assert_eq!(
+        (service(&shown, "worker")["state"].as_str(), service(&shown, "worker")["note"].as_str()),
+        (Some("stopped"), Some("It ran and ended with nothing wrong."))
+    );
 }
 
 #[tokio::test]
