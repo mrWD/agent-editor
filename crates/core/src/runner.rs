@@ -746,6 +746,7 @@ impl Runner {
                     let starting = self.terminals.find(task_id, UP);
                     let last_start = self.terminals.last_exit(task_id, UP);
                     let moved = self.moved_ports(task_id);
+                    let asked = started_with(&config, &self.last_asked(task_id));
                     for (name, service) in config.get("services").and_then(Value::as_object).into_iter().flatten() {
                         let container =
                             containers.iter().find(|c| c.get("Service").and_then(Value::as_str) == Some(name));
@@ -753,11 +754,16 @@ impl Runner {
                         // A job that did its work and left, like one that makes a bucket for the
                         // others, has not failed: it is not running, and that is all.
                         let ended_well = !running && container.is_some_and(ended_with_nothing_wrong);
-                        let state = match (running, &starting, container, last_start) {
+                        // A start of one service says nothing about the others: one that was not
+                        // asked for, and that the one asked for does not need, is neither starting
+                        // with it nor failed with it.
+                        let wanted = asked.as_ref().is_none_or(|names| names.contains(name));
+                        let state = match (running, starting.as_ref().filter(|_| wanted), container, last_start) {
                             (true, ..) => "running",
                             (false, Some(_), ..) => "starting",
                             (false, None, Some(_), _) if ended_well => "stopped",
-                            (false, None, Some(_), _) | (false, None, None, Some(1..)) => "failed",
+                            (false, None, Some(_), _) => "failed",
+                            (false, None, None, Some(1..)) if wanted => "failed",
                             _ => "stopped",
                         };
                         let address = container
@@ -817,6 +823,13 @@ impl Runner {
     /// The ports that were moved when the task's services were last started.
     fn moved_ports(&self, task_id: &str) -> Vec<(String, u16, u16)> {
         let path = self.task_file(task_id).with_file_name("moved.json");
+        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    /// The services the last start named, as it named them. None when it named none, which
+    /// starts them all, and when nothing was started yet.
+    fn last_asked(&self, task_id: &str) -> Vec<String> {
+        let path = self.task_file(task_id).with_file_name("asked.json");
         std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     }
 
@@ -1000,6 +1013,8 @@ impl Runner {
         // The file holds the task's values wherever the compose file uses them: it is for this user only.
         env::write_private(&task_file, &serde_json::to_string_pretty(&config)?)?;
         std::fs::write(task_file.with_file_name("moved.json"), serde_json::to_string(&moved)?)?;
+        // Which services this start is of, to say later what is starting and what failed with it.
+        std::fs::write(task_file.with_file_name("asked.json"), serde_json::to_string(&in_docker)?)?;
         // Kept so the containers and volumes can still be found once the task itself is gone.
         std::fs::write(task_file.with_file_name("project"), &project)?;
 
@@ -1228,6 +1243,28 @@ impl Runner {
     }
 }
 
+/// The services a start is of: the ones it named and all they need to be up before them, as
+/// the compose file says. `None` when it named none: then it is a start of them all.
+fn started_with(config: &Value, named: &[String]) -> Option<std::collections::BTreeSet<String>> {
+    if named.is_empty() {
+        return None;
+    }
+    let mut all: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut left: Vec<String> = named.to_vec();
+    while let Some(name) = left.pop() {
+        if !all.insert(name.clone()) {
+            continue;
+        }
+        // `depends_on` is a list of names in a file, and names with conditions as Docker reads it.
+        match config.get("services").and_then(|services| services.get(&name)).and_then(|one| one.get("depends_on")) {
+            Some(Value::Object(needs)) => left.extend(needs.keys().cloned()),
+            Some(Value::Array(needs)) => left.extend(needs.iter().filter_map(Value::as_str).map(str::to_string)),
+            _ => {}
+        }
+    }
+    Some(all)
+}
+
 /// True for a container that ended by itself with code 0.
 fn ended_with_nothing_wrong(container: &Value) -> bool {
     container.get("State").and_then(Value::as_str) == Some("exited")
@@ -1304,6 +1341,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_start_is_of_the_services_it_named_and_of_what_they_need() {
+        let config = json!({ "services": {
+            "api": { "depends_on": { "db": { "condition": "service_healthy" }, "init": {} } },
+            "init": { "depends_on": ["store"] },
+            "db": {}, "store": {}, "worker": { "depends_on": { "db": {} } }, "mail": {}
+        } });
+        let names = |named: &[&str]| {
+            let named: Vec<String> = named.iter().map(|name| name.to_string()).collect();
+            started_with(&config, &named).map(|all| all.into_iter().collect::<Vec<_>>().join(" "))
+        };
+        assert_eq!(names(&["api"]).as_deref(), Some("api db init store"));
+        assert_eq!(names(&["mail"]).as_deref(), Some("mail"));
+        assert_eq!(names(&[]), None, "a start that names nothing is a start of them all");
     }
 
     #[test]

@@ -970,6 +970,16 @@ async fn what_an_older_compose_prints_does_not_stop_the_start_and_a_refusal_is_s
     dispatch(&state, "run.start", &json!({ "taskId": id })).await.unwrap();
     let failed = run_state_until(&state, &id, |s| service(s, "db")["state"] == "failed").await;
     assert_eq!(service(&failed, "db")["note"], "services.db.volumes must be a list");
+    assert_eq!(service(&failed, "worker")["state"], "failed", "it was a start of them all");
+
+    // A start of one service that fails leaves the others as they were: not started, not failed.
+    dispatch(&state, "run.stop", &json!({ "taskId": id })).await.unwrap();
+    dispatch(&state, "run.start", &json!({ "taskId": id, "service": "db" })).await.unwrap();
+    let one = run_state_until(&state, &id, |s| service(s, "db")["state"] == "failed").await;
+    assert_eq!(
+        (service(&one, "worker")["state"].as_str(), service(&one, "worker")["note"].as_str()),
+        (Some("stopped"), None)
+    );
 }
 
 #[tokio::test]
