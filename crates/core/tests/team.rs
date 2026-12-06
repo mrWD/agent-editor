@@ -149,6 +149,25 @@ async fn a_reviewer_who_wants_changes_asks_the_user_and_the_builder_builds_again
     assert!(manager.team_answer(&id, true).is_err(), "nobody is asking any more");
 }
 
+/// A step of a team hands the task to its agent and takes the next "asleep" for that agent's end.
+/// So the "asleep" of the agent before it has to be said by the time that one is off the record.
+#[tokio::test]
+async fn an_agent_is_off_the_record_only_once_its_task_was_said_to_sleep() {
+    let sandbox = Sandbox::new("team-asleep-first");
+    let (manager, id, _root) = started(&sandbox, "Describe the limiter").await;
+    for round in 0..12 {
+        manager.stop_agent_and_wait(&id).await.unwrap();
+        let history = manager.history(&id).unwrap();
+        let last = history.iter().rev().find(|event| is(event, "state")).unwrap();
+        assert_eq!(last["state"], "asleep", "round {round}: the agent is off the record, and the task not yet asleep");
+        // The next agent takes the task, as the next step of a team would have it.
+        let mut events = manager.subscribe();
+        manager.switch_agent(&id, if round % 2 == 0 { "mock-modes" } else { "mock" }).await.unwrap();
+        manager.prompt(&id, "Say a word".into()).await.unwrap();
+        until(&mut events, &id, |e| state_is(e, "idle")).await;
+    }
+}
+
 #[tokio::test]
 async fn a_team_can_be_paused_stopped_and_gone_on_with() {
     let sandbox = Sandbox::new("team-pause");
