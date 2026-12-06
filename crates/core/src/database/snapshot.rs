@@ -28,8 +28,14 @@ use std::time::UNIX_EPOCH;
 const DUMP_SCRIPT: &str = r#"exec pg_dump --format=custom --no-owner --no-privileges -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}""#;
 const RESTORE_SCRIPT: &str = r#"exec pg_restore --no-owner --no-privileges -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}""#;
 const LOAD_SCRIPT: &str = r#"exec psql -X -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}""#;
-/// Everything a database holds goes, and the place for new tables is made anew.
-const EMPTY_IT: &str = "drop schema if exists public cascade; create schema public";
+/// Everything a database holds goes, and the place for new tables is made anew. Every schema of
+/// the project's own goes, not `public` alone: a schema left standing is one the snapshot cannot
+/// make again ("schema \"analytics\" already exists"), with the rows of today in it.
+const EMPTY_IT: &str = "do $$ declare found text; begin \
+    for found in select nspname from pg_namespace \
+        where nspname !~ '^pg_' and nspname <> 'information_schema' loop \
+        execute format('drop schema %I cascade', found); \
+    end loop; end $$; create schema public";
 
 /// How many files of tests are read for something that erases data, and how long one may be.
 const MOST_TEST_FILES: usize = 400;

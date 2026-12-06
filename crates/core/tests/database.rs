@@ -556,12 +556,16 @@ async fn the_catalogue_of_a_real_postgresql_is_read_and_the_plan_of_a_query_is_s
     // changed, and the snapshot put back leaves it as it was when the snapshot was taken.
     let at = sandbox.data().join("snapshots/shop.dump");
     asked(&state, "db.set", json!({ "taskId": id, "snapshot": at.to_string_lossy() })).await.unwrap();
+    let change = |sql: &str| json!({ "taskId": id, "database": database, "sql": sql, "write": true });
+    // A project may keep tables in a schema of its own beside `public`.
+    asked(&state, "db.query", change("create schema stats")).await.unwrap();
+    asked(&state, "db.query", change("create table stats.daily as select 7 as sold")).await.unwrap();
     let taken = asked(&state, "db.keepSnapshot", json!({ "taskId": id, "database": database })).await.unwrap();
     assert!(taken["there"] == true && taken["bytes"].as_u64().unwrap() > 10_000, "{taken}");
     assert!(std::fs::read(&at).unwrap().starts_with(b"PGDMP"));
-    let change = |sql: &str| json!({ "taskId": id, "database": database, "sql": sql, "write": true });
     asked(&state, "db.query", change("delete from lines")).await.unwrap();
     asked(&state, "db.query", change("create table made_later (id integer)")).await.unwrap();
+    asked(&state, "db.query", change("update stats.daily set sold = 8")).await.unwrap();
     let unsure =
         asked(&state, "db.restore", json!({ "taskId": id, "database": database })).await.unwrap_err().to_string();
     assert!(unsure.contains("replaces everything"), "{unsure}");
@@ -576,6 +580,9 @@ async fn the_catalogue_of_a_real_postgresql_is_read_and_the_plan_of_a_query_is_s
     assert_eq!(lines["rows"][0][0], "60000");
     let later = asked(&state, "db.query", count("select count(*) from made_later")).await.unwrap_err().to_string();
     assert!(later.contains("made_later"), "what was made after the snapshot is gone: {later}");
+    // The other schema went and came back with the rest: it did not stand in the snapshot's way.
+    let sold = asked(&state, "db.query", count("select sold from stats.daily")).await.unwrap();
+    assert_eq!(sold["rows"][0][0], "7");
     // The indexes came back with the tables.
     let again = asked(&state, "db.catalogue", json!({ "taskId": id, "database": database })).await.unwrap();
     assert!(again["findings"].to_string().contains("ix_orders_sku_again"));
