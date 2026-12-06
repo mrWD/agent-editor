@@ -598,7 +598,10 @@ impl Runner {
         let project = place.compose_project();
         let args = ["compose", "-p", &project, "-f", &file.to_string_lossy(), "config", "--format", "json"];
         let text = self.docker_with(&args, &place.root, &place.env)?;
-        serde_json::from_str(&text).context("Docker's reading of the compose file could not be understood")
+        let mut config =
+            serde_json::from_str(&text).context("Docker's reading of the compose file could not be understood")?;
+        made_to_stand_alone(&mut config);
+        Ok(config)
     }
 
     /// Where the core keeps what it needs for running one task.
@@ -837,11 +840,14 @@ impl Runner {
             .map(|(bytes, _)| strip_codes(&String::from_utf8_lossy(&bytes)))
             .or_else(|| self.terminals.last_output(task_id, UP))
             .unwrap_or_default();
-        printed
-            .lines()
-            .rev()
-            .map(str::trim)
+        let said = || printed.lines().rev().map(str::trim).filter(|line| !line.is_empty());
+        // A start that ended badly by itself said why in its last line, whatever the words: a file
+        // Compose will not read is refused with no "error" in the sentence, and no service has a
+        // log to look in, since none was started.
+        let ended_badly = self.terminals.last_exit(task_id, UP).is_some_and(|code| code != 0);
+        said()
             .find(|line| line.to_lowercase().contains("error") && (line.contains(service) || !line.contains("service")))
+            .or_else(|| said().next().filter(|_| ended_badly))
             .map(|line| line.trim_start_matches("Error response from daemon: ").to_string())
             .unwrap_or_else(|| "It did not start. The log says why.".into())
     }
@@ -1221,6 +1227,26 @@ impl Runner {
     }
 }
 
+/// Makes Docker's reading of a compose file a file Docker reads again, whatever its version.
+/// Compose 2.15 prints two things it then stumbles over:
+///
+/// - a field that is not set as `null`, and refuses the file it printed: "services.s3.entrypoint
+///   must be a string". A field that is left out is read by all.
+/// - the `extends` of a service, though what it printed is the service with the other one
+///   already merged in. The file it names is looked for beside the task's file, where it is not:
+///   "open …/docker-compose.base.yml: no such file or directory".
+///
+/// Only the fields of a service itself go. Deeper down a `null` is a value: a variable taken from
+/// the environment as it is, the default network with nothing said about it.
+fn made_to_stand_alone(config: &mut Value) {
+    let Some(services) = config.get_mut("services").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for service in services.values_mut().filter_map(Value::as_object_mut) {
+        service.retain(|name, value| name != "extends" && !value.is_null());
+    }
+}
+
 /// Wraps a word so a shell reads it as one word.
 pub(crate) fn quote(word: &str) -> String {
     if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=".contains(c)) {
@@ -1242,6 +1268,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn what_an_older_compose_prints_and_will_not_read_again_is_left_out_of_the_tasks_file() {
+        // What Compose 2.15 prints: fields that are not set, and where a merged service came from.
+        let mut config = json!({
+            "name": "ae-shop-1",
+            "services": {
+                "s3": {
+                    "command": ["posix", "/tmp"],
+                    "entrypoint": null,
+                    "environment": { "VGW_PORT": ":9000", "TAKEN_AS_IT_IS": null },
+                    "networks": { "default": null }
+                },
+                "api": { "command": null, "entrypoint": null, "image": "shop",
+                         "extends": { "file": "compose.base.yaml", "service": "api" } }
+            }
+        });
+        made_to_stand_alone(&mut config);
+        assert_eq!(
+            config,
+            json!({
+                "name": "ae-shop-1",
+                "services": {
+                    "s3": {
+                        "command": ["posix", "/tmp"],
+                        // Below a service a null is a value, and stays.
+                        "environment": { "VGW_PORT": ":9000", "TAKEN_AS_IT_IS": null },
+                        "networks": { "default": null }
+                    },
+                    "api": { "image": "shop" }
+                }
+            })
+        );
+
+        // A file with no services at all is left as it is.
+        let mut bare = json!({ "name": "ae-shop-1" });
+        made_to_stand_alone(&mut bare);
+        assert_eq!(bare, json!({ "name": "ae-shop-1" }));
     }
 
     #[test]
