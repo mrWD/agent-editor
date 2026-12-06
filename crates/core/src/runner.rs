@@ -14,6 +14,7 @@
 
 mod commands;
 pub mod env;
+pub mod given;
 pub mod resources;
 pub mod trace;
 
@@ -78,7 +79,7 @@ const UP: &str = "docker:up";
 /// The profile every project has: everything that was read from its files.
 pub const FULL_STACK: &str = "Full stack";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Service {
     pub name: String,
@@ -98,6 +99,9 @@ pub struct Service {
     pub web: bool,
     /// Whether the chosen profile starts it.
     pub in_profile: bool,
+    /// How many workers answer for it and what it may use, as far as its command and the
+    /// compose file say (see `given`).
+    pub given: Option<given::Given>,
 }
 
 /// Commands and services that are started together, under a name.
@@ -719,6 +723,7 @@ impl Runner {
                 (None, None) => ("stopped", None),
             };
             services.push(Service {
+                given: given::of_command(&script.command, &place.env),
                 name: script.name,
                 kind: "command",
                 runs: script.command,
@@ -795,6 +800,7 @@ impl Runner {
                             web: !image
                                 .is_some_and(|image| is_database(image) || NOT_WEB_IMAGES.contains(&image_name(image))),
                             in_profile: true,
+                            given: given::of_service(service),
                         });
                     }
                 }

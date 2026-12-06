@@ -161,6 +161,8 @@ mkdir -p "$state/volumes"
 
 if [ "$1" = "info" ]; then
   if [ -f "$state/engine-down" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
+  # What it has for all its containers: four processors and a little over 8 GB.
+  if [ "$3" = "{{.NCPU}} {{.MemTotal}}" ]; then echo "4 8215977984"; exit 0; fi
   echo "29.0.0"
   exit 0
 fi

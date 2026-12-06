@@ -156,6 +156,16 @@ impl Runner {
         Some(containers(&listed, &used))
     }
 
+    /// What Docker as a whole has for its containers to share: processors, and memory in bytes.
+    /// A container without a limit of its own may use all of it. `None` when Docker does not say.
+    fn docker_has(&self) -> Option<Value> {
+        let said = self.docker(&["info", "--format", "{{.NCPU}} {{.MemTotal}}"], &self.data_dir).ok()?;
+        let mut numbers = said.split_whitespace();
+        let cpus: u64 = numbers.next()?.parse().ok()?;
+        let memory: u64 = numbers.next()?.parse().ok()?;
+        Some(json!({ "cpus": cpus, "memory": memory }))
+    }
+
     /// The commands and containers a task has running.
     fn running_of(
         &self,
@@ -195,6 +205,11 @@ impl Runner {
             })
             .collect()
     }
+}
+
+/// How many processors this computer has for the commands that run on it. `None` when it does not say.
+fn processors() -> Option<usize> {
+    std::thread::available_parallelism().ok().map(std::num::NonZero::get)
 }
 
 /// When a task was last busy: its agent's last word or the user's last visit, whichever is later.
@@ -277,8 +292,9 @@ fn disk(runner: &Runner, projects: &HashSet<String>, mine: &str) -> Option<(Valu
     Some((json!({ "images": images, "volumes": total, "tasks": tasks.len() }), own))
 }
 
-/// What the Run tab shows about use: memory of this task's services, what runs
-/// in other tasks, and, when asked for, Docker's space on disk.
+/// What the Run tab shows about use: memory of this task's services, what the
+/// computer and Docker have for them to share, what runs in other tasks, and,
+/// when asked for, Docker's space on disk.
 pub fn get(manager: &Manager, runner: &Runner, place: &Place, with_disk: bool) -> Value {
     let containers = runner.running_containers();
     let listed = containers.as_deref().unwrap_or_default();
@@ -304,6 +320,7 @@ pub fn get(manager: &Manager, runner: &Runner, place: &Place, with_disk: bool) -
     let open: HashSet<String> = manager.list().unwrap_or_default().into_iter().map(|task| task.row.id).collect();
     let leftovers = runner.leftovers(&open);
     let mut answer = json!({
+        "has": { "computer": { "cpus": processors() }, "docker": containers.as_ref().and_then(|_| runner.docker_has()) },
         "memory": own.memory,
         "others": rows,
         "othersMemory": (!known.is_empty()).then(|| known.iter().sum::<u64>()),

@@ -30,6 +30,36 @@ export function count(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/**
+ * What a service is given, in a line under what it runs: how many workers answer, and how much
+ * of the processor and of memory it may use. A container without a limit of its own shares
+ * what Docker has; a command shares the computer. Null when nothing of it is known.
+ */
+export function givenWords(service: RunService, has: RunResources['has']): string | null {
+  const given = service.given;
+  if (!given) return null;
+  const parts: string[] = [];
+  if (given.workers !== null) {
+    const from = given.workersFrom ? `: ${given.workersFrom}` : '';
+    parts.push(`${count(given.workers, 'worker')}${from}`);
+  }
+  const limits = [
+    given.cpus !== null ? count(given.cpus, 'processor') : null,
+    given.memory !== null ? size(given.memory) : null,
+  ].filter(Boolean);
+  if (limits.length > 0) {
+    parts.push(`may use ${limits.join(' and ')}`);
+  } else if (service.kind === 'docker' && has?.docker) {
+    // No limit of its own: what it may use is what every container of Docker may.
+    parts.push(
+      `no limit of its own: Docker has ${count(has.docker.cpus, 'processor')} and ${size(has.docker.memory)} for all its containers`,
+    );
+  } else if (service.kind === 'command' && has?.computer.cpus) {
+    parts.push(`this computer has ${count(has.computer.cpus, 'processor')}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
 /** The rows of the table: what the chosen profile starts, and whatever else is not at rest. */
 export function shownServices(run: RunState): RunService[] {
   return run.services.filter((service) => service.inProfile || service.state !== 'stopped');

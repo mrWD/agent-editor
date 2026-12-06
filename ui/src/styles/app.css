@@ -2698,11 +2698,16 @@ button.issue-chip[aria-expanded='true'] {
 }
 .run-what {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 2px 8px;
   font-size: 12.5px;
   color: var(--text-2);
   overflow-wrap: anywhere;
+}
+/* How many workers answer and what the service may use: a line of its own under what it runs. */
+.run-given {
+  flex-basis: 100%;
 }
 .run-address {
   display: flex;

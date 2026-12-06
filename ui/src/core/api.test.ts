@@ -9,6 +9,7 @@ import {
   callStatus,
   changesData,
   contractWords,
+  deployedWords,
   differencePlace,
   differenceWords,
   draftOf,
@@ -544,6 +545,31 @@ describe('a set sent as a screen', () => {
     expect(screenRunWords({ against: null, screen: null })).toBeNull();
     expect(screenRunWords({ against: null, screen: { together: 2, task: [], base: null, alone: 5 } })).toBeNull();
   });
+
+  it('says what more workers would do for it, when the service said where the time of each request went', () => {
+    const screen = { together: 6, task: [470], base: null, alone: 600 };
+    const busy = {
+      own: 480,
+      longest: 100,
+      workers: [
+        { workers: 1, about: 480 },
+        { workers: 2, about: 240 },
+        { workers: 4, about: 120 },
+        { workers: 8, about: 100 },
+      ],
+    };
+    expect(screenRunWords({ against: null, screen: { ...screen, byWorkers: busy } })?.workers).toBe(
+      "Asked alone, the requests spend 480 ms in all in the service's own code, and that is work one worker does one request at a time. So the screen takes at least about 480 ms with one worker, 240 ms with 2, 120 ms with 4 and 100 ms with 8; never less than its slowest request, 100 ms. The Run tab says how many workers answer now.",
+    );
+    // Requests that only wait: one worker is as good as many.
+    const waiting = { own: 12, longest: 250, workers: [{ workers: 1, about: 250 }] };
+    expect(screenRunWords({ against: null, screen: { ...screen, byWorkers: waiting } })?.workers).toBe(
+      "Asked alone, the requests spend 12 ms in all in the service's own code, less than the slowest of them takes (250 ms): more workers would not make this screen faster. What it waits for would: the database, other services.",
+    );
+    // A service that sends no traces is not reckoned for.
+    expect(screenRunWords({ against: null, screen })?.workers).toBeNull();
+    expect(screenRunWords({ against: null, screen: { ...screen, byWorkers: null } })?.workers).toBeNull();
+  });
 });
 
 describe('which of its own code a request spent its time in', () => {
@@ -616,5 +642,43 @@ describe('which of its own code a request spent its time in', () => {
     const plain = taskFromMeasure(answer({ status: 200, took: 420 }), null, null);
     expect(plain.title).toBe('Make POST /api/orders faster: it takes 420 ms');
     expect(plain.text).not.toContain('Which of the project');
+    // What Sentry says of the endpoint where it is deployed goes along, right under the time here.
+    const beside = taskFromMeasure(answer({ status: 200, took: 420 }), null, null, 'Where it is deployed: 2 s.');
+    expect(beside.text.split('\n').slice(2, 5)).toEqual([
+      'Everything below was measured, not guessed.',
+      '',
+      'Where it is deployed: 2 s.',
+    ]);
+  });
+});
+
+describe('how long an endpoint takes where the app is deployed', () => {
+  const found = {
+    slug: 'shop-api',
+    period: '14d',
+    name: '/orders/{order_id}',
+    environments: [
+      { environment: 'production', p50: 412.3, p95: 1890, count: 18204 },
+      { environment: 'staging', p50: 97, p95: 240.4, count: 1 },
+    ],
+  };
+
+  it('is said by environment, the busiest first, with how it stands against the time here', () => {
+    expect(deployedWords(found, 120)).toBe(
+      'Where it is deployed, by Sentry over the last 14 days: production median 412 ms, 95th percentile 1.9 s over 18,204 requests · staging median 97 ms, 95th percentile 240 ms over 1 request. The middle time in production is 3.4× the time here.',
+    );
+    // A time here that is about the deployed one is not remarked on, and neither is one that is not known.
+    expect(deployedWords(found, 400)).not.toContain('the time here');
+    expect(deployedWords(found, null)).not.toContain('the time here');
+    expect(deployedWords({ ...found, environments: [{ environment: '', p50: 900, p95: 950, count: 7 }] }, 30)).toBe(
+      'Where it is deployed, by Sentry over the last 14 days: no environment median 900 ms, 95th percentile 950 ms over 7 requests. The middle time in there is 30× the time here.',
+    );
+  });
+
+  it('says when Sentry has no transaction of the path, and nothing for a project joined to none', () => {
+    expect(deployedWords({ slug: 'shop-api', period: '14d', name: null, seen: 4 }, 12)).toBe(
+      'Sentry has no transaction of this path in shop-api over the last 14 days, among the 4 it has most of.',
+    );
+    expect(deployedWords({ slug: null }, 12)).toBeNull();
   });
 });

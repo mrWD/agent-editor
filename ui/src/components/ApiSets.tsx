@@ -643,6 +643,7 @@ export function ApiSets(props: {
                       <p class="api-screen-words" role="note">
                         {screen().whole}
                         <Show when={screen().queue}> {screen().queue}</Show>
+                        <Show when={screen().workers}> {screen().workers}</Show>
                       </p>
                     )}
                   </Show>

@@ -7,6 +7,7 @@ import {
   diskWords,
   envOwn,
   envSource,
+  givenWords,
   readFrom,
   shownServices,
   size,
@@ -181,5 +182,44 @@ describe('Docker on disk', () => {
     expect(diskWords({ images: null, volumes: 0, tasks: 0 })).toBeNull();
     expect(diskWords(null)).toBeNull();
     expect(diskWords(undefined)).toBeNull();
+  });
+});
+
+describe('what a service is given', () => {
+  const has = { computer: { cpus: 10 }, docker: { cpus: 4, memory: 8_215_977_984 } };
+  const given = (more: Partial<NonNullable<RunService['given']>>) => ({
+    workers: null,
+    workersFrom: null,
+    cpus: null,
+    memory: null,
+    ...more,
+  });
+
+  it('says the workers with where the number is from, and the limits of a container', () => {
+    const api = service('api', {
+      kind: 'docker',
+      given: given({ workers: 4, workersFrom: '`--workers`', cpus: 0.5, memory: 536_870_912 }),
+    });
+    expect(givenWords(api, has)).toBe('4 workers: `--workers` · may use 0.5 processors and 537 MB');
+    const one = service('web', { given: given({ workers: 1, workersFrom: 'uvicorn runs one unless told' }) });
+    expect(givenWords(one, has)).toBe('1 worker: uvicorn runs one unless told · this computer has 10 processors');
+  });
+
+  it('says what a container without a limit of its own shares', () => {
+    const worker = service('worker', {
+      kind: 'docker',
+      given: given({ workers: 2, workersFrom: '`WEB_CONCURRENCY`' }),
+    });
+    expect(givenWords(worker, has)).toBe(
+      '2 workers: `WEB_CONCURRENCY` · no limit of its own: Docker has 4 processors and 8.2 GB for all its containers',
+    );
+    // Before Docker was asked, and when it does not say, only what the files say is said.
+    expect(givenWords(worker, undefined)).toBe('2 workers: `WEB_CONCURRENCY`');
+    expect(givenWords(worker, { computer: { cpus: 10 }, docker: null })).toBe('2 workers: `WEB_CONCURRENCY`');
+  });
+
+  it('says nothing of a service nothing is known of', () => {
+    expect(givenWords(service('dev'), has)).toBeNull();
+    expect(givenWords(service('db', { kind: 'docker', given: null }), has)).toBeNull();
   });
 });

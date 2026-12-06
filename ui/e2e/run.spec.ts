@@ -263,6 +263,35 @@ test.describe('Running the project of a task', () => {
     await expect.poll(started).toBe('plain main:app\n0\n');
     await api.getByRole('button', { name: 'Stop' }).click();
   });
+
+  test('a service says how many workers answer for it and what it may use', async ({ app, project }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(app.taskId());
+    // A server of this computer that reloads, and two containers: one limited, one not.
+    writeFileSync(path.join(folder, 'Procfile'), 'api: uvicorn main:app --reload --workers 4\n');
+    const file = path.join(folder, 'compose.yaml');
+    const compose = JSON.parse(readFileSync(file, 'utf8'));
+    compose.services.web = { build: { context: '.' }, command: ['gunicorn', 'shop.wsgi', '--workers', '4'] };
+    compose.services.cache = {
+      image: 'redis:7',
+      deploy: { resources: { limits: { cpus: '0.50', memory: '268435456' } } },
+    };
+    writeFileSync(file, JSON.stringify(compose, null, 2) + '\n');
+    await openRun(app);
+
+    // Read from the command: with `--reload` the four workers it names are not started.
+    await expect(app.service('api').locator('.run-given')).toContainText('1 worker: `--reload` runs one process');
+    // A limit of its own, as the compose file gives it.
+    await expect(app.service('cache').locator('.run-given')).toHaveText('may use 0.5 processors and 268 MB');
+    // No limit of its own: what Docker has is what it shares.
+    await expect(app.service('web').locator('.run-given')).toHaveText(
+      '4 workers: `--workers` · no limit of its own: Docker has 4 processors and 8.2 GB for all its containers',
+    );
+    // A database whose image starts it says nothing here: its command is not in the files.
+    await expect(app.service('db').locator('.run-given')).toHaveCount(0);
+  });
 });
 
 test.describe('Docker that is not running', () => {

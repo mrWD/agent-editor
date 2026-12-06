@@ -15,7 +15,7 @@ use std::time::Duration;
 
 /// A stand-in for `docker`. Its "running" containers are lines in `running-<compose project>.json`
 /// next to it; what it answers about memory and disk is whatever the test wrote into
-/// `ps.json`, `stats.json`, `df.json` and `df-v.json`.
+/// `ps.json`, `stats.json`, `df.json` and `df-v.json`, and what Docker as a whole has is `info.txt`.
 fn fake_docker(dir: &Path, wanted_port: u16) -> PathBuf {
     fake_docker_with(
         dir,
@@ -36,6 +36,8 @@ fn fake_docker_with(dir: &Path, config: Value) -> PathBuf {
         "docker",
         r#"here="$(dirname "$0")"
 echo "$@" >> "$here/calls.log"
+# What Docker as a whole has is asked for by its own format; the test says it in `info.txt`.
+if [ "$1" = "info" ] && [ "$3" = "{{.NCPU}} {{.MemTotal}}" ]; then [ -f "$here/info.txt" ] && cat "$here/info.txt"; exit 0; fi
 if [ "$1" = "info" ]; then echo "29.0.0"; exit 0; fi
 project=""; file=""; prev=""; last=""
 for word in "$@"; do
@@ -135,7 +137,7 @@ async fn a_dev_command_is_started_its_address_is_found_and_it_is_stopped() {
     assert_eq!(
         before["services"],
         json!([{ "name": "dev", "kind": "command", "runs": "npm run dev", "state": "stopped",
-        "address": null, "note": null, "termId": null, "web": true, "inProfile": true }])
+        "address": null, "note": null, "termId": null, "web": true, "inProfile": true, "given": null }])
     );
     assert_eq!(before["composeFile"], Value::Null);
 
@@ -1063,4 +1065,51 @@ async fn a_container_killed_for_memory_is_said_so_and_not_left_as_a_code() {
     std::fs::write(&running, listed(3)).unwrap();
     dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
     assert_eq!(calls(&tools).matches("inspect --format").count(), before);
+}
+
+#[tokio::test]
+async fn a_service_says_how_many_workers_answer_and_what_it_may_use() {
+    let sandbox = Sandbox::new("run-given");
+    let config = json!({ "name": "__PROJECT__", "services": {
+        "db": { "image": "postgres:16" },
+        "api": {
+            "build": { "context": "." },
+            "command": ["gunicorn", "shop.wsgi", "--workers", "4"],
+            "deploy": { "resources": { "limits": { "cpus": "0.50", "memory": "536870912" } } }
+        },
+        "worker": { "build": { "context": "." }, "command": "uvicorn main:app --reload", "mem_limit": "1g" }
+    } });
+    let (state, tools, _, id) = shop_with_docker(&sandbox, Some(config)).await;
+    // A command of this computer beside them, with its workers named by the task's environment.
+    std::fs::write(sandbox.project().join("Procfile"), "web: gunicorn shop.wsgi\n").unwrap();
+    dispatch(&state, "env.set", &json!({ "taskId": id, "name": "WEB_CONCURRENCY", "value": "3" })).await.unwrap();
+
+    let shown = dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(
+        service(&shown, "api")["given"],
+        json!({ "workers": 4, "workersFrom": "`--workers`", "cpus": 0.5, "memory": 536_870_912u64 })
+    );
+    assert_eq!(
+        service(&shown, "worker")["given"],
+        json!({ "workers": 1, "workersFrom": "`--reload` runs one process", "cpus": null, "memory": 1_073_741_824u64 })
+    );
+    assert_eq!(
+        service(&shown, "web")["given"],
+        json!({ "workers": 3, "workersFrom": "`WEB_CONCURRENCY`", "cpus": null, "memory": null })
+    );
+    // What the files do not say is not said: an image's own command, a script of `package.json`.
+    assert_eq!(service(&shown, "db")["given"], Value::Null);
+    assert_eq!(service(&shown, "dev")["given"], Value::Null);
+
+    // What a container without a limit of its own shares is Docker's, and Docker is asked for it
+    // with the memory, not with every look at the tab.
+    assert!(!calls(&tools).contains("NCPU"));
+    std::fs::write(tools.join("info.txt"), "4 8215977984\n").unwrap();
+    let used = dispatch(&state, "resources.get", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(used["has"]["docker"], json!({ "cpus": 4, "memory": 8_215_977_984u64 }));
+    assert!(used["has"]["computer"]["cpus"].as_u64().is_some_and(|count| count >= 1), "{used:#}");
+    // A Docker that does not say leaves that out; the computer is still known.
+    std::fs::remove_file(tools.join("info.txt")).unwrap();
+    let silent = dispatch(&state, "resources.get", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(silent["has"]["docker"], Value::Null);
 }
