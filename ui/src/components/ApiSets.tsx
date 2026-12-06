@@ -200,7 +200,7 @@ export function ApiSets(props: {
     if (props.api()?.compareWith) return null;
     const base = props.api()?.settings.base ?? '';
     return base === ''
-      ? 'To compare with the base, give the address of a service that runs the base branch, in Set up: the project’s own folder started on another port.'
+      ? 'To compare with the base, give the address of a service that runs the base branch in Set up, or start the base of a service in Run.'
       : `The base is at ${base}, which is not on this computer. Times and answers are compared only with a service that runs here.`;
   };
 

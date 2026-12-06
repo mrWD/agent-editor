@@ -142,6 +142,44 @@ pub fn in_container(address: &str) -> String {
     address.replacen("//127.0.0.1", "//host.docker.internal", 1).replacen("//localhost", "//host.docker.internal", 1)
 }
 
+/// The settings of a Django service, as the file its command starts from names them:
+/// `shop.settings` out of `os.environ.setdefault("DJANGO_SETTINGS_MODULE", "shop.settings")`.
+///
+/// Django learns which settings are its own when `manage.py`, or the project's `wsgi.py`, runs.
+/// The instrumentation is loaded before either, finds no settings named, and gives Django empty
+/// ones: the project's own are then never read, and the service stops at once with a complaint
+/// about a setting it does have. Named in the environment beforehand, they are found in time.
+pub fn django_settings(root: &Path, command: &str) -> Option<String> {
+    // "cd folder && program": the folder the program starts in, and the program.
+    let (lead, rest) = command.rsplit_once("&& ").unwrap_or(("", command));
+    let folder = match lead.trim().strip_prefix("cd ") {
+        Some(folder) => root.join(folder.trim().trim_end_matches("&&").trim().trim_matches(['\'', '"'])),
+        None => root.to_path_buf(),
+    };
+    let file = rest.split_whitespace().find_map(|word| {
+        let word = word.trim_matches(['\'', '"']);
+        if word.rsplit('/').next() == Some("manage.py") {
+            return Some(folder.join(word));
+        }
+        // `gunicorn shop.wsgi`, `uvicorn shop.asgi:application`: the module is a file of the project.
+        let module = word.split(':').next().unwrap_or_default();
+        let named = module.ends_with(".wsgi") || module.ends_with(".asgi");
+        let plain = module.chars().all(|sign| sign.is_alphanumeric() || sign == '_' || sign == '.');
+        (named && plain).then(|| folder.join(format!("{}.py", module.replace('.', "/"))))
+    })?;
+    let text = std::fs::read_to_string(file).ok()?;
+    let after = text.split("DJANGO_SETTINGS_MODULE").nth(1)?;
+    // What closes the quotes of the name, what stands between the two, and the module in quotes
+    // of its own: `", "shop.settings"` after `setdefault(`, `"] = "shop.settings"` after `environ[`.
+    let mut quoted = after.split(['\'', '"']);
+    let (_, between, named) = (quoted.next()?, quoted.next()?, quoted.next()?.trim());
+    if !matches!(between.trim(), "," | "] =" | "]=") {
+        return None;
+    }
+    let sound = !named.is_empty() && named.chars().all(|sign| sign.is_alphanumeric() || sign == '_' || sign == '.');
+    sound.then(|| named.to_string())
+}
+
 /// A command as it is started when traces are wanted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wrapped {
@@ -324,6 +362,32 @@ mod tests {
         let alone = sampler_env(&folder, "http://x/profile/t1", root, None, false);
         assert_eq!((alone.len(), alone[0].1.as_str()), (3, folder.to_str().unwrap()));
         std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn the_settings_of_a_django_service_are_read_from_the_file_its_command_starts_from() {
+        let root = std::env::temp_dir().join(format!("ae-django-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("back end/shop")).unwrap();
+        let manage =
+            "import os\n\ndef main():\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"shop.settings\")\n";
+        std::fs::write(root.join("manage.py"), manage).unwrap();
+        std::fs::write(root.join("back end/manage.py"), manage.replace("shop.settings", "shop.settings.dev")).unwrap();
+        std::fs::write(root.join("back end/shop/wsgi.py"), "os.environ['DJANGO_SETTINGS_MODULE'] = 'shop.live'\n")
+            .unwrap();
+
+        let found = |command: &str| django_settings(&root, command);
+        assert_eq!(found("uv run python manage.py runserver ${PORT:-8000}").as_deref(), Some("shop.settings"));
+        // In the folder the command goes to first, and by the module a server is given.
+        assert_eq!(found("cd 'back end' && python manage.py runserver").as_deref(), Some("shop.settings.dev"));
+        assert_eq!(found("cd 'back end' && gunicorn shop.wsgi -w 4").as_deref(), Some("shop.live"));
+        assert_eq!(found("cd 'back end' && gunicorn shop.wsgi:application").as_deref(), Some("shop.live"));
+        // What is not Django's, or names its settings in no way that is read here, gives nothing.
+        assert_eq!(found("uvicorn main:app"), None);
+        assert_eq!(found("gunicorn other.wsgi"), None);
+        std::fs::write(root.join("manage.py"), "os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", settings_of())\n")
+            .unwrap();
+        assert_eq!(found("python manage.py runserver"), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

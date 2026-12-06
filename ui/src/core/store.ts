@@ -1527,7 +1527,32 @@ export type RunState = {
   databases: RunDatabase[];
   /** Whether what is started is started to send traces, where to, and what could not be. */
   trace: { on: boolean; to: string | null; notes: string[]; sampler?: boolean };
+  /** The base of one of the services, when the editor runs it. */
+  base?: RunBase | null;
 };
+
+/** The base of a service: the same service at the commit the task's branch started from, run by the editor. */
+export type RunBase = {
+  /** The service it is the base of. */
+  name: string;
+  state: 'starting' | 'running' | 'failed';
+  address: string | null;
+  /** The branch it is the task's start on, and the commit, short. */
+  branch: string;
+  commit: string;
+  note: string | null;
+  termId: number | null;
+};
+
+/** Starts the base of a service of the task, on a port of its own. */
+export function runStartBase(taskId: string, service: string) {
+  return core.request<RunState>('run.startBase', { taskId, service });
+}
+
+/** Stops the base the editor runs for the task. */
+export function runStopBase(taskId: string) {
+  return core.request<RunState>('run.stopBase', { taskId });
+}
 
 /** Switches on or off that a Python service the task starts has the editor's sampler in it. A restart takes it up. */
 export function runSampler(taskId: string, on: boolean) {

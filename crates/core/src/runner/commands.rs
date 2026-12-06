@@ -8,6 +8,8 @@
 //!   (without `service`, start and restart take the chosen profile and stop takes everything),
 //!   `run.profile { name }`, `run.saveProfile { name, services, was? }`, `run.removeProfile { name }`,
 //!   `deps.install` and `db.reset { service }`.
+//! - `run.startBase { service }` starts the base of a service, the code the task started from,
+//!   on a port of its own, and `run.stopBase` stops it (see `base`). Both give the state.
 //! - `run.logs { service }` and `run.shell { service }` give `{ termId }`.
 //! - `env.get` and `env.set { name, value }` give the task's environment with
 //!   every secret masked; `value: null` takes the task's own value away.
@@ -63,6 +65,11 @@ fn wanted(manager: &Manager, project_id: &str) -> Option<Vec<String>> {
 
 fn trace_key(task_id: &str) -> String {
     format!("task.{task_id}.run.trace")
+}
+
+/// Where the base the editor runs for a task answers, for the API view to compare with.
+pub(crate) fn base_key(task_id: &str) -> String {
+    format!("task.{task_id}.run.base")
 }
 
 fn sampler_key(task_id: &str) -> String {
@@ -231,7 +238,24 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
     let done = match method {
         "run.start" => runner.start(&place, one.or_else(|| wanted(manager, project_id)).as_deref()).map(|()| None),
         "run.restart" => runner.restart(&place, one.or_else(|| wanted(manager, project_id)).as_deref()).map(|()| None),
-        "run.stop" => runner.stop(&place, service).map(|()| None),
+        "run.stop" => {
+            // With everything, the base stops too: the API view no longer has it to compare with.
+            if service.is_none() {
+                let _ = manager.store().set_setting(&base_key(task_id), None);
+            }
+            runner.stop(&place, service).map(|()| None)
+        }
+        "run.startBase" => {
+            let base = manager.task(task_id)?.row.base_branch;
+            runner
+                .start_base(&place, base.as_deref(), text(params, "service")?)
+                .and_then(|()| manager.store().set_setting(&base_key(task_id), runner.base_address(task_id).as_deref()))
+                .map(|()| None)
+        }
+        "run.stopBase" => {
+            runner.stop_base(task_id);
+            manager.store().set_setting(&base_key(task_id), None).map(|()| None)
+        }
         "run.shell" => runner.shell(&place, text(params, "service")?).map(|term_id| Some(json!({ "termId": term_id }))),
         "run.profile" => {
             let name = text(params, "name")?;

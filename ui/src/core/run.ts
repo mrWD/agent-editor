@@ -60,6 +60,14 @@ export function givenWords(service: RunService, has: RunResources['has']): strin
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
+/** The base of a service in a sentence: what runs, of which commit, and where it answers. */
+export function baseWords(base: NonNullable<RunState['base']>): string {
+  const what = `The base of ${base.name}, ${base.branch} at ${base.commit},`;
+  if (base.state === 'failed') return `${what} did not start. ${base.note ?? ''}`.trim();
+  if (base.state === 'starting') return `${what} is starting at ${base.address ?? 'a port of its own'}.`;
+  return `${what} runs at ${base.address}. The API view compares the task with it.`;
+}
+
 /** The rows of the table: what the chosen profile starts, and whatever else is not at rest. */
 export function shownServices(run: RunState): RunService[] {
   return run.services.filter((service) => service.inProfile || service.state !== 'stopped');

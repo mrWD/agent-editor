@@ -292,6 +292,48 @@ test.describe('Running the project of a task', () => {
     // A database whose image starts it says nothing here: its command is not in the files.
     await expect(app.service('db').locator('.run-given')).toHaveCount(0);
   });
+  test('the base of a service is started by the editor at the commit the task began from, on a port of its own', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    // A service that says who it is and where it listens, by the port it is given. The base has it as "the base".
+    const web = (who: string) =>
+      `web: echo "${who} on $PORT"; printf 'Local: http://localhost:%s/\\n' "$PORT"; exec sleep 60\n`;
+    shop.write('Procfile', web('the base'));
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'A service']);
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(app.taskId());
+    writeFileSync(path.join(folder, 'Procfile'), web('the task'));
+    await openRun(app);
+
+    // Two commands here, so which one's base is picked; nothing runs until it is asked for.
+    const base = app.bottom.getByRole('group', { name: 'The base of a service' });
+    await expect(base).toContainText('the editor runs the same service at the commit this task’s branch began at');
+    await base.getByLabel('The service to run the base of').selectOption('web');
+    await base.getByRole('button', { name: 'Start the base of web' }).click();
+    await expect(base).toContainText(
+      /The base of web, main at [0-9a-f]{7}, runs at localhost:\d+\. The API view compares the task with it\./,
+    );
+    // It is the base's code that runs, and the task's own service is still at rest.
+    await base.getByRole('button', { name: 'Logs of the base' }).click();
+    await expect(app.bottom.getByText('Output of the base of web')).toBeVisible();
+    await expectInLog(app, 'the base on ');
+    await expect(app.service('web')).toContainText('stopped');
+
+    // The API view compares with it without being told where it is.
+    const said = (await base.textContent()) ?? '';
+    const address = /runs at (localhost:\d+)/.exec(said)![1]!;
+    const api = await app.core.request<{ compareWith: string | null }>('api.get', { taskId: app.taskId() });
+    expect(api.compareWith).toBe(address);
+
+    await base.getByRole('button', { name: 'Stop the base' }).click();
+    await expect(base.getByRole('button', { name: 'Start the base of web' })).toBeVisible();
+    const after = await app.core.request<{ compareWith: string | null }>('api.get', { taskId: app.taskId() });
+    expect(after.compareWith).toBeNull();
+  });
 });
 
 test.describe('Docker that is not running', () => {

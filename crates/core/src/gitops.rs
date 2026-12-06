@@ -823,6 +823,31 @@ pub fn names_at(root: &Path, rev_name: &str, folder: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Makes `dir` a working copy of the repository at one commit, on no branch: for running the
+/// code as it was there. A copy that is there already is brought to the commit, with whatever
+/// was changed in it thrown away: it is the editor's own, and nobody works in it.
+pub fn checkout_at(root: &Path, dir: &Path, commit: &str) -> Result<()> {
+    let dir_text = dir.to_string_lossy();
+    if dir.join(".git").exists() {
+        git(dir, &["checkout", "--quiet", "--force", "--detach", commit])?;
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // A folder that was removed by hand is still on git's list: taken off, so it can be made again.
+    let _ = git(root, &["worktree", "prune"]);
+    git(root, &["worktree", "add", "--quiet", "--force", "--detach", &dir_text, commit])
+        .context("git could not make a working copy of the base")?;
+    Ok(())
+}
+
+/// Removes a working copy made by [`checkout_at`]. Nothing is said when it is not there.
+pub fn drop_checkout(root: &Path, dir: &Path) {
+    let _ = git(root, &["worktree", "remove", "--force", &dir.to_string_lossy()]);
+    let _ = git(root, &["worktree", "prune"]);
+}
+
 /// The commit where the task's branch left `base`, if both are known.
 pub fn fork_point(root: &Path, base: &str) -> Option<String> {
     let text = git(root, &["merge-base", base, "HEAD"]).ok()?;

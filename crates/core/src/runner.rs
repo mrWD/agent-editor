@@ -12,6 +12,7 @@
 //!
 //! The functions block and may run Docker. Call them from `spawn_blocking`.
 
+pub mod base;
 mod commands;
 pub mod env;
 pub mod given;
@@ -19,7 +20,7 @@ pub mod resources;
 pub mod trace;
 
 pub use commands::command;
-pub(crate) use commands::place_of;
+pub(crate) use commands::{base_key, place_of};
 
 use crate::terminals::{Terminals, strip_codes};
 use anyhow::{Context, Result, anyhow, bail};
@@ -186,6 +187,8 @@ pub struct RunState {
     pub databases: Vec<Database>,
     /// Whether what is started is started to send traces, and where to.
     pub trace: Traced,
+    /// The base of one of the services, when the editor runs it (see `base`).
+    pub base: Option<base::Base>,
 }
 
 /// The switch that starts services with OpenTelemetry's instrumentation (see `trace`).
@@ -231,6 +234,22 @@ impl Place {
             (Some(_), false) => trace::command(&self.root, command).command,
             (None, _) => command.to_string(),
         }
+    }
+
+    /// What a command of the task is started with: the task's environment, and, when traces are
+    /// wanted and the command starts a Django service, which settings are the service's own. The
+    /// instrumentation is loaded before Django has been told, and without them gives it empty
+    /// ones (see `trace::django_settings`).
+    pub(crate) fn env_for(&self, command: &str) -> Vec<(String, String)> {
+        let mut env = self.env.clone();
+        if self.trace.is_some()
+            && !env.iter().any(|(name, _)| name == "DJANGO_SETTINGS_MODULE")
+            && std::env::var_os("DJANGO_SETTINGS_MODULE").is_none()
+            && let Some(settings) = trace::django_settings(&self.root, command)
+        {
+            env.push(("DJANGO_SETTINGS_MODULE".to_string(), settings));
+        }
+        env
     }
 
     /// A task without its environment: enough for stopping and removing.
@@ -823,6 +842,7 @@ impl Runner {
             dependencies,
             databases: found_databases,
             trace: Traced::default(),
+            base: self.base(place),
         }
     }
 
@@ -944,7 +964,7 @@ impl Runner {
                             root,
                             &place.started_as(&script.command),
                             &format!("run:{}", script.name),
-                            &place.env,
+                            &place.env_for(&script.command),
                         )?;
                     }
                 }
@@ -1103,7 +1123,8 @@ impl Runner {
                         let purpose = format!("run:{}", script.name);
                         if terminals.find(task_id, &purpose).is_none() {
                             let command = place.started_as(&script.command);
-                            let _ = terminals.run(task_id, &place.root, &command, &purpose, &place.env);
+                            let given = place.env_for(&script.command);
+                            let _ = terminals.run(task_id, &place.root, &command, &purpose, &given);
                         }
                     }
                 }
@@ -1137,6 +1158,10 @@ impl Runner {
                 let _ = self.terminals.stop(info.term_id);
             }
         }
+        // "Stop all" stops the base as well: it is something the task runs.
+        if only.is_none() {
+            self.stop_base(task_id);
+        }
         if !self.task_file(task_id).is_file() {
             return Ok(());
         }
@@ -1166,6 +1191,10 @@ impl Runner {
             gone = self.docker(&args, cwd).is_ok();
         }
         let folder = self.task_folder(task_id);
+        // The working copy of the base is on git's list of the repository: taken off it, not only deleted.
+        if self.base_folder(task_id).exists() && root.is_dir() {
+            crate::gitops::drop_checkout(root, &self.base_folder(task_id));
+        }
         if gone {
             let _ = std::fs::remove_dir_all(folder);
         } else {

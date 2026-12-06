@@ -1042,6 +1042,71 @@ async fn with_the_sampler_switched_on_a_service_in_a_container_has_it_mounted_an
 }
 
 #[tokio::test]
+async fn the_base_of_a_service_is_started_by_the_editor_at_the_commit_the_task_left_it_at() {
+    let sandbox = Sandbox::new("run-base");
+    let project_dir = git_project(&sandbox);
+    // The service as the base has it: it says who it is and where it listens, by the port it is given.
+    let web = |who: &str| {
+        format!("web: echo \"{who} on $PORT\"; printf 'Local: http://localhost:%s/\\n' \"$PORT\"; sleep 30\n")
+    };
+    std::fs::write(project_dir.join("Procfile"), web("the base")).unwrap();
+    git(&project_dir, &["add", "."]);
+    git(&project_dir, &["commit", "-q", "-m", "A service"]);
+    let state = AppState::new(sandbox.manager());
+    let project = state.manager.add_project(&project_dir.to_string_lossy(), None).unwrap();
+    let id = idle_task(&state, &project.id).await;
+    let folder = state.manager.cwd(&id).unwrap();
+    assert_ne!(folder, project_dir, "the task works in a copy of its own");
+    // The task changes the service and adds another, and commits neither: its folder is not the base.
+    std::fs::write(folder.join("Procfile"), format!("{}extra: sleep 30\n", web("the task"))).unwrap();
+
+    let before = dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(before["base"], Value::Null);
+    let started = dispatch(&state, "run.startBase", &json!({ "taskId": id, "service": "web" })).await.unwrap();
+    assert_eq!((started["base"]["name"].as_str(), started["base"]["branch"].as_str()), (Some("web"), Some("main")));
+    let up = run_state_until(&state, &id, |s| s["base"]["state"] == "running").await;
+    let base = &up["base"];
+    // Where it listens is what it said, on the port it was given: not the task's.
+    let address = base["address"].as_str().unwrap().to_string();
+    assert!(address.starts_with("localhost:"), "{base}");
+    assert_eq!(base["commit"].as_str().unwrap().len(), 7);
+    // It runs the base's code, in a working copy of its own under the editor's data.
+    let copy = sandbox.data().join("run").join(&id).join("base");
+    assert_eq!(std::fs::read_to_string(copy.join("Procfile")).unwrap(), web("the base"));
+    let term = base["termId"].as_u64().unwrap() as u32;
+    let (said, _) = state.terminals.scrollback(term).unwrap();
+    assert!(String::from_utf8_lossy(&said).contains("the base on "), "{}", String::from_utf8_lossy(&said));
+    // The task's own services are as they were: the base is not one of them.
+    assert_eq!(service(&up, "web")["state"], "stopped");
+
+    // The API view compares with it without being told where it is.
+    let api = dispatch(&state, "api.get", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(api["compareWith"], address.as_str());
+    assert_eq!(api["settings"]["base"], "", "what the user gave for the project is still theirs to give");
+
+    // A service the task added has no base, and neither has one that is not a command.
+    let added = refusal(&state, "run.startBase", json!({ "taskId": id, "service": "extra" })).await;
+    assert!(added.starts_with("The base, main, has no extra to run"), "{added}");
+    let none = refusal(&state, "run.startBase", json!({ "taskId": id, "service": "db" })).await;
+    assert!(none.starts_with("db is not a command this task runs on this computer"), "{none}");
+    // A start that was refused took the base that ran away with it: said plainly by its absence.
+    let after = dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(after["base"], Value::Null);
+
+    // Started again, stopped by itself, and stopped with everything else.
+    dispatch(&state, "run.startBase", &json!({ "taskId": id, "service": "web" })).await.unwrap();
+    run_state_until(&state, &id, |s| s["base"]["state"] == "running").await;
+    let stopped = dispatch(&state, "run.stopBase", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(stopped["base"], Value::Null);
+    assert_eq!(dispatch(&state, "api.get", &json!({ "taskId": id })).await.unwrap()["compareWith"], Value::Null);
+    dispatch(&state, "run.startBase", &json!({ "taskId": id, "service": "web" })).await.unwrap();
+    run_state_until(&state, &id, |s| s["base"]["state"] == "running").await;
+    let all = dispatch(&state, "run.stop", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(all["base"], Value::Null);
+    assert!(state.terminals.list(&id).iter().all(|info| !info.purpose.starts_with("base:")));
+}
+
+#[tokio::test]
 async fn what_an_older_compose_prints_does_not_stop_the_start_and_a_refusal_is_shown_as_docker_put_it() {
     let sandbox = Sandbox::new("run-unset");
     // What Compose 2.15 answers for a service that sets no entrypoint and no command, and for one

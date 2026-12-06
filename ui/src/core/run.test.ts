@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  baseWords,
   canReset,
   databaseWords,
   depsButton,
@@ -221,5 +222,23 @@ describe('what a service is given', () => {
   it('says nothing of a service nothing is known of', () => {
     expect(givenWords(service('dev'), has)).toBeNull();
     expect(givenWords(service('db', { kind: 'docker', given: null }), has)).toBeNull();
+  });
+});
+
+describe('the base of a service, run by the editor', () => {
+  const base = { name: 'api', branch: 'main', commit: '9a2608e', note: null, termId: 4 };
+
+  it('is said with its commit and where it answers', () => {
+    expect(baseWords({ ...base, state: 'running', address: 'localhost:8001' })).toBe(
+      'The base of api, main at 9a2608e, runs at localhost:8001. The API view compares the task with it.',
+    );
+    expect(baseWords({ ...base, state: 'starting', address: 'localhost:8001' })).toBe(
+      'The base of api, main at 9a2608e, is starting at localhost:8001.',
+    );
+  });
+
+  it('says why it did not start', () => {
+    const failed = { ...base, state: 'failed' as const, address: null, note: 'It stopped with code 1.' };
+    expect(baseWords(failed)).toBe('The base of api, main at 9a2608e, did not start. It stopped with code 1.');
   });
 });

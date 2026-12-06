@@ -45,7 +45,7 @@
 
 use super::answers::{self, Difference};
 use super::sets::{self, Request};
-use super::{Failed, Got, HEARD_LATELY, base_address, call, millis, project_key, sender, text, traces, with_kept};
+use super::{Failed, Got, HEARD_LATELY, base_address, call, millis, sender, text, traces, with_kept};
 use crate::preview::Target;
 use crate::tasks::Manager;
 use anyhow::{Result, anyhow, bail};
@@ -120,7 +120,7 @@ pub(crate) fn stop(params: &Value) -> Result<Value> {
 pub(super) fn base_here(kept: &str) -> Result<Target> {
     if kept.trim().is_empty() {
         bail!(
-            "Give the address of a service that runs the base branch, in Set up: the project's own folder started on another port."
+            "Give the address of a service that runs the base branch, in Set up, or start the base of a service in Run: the editor then runs it itself, on a port of its own."
         );
     }
     let (origin, _) = base_address(kept)?;
@@ -370,7 +370,7 @@ pub(crate) fn run(manager: &Manager, params: &Value) -> Result<Value> {
     let flag = |name: &str| params.get(name).and_then(Value::as_bool).unwrap_or(false);
     let base = match flag("base") {
         true => {
-            let kept = manager.store().setting(&project_key(&task.project_id, "base"))?.unwrap_or_default();
+            let kept = super::base_kept(manager, task_id, &task.project_id);
             let base = base_here(&kept)?;
             if base.port == target.port {
                 bail!(

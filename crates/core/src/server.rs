@@ -1293,8 +1293,8 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         }
 
         "run.state" | "run.start" | "run.restart" | "run.stop" | "run.logs" | "run.shell" | "run.profile"
-        | "run.saveProfile" | "run.removeProfile" | "run.trace" | "run.sampler" | "env.get" | "env.set"
-        | "deps.install" | "db.reset" | "resources.get" | "resources.cleanUp" => {
+        | "run.startBase" | "run.stopBase" | "run.saveProfile" | "run.removeProfile" | "run.trace" | "run.sampler"
+        | "env.get" | "env.set" | "deps.install" | "db.reset" | "resources.get" | "resources.cleanUp" => {
             crate::runner::command(state, method, params).await
         }
 
