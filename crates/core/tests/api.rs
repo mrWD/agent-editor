@@ -783,6 +783,23 @@ async fn a_service_that_sends_traces_has_the_time_of_a_request_split_and_weighed
     }
     assert!(went["took"].as_u64().unwrap() < 12_000, "the traces of a run are waited for together, not one by one");
 
+    // A set recorded off a screen, at a service that sends traces: asked alone, each request
+    // says how long it stood in the service's own code, 149 ms, and that is what a worker is
+    // held for. Three of them are 447 ms of work for one worker, and half of that for two.
+    let three: Vec<Value> = (1..=3).map(|n| request("GET", &format!("/traced?n={n}"))).collect();
+    let screen = json!({ "taskId": task_id, "name": "Screen", "requests": three, "together": 3 });
+    asked(&state, "api.keepSet", screen).await.unwrap();
+    let shown = json!({ "taskId": task_id, "address": address, "name": "Screen", "rounds": 1 });
+    let shown = asked(&state, "api.run", shown).await.unwrap();
+    let reckoned = &shown["screen"]["byWorkers"];
+    assert_eq!(reckoned["own"], 447.0, "{shown:#}");
+    let floors = reckoned["workers"].as_array().unwrap();
+    assert_eq!(floors[0], json!({ "workers": 1, "about": 447.0 }));
+    assert_eq!(floors[1], json!({ "workers": 2, "about": 223.5 }));
+    assert!(reckoned["longest"].as_f64().unwrap() < 100.0, "the stand-in answers at once: {reckoned}");
+    // The requests of the screen itself named traces of their own: the table has their split as before.
+    assert_eq!(shown["rows"][0]["task"]["split"]["queries"], 14);
+
     // A request that names its own trace is left to it.
     let own = send(
         "/plain",
@@ -951,6 +968,8 @@ async fn a_set_recorded_off_a_screen_is_sent_as_the_screen_sends_it_and_a_servic
     let alone = screen["alone"].as_f64().unwrap();
     assert!((390.0..700.0).contains(&alone), "four requests of 100 ms one after another: {alone}");
     assert!(wholes.iter().all(|whole| *whole < alone * 0.6), "at once they take far less: {wholes:?} of {alone}");
+    // This service sends no traces, so what more workers would do for the screen is not reckoned.
+    assert_eq!(screen["byWorkers"], Value::Null);
     assert_eq!((apart["warmed"].as_bool(), apart["rounds"].as_u64()), (Some(true), Some(2)));
     assert_eq!(apart["rows"][0]["task"]["times"].as_array().unwrap().len(), 2);
 

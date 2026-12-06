@@ -545,6 +545,31 @@ describe('a set sent as a screen', () => {
     expect(screenRunWords({ against: null, screen: null })).toBeNull();
     expect(screenRunWords({ against: null, screen: { together: 2, task: [], base: null, alone: 5 } })).toBeNull();
   });
+
+  it('says what more workers would do for it, when the service said where the time of each request went', () => {
+    const screen = { together: 6, task: [470], base: null, alone: 600 };
+    const busy = {
+      own: 480,
+      longest: 100,
+      workers: [
+        { workers: 1, about: 480 },
+        { workers: 2, about: 240 },
+        { workers: 4, about: 120 },
+        { workers: 8, about: 100 },
+      ],
+    };
+    expect(screenRunWords({ against: null, screen: { ...screen, byWorkers: busy } })?.workers).toBe(
+      "Asked alone, the requests spend 480 ms in all in the service's own code, and that is work one worker does one request at a time. So the screen takes at least about 480 ms with one worker, 240 ms with 2, 120 ms with 4 and 100 ms with 8; never less than its slowest request, 100 ms. The Run tab says how many workers answer now.",
+    );
+    // Requests that only wait: one worker is as good as many.
+    const waiting = { own: 12, longest: 250, workers: [{ workers: 1, about: 250 }] };
+    expect(screenRunWords({ against: null, screen: { ...screen, byWorkers: waiting } })?.workers).toBe(
+      "Asked alone, the requests spend 12 ms in all in the service's own code, less than the slowest of them takes (250 ms): more workers would not make this screen faster. What it waits for would: the database, other services.",
+    );
+    // A service that sends no traces is not reckoned for.
+    expect(screenRunWords({ against: null, screen })?.workers).toBeNull();
+    expect(screenRunWords({ against: null, screen: { ...screen, byWorkers: null } })?.workers).toBeNull();
+  });
 });
 
 describe('which of its own code a request spent its time in', () => {

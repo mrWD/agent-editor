@@ -32,6 +32,14 @@
 //! as long as all of them one after another, the service is answering them
 //! one at a time, however many it was sent.
 //!
+//! How many workers would make it faster is said from the same round. A
+//! service that sends traces says how long each request, alone, stood in the
+//! service's own code. That is the time it holds a worker for: while it waits
+//! for the database a worker can let another request in, while it computes it
+//! cannot. So over a screen the time in the service's own code adds up and
+//! is shared out among the workers, and no screen is faster than its slowest
+//! request (see [`by_workers`]).
+//!
 //! Only readings are sent unless the user says otherwise: a request that
 //! changes data would change it once in every round, in both services.
 
@@ -150,6 +158,38 @@ fn at_once(
     let mut answers = answers.into_inner().unwrap();
     answers.sort_by_key(|(at, _)| *at);
     answers
+}
+
+/// The numbers of workers a screen is reckoned for.
+const WORKERS: [u32; 4] = [1, 2, 4, 8];
+
+/// How long a screen would take by how many workers answer it. `alone` is what each request
+/// took by itself, `own` how much of that was the service's own code; all in milliseconds.
+///
+/// The time in the service's own code is work only a worker can do, one request at a time, so
+/// with `n` workers it takes the `n`th part of all of it at best. And however many there are,
+/// the screen is not done before its slowest request is. Each number is a floor: what is waited
+/// for together, the database and other services, may slow down under the load of a screen, and
+/// that is not reckoned.
+///
+/// Gives the time in own code in all, the slowest request, and the floor for 1, 2, 4 and 8
+/// workers, up to the first number of them that more workers would not better.
+fn by_workers(alone: &[f64], own: &[f64]) -> Option<Value> {
+    if alone.is_empty() || alone.len() != own.len() {
+        return None;
+    }
+    let round = |ms: f64| (ms * 10.0).round() / 10.0;
+    let longest = alone.iter().copied().fold(0.0, f64::max);
+    let busy: f64 = own.iter().sum();
+    let mut floors: Vec<Value> = Vec::new();
+    for workers in WORKERS {
+        let shared = busy / f64::from(workers);
+        floors.push(json!({ "workers": workers, "about": round(shared.max(longest)) }));
+        if shared <= longest {
+            break;
+        }
+    }
+    Some(json!({ "own": round(busy), "longest": round(longest), "workers": floors }))
 }
 
 /// What one of the two services said to one request, over the rounds.
@@ -371,6 +411,9 @@ pub(crate) fn run(manager: &Manager, params: &Value) -> Result<Value> {
     // A screen is always warmed up one request after another: that round says what each takes alone.
     let warm = rounds > 1 || as_a_screen;
     let mut alone: Vec<Option<f64>> = sent.iter().map(|_| None).collect();
+    // The trace each request of a screen names when it is sent alone: what it then spends in the
+    // service's own code is what it holds a worker for.
+    let mut alone_trace: Vec<Option<String>> = sent.iter().map(|_| None).collect();
     let (mut screens_of_task, mut screens_of_base): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
     let sides = if base.is_some() { 2 } else { 1 };
     let all = sent.len() as u64 * (rounds + u64::from(warm)) * sides;
@@ -460,12 +503,20 @@ pub(crate) fn run(manager: &Manager, params: &Value) -> Result<Value> {
                 };
                 let url = format!("{}{}", service.origin(), request.path);
                 // In the last round the request says which trace it is, unless it names one itself.
+                // So does a request of a screen in the round that warms up, at the task's service:
+                // that is the one time it is asked alone.
+                let alone_of_a_screen = as_a_screen && !counts && !to_the_base;
                 let mut with_trace = None;
-                if last && !headers[at].iter().any(|(name, _)| name.eq_ignore_ascii_case("traceparent")) {
+                if (last || alone_of_a_screen)
+                    && !headers[at].iter().any(|(name, _)| name.eq_ignore_ascii_case("traceparent"))
+                {
                     let (id, header) = traces::begin(task_id);
                     let mut named = headers[at].clone();
                     named.push(("traceparent".into(), header));
-                    side.trace = Some(id);
+                    match alone_of_a_screen {
+                        true => alone_trace[at] = Some(id),
+                        false => side.trace = Some(id),
+                    }
                     with_trace = Some(named);
                 }
                 let sent_with = with_trace.as_ref().unwrap_or(&headers[at]);
@@ -524,6 +575,16 @@ pub(crate) fn run(manager: &Manager, params: &Value) -> Result<Value> {
         });
     }
 
+    // What each request of a screen spent in the service's own code when it was asked alone.
+    // Those traces went out first, so they are long here if they come at all.
+    let own_alone: Option<Vec<f64>> = alone_trace
+        .iter()
+        .map(|id| {
+            let left = until.saturating_duration_since(Instant::now());
+            traces::wait(task_id, id.as_deref()?, left).map(|found| found.own)
+        })
+        .collect();
+
     let rows: Vec<Value> = sent
         .iter()
         .enumerate()
@@ -550,12 +611,20 @@ pub(crate) fn run(manager: &Manager, params: &Value) -> Result<Value> {
         .collect();
     // What the requests took one after another, when every one of them was answered alone.
     let one_by_one: Option<f64> = alone.iter().copied().sum::<Option<f64>>().filter(|_| as_a_screen);
+    // What more workers would do for the screen: only when every request was answered alone and
+    // the service said, for every one, where its time went.
+    let every_alone: Option<Vec<f64>> = alone.iter().copied().collect();
+    let reckoned = match (as_a_screen, every_alone, own_alone) {
+        (true, Some(alone), Some(own)) => by_workers(&alone, &own),
+        _ => None,
+    };
     let screen = as_a_screen.then(|| {
         json!({
             "together": together,
             "task": screens_of_task,
             "base": base.as_ref().map(|_| json!(screens_of_base)),
-            "alone": one_by_one.map(|sum| (sum * 10.0).round() / 10.0)
+            "alone": one_by_one.map(|sum| (sum * 10.0).round() / 10.0),
+            "byWorkers": reckoned
         })
     });
     Ok(json!({
@@ -660,6 +729,25 @@ mod tests {
         let found = compare(&long, &side(200, "x"), &[]);
         assert_eq!(found.answers, "unknown");
         assert!(found.note.unwrap().contains("were not compared"));
+    }
+
+    #[test]
+    fn a_screen_is_reckoned_by_workers_from_what_each_request_does_in_the_services_own_code() {
+        // Six requests of 100 ms, 80 of them the service's own code: one worker does 480 ms of
+        // work, two halve it, four are held up by nothing but the slowest request, and eight add nothing.
+        let found = by_workers(&[100.0; 6], &[80.0; 6]).unwrap();
+        assert_eq!(
+            found,
+            json!({ "own": 480.0, "longest": 100.0, "workers": [
+                { "workers": 1, "about": 480.0 }, { "workers": 2, "about": 240.0 },
+                { "workers": 4, "about": 120.0 }, { "workers": 8, "about": 100.0 }
+            ] })
+        );
+        // Requests that only wait hold no worker: one answers the screen as fast as it can be answered.
+        let waiting = by_workers(&[100.0, 250.0, 90.0], &[4.0, 6.0, 2.0]).unwrap();
+        assert_eq!(waiting["workers"], json!([{ "workers": 1, "about": 250.0 }]));
+        assert_eq!(by_workers(&[], &[]), None);
+        assert_eq!(by_workers(&[10.0], &[]), None, "a request the service said nothing of is not guessed at");
     }
 
     #[test]

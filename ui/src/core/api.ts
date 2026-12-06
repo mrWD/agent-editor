@@ -171,7 +171,18 @@ export type ApiRun = {
    * how long the whole screen took in each round at each service, and what the requests take
    * one after another at the task. Times in milliseconds.
    */
-  screen?: { together: number; task: number[]; base: number[] | null; alone: number | null } | null;
+  screen?: {
+    together: number;
+    task: number[];
+    base: number[] | null;
+    alone: number | null;
+    /**
+     * What more workers would do for the screen, when the service said where the time of each
+     * request went: the time in its own code in all, the slowest request, and the least the
+     * screen takes with each number of workers. Times in milliseconds.
+     */
+    byWorkers?: { own: number; longest: number; workers: { workers: number; about: number }[] } | null;
+  } | null;
 };
 
 /** What the user typed for one operation, kept while they look at another. */
@@ -744,25 +755,44 @@ export function budgetWords(
 }
 
 /**
- * A set sent as a screen, in sentences: how long the whole screen took, and whether the service
- * answers its requests one at a time. `null` for a set sent one request after another.
+ * A set sent as a screen, in sentences: how long the whole screen took, whether the service
+ * answers its requests one at a time, and what more workers would do for it. `null` for a set
+ * sent one request after another.
  */
 export function screenRunWords(
   run: Pick<ApiRun, 'screen' | 'against'>,
-): { whole: string; queue: string | null } | null {
+): { whole: string; queue: string | null; workers: string | null } | null {
   const screen = run.screen;
   const task = screen ? spread(screen.task) : null;
   if (!screen || !task) return null;
   const base = screen.base ? spread(screen.base) : null;
   const sides = base ? `base ${msWords(base.median)}, task ${msWords(task.median)}` : msWords(task.median);
   const whole = `The screen as a whole, up to ${screen.together} requests at once: ${sides}.`;
-  if (screen.alone === null) return { whole, queue: null };
+  const workers = byWorkersWords(screen.byWorkers ?? null);
+  if (screen.alone === null) return { whole, queue: null, workers };
   // Sent at once and still as long as all of them in a row: they were answered one at a time.
   const queued = task.median >= screen.alone * 0.8;
   const queue = queued
     ? `One after another they take ${msWords(screen.alone)} in all, and at once the screen takes as long: the service answers them one at a time. More workers, or less work in each request, is what would make the screen faster.`
     : `One after another they take ${msWords(screen.alone)} in all: the service does answer them side by side.`;
-  return { whole, queue };
+  return { whole, queue, workers };
+}
+
+/**
+ * What more workers would do for a screen, in sentences. The numbers are floors: the time the
+ * requests spend in the service's own code is shared out among the workers, and nothing is
+ * faster than the slowest request.
+ */
+function byWorkersWords(found: NonNullable<ApiRun['screen']>['byWorkers'] | null): string | null {
+  if (!found || found.workers.length === 0) return null;
+  const own = `Asked alone, the requests spend ${msWords(found.own)} in all in the service's own code`;
+  if (found.workers.length === 1)
+    return `${own}, less than the slowest of them takes (${msWords(found.longest)}): more workers would not make this screen faster. What it waits for would: the database, other services.`;
+  const each = found.workers.map((one) =>
+    one.workers === 1 ? `${msWords(one.about)} with one worker` : `${msWords(one.about)} with ${one.workers}`,
+  );
+  const listed = `${each.slice(0, -1).join(', ')} and ${each[each.length - 1]}`;
+  return `${own}, and that is work one worker does one request at a time. So the screen takes at least about ${listed}; never less than its slowest request, ${msWords(found.longest)}. The Run tab says how many workers answer now.`;
 }
 
 // ----- which of the project's own code a request spent its time in -----
