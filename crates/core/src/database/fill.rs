@@ -61,10 +61,12 @@ fn fitting(runner: &Runner, place: &Place, kind: &Kind) -> Vec<Db> {
     databases_of(runner, place)
         .into_iter()
         .filter(|db| !db.shared)
-        .filter(|db| match (kind, db.engine, &db.way) {
-            (Kind::Sqlite, _, Way::File(_)) => true,
-            (Kind::PostgresDump | Kind::Sql, Engine::Postgres, Way::Compose { .. } | Way::Client { .. }) => true,
-            _ => false,
+        .filter(|db| {
+            matches!(
+                (kind, db.engine, &db.way),
+                (Kind::Sqlite, _, Way::File(_))
+                    | (Kind::PostgresDump | Kind::Sql, Engine::Postgres, Way::Compose { .. } | Way::Client { .. })
+            )
         })
         .collect()
 }
