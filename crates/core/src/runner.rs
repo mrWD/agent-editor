@@ -233,6 +233,22 @@ impl Place {
         }
     }
 
+    /// What a command of the task is started with: the task's environment, and, when traces are
+    /// wanted and the command starts a Django service, which settings are the service's own. The
+    /// instrumentation is loaded before Django has been told, and without them gives it empty
+    /// ones (see `trace::django_settings`).
+    pub(crate) fn env_for(&self, command: &str) -> Vec<(String, String)> {
+        let mut env = self.env.clone();
+        if self.trace.is_some()
+            && !env.iter().any(|(name, _)| name == "DJANGO_SETTINGS_MODULE")
+            && std::env::var_os("DJANGO_SETTINGS_MODULE").is_none()
+            && let Some(settings) = trace::django_settings(&self.root, command)
+        {
+            env.push(("DJANGO_SETTINGS_MODULE".to_string(), settings));
+        }
+        env
+    }
+
     /// A task without its environment: enough for stopping and removing.
     pub fn bare(task_id: &str, project: &str, root: &Path) -> Self {
         Self {
@@ -944,7 +960,7 @@ impl Runner {
                             root,
                             &place.started_as(&script.command),
                             &format!("run:{}", script.name),
-                            &place.env,
+                            &place.env_for(&script.command),
                         )?;
                     }
                 }
@@ -1103,7 +1119,8 @@ impl Runner {
                         let purpose = format!("run:{}", script.name);
                         if terminals.find(task_id, &purpose).is_none() {
                             let command = place.started_as(&script.command);
-                            let _ = terminals.run(task_id, &place.root, &command, &purpose, &place.env);
+                            let given = place.env_for(&script.command);
+                            let _ = terminals.run(task_id, &place.root, &command, &purpose, &given);
                         }
                     }
                 }

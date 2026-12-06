@@ -14,7 +14,9 @@
 #
 # With "Trace requests" on as well, the spans of SQLAlchemy's queries are
 # given two things more from here: how many rows a query gave back, and a
-# hash of the values it went with (see `_ae_mark_queries`).
+# hash of the values it went with (see `_ae_mark_queries`). A service in
+# Django gets a span around each of its queries that says the same (see
+# `_ae_mark_django`).
 #
 # What a sample keeps is the functions of the project on the stack, from the
 # outermost in, and what the thread was doing at its innermost: running the
@@ -162,15 +164,32 @@ def _ae_instrument():
         return
     try:
         from opentelemetry.instrumentation.auto_instrumentation import initialize
-
-        initialize()
     except Exception:
         # The packages are not in this environment: the service runs without traces.
         return
+    # The command that wraps a service puts the folder it starts in on the path before it
+    # switches the instrumentation on, and some of it needs that: Django's reads the project's
+    # settings there and then, and gives Django empty ones when it cannot find them. This early
+    # the folder is not on the path yet, so it is put there for as long as that takes.
+    here = os.getcwd()
+    lent = here not in sys.path
+    if lent:
+        sys.path.insert(0, here)
     try:
-        _ae_mark_queries()
+        initialize()
     except Exception:
-        pass
+        return
+    finally:
+        if lent:
+            try:
+                sys.path.remove(here)
+            except ValueError:
+                pass
+    for mark in (_ae_mark_queries, _ae_mark_django):
+        try:
+            mark()
+        except Exception:
+            pass
 
 
 def _ae_mark_queries():
@@ -208,6 +227,62 @@ def _ae_mark_queries():
             pass
 
     event.listen(Engine, "after_cursor_execute", after)
+
+
+def _ae_mark_django():
+    """The same two things for a service in Django, which has no SQLAlchemy to listen to.
+
+    Django lets a program wrap every query a connection runs, and says so in its documentation
+    (`connection.execute_wrappers`). The instrumentation of the driver under it makes a span of
+    its own inside `execute` and ends it there, so nothing can be written to that one from
+    outside. This wrapper makes a span around the query instead, with the same text, the rows
+    and the mark; the editor takes two spans of one query, one within the time of the other,
+    for the one query they are.
+
+    A service that talks to its driver with neither Django nor SQLAlchemy is not marked: there
+    is no place to stand between a program and its driver that the driver itself offers, and
+    one made by force would be a change to what the service runs."""
+    try:
+        from django.db.backends.signals import connection_created
+        from opentelemetry import trace
+    except Exception:
+        # The service is not Django's, or sends no traces: there is nothing to mark.
+        return
+    import hashlib
+
+    tracer = trace.get_tracer("ae.queries")
+
+    def wrapper(execute, sql, params, many, context):
+        try:
+            text = sql if isinstance(sql, str) else str(sql)
+            span = tracer.start_span(text.split(None, 1)[0] if text.strip() else "query",
+                                     kind=trace.SpanKind.CLIENT)
+        except Exception:
+            return execute(sql, params, many, context)
+        try:
+            return execute(sql, params, many, context)
+        finally:
+            try:
+                if span.is_recording():
+                    span.set_attribute("db.system", getattr(context.get("connection"), "vendor", "") or "sql")
+                    span.set_attribute("db.statement", text)
+                    cursor = context.get("cursor")
+                    rows = getattr(cursor, "rowcount", -1)
+                    gives_rows = getattr(getattr(cursor, "cursor", cursor), "description", None) is not None
+                    if not many and isinstance(rows, int) and rows >= 0 and gives_rows:
+                        span.set_attribute("db.response.returned_rows", rows)
+                    mark = hashlib.blake2b(repr(params).encode("utf-8", "replace"), digest_size=8)
+                    span.set_attribute("ae.db.values", mark.hexdigest())
+                span.end()
+            except Exception:
+                pass
+
+    def on_connection(sender, connection, **more):
+        if wrapper not in connection.execute_wrappers:
+            connection.execute_wrappers.append(wrapper)
+
+    # Kept for as long as the service runs: a signal holds its receivers weakly unless told.
+    connection_created.connect(on_connection, weak=False)
 
 
 try:
