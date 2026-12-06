@@ -27,6 +27,7 @@ use crate::tasks::Manager;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// How many profiles a project may keep, and how long a name may be.
 const MAX_PROFILES: usize = 20;
@@ -216,7 +217,7 @@ fn place_with_env(manager: &Manager, task_id: &str) -> Result<(Place, String, (T
     Ok((place, task.row.project_id, (task_env, project_dir)))
 }
 
-fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> Result<Value> {
+fn handle(manager: &Arc<Manager>, runner: &Arc<Runner>, method: &str, params: &Value) -> Result<Value> {
     let task_id = text(params, "taskId")?;
     let (place, project_id, (task_env, project_dir)) = place_with_env(manager, task_id)?;
     let project_id = project_id.as_str();
@@ -236,7 +237,16 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
 
     // Everything from here on changes what the tab shows, in this window and in the others.
     let done = match method {
-        "run.start" => runner.start(&place, one.or_else(|| wanted(manager, project_id)).as_deref()).map(|()| None),
+        "run.start" => {
+            let only = one.or_else(|| wanted(manager, project_id));
+            // A task that is started for the first time may get the project's snapshot into its
+            // new database before anything else is started (see `database::fill`).
+            match crate::database::fill::start_with_snapshot(manager, runner, &place, project_id, only.clone()) {
+                Ok(true) => Ok(None),
+                Ok(false) => runner.start(&place, only.as_deref()).map(|()| None),
+                Err(error) => Err(error),
+            }
+        }
         "run.restart" => runner.restart(&place, one.or_else(|| wanted(manager, project_id)).as_deref()).map(|()| None),
         "run.stop" => {
             // With everything, the base stops too: the API view no longer has it to compare with.

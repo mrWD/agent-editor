@@ -189,6 +189,9 @@ pub struct RunState {
     pub trace: Traced,
     /// The base of one of the services, when the editor runs it (see `base`).
     pub base: Option<base::Base>,
+    /// Why the rest of what was asked for is not started yet, while the snapshot of the project
+    /// is being put into this task's new database (see `database::fill`).
+    pub filling: Option<String>,
 }
 
 /// The switch that starts services with OpenTelemetry's instrumentation (see `trace`).
@@ -562,6 +565,9 @@ pub struct Runner {
     /// Tells every interface that what a task runs has changed. Set by whoever
     /// can reach them; needed where something starts later, with no command to answer.
     told: Arc<OnceLock<Told>>,
+    /// The tasks whose new database is being filled before the rest is started, each with the
+    /// words that say so.
+    filling: Arc<Mutex<HashMap<String, String>>>,
 }
 
 /// A way to say "what this task runs has changed".
@@ -569,7 +575,26 @@ pub type Told = Box<dyn Fn(&str) + Send + Sync>;
 
 impl Runner {
     pub fn new(terminals: Arc<Terminals>, docker: PathBuf, data_dir: PathBuf) -> Self {
-        Self { terminals, docker, data_dir, waiting: Arc::default(), told: Arc::default() }
+        Self { terminals, docker, data_dir, waiting: Arc::default(), told: Arc::default(), filling: Arc::default() }
+    }
+
+    /// Whether the Docker services of a task are being started right now.
+    pub fn is_starting(&self, task_id: &str) -> bool {
+        self.terminals.find(task_id, UP).is_some()
+    }
+
+    /// What is said while the new database of a task is filled before the rest starts. `None` when it is not.
+    pub fn filling(&self, task_id: &str) -> Option<String> {
+        self.filling.lock().unwrap().get(task_id).cloned()
+    }
+
+    /// Says that the rest of a task's start waits for its database to be filled, or, with `None`, that it no longer does.
+    pub fn set_filling(&self, task_id: &str, why: Option<String>) {
+        let mut filling = self.filling.lock().unwrap();
+        match why {
+            Some(why) => filling.insert(task_id.to_string(), why),
+            None => filling.remove(task_id),
+        };
     }
 
     /// Gives the runner its way to tell the interfaces of a change, unless it has one already.
@@ -843,6 +868,7 @@ impl Runner {
             databases: found_databases,
             trace: Traced::default(),
             base: self.base(place),
+            filling: self.filling(task_id),
         }
     }
 
@@ -1158,9 +1184,11 @@ impl Runner {
                 let _ = self.terminals.stop(info.term_id);
             }
         }
-        // "Stop all" stops the base as well: it is something the task runs.
+        // "Stop all" stops the base as well: it is something the task runs. And what waited for
+        // the database to be filled no longer starts after it.
         if only.is_none() {
             self.stop_base(task_id);
+            self.set_filling(task_id, None);
         }
         if !self.task_file(task_id).is_file() {
             return Ok(());

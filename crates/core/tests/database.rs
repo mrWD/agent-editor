@@ -256,9 +256,14 @@ done
 case "$*" in
   *" config --format json") sed "s/__PROJECT__/$project/g" "$here/config.json" ;;
   *" ps --all --format json") [ -f "$here/running" ] && echo '{"Service":"db","State":"running"}'; exit 0 ;;
+  # A start is written down with what it names, in the same log as what is asked inside the container.
+  *" up -d"*) all="$*"; printf 'UP |%s\n' "${all##*--remove-orphans}" >> "$here/asked.log"; touch "$here/running" ;;
+  *" down"*|*" stop "*) rm -f "$here/running" ;;
   *" exec -T "*)
     printf '%s | %s\n' "$options" "$sql" >> "$here/asked.log"
     case "$options $sql" in
+      # How many tables of its own the database has: none, unless the test says otherwise.
+      *pg_class*relkind*) printf 'count\n%s\n' "$(cat "$here/tables" 2>/dev/null || echo 0)" ;;
       *read_only=on*update*) echo 'ERROR:  cannot execute UPDATE in a read-only transaction' >&2; exit 1 ;;
       *information_schema.columns*) printf 'orders,id,integer,NO,"nextval(%s)"\norders,note,character varying(80),YES,\n' "'orders_id_seq'::regclass" | sed '1s/^/table_name,column_name,case,is_nullable,coalesce\n/' ;;
       *pg_indexes*) printf 'tablename,indexname,indexdef,?column?\norders,orders_pkey,CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id),\n' ;;
@@ -659,4 +664,163 @@ async fn a_snapshot_of_a_file_of_sqlite_is_taken_put_back_and_brought_up_by_the_
         asked(&state, "db.restore", json!({ "taskId": id, "database": database, "sure": true })).await.unwrap_err();
     assert!(gone.to_string().contains("There is no snapshot at"), "{gone}");
     assert_eq!(rows().await.unwrap()["rows"][0][0], "2", "what could not be put back changed nothing");
+}
+
+/// Asks for the state of the Database view until what was done about the snapshot is known.
+async fn filled(state: &AppState, task_id: &str) -> Value {
+    for _ in 0..400 {
+        let found = asked(state, "db.get", json!({ "taskId": task_id })).await.unwrap();
+        let running = asked(state, "run.state", json!({ "taskId": task_id })).await.unwrap();
+        if found["filled"].is_object() && running["filling"].is_null() {
+            return found["filled"].clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("nothing was ever said about the snapshot");
+}
+
+#[tokio::test]
+async fn the_snapshot_goes_into_the_empty_database_of_a_task_at_its_first_start_and_never_again() {
+    let sandbox = Sandbox::new("database-fill");
+    let project = sandbox.project();
+    std::fs::write(project.join(".env"), "DATABASE_URL=sqlite:///app.db\n").unwrap();
+    std::fs::write(project.join("Procfile"), "web: sleep 30\n").unwrap();
+    let state = AppState::new(sandbox.manager());
+    let added = state.manager.add_project(&project.to_string_lossy(), None).unwrap();
+    let id = idle_task(&state, &added.id).await;
+    let folder = state.manager.cwd(&id).unwrap();
+    let at = sandbox.data().join("snapshots/shop.sqlite");
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    shop_db(&at, false);
+    let set = json!({ "taskId": id, "snapshot": at.to_string_lossy(), "up": "echo up >> ran.log" });
+    asked(&state, "db.set", set).await.unwrap();
+    let web =
+        |run: &Value| run["services"].as_array().unwrap().iter().find(|one| one["name"] == "web").cloned().unwrap();
+
+    // Off until it is switched on: a start is a start, and nothing is said of the snapshot.
+    let before = asked(&state, "db.get", json!({ "taskId": id })).await.unwrap();
+    assert_eq!((before["settings"]["snapshotOnStart"].clone(), before["filled"].clone()), (json!(false), Value::Null));
+    let plain = asked(&state, "run.start", json!({ "taskId": id })).await.unwrap();
+    assert_eq!((web(&plain)["state"].as_str(), plain["filling"].clone()), (Some("running"), Value::Null));
+    asked(&state, "run.stop", json!({ "taskId": id })).await.unwrap();
+    assert!(!folder.join("app.db").exists());
+
+    // Switched on: the next start puts the snapshot in first, runs the migrations over it, and
+    // only then starts what was asked for.
+    asked(&state, "db.set", json!({ "taskId": id, "snapshotOnStart": true })).await.unwrap();
+    asked(&state, "run.start", json!({ "taskId": id })).await.unwrap();
+    let done = filled(&state, &id).await;
+    assert_eq!(
+        (done["put"].as_bool(), done["ok"].as_bool(), done["database"].as_str(), done["note"].clone()),
+        (Some(true), Some(true), Some("app.db"), Value::Null)
+    );
+    assert!(done["at"].as_u64().unwrap() > 1_700_000_000_000);
+    let rows = || {
+        asked(
+            &state,
+            "db.query",
+            json!({ "taskId": id, "database": "file:app.db", "sql": "select count(*) from orders" }),
+        )
+    };
+    assert_eq!(rows().await.unwrap()["rows"][0][0], "2");
+    assert_eq!(std::fs::read_to_string(folder.join("ran.log")).unwrap(), "up\n");
+    let after = asked(&state, "run.state", json!({ "taskId": id })).await.unwrap();
+    assert_eq!(web(&after)["state"], "running", "what was asked for started once the snapshot was in");
+
+    // Once for a task: what the task did to its rows since is not undone by another start.
+    let change = json!({ "taskId": id, "database": "file:app.db", "sql": "delete from orders", "write": true });
+    asked(&state, "db.query", change).await.unwrap();
+    asked(&state, "run.stop", json!({ "taskId": id })).await.unwrap();
+    asked(&state, "run.start", json!({ "taskId": id })).await.unwrap();
+    assert_eq!(rows().await.unwrap()["rows"][0][0], "0");
+    assert_eq!(std::fs::read_to_string(folder.join("ran.log")).unwrap(), "up\n");
+    asked(&state, "run.stop", json!({ "taskId": id })).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_database_that_has_tables_is_left_exactly_as_it_is() {
+    let sandbox = Sandbox::new("database-fill-not-empty");
+    let project = sandbox.project();
+    std::fs::write(project.join(".env"), "DATABASE_URL=sqlite:///app.db\n").unwrap();
+    std::fs::write(project.join("Procfile"), "web: sleep 30\n").unwrap();
+    // The task's database has the shop's tables already, with rows of its own.
+    shop_db(&project.join("app.db"), true);
+    let state = AppState::new(sandbox.manager());
+    let added = state.manager.add_project(&project.to_string_lossy(), None).unwrap();
+    let id = idle_task(&state, &added.id).await;
+    let at = sandbox.data().join("snapshots/shop.sqlite");
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    shop_db(&at, false);
+    let set = json!({ "taskId": id, "snapshot": at.to_string_lossy(), "snapshotOnStart": true });
+    asked(&state, "db.set", set).await.unwrap();
+
+    asked(&state, "run.start", json!({ "taskId": id })).await.unwrap();
+    let done = filled(&state, &id).await;
+    assert_eq!((done["put"].as_bool(), done["ok"].as_bool()), (Some(false), Some(true)));
+    assert_eq!(
+        done["note"],
+        "app.db has tables already, so the snapshot was not put into it. It can be put back by hand."
+    );
+    // The table only the task's branch has is still there: nothing was replaced.
+    let gifts = json!({ "taskId": id, "database": "file:app.db", "sql": "select count(*) from gifts" });
+    assert_eq!(asked(&state, "db.query", gifts).await.unwrap()["rows"][0][0], "0");
+    // And what was asked for was started all the same.
+    let run = asked(&state, "run.state", json!({ "taskId": id })).await.unwrap();
+    assert_eq!(run["services"][0]["state"], "running");
+    asked(&state, "run.stop", json!({ "taskId": id })).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_database_in_a_container_is_started_alone_and_filled_before_the_rest_is_started() {
+    let sandbox = Sandbox::new("database-fill-docker");
+    let tools = sandbox.0.join("tools");
+    let (state, id) = state_with_docker(&sandbox, fake_docker(&tools, None)).await;
+    let at = sandbox.data().join("snapshots/shop.dump");
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(&at, b"PGDMP\x01 a dump").unwrap();
+    let set = json!({ "taskId": id, "snapshot": at.to_string_lossy(), "snapshotOnStart": true });
+    asked(&state, "db.set", set).await.unwrap();
+    let log = || std::fs::read_to_string(tools.join("asked.log")).unwrap_or_default();
+
+    // A start of another service alone is not a start of the database: nothing is put in by it.
+    asked(&state, "run.start", json!({ "taskId": id, "service": "cache" })).await.unwrap();
+    for _ in 0..100 {
+        if log().contains("UP |") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(log().lines().filter(|line| line.starts_with("UP |")).collect::<Vec<_>>(), ["UP | cache"]);
+    assert_eq!(asked(&state, "db.get", json!({ "taskId": id })).await.unwrap()["filled"], Value::Null);
+    asked(&state, "run.stop", json!({ "taskId": id })).await.unwrap();
+    std::fs::remove_file(tools.join("asked.log")).unwrap();
+
+    // A start of everything: the database alone first, then the snapshot, then the rest.
+    let started = asked(&state, "run.start", json!({ "taskId": id })).await.unwrap();
+    assert!(
+        started["filling"].as_str().is_some_and(|why| why.starts_with("The snapshot is put into db (postgres) first")),
+        "{started}"
+    );
+    let done = filled(&state, &id).await;
+    assert_eq!(
+        (done["put"].as_bool(), done["ok"].as_bool(), done["note"].clone()),
+        (Some(true), Some(true), Value::Null)
+    );
+    for _ in 0..100 {
+        if log().lines().filter(|line| line.starts_with("UP |")).count() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let said = log();
+    let lines: Vec<&str> = said.lines().collect();
+    let at_line =
+        |what: &str| lines.iter().position(|line| line.contains(what)).unwrap_or_else(|| panic!("no {what} in {said}"));
+    assert_eq!(lines[0], "UP | db", "{said}");
+    // It was asked how many tables it has, emptied, given the dump, and only then was the rest started.
+    let (counted, emptied, restored) = (at_line("pg_class"), at_line("drop schema"), at_line("pg_restore"));
+    let rest = lines.iter().rposition(|line| line.starts_with("UP |")).unwrap();
+    assert!(counted < emptied && emptied < restored && restored < rest, "{said}");
+    assert_eq!(lines[rest], "UP |", "everything, as it was asked for: {said}");
+    asked(&state, "run.stop", json!({ "taskId": id })).await.unwrap();
 }

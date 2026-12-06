@@ -21,6 +21,7 @@ import {
   type TaskDatabase,
   type Trial,
   type TrialStep,
+  filledWords,
 } from './database';
 
 const database = (over: Partial<TaskDatabase>): TaskDatabase => ({
@@ -249,5 +250,30 @@ describe('the catalogue, the plan and what stops a table', () => {
       '  Seq Scan on orders, where (status = $1): about 60,000 rows',
     ]);
     expect(planForAgent('select 1', { ...reading, findings: [] }).text).toContain('Nothing in the plan stands out.');
+  });
+});
+
+describe('the snapshot put into the new database of a task by itself', () => {
+  const filled = { at: 1, database: 'db (postgres)', put: true, ok: true, note: null };
+
+  it('says where it went and when', () => {
+    expect(filledWords(filled, '4 min ago')).toEqual({
+      text: 'It was put into db (postgres) when this task was first started, 4 min ago.',
+      bad: false,
+    });
+  });
+
+  it('says why it was left alone, which is nothing wrong, and what went wrong when something did', () => {
+    const left = {
+      ...filled,
+      put: false,
+      note: 'db (postgres) has tables already, so the snapshot was not put into it.',
+    };
+    expect(filledWords(left, 'just now')).toEqual({ text: left.note, bad: false });
+    const failed = { ...filled, put: false, ok: false, note: 'The snapshot was not put in: no such file.' };
+    expect(filledWords(failed, 'just now').bad).toBe(true);
+    // In, and the migrations over it failed: that is wrong, and said as it was.
+    const half = { ...filled, ok: false, note: 'The snapshot is in, and the migrations over it failed: boom' };
+    expect(filledWords(half, 'just now')).toEqual({ text: half.note, bad: true });
   });
 });

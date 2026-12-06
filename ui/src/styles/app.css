@@ -6852,6 +6852,13 @@ button.picked-source:hover {
   font-size: 13px;
 }
 /* The switch that starts services to send traces, and what it could not do */
+/* What was done about the snapshot at the first start of a task; in the accent when it went wrong. */
+.db-filled {
+  margin: 0;
+}
+.db-filled.bad {
+  color: var(--accent);
+}
 /* The base of a service: a sentence, and what can be done with it, on one line. */
 .run-base {
   display: flex;
