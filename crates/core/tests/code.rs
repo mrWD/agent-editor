@@ -365,6 +365,8 @@ async fn search_looks_in_every_task_and_lists_a_file_once_for_its_copies() {
 }
 
 /// Collects what a terminal prints until `wanted` shows up.
+/// Only the tests that are not built on Windows call it, and an unused name there is an error.
+#[cfg(unix)]
 async fn output_until(events: &mut tokio::sync::broadcast::Receiver<TermEvent>, term_id: u32, wanted: &str) -> String {
     let mut printed = String::new();
     let wait = async {
@@ -404,6 +406,11 @@ async fn type_until(
                 if let Ok(TermEvent::Data { term_id: from, bytes, .. }) = events.recv().await
                     && from == term_id
                 {
+                    // The console of Windows asks where the cursor is and prints nothing until it is told.
+                    // In the app the terminal on the screen answers; here nobody else does.
+                    if bytes.windows(4).any(|part| part == b"\x1b[6n") {
+                        terminals.input(term_id, b"\x1b[1;1R").unwrap();
+                    }
                     printed.push_str(&String::from_utf8_lossy(&bytes));
                     if printed.contains(wanted) {
                         break;

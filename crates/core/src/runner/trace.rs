@@ -307,7 +307,9 @@ mod tests {
         assert!(written.contains("AE_PROFILE_TO") && written.contains("sys._current_frames()"));
         assert_eq!(sampler_folder(&data).unwrap(), folder, "asked for again, it is where it was");
         let given = sampler_env(&folder, "http://127.0.0.1:50127/profile/t1", root, Some("/opt/lib"), true);
-        assert_eq!(given[0], ("PYTHONPATH".into(), format!("{}:/opt/lib", folder.display())));
+        // The folders of a path are parted the way this system parts them.
+        let parted = if cfg!(windows) { ';' } else { ':' };
+        assert_eq!(given[0], ("PYTHONPATH".into(), format!("{}{parted}/opt/lib", folder.display())));
         assert_eq!(given[1], ("AE_PROFILE_TO".into(), "http://127.0.0.1:50127/profile/t1".into()));
         assert_eq!(given[2], ("AE_PROFILE_ROOT".into(), "/nowhere".into()));
         assert_eq!(given[3], ("AE_PROFILE_OTEL".into(), "1".into()));
