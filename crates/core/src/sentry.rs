@@ -397,7 +397,13 @@ impl Manager {
     }
 
     /// Starts a task for an issue of Sentry. Its first message is the issue with its newest event.
-    pub async fn sentry_start(self: &Arc<Self>, project_id: &str, issue_id: &str, agent_id: &str) -> Result<TaskInfo> {
+    pub async fn sentry_start(
+        self: &Arc<Self>,
+        project_id: &str,
+        issue_id: &str,
+        agent_id: &str,
+        choices: &[(String, String)],
+    ) -> Result<TaskInfo> {
         if issue_id.is_empty() || !issue_id.chars().all(|digit| digit.is_ascii_digit()) {
             bail!("That is not the number of an issue of Sentry");
         }
@@ -425,7 +431,7 @@ impl Manager {
             title: text(&issue, "title"),
             source: "sentry".into(),
         };
-        self.create_for(project_id, agent_id, &first_message(&issue, event.as_ref()), Some(attached)).await
+        self.create_with(project_id, agent_id, &first_message(&issue, event.as_ref()), Some(attached), choices).await
     }
 }
 
@@ -437,7 +443,8 @@ impl Manager {
 /// - `sentry.join { projectId, slug }` joins a project to one of Sentry's; an empty slug parts them.
 /// - `sentry.issues { projectId }` gives `{ slug, issues: [{ id, key, title, culprit, level, count,
 ///   users, firstSeen, lastSeen, url, taskId }] }`.
-/// - `sentry.start { projectId, issueId, agentId }` starts the task and gives it.
+/// - `sentry.start { projectId, issueId, agentId, options? }` starts the task and gives it. `options`
+///   is what was chosen for the task ahead of its agent, as for `tasks.create`.
 /// - `sentry.times { projectId | taskId, method, path, template? }` gives how long an endpoint takes where
 ///   the app is deployed (see `times`): `{ slug, period, name, environments: [{ environment, p50,
 ///   p95, count }] }`, with `slug: null` for a project joined to none of Sentry's and `name: null`
@@ -474,7 +481,9 @@ pub async fn command(manager: &Arc<Manager>, method: &str, params: &Value) -> Re
                 .await?;
         }
         "sentry.start" => {
-            let task = manager.sentry_start(&needed("projectId")?, &needed("issueId")?, &needed("agentId")?).await?;
+            let choices = crate::server::choices_of(params);
+            let task =
+                manager.sentry_start(&needed("projectId")?, &needed("issueId")?, &needed("agentId")?, &choices).await?;
             return Ok(json!(task));
         }
         other => bail!("Unknown method: {other}"),

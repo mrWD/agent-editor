@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { countWords, holds, ISSUE_SORTS, looked, readSort, wordsOf, type Read } from './issueList';
+import {
+  countWords,
+  cycleWhen,
+  cycleWords,
+  holds,
+  inCycle,
+  ISSUE_SORTS,
+  looked,
+  readSort,
+  statesOf,
+  wordsOf,
+  type Cycle,
+  type Read,
+} from './issueList';
 
 type Row = { key: string; title: string; state: string; at: number; labels: string[]; who: string | null };
 
@@ -83,5 +96,85 @@ describe('how many of a list are on show', () => {
     expect(countWords(3, 12, 'login')).toBe('3 of 12 open');
     expect(countWords(0, 5, 'x', 'unresolved')).toBe('0 of 5 unresolved');
     expect(countWords(5, 5, '   ', 'unresolved')).toBe('5 unresolved');
+    // A state or a cycle that is picked narrows the list as a search does.
+    expect(countWords(4, 12, '', 'open', true)).toBe('4 of 12 open');
+  });
+});
+
+describe('the states of a list, in the order of the work', () => {
+  const read = (key: string, state: string, stateType?: string): Read => ({
+    key,
+    title: key,
+    state,
+    changedAt: 0,
+    stateType,
+  });
+  const linear = [
+    read('APP-1', 'Backlog', 'backlog'),
+    read('APP-2', 'Todo', 'unstarted'),
+    read('APP-3', 'In Progress', 'started'),
+    read('APP-4', 'Triage', 'triage'),
+    read('APP-5', 'Ready for Review', 'started'),
+    read('APP-6', 'Todo', 'unstarted'),
+  ];
+
+  it('puts what is being done first, then what is next, then what nobody looked at, then what waits', () => {
+    expect(statesOf(linear)).toEqual([
+      { state: 'In Progress', count: 1 },
+      { state: 'Ready for Review', count: 1 },
+      { state: 'Todo', count: 2 },
+      { state: 'Triage', count: 1 },
+      { state: 'Backlog', count: 1 },
+    ]);
+    // The same order for the list itself, and the tracker's own among the ones of one state.
+    expect(looked(linear, '', 'state', (one) => one).map((one) => one.key)).toEqual([
+      'APP-3',
+      'APP-5',
+      'APP-2',
+      'APP-6',
+      'APP-4',
+      'APP-1',
+    ]);
+  });
+
+  it('goes by the name where a tracker says nothing of the kind', () => {
+    expect(statesOf([read('#2', 'open'), read('#1', 'closed'), read('#3', 'open')])).toEqual([
+      { state: 'closed', count: 1 },
+      { state: 'open', count: 2 },
+    ]);
+  });
+});
+
+describe('the cycle an issue is planned for', () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = 100 * day;
+  const cycle = (number: number, from: number, name = ''): Cycle => ({
+    number,
+    name,
+    startsAt: now + from * day,
+    endsAt: now + (from + 14) * day,
+  });
+  const [past, current, next, later] = [cycle(40, -20), cycle(41, -3), cycle(42, 11), cycle(43, 25, 'Launch')];
+  const all = [past, current, next, later];
+
+  it('is over, going, the next to begin, or further off', () => {
+    expect(all.map((one) => cycleWhen(one, now, all))).toEqual(['past', 'current', 'next', 'later']);
+  });
+
+  it('is what the issues on show are picked by', () => {
+    expect(inCycle(current, 'current', now, all)).toBe(true);
+    expect(inCycle(next, 'current', now, all)).toBe(false);
+    expect(inCycle(next, 'next', now, all)).toBe(true);
+    // An issue in no cycle is on show with all of them and under "In no cycle" alone.
+    expect(inCycle(null, 'all', now, all)).toBe(true);
+    expect(inCycle(undefined, 'current', now, all)).toBe(false);
+    expect(inCycle(null, 'none', now, all)).toBe(true);
+    expect(inCycle(current, 'none', now, all)).toBe(false);
+  });
+
+  it('is said by its name, or its number, and "now" for the one that is going', () => {
+    expect(cycleWords(current, now)).toBe('Cycle 41, now');
+    expect(cycleWords(next, now)).toBe('Cycle 42');
+    expect(cycleWords(later, now)).toBe('Launch');
   });
 });

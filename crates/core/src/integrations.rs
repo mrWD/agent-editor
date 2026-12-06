@@ -435,6 +435,7 @@ impl Manager {
         key: &str,
         agent_id: &str,
         request: Option<u64>,
+        choices: &[(String, String)],
     ) -> Result<TaskInfo> {
         let already = self
             .store()
@@ -480,7 +481,7 @@ impl Manager {
             None => (None, String::new()),
         };
         let text = format!("{}{note}", first_message(&issue));
-        let task = self.create_on(project_id, agent_id, &text, Some(attached), &[], on).await?;
+        let task = self.create_on(project_id, agent_id, &text, Some(attached), choices, on).await?;
 
         self.linear_started(&task, project_id);
         Ok(task)
@@ -532,6 +533,7 @@ impl Manager {
         key: &str,
         agent_id: &str,
         request: Option<u64>,
+        choices: &[(String, String)],
     ) -> Result<TaskInfo> {
         self.store().project(project_id)?;
         let already = self
@@ -557,7 +559,7 @@ impl Manager {
             None => (None, String::new()),
         };
         let text = format!("{}{note}", first_message(&issue));
-        let task = self.create_on(project_id, agent_id, &text, Some(attached), &[], on).await?;
+        let task = self.create_on(project_id, agent_id, &text, Some(attached), choices, on).await?;
         self.linear_started(&task, project_id);
         Ok(task)
     }
@@ -976,6 +978,8 @@ mod tests {
             assignee: None,
             updated_at: 0,
             links: vec![],
+            state_type: String::new(),
+            cycle: None,
         };
         assert_eq!(
             first_message(&issue),
@@ -1008,6 +1012,8 @@ mod tests {
                 },
                 crate::hosts::IssueLink { title: " ".into(), url: "https://example.com/log".into() },
             ],
+            state_type: "unstarted".into(),
+            cycle: None,
         };
         assert_eq!(
             first_message(&issue),

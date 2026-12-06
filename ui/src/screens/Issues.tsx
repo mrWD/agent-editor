@@ -1,3 +1,4 @@
+import { ChoiceSelects, createChoices } from '../components/AgentChoices';
 import { createDetails, DetailDock, IssuePanel, RequestPanel } from '../components/DetailPanel';
 import { SentryIssues } from '../components/SentryIssues';
 import { requestName, type Detail } from '../core/details';
@@ -10,7 +11,21 @@ import { ago, Chip, StageGlyph } from '../components/bits';
 import { core } from '../core/client';
 import { stageOfTask } from '../core/requests';
 import { stageWord } from '../core/stages';
-import { countWords, ISSUE_SORTS, issueSort, looked, setIssueSort, wordsOf, type IssueSort } from '../core/issueList';
+import {
+  countWords,
+  CYCLE_FILTERS,
+  cycleWords,
+  inCycle,
+  ISSUE_SORTS,
+  issueSort,
+  looked,
+  setIssueSort,
+  statesOf,
+  wordsOf,
+  type CycleFilter,
+  type IssueSort,
+  type Read,
+} from '../core/issueList';
 import {
   agentOf,
   defaultAgentId,
@@ -95,6 +110,12 @@ export function Issues(): JSX.Element {
   const [syncing, setSyncing] = createSignal(false);
   const [problem, setProblem] = createSignal<string | null>(null);
   const [filter, setFilter] = createSignal<Filter>('open');
+  /** Which of the lists is on show: "all" of them, the user's own in Linear ("mine"), or one project's, by its id. */
+  const [section, setSection] = createKept<string>('issues.section', 'all');
+  /** The one state whose issues are on show. Empty for every state. */
+  const [stateFilter, setStateFilter] = createKept<string>('issues.state', '');
+  /** Which issues are on show by the cycle they are planned for. */
+  const [cycleFilter, setCycleFilter] = createKept<CycleFilter>('issues.cycle', 'all');
   // What is typed into the search stays while the window does: coming back from a task, the list is as it was left.
   const [query, setQuery] = createKept('issues.search', '');
   const searching = () => wordsOf(query()).length > 0;
@@ -219,6 +240,8 @@ export function Issues(): JSX.Element {
 
   const agents = () => state.agents.filter((agent) => agent.available);
   const chosenAgent = () => agentId() || defaultAgentId();
+  /** The model and the rest the agent offers to set: a task started here starts with what is picked. */
+  const choices = createChoices(chosenAgent);
 
   // One reading at a time. A reading asked for while one is on its way is not dropped: what the one
   // on its way brings may be older than what it was asked for (a key that was just saved), so another
@@ -312,7 +335,7 @@ export function Issues(): JSX.Element {
       setUnderWay(null);
       setStarting(`${projectId}:${issue.key}`);
       try {
-        go(taskHref(await startIssue(projectId, issue.key, chosenAgent(), source, request)));
+        go(taskHref(await startIssue(projectId, issue.key, chosenAgent(), source, request, choices.choices())));
       } finally {
         setStarting(null);
       }
@@ -377,19 +400,63 @@ export function Issues(): JSX.Element {
     return `${parts.join(', ')} ${parts.length === 1 ? 'is' : 'are'} connected.`;
   });
 
-  /** The issues of a list that are on show: the ones the filter leaves and the search finds, in the order picked. */
-  const shown = (list: Issue[]) =>
-    looked(filter() === 'free' ? list.filter((issue) => !issue.taskId) : list, query(), issueSort(), (issue) => ({
-      key: issue.key,
-      title: issue.title,
-      state: issue.state,
-      changedAt: issue.updatedAt,
-      more: [...issue.labels, issue.assignee],
-    }));
-  /** Why a list that has issues shows none: the search found nothing, or every one has a task. */
+  /** The list on show, as it can be shown now: one that is gone from the screen is all of them. */
+  const sectionNow = () => {
+    if (section() === 'mine') return mine() ? 'mine' : 'all';
+    return (projects() ?? []).some((project) => project.projectId === section()) ? section() : 'all';
+  };
+  const shows = (id: string) => sectionNow() === 'all' || sectionNow() === id;
+  /** Every issue of the lists that are on show, for what the filters offer. */
+  const listed = (): Issue[] => [
+    ...(shows('mine') ? (mine()?.issues ?? []) : []),
+    ...(projects() ?? []).filter((project) => shows(project.projectId)).flatMap((project) => project.issues),
+  ];
+  const readOf = (issue: Issue): Read => ({
+    key: issue.key,
+    title: issue.title,
+    state: issue.state,
+    changedAt: issue.updatedAt,
+    more: [...issue.labels, issue.assignee],
+    stateType: issue.stateType,
+  });
+  /** The states the lists on show have issues in, in the order of the work. */
+  const states = createMemo(() => statesOf(listed().map(readOf)));
+  /** The state picked, while some issue on show is still in it. */
+  const stateNow = () => (states().some((one) => one.state === stateFilter()) ? stateFilter() : '');
+  /** Every cycle some issue is planned for: with none, there is nothing to pick by. */
+  const cycles = createMemo(() =>
+    [...(mine()?.issues ?? []), ...(projects() ?? []).flatMap((one) => one.issues)].flatMap((issue) =>
+      issue.cycle ? [issue.cycle] : [],
+    ),
+  );
+  const cycleNow = (): CycleFilter => (cycles().length > 0 ? cycleFilter() : 'all');
+  /** True while a state or a cycle is picked: fewer issues are on show than there are. */
+  const picking = () => stateNow() !== '' || cycleNow() !== 'all';
+
+  /** The issues of a list that are on show: the ones the filters leave and the search finds, in the order picked. */
+  const shown = (list: Issue[]) => {
+    const now = Date.now();
+    const left = list.filter(
+      (issue) =>
+        (filter() !== 'free' || !issue.taskId) &&
+        (stateNow() === '' || issue.state === stateNow()) &&
+        inCycle(issue.cycle, cycleNow(), now, cycles()),
+    );
+    return looked(left, query(), issueSort(), readOf);
+  };
+  /**
+   * What stands over the first issue of each state when the list is ordered by state: the state
+   * and how many are in it. `null` for every other row, and in every other order.
+   */
+  const groupHead = (list: Issue[], at: number): string | undefined => {
+    if (issueSort() !== 'state' || (at > 0 && list[at - 1]!.state === list[at]!.state)) return undefined;
+    return `${list[at]!.state} · ${list.filter((one) => one.state === list[at]!.state).length}`;
+  };
+  /** Why a list that has issues shows none: the search found nothing, a filter left none, or every one has a task. */
   const noneWords = (list: Issue[], allTaken: string, none: string) => {
     if (list.length === 0) return none;
     if (searching()) return `Nothing here matches “${query().trim()}”.`;
+    if (picking()) return 'Nothing here is in the state and the cycle picked above.';
     return filter() === 'free' ? allTaken : none;
   };
   const used = (kind: 'github' | 'gitlab' | 'linear') => (projects() ?? []).some((project) => project.source === kind);
@@ -451,14 +518,74 @@ export function Issues(): JSX.Element {
             </label>
             <span class="grow" />
             <Show when={agents().length > 0}>
-              <label class="issues-agent">
-                Start with
-                <select value={chosenAgent()} onChange={(event) => setAgentId(event.currentTarget.value)}>
-                  <For each={agents()}>{(agent) => <option value={agent.id}>{agent.name}</option>}</For>
-                </select>
-              </label>
+              <div class="issues-agent">
+                <label class="issues-agent">
+                  Start with
+                  <select value={chosenAgent()} onChange={(event) => setAgentId(event.currentTarget.value)}>
+                    <For each={agents()}>{(agent) => <option value={agent.id}>{agent.name}</option>}</For>
+                  </select>
+                </label>
+                <ChoiceSelects of={choices} what="the task" />
+              </div>
             </Show>
           </div>
+          {/* Which list is on show, and which of its issues: one list at a time reads better than three one under another. */}
+          <Show when={(projects() ?? []).length + (mine() ? 1 : 0) > 1 || states().length > 1 || cycles().length > 0}>
+            <div class="issues-pick">
+              <Show when={(projects() ?? []).length + (mine() ? 1 : 0) > 1}>
+                <div class="switcher" role="group" aria-label="Which list to show">
+                  <button type="button" aria-pressed={sectionNow() === 'all'} onClick={() => setSection('all')}>
+                    All
+                  </button>
+                  <Show when={mine()}>
+                    {(linear) => (
+                      <button type="button" aria-pressed={sectionNow() === 'mine'} onClick={() => setSection('mine')}>
+                        Assigned to you <span class="count">{linear().issues.length}</span>
+                      </button>
+                    )}
+                  </Show>
+                  <For each={projects() ?? []}>
+                    {(project) => (
+                      <button
+                        type="button"
+                        aria-pressed={sectionNow() === project.projectId}
+                        onClick={() => setSection(project.projectId)}
+                      >
+                        {projectName(project.projectId)} <span class="count">{project.issues.length}</span>
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <span class="grow" />
+              <Show when={states().length > 1}>
+                <label class="issues-agent">
+                  State
+                  <select value={stateNow()} onChange={(event) => setStateFilter(event.currentTarget.value)}>
+                    <option value="">Every state</option>
+                    <For each={states()}>
+                      {(one) => (
+                        <option value={one.state}>
+                          {one.state} ({one.count})
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                </label>
+              </Show>
+              <Show when={cycles().length > 0}>
+                <label class="issues-agent" title="The cycle an issue of Linear is planned for">
+                  Cycle
+                  <select
+                    value={cycleNow()}
+                    onChange={(event) => setCycleFilter(event.currentTarget.value as CycleFilter)}
+                  >
+                    <For each={CYCLE_FILTERS}>{([value, words]) => <option value={value}>{words}</option>}</For>
+                  </select>
+                </label>
+              </Show>
+            </div>
+          </Show>
           <p class="fine">
             Starting a task from a Linear issue moves the issue to In progress; merging its request moves it to Done.
           </p>
@@ -548,13 +675,14 @@ export function Issues(): JSX.Element {
             )}
           </Show>
 
-          <Show when={mine()}>
+          <Show when={shows('mine') && mine()}>
             {(linear) => (
               <section class="stage" aria-label="Assigned to you in Linear">
                 <div class="stage-head">
                   <h2 class="stage-title">Assigned to you in Linear</h2>
                   <span class="stage-note">
-                    {countWords(shown(linear().issues).length, linear().issues.length, query())} · every team
+                    {countWords(shown(linear().issues).length, linear().issues.length, query(), 'open', picking())} ·
+                    every team
                   </span>
                 </div>
                 <Show when={linear().problem}>
@@ -570,10 +698,10 @@ export function Issues(): JSX.Element {
                   </p>
                 </Show>
                 <For each={shown(linear().issues)}>
-                  {(issue) => {
+                  {(issue, at) => {
                     const task = () => (issue.taskId ? state.tasks[issue.taskId] : undefined);
                     return (
-                      <div class="stage-row issue-row">
+                      <div class="stage-row issue-row" data-group={groupHead(shown(linear().issues), at())}>
                         <a class="issue-key" href={issue.url} target="_blank" rel="noreferrer">
                           {issue.key}
                         </a>
@@ -593,7 +721,10 @@ export function Issues(): JSX.Element {
                         >
                           {issue.title}
                         </button>
-                        <span class="issue-state">{issue.state}</span>
+                        <span class="issue-state">
+                          {issue.state}
+                          <Show when={issue.cycle}>{(cycle) => <> · {cycleWords(cycle(), Date.now())}</>}</Show>
+                        </span>
                         <Show
                           when={task()}
                           fallback={
@@ -665,7 +796,7 @@ export function Issues(): JSX.Element {
             <p class="soft">No projects yet. Start a task from Home and its folder becomes a project.</p>
           </Show>
 
-          <For each={projects() ?? []}>
+          <For each={(projects() ?? []).filter((project) => shows(project.projectId))}>
             {(project) => (
               <section class="stage">
                 <div class="stage-head">
@@ -673,7 +804,7 @@ export function Issues(): JSX.Element {
                   <span class="stage-note">
                     {project.source === 'none'
                       ? 'No tracker: its remote is not on GitHub or GitLab, and no Linear team is set'
-                      : `${project.label} · ${countWords(shown(project.issues).length, project.issues.length, query())}`}
+                      : `${project.label} · ${countWords(shown(project.issues).length, project.issues.length, query(), 'open', picking())}`}
                   </span>
                   <span class="grow" />
                   <Show
@@ -740,10 +871,10 @@ export function Issues(): JSX.Element {
                   </p>
                 </Show>
                 <For each={shown(project.issues)}>
-                  {(issue) => {
+                  {(issue, at) => {
                     const task = () => (issue.taskId ? state.tasks[issue.taskId] : undefined);
                     return (
-                      <div class="stage-row issue-row">
+                      <div class="stage-row issue-row" data-group={groupHead(shown(project.issues), at())}>
                         <a class="issue-key" href={issue.url} target="_blank" rel="noreferrer">
                           {issue.key}
                         </a>
@@ -764,7 +895,10 @@ export function Issues(): JSX.Element {
                           {issue.title}
                         </button>
                         <For each={issue.labels.slice(0, 3)}>{(label) => <span class="tag">{label}</span>}</For>
-                        <span class="issue-state">{issue.state}</span>
+                        <span class="issue-state">
+                          {issue.state}
+                          <Show when={issue.cycle}>{(cycle) => <> · {cycleWords(cycle(), Date.now())}</>}</Show>
+                        </span>
                         <Show
                           when={task()}
                           fallback={
@@ -819,7 +953,16 @@ export function Issues(): JSX.Element {
             )}
           </For>
 
-          <SentryIssues agentId={chosenAgent()} onlyFree={filter() === 'free'} query={query()} sort={issueSort()} />
+          {/* The errors of Sentry are a list of their own: on show with all of them, not under one project's. */}
+          <Show when={sectionNow() === 'all'}>
+            <SentryIssues
+              agentId={chosenAgent()}
+              options={choices.choices()}
+              onlyFree={filter() === 'free'}
+              query={query()}
+              sort={issueSort()}
+            />
+          </Show>
         </div>
       </main>
       <Show when={underWay()}>

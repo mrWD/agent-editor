@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, on, Show, type JSX } from 'solid-js';
 import { createKept, recall, remember } from '../core/kept';
+import { kindOf } from '../components/AgentChoices';
 import { TASK_DRAFT } from '../components/PreviewApi';
 import { go, RACE_VIEW, taskHref } from '../app/router';
 import { ago, Chip, money } from '../components/bits';
@@ -264,7 +265,7 @@ function NewTask(): JSX.Element {
         onInput={(event) => setWhat(event.currentTarget.value)}
       />
       <select
-        class="select-button"
+        class="select-button icon-folder"
         aria-label="Project"
         value={projectId()}
         onChange={(event) => setProjectId(event.currentTarget.value)}
@@ -288,7 +289,7 @@ function NewTask(): JSX.Element {
         </Show>
       </Show>
       <select
-        class="select-button"
+        class="select-button icon-agent"
         aria-label="Agent"
         value={agentId()}
         style={{ display: racing() ? 'none' : undefined }}
@@ -307,9 +308,9 @@ function NewTask(): JSX.Element {
       <For each={offered()}>
         {(option) => (
           <select
-            class="select-button task-option"
+            class={`select-button task-option icon-${kindOf(option)}`}
             aria-label={option.name}
-            title={option.description ?? `${option.name} of the new task`}
+            title={`${option.name}: ${option.description ?? `${option.name} of the new task`}`}
             value={valueOf(option)}
             onChange={(event) =>
               setPicked({
@@ -454,11 +455,20 @@ function Stage(props: {
         <For each={props.tasks}>
           {(task) => (
             <div class="stage-row">
-              <span class="project">{projectName(task.info.projectId)}</span>
+              {/* The issue a task is for stands over its project: the room is there, and the row keeps its width for the name. */}
+              <span class="project-cell">
+                <Show when={task.info.issue}>
+                  {(issue) => (
+                    <span class="issue-of mono" title={`The issue this task is for: ${issue().key}`}>
+                      {issue().key}
+                    </span>
+                  )}
+                </Show>
+                <span class="project">{projectName(task.info.projectId)}</span>
+              </span>
               <a class="name" href={taskHref(task.info.id)}>
                 {task.info.title}
               </a>
-              <Show when={task.info.issue}>{(issue) => <span class="tag mono">{issue().key}</span>}</Show>
               <Show when={task.info.race}>
                 <a
                   class="tag race-tag"

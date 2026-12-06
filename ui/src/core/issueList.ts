@@ -29,7 +29,71 @@ export type Read = {
   changedAt: number;
   /** Whatever else its row shows and can be searched for: labels, who has it. */
   more?: readonly (string | null)[];
+  /** What kind of state it is, where the tracker says: the order of the work goes by it. */
+  stateType?: string;
 };
+
+/**
+ * Where a kind of state stands in the order of the work: what is being done first, then what is
+ * next, then what nobody has looked at, then what waits. A team calls its states what it likes,
+ * and the alphabet puts "Backlog" before "In Progress"; Linear says of each what kind it is.
+ */
+const STATE_ORDER = ['started', 'unstarted', 'triage', 'backlog'];
+
+function stateRank(read: Pick<Read, 'stateType'>): number {
+  const at = STATE_ORDER.indexOf(read.stateType ?? '');
+  return at === -1 ? STATE_ORDER.length : at;
+}
+
+/** The states a list has issues in, each with how many, in the order of the work and then by name. */
+export function statesOf(reads: readonly Read[]): { state: string; count: number }[] {
+  const found = new Map<string, { state: string; count: number; rank: number }>();
+  for (const read of reads) {
+    const one = found.get(read.state) ?? { state: read.state, count: 0, rank: stateRank(read) };
+    one.count += 1;
+    found.set(read.state, one);
+  }
+  return [...found.values()]
+    .sort((a, b) => a.rank - b.rank || byText(a.state, b.state))
+    .map(({ state, count }) => ({ state, count }));
+}
+
+// ----- cycles -----
+
+/** A cycle an issue is planned for: when it begins and ends, in milliseconds. */
+export type Cycle = { number: number; name: string; startsAt: number; endsAt: number };
+
+/** Which issues are on show by their cycle: all of them, the ones of the cycle that is going, of the one after it, or of none. */
+export type CycleFilter = 'all' | 'current' | 'next' | 'none';
+
+export const CYCLE_FILTERS: readonly (readonly [CycleFilter, string])[] = [
+  ['all', 'Every cycle'],
+  ['current', 'This cycle'],
+  ['next', 'Next cycle'],
+  ['none', 'In no cycle'],
+];
+
+/** Where a cycle stands at a moment: over, going, the next to begin, or further off. */
+export function cycleWhen(cycle: Cycle, now: number, all: readonly Cycle[]): 'past' | 'current' | 'next' | 'later' {
+  if (cycle.endsAt <= now) return 'past';
+  if (cycle.startsAt <= now) return 'current';
+  // The next one is the first to begin after now, of each team alike: teams share a calendar or do not.
+  const soonest = Math.min(...all.filter((one) => one.startsAt > now).map((one) => one.startsAt));
+  return cycle.startsAt === soonest ? 'next' : 'later';
+}
+
+/** Whether an issue is on show under a filter of cycles. */
+export function inCycle(cycle: Cycle | null | undefined, filter: CycleFilter, now: number, all: readonly Cycle[]) {
+  if (filter === 'all') return true;
+  if (filter === 'none') return !cycle;
+  return Boolean(cycle) && cycleWhen(cycle!, now, all) === filter;
+}
+
+/** A cycle as a row says it: its name, or "Cycle 42", and "now" for the one that is going. */
+export function cycleWords(cycle: Cycle, now: number): string {
+  const name = cycle.name.trim() || `Cycle ${cycle.number}`;
+  return cycle.startsAt <= now && now < cycle.endsAt ? `${name}, now` : name;
+}
 
 /** The words of a search: what is typed, in small letters, cut at the spaces. */
 export function wordsOf(query: string): string[] {
@@ -59,15 +123,19 @@ export function looked<T>(list: readonly T[], query: string, sort: IssueSort, re
     oldest: (a, b) => a.changedAt - b.changedAt,
     name: (a, b) => byText(a.title, b.title),
     key: (a, b) => byText(a.key, b.key),
-    state: (a, b) => byText(a.state, b.state),
+    // In the order of the work where the tracker says what kind a state is, then by its name.
+    state: (a, b) => stateRank(a) - stateRank(b) || byText(a.state, b.state),
   };
   // Sorting keeps the order of what compares the same, in every engine the interface runs in.
   return found.sort((a, b) => order[sort](read(a), read(b)));
 }
 
-/** "12 open", or with a search "3 of 12 open": how many of a list are on show. */
-export function countWords(shown: number, all: number, query: string, word = 'open'): string {
-  return wordsOf(query).length === 0 ? `${all} ${word}` : `${shown} of ${all} ${word}`;
+/**
+ * "12 open", or "3 of 12 open" when a search or a filter leaves fewer on show: how many of a
+ * list are on show. `narrowed` says that something besides the search narrows the list.
+ */
+export function countWords(shown: number, all: number, query: string, word = 'open', narrowed = false): string {
+  return wordsOf(query).length === 0 && !narrowed ? `${all} ${word}` : `${shown} of ${all} ${word}`;
 }
 
 /** Where the order is kept: in this browser, as the theme is. */

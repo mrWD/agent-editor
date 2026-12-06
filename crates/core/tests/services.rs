@@ -152,7 +152,7 @@ async fn a_merge_request_is_opened_merged_and_the_task_cleaned_up() {
     dispatch(&state, "issues.list", &json!({})).await.unwrap();
     let mut events = manager.subscribe();
     let mut everything = manager.subscribe();
-    let task = manager.start_issue(&project.id, "#12", "mock", None).await.unwrap();
+    let task = manager.start_issue(&project.id, "#12", "mock", None, &[]).await.unwrap();
     let id = task.row.id.clone();
     until(&mut events, &id, |e| state_is(e, "idle")).await;
     manager.prompt(&id, "Change the limit".into()).await.unwrap();

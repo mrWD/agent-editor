@@ -126,6 +126,26 @@ pub struct Issue {
     /// Sentry it was made from; an issue may have nothing but that.
     #[serde(default)]
     pub links: Vec<IssueLink>,
+    /// What kind of state it is in, where the tracker says: Linear's "triage", "backlog",
+    /// "unstarted" or "started". A list is put in the order of the work by this, not by the
+    /// names a team gave its states. Empty where the tracker has no such thing.
+    #[serde(default)]
+    pub state_type: String,
+    /// The cycle it is planned for, where the tracker has cycles and it is in one.
+    #[serde(default)]
+    pub cycle: Option<IssueCycle>,
+}
+
+/// A cycle of Linear: a stretch of days a team plans its work for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueCycle {
+    pub number: u64,
+    /// The name the team gave it. Empty for one that has only its number.
+    pub name: String,
+    /// When it begins and ends, in milliseconds.
+    pub starts_at: u64,
+    pub ends_at: u64,
 }
 
 /// Something attached to an issue.
@@ -319,6 +339,8 @@ pub fn parse_github_issues(json: &str) -> Result<Vec<Issue>> {
                 assignee: names(item, "assignees", "login").into_iter().next(),
                 updated_at: parse_time(&text_of(item, "updatedAt")),
                 links: vec![],
+                state_type: String::new(),
+                cycle: None,
             }
         })
         .collect())
@@ -343,6 +365,8 @@ pub fn parse_gitlab_issues(json: &str) -> Result<Vec<Issue>> {
                 assignee: names(item, "assignees", "username").into_iter().next(),
                 updated_at: parse_time(&text_of(item, "updated_at")),
                 links: vec![],
+                state_type: String::new(),
+                cycle: None,
             }
         })
         .collect())
@@ -566,6 +590,14 @@ pub fn parse_linear_issues(answer: &Value) -> Result<Vec<Issue>> {
                 .map(|link| IssueLink { title: text_of(link, "title"), url: text_of(link, "url") })
                 .filter(|link| !link.url.is_empty())
                 .collect(),
+            state_type: item.pointer("/state/type").and_then(Value::as_str).unwrap_or_default().to_string(),
+            cycle: item.get("cycle").filter(|cycle| cycle.is_object()).map(|cycle| IssueCycle {
+                // Linear writes the number of a cycle as a number with a point.
+                number: cycle.get("number").and_then(Value::as_f64).unwrap_or(0.0) as u64,
+                name: text_of(cycle, "name"),
+                starts_at: parse_time(&text_of(cycle, "startsAt")),
+                ends_at: parse_time(&text_of(cycle, "endsAt")),
+            }),
         })
         .collect())
 }
@@ -805,7 +837,7 @@ impl Hosts {
         let query = "query($team: String!) { issues(first: 100, orderBy: updatedAt, filter: { \
                      team: { key: { eq: $team } }, state: { type: { nin: [\"completed\", \"canceled\"] } } }) { \
                      nodes { id identifier title url description updatedAt state { name type } \
-                     assignee { name } labels { nodes { name } } } } }";
+                     cycle { number name startsAt endsAt } assignee { name } labels { nodes { name } } } } }";
         parse_linear_issues(&self.linear(key, query, json!({ "team": team }))?)
     }
 
@@ -814,7 +846,7 @@ impl Hosts {
         let query = "query { viewer { assignedIssues(first: 100, orderBy: updatedAt, filter: { \
                      state: { type: { nin: [\"completed\", \"canceled\"] } } }) { \
                      nodes { id identifier title url description updatedAt state { name type } \
-                     assignee { name } labels { nodes { name } } } } } }";
+                     cycle { number name startsAt endsAt } assignee { name } labels { nodes { name } } } } } }";
         parse_linear_issues(&self.linear(key, query, json!({}))?)
     }
 
@@ -823,7 +855,8 @@ impl Hosts {
         // One issue is asked for with what is attached to it. The lists are not: a hundred
         // issues with their attachments is more than Linear answers in one question.
         let query = "query($id: String!) { issue(id: $id) { id identifier title url description updatedAt \
-                     state { name type } assignee { name } labels { nodes { name } } \
+                     state { name type } cycle { number name startsAt endsAt } assignee { name } \
+                     labels { nodes { name } } \
                      attachments(first: 10) { nodes { title url } } } }";
         parse_linear_issues(&self.linear(key, query, json!({ "id": identifier }))?)?
             .into_iter()
@@ -1332,7 +1365,11 @@ mod tests {
             "id": "uuid-1", "identifier": "APP-214", "title": "Login allows unlimited attempts",
             "url": "https://linear.app/x/issue/APP-214", "description": "Limit it.", "updatedAt": "2026-11-12T19:05:30.000Z",
             "state": { "name": "In Progress", "type": "started" }, "assignee": { "name": "Ann" },
-            "labels": { "nodes": [{ "name": "Auth" }] }
+            "labels": { "nodes": [{ "name": "Auth" }] },
+            "cycle": { "number": 42.0, "name": null, "startsAt": "2026-11-09T00:00:00.000Z", "endsAt": "2026-11-23T00:00:00.000Z" }
+        }, {
+            "id": "uuid-2", "identifier": "APP-215", "title": "Some day", "url": "", "description": "",
+            "updatedAt": "", "state": { "name": "Backlog", "type": "backlog" }, "cycle": null
         }] } } });
         let issues = parse_linear_issues(&answer).unwrap();
         assert_eq!(
@@ -1341,6 +1378,12 @@ mod tests {
         );
         assert_eq!(issues[0].labels, vec!["Auth"]);
         assert_eq!(issues[0].assignee.as_deref(), Some("Ann"));
+        // What kind of state it is, and the cycle it is planned for: a cycle without a name has its number.
+        assert_eq!(issues[0].state_type, "started");
+        let cycle = issues[0].cycle.clone().unwrap();
+        assert_eq!((cycle.number, cycle.name.as_str()), (42, ""));
+        assert_eq!(cycle.ends_at - cycle.starts_at, 14 * 24 * 60 * 60 * 1000);
+        assert_eq!((issues[1].state_type.as_str(), issues[1].cycle.clone()), ("backlog", None));
 
         let refused = json!({ "errors": [{ "message": "Authentication required" }] });
         assert!(parse_linear_issues(&refused).unwrap_err().to_string().contains("Authentication required"));

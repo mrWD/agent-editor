@@ -48,6 +48,8 @@ export function sentryNumbers(issue: Pick<SentryIssue, 'count' | 'users'>): stri
 export function SentryIssues(props: {
   /** The agent a task starts with, as picked at the head of the screen. */
   agentId: string;
+  /** What was picked for the task ahead of its agent: its model and the rest the agent offers. */
+  options?: Record<string, string>;
   /** Only the errors nobody works on yet. */
   onlyFree: boolean;
   /** What is typed into the search of the screen: only the errors that hold it are listed. */
@@ -159,9 +161,9 @@ export function SentryIssues(props: {
   };
 
   const start = (projectId: string, issue: SentryIssue) => {
-    const agentId = props.agentId;
+    const [agentId, options] = [props.agentId, props.options ?? {}];
     return act(`start:${issue.id}`, async () => {
-      const info = await core.request<TaskInfo>('sentry.start', { projectId, issueId: issue.id, agentId });
+      const info = await core.request<TaskInfo>('sentry.start', { projectId, issueId: issue.id, agentId, options });
       await addStartedTask(info);
       go(taskHref(info.id));
     });
