@@ -634,6 +634,18 @@ fn terminal_command(
     }
 }
 
+/// What was chosen for a task ahead of its agent, as `options: { "model": "…" }`: a setting's id
+/// and its value. Whatever starts a task takes it: a new task, an issue, an error, a finding.
+pub(crate) fn choices_of(params: &Value) -> Vec<(String, String)> {
+    params
+        .get("options")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, value)| Some((id.clone(), value.as_str()?.to_string())))
+        .collect()
+}
+
 fn text_param<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
     params.get(name).and_then(Value::as_str).ok_or_else(|| anyhow!("Missing parameter: {name}"))
 }
@@ -687,14 +699,7 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
 
         "tasks.list" => Ok(json!(manager.list()?)),
         "tasks.create" => {
-            // What was chosen for the task ahead of its agent, as `{ "model": "…" }`: a setting's id and its value.
-            let choices: Vec<(String, String)> = params
-                .get("options")
-                .and_then(Value::as_object)
-                .into_iter()
-                .flatten()
-                .filter_map(|(id, value)| Some((id.clone(), value.as_str()?.to_string())))
-                .collect();
+            let choices = choices_of(params);
             let task = manager
                 .create_with(
                     text_param(params, "projectId")?,
@@ -1012,9 +1017,9 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             let request = params.get("request").and_then(Value::as_u64);
             // A Linear issue of the user's own may be started in any project, whatever tracker it uses.
             let task = if params.get("source").and_then(Value::as_str) == Some("linear") {
-                manager.start_linear_issue(project, key, agent, request).await?
+                manager.start_linear_issue(project, key, agent, request, &choices_of(params)).await?
             } else {
-                manager.start_issue(project, key, agent, request).await?
+                manager.start_issue(project, key, agent, request, &choices_of(params)).await?
             };
             Ok(json!(task))
         }
