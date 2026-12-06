@@ -2399,6 +2399,10 @@ button.search-link:hover {
   gap: 3px;
 }
 .dock {
+  /* A panel over the page: dragged very tall it leaves the page less room than the page can do with,
+     and what does not fit goes under the panel, not over it. Menus and windows still open above. */
+  position: relative;
+  z-index: 4;
   flex: none;
   display: flex;
   flex-direction: column;
