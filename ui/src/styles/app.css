@@ -6785,6 +6785,16 @@ button.picked-source:hover {
   font-size: 13px;
 }
 /* The switch that starts services to send traces, and what it could not do */
+/* The base of a service: a sentence, and what can be done with it, on one line. */
+.run-base {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.run-base [data-state='failed'] {
+  color: var(--accent);
+}
 .run-trace {
   margin: 0;
 }

@@ -115,6 +115,13 @@ fn project_key(project_id: &str, name: &str) -> String {
     format!("project.{project_id}.api.{name}")
 }
 
+/// Where the base of a task runs: the base the editor itself started for the task in Run, while
+/// there is one, else the address the user gave for the project. Empty when there is neither.
+pub(crate) fn base_kept(manager: &Manager, task_id: &str, project_id: &str) -> String {
+    let kept = |key: String| manager.store().setting(&key).ok().flatten().filter(|at| !at.trim().is_empty());
+    kept(crate::runner::base_key(task_id)).or_else(|| kept(project_key(project_id, "base"))).unwrap_or_default()
+}
+
 /// Where a description was read from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Source {
@@ -392,9 +399,11 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     }
 
     let settings = json!({ "address": set_address, "spec": set_spec, "base": set_base, "headers": headers });
+    // What the task is compared with: the base the editor runs for it, else the one the user gave.
+    let the_base = base_kept(manager, task_id, project_id);
     let sets = sets::kept(manager, project_id);
     // Times and answers are compared only with a base that runs on this computer.
-    let compare_with = measure::base_here(&set_base).ok().map(|base| base.authority());
+    let compare_with = measure::base_here(&the_base).ok().map(|base| base.authority());
     // Where a service of this task sends its traces, when the core listens at all.
     let traces_to = manager.own_address().map(|base| traces::address(&base, task_id));
     let profile_to = manager.own_address().map(|base| profile::address(&base, task_id));
@@ -413,13 +422,13 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     // The description of the base, to say what the task changed.
     let mut contract_note: Option<String> = None;
     let mut against: Option<(String, Option<Value>)> = None;
-    if !set_base.is_empty() {
-        match base_address(&set_base).and_then(|(origin, path)| {
+    if !the_base.is_empty() {
+        match base_address(&the_base).and_then(|(origin, path)| {
             from_service(&origin, path.as_deref(), &[], true)
-                .map_err(|why| anyhow!("Nothing answers at {set_base}, where the base should run ({why})"))?
-                .ok_or_else(|| anyhow!("The service at {set_base} gave no description of its API"))
+                .map_err(|why| anyhow!("Nothing answers at {the_base}, where the base should run ({why})"))?
+                .ok_or_else(|| anyhow!("The service at {the_base} gave no description of its API"))
         }) {
-            Ok((_, base)) => against = Some((set_base.clone(), Some(base))),
+            Ok((_, base)) => against = Some((the_base.clone(), Some(base))),
             Err(error) => contract_note = Some(format!("{error:#}")),
         }
     } else if let Source::File(path) = &source {
@@ -668,7 +677,7 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
     let target = match to_the_base {
         false => Target::parse(address)?,
         true => {
-            let kept = manager.store().setting(&project_key(&task.project_id, "base"))?.unwrap_or_default();
+            let kept = base_kept(manager, task_id, &task.project_id);
             let base = measure::base_here(&kept)?;
             if Target::parse(address).is_ok_and(|task| task.port == base.port) {
                 bail!(

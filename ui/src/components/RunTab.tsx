@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, lazy, on, onCleanup, onMount, Show, Su
 import { createStore, reconcile } from 'solid-js/store';
 import { recallCopy, rememberCopy } from '../core/kept';
 import { core } from '../core/client';
-import { givenWords, readFrom, setRunCount, shownServices, size } from '../core/run';
+import { baseWords, givenWords, readFrom, setRunCount, shownServices, size } from '../core/run';
 import {
   agentOf,
   envGet,
@@ -16,8 +16,10 @@ import {
   runSaveProfile,
   runShell,
   runStart,
+  runStartBase,
   runState,
   runStop,
+  runStopBase,
   type RunProfile,
   type RunResources,
   type RunService,
@@ -267,6 +269,11 @@ export function RunTab(props: { task: Task; visible: boolean }): JSX.Element {
   };
 
   const services = () => run()?.services ?? [];
+  /** The commands of this computer among them: the ones the editor can run the base of. */
+  const commands = () => services().filter((service) => service.kind === 'command');
+  /** The service whose base "Start the base" starts: the one picked, while it is still there. */
+  const [pickedBase, setBaseOf] = createSignal('');
+  const baseOf = () => commands().find((one) => one.name === pickedBase())?.name ?? commands()[0]?.name ?? '';
   const rows = () => {
     const state = run();
     return state ? shownServices(state) : [];
@@ -438,6 +445,67 @@ export function RunTab(props: { task: Task; visible: boolean }): JSX.Element {
               </Show>
             </div>
 
+            <Show when={commands().length > 0}>
+              <div class="fine run-trace run-base" role="group" aria-label="The base of a service">
+                <Show
+                  when={state().base}
+                  fallback={
+                    <>
+                      <span>
+                        To compare the task with where it started from, the editor runs the same service at the commit
+                        this task’s branch began at, on a port of its own.
+                      </span>
+                      <Show when={commands().length > 1}>
+                        <select
+                          class="select-button"
+                          aria-label="The service to run the base of"
+                          value={baseOf()}
+                          onChange={(event) => setBaseOf(event.currentTarget.value)}
+                        >
+                          <For each={commands()}>{(one) => <option value={one.name}>{one.name}</option>}</For>
+                        </select>
+                      </Show>
+                      <button
+                        type="button"
+                        class="btn tiny"
+                        disabled={Boolean(busy())}
+                        onClick={() => act('base', () => runStartBase(taskId, baseOf()))}
+                      >
+                        {busy() === 'base' ? 'Starting the base' : `Start the base of ${baseOf()}`}
+                      </button>
+                    </>
+                  }
+                >
+                  {(base) => (
+                    <>
+                      <span data-state={base().state}>{baseWords(base())}</span>
+                      <Show when={base().termId !== null}>
+                        <button
+                          type="button"
+                          class="btn tiny ghost"
+                          aria-pressed={shown()?.title === `Output of the base of ${base().name}`}
+                          onClick={() => {
+                            const title = `Output of the base of ${base().name}`;
+                            if (shown()?.title === title) setShown(null);
+                            else show({ title, termId: base().termId!, shell: false });
+                          }}
+                        >
+                          Logs of the base
+                        </button>
+                      </Show>
+                      <button
+                        type="button"
+                        class="btn tiny ghost"
+                        disabled={Boolean(busy())}
+                        onClick={() => act('base', () => runStopBase(taskId))}
+                      >
+                        {base().state === 'failed' ? 'Dismiss' : 'Stop the base'}
+                      </button>
+                    </>
+                  )}
+                </Show>
+              </div>
+            </Show>
             <Show when={services().length > 0 && state().trace.sampler === true}>
               <p class="fine run-trace">
                 A Python service started as a command from now on has the editor’s sampler in it: every few milliseconds

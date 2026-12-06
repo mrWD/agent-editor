@@ -314,9 +314,9 @@ export function BaseSamplerHelp(props: { folder: string; postTo: string; base: s
     <section class="api-trace" aria-label="Against the base">
       <h3 class="api-run-title">Against the base</h3>
       <p class="fine" role="note">
-        The base at <span class="mono">{props.base}</span> answered, and no sampler in it said where the time went.
-        Start it again with these in its environment, then compare once more. It is the same sampler the task’s service
-        has; nothing in the project changes.
+        The base at <span class="mono">{props.base}</span> answered, and no sampler in it said where the time went. A
+        base started in Run has the sampler whenever “Profile Python code” is on there. One started by hand is started
+        again with these in its environment; then compare once more.
       </p>
       <pre class="api-body mono" tabindex="0" aria-label="What to start the base with">
         {samplerEnv(props.folder, props.postTo).join('\n')}
