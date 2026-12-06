@@ -88,6 +88,56 @@ test.describe('The projects rail', () => {
     await expect(app.dock).toBeHidden();
   });
 
+  test('with the dock drawn tall the conversation keeps to its own column: its box stays in reach and Collapse can be pressed', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    const title = unique('Describe the limiter');
+    await app.openHome();
+    const taskId = await app.createTask({ text: title, folder: shop.dir });
+    await app.goHome();
+    await app.rail.getByRole('button', { name: 'Expand' }).click();
+
+    // From its shortest up to a little over the half of the window, however many projects the dock lists:
+    // what is left above is then less than the notes and the box of the conversation take.
+    const grip = app.dock.getByRole('separator', { name: 'Drag to make the panel taller or shorter' });
+    const press = async (key: string, times: number) => {
+      await grip.focus();
+      for (let step = 0; step < times; step += 1) await app.page.keyboard.press(key);
+    };
+    await press('ArrowDown', 40);
+    await press('ArrowUp', 14);
+    await expect.poll(async () => (await app.dock.boundingBox())!.height).toBe(120 + 14 * 24);
+    await app.dock.getByRole('link', { name: title }).click();
+    await expect(app.page).toHaveURL(new RegExp(`#/task/${taskId}/code$`));
+
+    // What of the dock's head has something else of the page lying over its middle.
+    const covered = () =>
+      app.dock.evaluate((dock) =>
+        [...dock.querySelectorAll('.dock-head button, .dock-head input')]
+          .filter((control) => {
+            const at = control.getBoundingClientRect();
+            const under = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2);
+            return !under || !control.contains(under);
+          })
+          .map((control) => control.textContent || control.getAttribute('placeholder')),
+      );
+    const send = app.page.getByRole('button', { name: 'Send', exact: true });
+    await expect(send).toBeVisible();
+    const top = (await app.dock.boundingBox())!.y;
+    const box = (await send.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(top);
+    expect(await covered()).toEqual([]);
+
+    // As tall as it goes, the page has less room than it can do with: what does not fit is under the dock.
+    await press('ArrowUp', 40);
+    await expect.poll(async () => (await app.dock.boundingBox())!.height).toBe(720);
+    expect(await covered()).toEqual([]);
+    await app.dock.getByRole('button', { name: 'Collapse' }).click();
+    await expect(app.rail).toBeVisible();
+  });
+
   test('F-07 the keyboard opens the card of a project by focus and closes it with Esc', async ({ app, project }) => {
     const shop = await project();
     const title = unique('Describe the limiter');

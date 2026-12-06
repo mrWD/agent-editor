@@ -952,6 +952,10 @@ textarea::placeholder {
   /* How wide it is comes from the user: see the edge next to it. */
   flex: 0 1 380px;
   min-width: 280px;
+  /* Its notes and the box to type in can be taller than the room there is, with the panel of projects
+     drawn tall under it: then the column scrolls in itself, and never lies over what is below. */
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   background: var(--ground-deep);
@@ -1390,6 +1394,12 @@ button.what.cut:hover {
 }
 .composer {
   position: relative;
+}
+/* The box to type in stays in reach at the foot of its column, whatever scrolls above it. */
+.agent-pane .composer {
+  position: sticky;
+  bottom: 0;
+  background: var(--ground-deep);
 }
 .composer textarea {
   width: 100%;
@@ -2389,6 +2399,10 @@ button.search-link:hover {
   gap: 3px;
 }
 .dock {
+  /* A panel over the page: dragged very tall it leaves the page less room than the page can do with,
+     and what does not fit goes under the panel, not over it. Menus and windows still open above. */
+  position: relative;
+  z-index: 4;
   flex: none;
   display: flex;
   flex-direction: column;

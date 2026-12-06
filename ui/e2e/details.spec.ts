@@ -238,6 +238,27 @@ test.describe('An issue and a request in full', () => {
     await expect(panel(app).getByRole('button', { name: 'Start in editor' })).toHaveCount(0);
   });
 
+  test('a panel that is open while a task is started on its issue leads to that task and offers no second one', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github', issues: ISSUES });
+    const projectId = await app.addProject(shop.dir);
+    await app.page.goto(`${app.core.url}/#/issues`);
+    const row = sectionOf(app, shop).locator('.issue-row').filter({ hasText: '#13' });
+    await row.getByRole('button', { name: 'Orders need pagination' }).click();
+    await expect(panel(app).getByRole('button', { name: 'Start in editor' })).toBeVisible();
+
+    // The task is started from somewhere else: the list hears of it, and so does the panel opened before.
+    const task = await app.core.request<{ id: string }>('issues.start', { projectId, key: '#13', agentId: 'mock' });
+    await expect(row.getByRole('link', { name: 'Open in editor' })).toBeVisible();
+    await expect(panel(app).getByRole('link', { name: 'Open in editor' })).toHaveAttribute(
+      'href',
+      `#/task/${task.id}/code`,
+    );
+    await expect(panel(app).getByRole('button', { name: 'Start in editor' })).toHaveCount(0);
+  });
+
   test('ID-05 "Details" on the card of a pull request opens it whole, with what the reviewers said of it', async ({
     app,
     project,
