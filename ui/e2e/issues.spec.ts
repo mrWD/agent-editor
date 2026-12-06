@@ -86,7 +86,7 @@ test.describe('Issues', () => {
     await expect(app.thoughts.first()).toContainText('Five a minute is enough.');
 
     // The issue stands next to the task's name, as a button that reads it here at the side (ID-10),
-    // and in the task's row on Home.
+    // and in the task's row on Home, over the project the task is in.
     const chip = app.page
       .locator('.subbar')
       .getByRole('button', { name: 'Read #12 here: Login allows unlimited attempts' });
@@ -95,12 +95,41 @@ test.describe('Issues', () => {
     const row = app
       .stage('Your turn')
       .locator('.stage-row', { has: app.page.locator(`a[href="#/task/${taskId}/code"]`) });
-    await expect(row.first()).toContainText(`${shop.name}Login allows unlimited attempts#12`);
+    await expect(row.first()).toContainText(`#12${shop.name}Login allows unlimited attempts`);
+    await expect(row.first().locator('.project-cell .issue-of')).toHaveText('#12');
 
     // The same issue cannot be started twice. The screen offers no button; the core refuses as well.
     await expect(app.core.request('issues.start', { projectId, key: '#12', agentId: 'mock' })).rejects.toThrow(
       'A task for #12 is already open',
     );
+  });
+
+  test('one list is on show at a time when its tab is picked, and the choice is kept', async ({ app, project }) => {
+    const shop = await project({ remote: 'github', issues: ISSUES });
+    const notes = await project({ remote: 'github', issues: [{ number: 4, title: 'Notes lose their order' }] });
+    await app.addProject(shop.dir);
+    await app.addProject(notes.dir);
+    await openIssues(app);
+    const tabs = app.page.getByRole('group', { name: 'Which list to show' });
+    // All of them at first: both projects are listed, one under the other.
+    await expect(tabs.getByRole('button', { name: 'All', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(sectionOf(app, shop).locator('.issue-row')).toHaveCount(2);
+    await expect(sectionOf(app, notes).locator('.issue-row')).toHaveCount(1);
+
+    // The tab of a project says how many issues it has, and leaves that project alone on show.
+    const ofNotes = tabs.getByRole('button', { name: new RegExp(`^${notes.name}\\s*1$`) });
+    await ofNotes.click();
+    await expect(ofNotes).toHaveAttribute('aria-pressed', 'true');
+    await expect(sectionOf(app, notes).locator('.issue-row')).toHaveText([/#4Notes lose their order/]);
+    await expect(sectionOf(app, shop)).toHaveCount(0);
+
+    // Kept: come back to, the screen is on the same list.
+    await app.goHome();
+    await openIssues(app);
+    await expect(ofNotes).toHaveAttribute('aria-pressed', 'true');
+    await expect(sectionOf(app, shop)).toHaveCount(0);
+    await tabs.getByRole('button', { name: 'All', exact: true }).click();
+    await expect(sectionOf(app, shop).locator('.issue-row')).toHaveCount(2);
   });
 
   test('N-18 N-19 the lists are searched by name, key and label, and put in the order picked; the order is kept', async ({

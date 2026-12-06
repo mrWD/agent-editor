@@ -1279,7 +1279,14 @@ export type Issue = {
   updatedAt: number;
   /** The open task that works on this issue, if there is one. */
   taskId: string | null;
+  /** What kind of state it is in, where the tracker says: Linear's "triage", "backlog", "unstarted" or "started". */
+  stateType?: string;
+  /** The cycle it is planned for, where the tracker has cycles and it is in one. Times in milliseconds. */
+  cycle?: IssueCycle | null;
 };
+
+/** A cycle of Linear: a stretch of days a team plans its work for. */
+export type IssueCycle = { number: number; name: string; startsAt: number; endsAt: number };
 
 export type ProjectIssues = {
   projectId: string;
@@ -1329,11 +1336,14 @@ export async function startIssue(
   source?: 'linear',
   /** The number of an open request the issue points at: the task goes on with its branch instead of a new one. */
   request?: number,
+  /** What was picked for the task ahead of its agent: its model and the rest the agent offers to set. */
+  options: Record<string, string> = {},
 ): Promise<string> {
   const info = await core.request<TaskInfo>('issues.start', {
     projectId,
     key,
     agentId,
+    options,
     ...(source ? { source } : {}),
     ...(request ? { request } : {}),
   });

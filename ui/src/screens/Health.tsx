@@ -2,6 +2,7 @@ import { SonarCard } from '../components/SonarCard';
 import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { createKept } from '../core/kept';
 import { go, taskHref } from '../app/router';
+import { ChoiceSelects, createChoices } from '../components/AgentChoices';
 import { whenLabel } from '../components/bits';
 import { core } from '../core/client';
 import {
@@ -37,6 +38,8 @@ export function Health(): JSX.Element {
 
   const agents = () => state.agents.filter((agent) => agent.available);
   const chosenAgent = () => agentId() || defaultAgentId();
+  /** The model and the rest the agent offers to set: a fix starts with what is picked here. */
+  const choices = createChoices(chosenAgent);
   const agentName = () => state.agents.find((agent) => agent.id === chosenAgent())?.name ?? 'an agent';
 
   const load = async () => {
@@ -68,7 +71,9 @@ export function Health(): JSX.Element {
   };
 
   const fix = (finding: Finding) =>
-    act(finding.id, async () => go(taskHref(await createTask(finding.projectId, chosenAgent(), finding.fix))));
+    act(finding.id, async () =>
+      go(taskHref(await createTask(finding.projectId, chosenAgent(), finding.fix, choices.choices()))),
+    );
 
   return (
     <main class="page">
@@ -105,12 +110,15 @@ export function Health(): JSX.Element {
         </Show>
 
         <Show when={(health()?.findings.length ?? 0) > 0 && agents().length > 0}>
-          <label class="issues-agent">
-            Fix with
-            <select value={chosenAgent()} onChange={(event) => setAgentId(event.currentTarget.value)}>
-              <For each={agents()}>{(agent) => <option value={agent.id}>{agent.name}</option>}</For>
-            </select>
-          </label>
+          <div class="issues-agent">
+            <label class="issues-agent">
+              Fix with
+              <select value={chosenAgent()} onChange={(event) => setAgentId(event.currentTarget.value)}>
+                <For each={agents()}>{(agent) => <option value={agent.id}>{agent.name}</option>}</For>
+              </select>
+            </label>
+            <ChoiceSelects of={choices} what="the task that fixes it" />
+          </div>
         </Show>
 
         <section class="stage" aria-label="What is missing">
