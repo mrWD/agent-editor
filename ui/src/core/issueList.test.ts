@@ -143,6 +143,23 @@ describe('the states of a list, in the order of the work', () => {
       { state: 'open', count: 2 },
     ]);
   });
+
+  it('puts what is over after what waits: done, given up, a copy of another issue, and a kind nobody knows last', () => {
+    const over = [
+      read('APP-1', 'Something new', 'a-kind-of-tomorrow'),
+      read('APP-2', 'Duplicate', 'duplicate'),
+      read('APP-3', 'Canceled', 'canceled'),
+      read('APP-4', 'Done', 'completed'),
+      read('APP-5', 'Backlog', 'backlog'),
+    ];
+    expect(statesOf(over).map((one) => one.state)).toEqual([
+      'Backlog',
+      'Done',
+      'Canceled',
+      'Duplicate',
+      'Something new',
+    ]);
+  });
 });
 
 describe('the cycle an issue is planned for', () => {

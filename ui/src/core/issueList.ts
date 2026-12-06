@@ -35,10 +35,12 @@ export type Read = {
 
 /**
  * Where a kind of state stands in the order of the work: what is being done first, then what is
- * next, then what nobody has looked at, then what waits. A team calls its states what it likes,
- * and the alphabet puts "Backlog" before "In Progress"; Linear says of each what kind it is.
+ * next, then what nobody has looked at, then what waits, and last what is over: done, given up,
+ * or a copy of another issue. A team calls its states what it likes, and the alphabet puts
+ * "Backlog" before "In Progress"; Linear says of each what kind it is. A kind that is not known
+ * here comes after all of these.
  */
-const STATE_ORDER = ['started', 'unstarted', 'triage', 'backlog'];
+const STATE_ORDER = ['started', 'unstarted', 'triage', 'backlog', 'completed', 'canceled', 'duplicate'];
 
 function stateRank(read: Pick<Read, 'stateType'>): number {
   const at = STATE_ORDER.indexOf(read.stateType ?? '');
