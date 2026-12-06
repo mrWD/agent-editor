@@ -63,19 +63,19 @@ type Service = {
 /**
  * What a sampler in the service would post around one request that began now and takes 120 ms:
  * it looked every 4 ms, and saw the handler stand in a quadratic walk for the first three
- * quarters and wait for the rest. The base, before the task's change, walked for half of that
- * time and then summed everything up in a function the task no longer has.
+ * quarters and wait for the rest. The base, before the task's change, walked for a fifth of
+ * that time and then summed everything up, in a function the task no longer has.
  */
 function looksAround(now: number, ofTask = true) {
   const nanos = (ms: number) => Math.round((now + ms) * 1_000_000);
   const [samples, ticks]: [unknown[], unknown[]] = [[], []];
   let used = 0;
   for (let at = -40; at <= 400; at += 4) {
-    const walking = at >= 0 && at < 90;
+    const walking = at >= 0 && at < (ofTask ? 90 : 70);
     if (walking) used += 4_000_000;
     ticks.push([nanos(at), used]);
     if (at >= 0 && at < 120) {
-      const inner = ofTask || at < 44 ? ['app/pairs.py', 'pairs', ofTask ? 12 : 9] : ['app/totals.py', 'sum_all', 4];
+      const inner = ofTask || at < 20 ? ['app/pairs.py', 'pairs', ofTask ? 12 : 9] : ['app/totals.py', 'sum_all', 4];
       const stack = walking ? [['app/reports.py', 'report', 30], inner] : [['app/reports.py', 'report', 30]];
       samples.push([nanos(at), walking ? 'own' : 'wait', stack]);
     }
@@ -884,9 +884,10 @@ test.describe('The API of a task', () => {
     const functions = against
       .getByRole('list', { name: 'The functions of the project, the base against the task' })
       .getByRole('listitem');
+    // The one that moved furthest first.
     await expect(functions).toHaveText([
-      /sum_all\s*app\/totals\.py:4\s*gone: it took \d+ ms/,
       /pairs\s*app\/pairs\.py:12\s*\d+ ms → \d+ ms, [\d.]+× dearer/,
+      /sum_all\s*app\/totals\.py:4\s*gone: it took \d+ ms/,
     ]);
     await expect(against.getByRole('note')).toHaveCount(0);
 
@@ -897,5 +898,51 @@ test.describe('The API of a task', () => {
       'The functions of the project in this request, the base against the task, by a sampler in each service:',
     );
     await expect(card).toContainText(/- sum_all \(app\/totals\.py:4\): gone: it took \d+ ms/);
+  });
+
+  test('a measurement that found several things to work on becomes a task for each, and they wait on Home one behind the other', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    task.tracesTo = `${app.core.url}/otlp/${app.taskId()}`;
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    await anyRequest(view, '/traced');
+    const request = view.getByRole('region', { name: 'Request' });
+    await request.getByRole('button', { name: 'Send', exact: true }).click();
+    const answer = request.getByRole('region', { name: 'Answer' });
+    await expect(answer.getByRole('region', { name: 'Where the time went' })).toBeVisible();
+
+    // Two faults the numbers show: a query sent again and again, and a call that failed. That an
+    // index will not help is a finding too, and not a thing to work on.
+    await answer.getByRole('button', { name: 'Write 2 tasks, one for each thing found' }).click();
+    const line = app.page.getByRole('textbox', { name: 'New task' });
+    await expect(line).toHaveValue('GET /traced: one query is sent again and again');
+    const measured = app.page.getByRole('region', { name: 'What goes with the task' });
+    await expect(measured.getByRole('status')).toContainText(
+      '1 more task was written from the same measurement. Starting this one brings up the next: GET /traced: a call to another service fails.',
+    );
+    await measured.getByText('Read it').click();
+    await expect(measured.getByLabel('What was measured')).toContainText(
+      'This task is about one thing in it: this, which the numbers show: One query was sent 13 times for this one request',
+    );
+    await expect(measured.getByLabel('What was measured')).toContainText(
+      'Other tasks, written from the same measurement, are about the other things: leave those as they are.',
+    );
+
+    // Started, the first is on the lists and Home stays, with the next in the box and nothing behind it.
+    await app.page.getByLabel('Agent', { exact: true }).selectOption({ label: 'Practice agent' });
+    await app.page.getByRole('button', { name: 'Start', exact: true }).click();
+    await expect(line).toHaveValue('GET /traced: a call to another service fails');
+    await expect(measured.getByRole('status')).toHaveCount(0);
+    await expect(
+      app.page.getByRole('link', { name: /GET \/traced: one query is sent again and again/ }).first(),
+    ).toBeVisible();
+    // The last one opens as any task does, with its one thing in its first message.
+    await app.page.getByRole('button', { name: 'Start', exact: true }).click();
+    await expect(app.conversation.locator('.bubble').first()).toContainText(
+      'This task is about one thing in it: this, which the numbers show: GET http://prices.local/now answered 404.',
+    );
   });
 });

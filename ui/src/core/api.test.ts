@@ -39,6 +39,7 @@ import {
   spread,
   statusTone,
   taskFromMeasure,
+  tasksFromMeasure,
   timeChange,
   timeParts,
   timesSummary,
@@ -703,6 +704,44 @@ describe('which of its own code a request spent its time in', () => {
       '- GET /report answers the same as before the change, field for field',
       '- it is faster, measured the same way: the same request, sent the same number of times',
     ]);
+    // Several things to work on: a task for each, and each says which one thing it is about.
+    const found = split({
+      findings: [
+        { kind: 'repeated', text: 'One query was sent 13 times for this one request' },
+        { kind: 'not-database', text: '75 % of the time is the service’s own code' },
+        { kind: 'failing-call', text: 'GET http://prices.local/now answered 404' },
+      ],
+    });
+    const each = tasksFromMeasure(many, found, profile());
+    expect(each.map((one) => one.title)).toEqual([
+      // `pairs` is 40 % of the request and `rows` 17 %; `report` only waited.
+      'Make GET /report faster: pairs is 40 % of it',
+      'Make GET /report faster: rows is 17 % of it',
+      'GET /report: one query is sent again and again',
+      // That an index will not help is not a fault to work on.
+      'GET /report: a call to another service fails',
+    ]);
+    const second = each[1]!.text.split('\n');
+    expect(second.slice(0, 4)).toEqual([
+      'GET /report answers 200 in 150 ms (median 150 ms, 148–160 ms over 3). Make it faster without changing what it answers.',
+      '',
+      'This task is about one thing in it: the function rows (app/rows.py:21), which is 26 ms of the request, 17 %.',
+      'Other tasks, written from the same measurement, are about the other things: leave those as they are.',
+    ]);
+    // The numbers come along whole, and what is done says the one thing first.
+    expect(second).toContain('- pairs (app/pairs.py:11): 60 ms, 40 %');
+    expect(second.slice(-4)).toEqual([
+      'Done when:',
+      '- rows takes less of the request than the 26 ms it takes now',
+      '- GET /report answers the same as before the change, field for field',
+      '- it is faster, measured the same way: the same request, sent the same number of times',
+    ]);
+    expect(each[2]!.text).toContain(
+      'This task is about one thing in it: this, which the numbers show: One query was sent 13 times for this one request.',
+    );
+    // One thing, or none, is one task: there is nothing to split.
+    expect(tasksFromMeasure(many, null, profile({ functions: profile().functions.slice(0, 1) }))).toEqual([]);
+    expect(tasksFromMeasure(many, null, null)).toEqual([]);
     // Without a function that stands out, it is called by how long it takes.
     const plain = taskFromMeasure(answer({ status: 200, took: 420 }), null, null);
     expect(plain.title).toBe('Make POST /api/orders faster: it takes 420 ms');

@@ -18,6 +18,7 @@ import {
   sizeWords,
   statusTone,
   taskFromMeasure,
+  tasksFromMeasure,
   tookWords,
   valueKey,
   type ApiAnswer,
@@ -225,6 +226,19 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
   };
   const changesOf = (id: string): ContractChange[] =>
     api()?.contract?.changes.filter((one) => one.operation === id) ?? [];
+
+  /** A task for each thing the measurement of the answer on show found to work on. Empty with fewer than two. */
+  const eachThing = () => {
+    const got = answer();
+    return got ? tasksFromMeasure(got, traced()?.breakdown ?? null, profiled()) : [];
+  };
+  /** They all go to Home: the first is in the box, the others wait their turn behind it. */
+  const writeTasks = () => {
+    const [first, ...more] = eachThing();
+    if (!first) return;
+    remember(TASK_DRAFT, { ...first, taskId, more });
+    location.hash = '#/';
+  };
 
   /** The base's profile of the answer on show. `undefined` until it was asked for. */
   const baseProfiled = (): ApiProfile | null | undefined => {
@@ -826,6 +840,17 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                 </button>
                 <span class="fine">
                   Opens a new task on Home with these numbers as its text. Nothing starts until you start it.
+                </span>
+              </div>
+            </Show>
+            <Show when={eachThing().length > 1}>
+              <div class="api-send">
+                <button type="button" class="btn small ghost" onClick={writeTasks}>
+                  Write {eachThing().length} tasks, one for each thing found
+                </button>
+                <span class="fine">
+                  Each is about one function or one fault and leaves the others alone, so several agents can work at
+                  once, each in its own copy of the code. They wait on Home; you start each one yourself.
                 </span>
               </div>
             </Show>

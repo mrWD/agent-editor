@@ -962,3 +962,66 @@ export function taskFromMeasure(
   );
   return { title, text: lines.join('\n') };
 }
+
+/** A function that is this much of a request is a thing to work on by itself. */
+const OWN_TASK_SHARE = 0.15;
+/** How many tasks are written from one measurement at most. */
+const MOST_TASKS = 6;
+/** What a finding of the breakdown is called as the line of a task. One that names no fault is not a task. */
+const FINDING_TASKS: Record<string, string> = {
+  'same-values': 'one query is sent again with the same values',
+  repeated: 'one query is sent again and again',
+  rows: 'far more rows are read than the answer holds',
+  'many-calls': 'other services are called many times',
+  'failing-call': 'a call to another service fails',
+};
+
+/**
+ * One task for each thing a measurement found to work on, where it found more than one: each
+ * function of the project that is a good part of the request, and each fault the numbers show.
+ * Every task says which one thing it is about and to leave the others alone, so that several
+ * agents can work at once, each in its own copy of the code, without undoing each other. With
+ * fewer than two things there is nothing to split, and the list is empty.
+ */
+export function tasksFromMeasure(
+  answer: Pick<ApiAnswer, 'sent' | 'status' | 'took' | 'runs'>,
+  breakdown: ApiBreakdown | null,
+  profile: ApiProfile | null,
+): { title: string; text: string }[] {
+  const whole = taskFromMeasure(answer, breakdown, profile);
+  const name = whole.title.slice('Make '.length).split(' faster')[0]!;
+  const things: { title: string; about: string; done: string }[] = [];
+  for (const one of profile?.functions ?? []) {
+    if (one.took < (profile!.window || 1) * OWN_TASK_SHARE) continue;
+    const share = percent(one.took, profile!.window);
+    things.push({
+      title: `Make ${name} faster: ${one.name} is ${share} % of it`,
+      about: `the function ${one.name} (${functionPlace(one)}), which is ${msWords(one.took)} of the request, ${share} %`,
+      done: `- ${one.name} takes less of the request than the ${msWords(one.took)} it takes now`,
+    });
+  }
+  for (const one of breakdown?.findings ?? []) {
+    const called = FINDING_TASKS[one.kind];
+    if (!called) continue;
+    things.push({
+      title: `${name}: ${called}`,
+      about: `this, which the numbers show: ${one.text}`,
+      done: '- what the numbers showed is no longer there when the request is measured again',
+    });
+  }
+  if (things.length < 2) return [];
+  const [first, ...measured] = whole.text.split('\n');
+  const closing = measured.lastIndexOf('Done when:');
+  return things.slice(0, MOST_TASKS).map((thing) => ({
+    title: thing.title,
+    text: [
+      first!,
+      '',
+      `This task is about one thing in it: ${thing.about}.`,
+      'Other tasks, written from the same measurement, are about the other things: leave those as they are.',
+      ...measured.slice(0, closing + 1),
+      thing.done,
+      ...measured.slice(closing + 1),
+    ].join('\n'),
+  }));
+}
