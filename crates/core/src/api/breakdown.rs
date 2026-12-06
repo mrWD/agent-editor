@@ -146,6 +146,48 @@ fn covered(spans: &[&Span], from: u64, to: u64) -> u64 {
     sum
 }
 
+/// The text of a query on one line, when its span has one.
+fn text_of(span: &Span) -> Option<String> {
+    said(span, &["db.statement", "db.query.text"]).map(on_one_line)
+}
+
+/// The queries among these spans, each once.
+///
+/// A service is often instrumented at two layers at once: SQLAlchemy, and the driver under it.
+/// One query is then two spans, and neither is the parent of the other: the one of the driver
+/// lies inside the time of the one of SQLAlchemy, with the same text, made by another
+/// instrumentation. Counted as they come, every query of such a service would be two. So a span
+/// that lies within a span of another instrumentation with the same text is the same query seen
+/// again, and is left out. Two spans of one instrumentation are two queries, however they lie:
+/// a service may well send the same query twice at once.
+fn each_once<'a>(queries: &[&'a Span]) -> Vec<&'a Span> {
+    let mut by_text: HashMap<String, Vec<&Span>> = HashMap::new();
+    let mut kept: Vec<&Span> = Vec::new();
+    for span in queries {
+        match text_of(span) {
+            Some(text) => by_text.entry(text).or_default().push(span),
+            // Without a text there is nothing to tell it by: it stays.
+            None => kept.push(span),
+        }
+    }
+    for mut group in by_text.into_values() {
+        // The one that began first comes first, and of two that began together the longer one.
+        group.sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
+        // How late a span of each instrumentation, among those that have begun, ends.
+        let mut ends: HashMap<&str, u64> = HashMap::new();
+        for span in group {
+            let within = ends.iter().any(|(scope, end)| *scope != span.scope.as_str() && *end >= span.end);
+            if !within {
+                kept.push(span);
+                let end = ends.entry(span.scope.as_str()).or_default();
+                *end = (*end).max(span.end);
+            }
+        }
+    }
+    kept.sort_by_key(|span| (span.start, span.end));
+    kept
+}
+
 /// An address without its query and without a name and password, should it carry them.
 fn plain_address(url: &str) -> String {
     let without_query = url.split(['?', '#']).next().unwrap_or_default();
@@ -198,10 +240,9 @@ pub fn of(spans: &[Span], trace: &str) -> Option<Breakdown> {
 
     // The queries, by their text. A span with no text (a connection being opened) is time, not a query.
     let mut by_text: BTreeMap<String, Query> = BTreeMap::new();
-    for span in &queries {
-        let Some(text) = said(span, &["db.statement", "db.query.text"]) else { continue };
+    for span in &each_once(&queries) {
         // By all of the text: two queries that start alike and end differently are two queries.
-        let all = on_one_line(text);
+        let Some(all) = text_of(span) else { continue };
         let text = cut_line(&all);
         let whole = (text != all && all.len() <= MOST_KEPT).then(|| all.clone());
         let rows = said(span, &["db.response.returned_rows"]).and_then(|rows| rows.parse::<u64>().ok());
@@ -514,6 +555,42 @@ mod tests {
         let found = of(&[request(60), big], TRACE).unwrap();
         assert_eq!(found.by_query[0].rows, Some(82_000));
         assert_eq!(kinds(&found), ["rows"]);
+    }
+
+    #[test]
+    fn a_query_seen_by_two_instrumentations_is_one_query() {
+        // As a real service sends it: SQLAlchemy's span, and the driver's inside its time. Both
+        // hang under the request, not one under the other.
+        let seen = |id: &str, scope: &str, start: u64, end: u64, text: &str| {
+            let mut one = query(id, start, end, text);
+            one.scope = scope.into();
+            one
+        };
+        let (orm, driver) = ("opentelemetry.instrumentation.sqlalchemy", "opentelemetry.instrumentation.psycopg2");
+        let by_id = "select sku from orders where id = %(id)s";
+        let mut spans = vec![request(200)];
+        for at in 0..7u64 {
+            spans.push(seen(&format!("o{at}"), orm, at * 10, at * 10 + 6, by_id));
+            spans.push(seen(
+                &format!("d{at}"),
+                driver,
+                at * 10 + 1,
+                at * 10 + 5,
+                "select sku\n  from orders where id = %(id)s",
+            ));
+        }
+        // Two of one instrumentation that ran at once are two queries.
+        spans.push(seen("p1", orm, 100, 120, "select 1"));
+        spans.push(seen("p2", orm, 105, 115, "select 1"));
+        // One the driver sent by itself, with no SQLAlchemy around it, is a query too.
+        spans.push(seen("lone", driver, 150, 155, "select now()"));
+        let found = of(&spans, TRACE).unwrap();
+        assert_eq!(found.queries, 10, "seven, two and one: {:?}", found.by_query);
+        let asked = found.by_query.iter().find(|query| query.text == by_id).unwrap();
+        assert_eq!((asked.times, asked.took), (7, 42.0));
+        // The time in the database is what it was: spans that overlap were always counted once.
+        assert_eq!(found.sql, 42.0 + 20.0 + 5.0);
+        assert_eq!(kinds(&found), ["repeated"]);
     }
 
     #[test]
