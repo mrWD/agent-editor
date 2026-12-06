@@ -283,7 +283,11 @@ pub fn of_answered(spans: &[Span], trace: &str, answered: Option<u64>) -> Option
         let text = cut_line(&all);
         let whole = (text != all && all.len() <= MOST_KEPT).then(|| all.clone());
         let rows = said(span, &["db.response.returned_rows"]).and_then(|rows| rows.parse::<u64>().ok());
-        if let Some(mark) = said(span, &["ae.db.values"]) {
+        // A statement that frames a transaction goes with no values: that it went "with the same
+        // ones" again says nothing, and is not said.
+        if let Some(mark) = said(span, &["ae.db.values"])
+            && !frames_a_transaction(&all)
+        {
             *by_values.entry((all.clone(), mark)).or_default() += 1;
         }
         let one = by_text.entry(all).or_insert(Query { text, whole, times: 0, took: 0.0, rows: None, same: None });
@@ -351,10 +355,16 @@ fn share(part: f64, whole: f64) -> u32 {
     if whole <= 0.0 { 0 } else { (part / whole * 100.0).round() as u32 }
 }
 
-/// True for a statement that only opens or closes a transaction. A request that asks for a
-/// session six times sends `BEGIN` and `ROLLBACK` six times: that is how its sessions are
-/// handed out, not one query for each row of a list, and there is nothing in it to rewrite.
+/// True for a statement that only opens or closes a transaction, and for one that says nothing
+/// at all. A request that asks for a session six times sends `BEGIN` and `ROLLBACK` six times:
+/// that is how its sessions are handed out, not one query for each row of a list, and there is
+/// nothing in it to rewrite. A lone `;` is how a pool asks a connection whether it is still
+/// there before it hands it out (SQLAlchemy over asyncpg does): the same thing, every time, by
+/// design.
 fn frames_a_transaction(text: &str) -> bool {
+    if text.chars().all(|c| c.is_whitespace() || c == ';') {
+        return true;
+    }
     let first = text.trim_start().split(|c: char| c.is_whitespace() || c == ';').next().unwrap_or_default();
     ["begin", "commit", "rollback", "savepoint", "release", "start", "end"]
         .iter()
@@ -583,9 +593,17 @@ mod tests {
         assert!(found.by_query.iter().any(|query| query.text == "BEGIN;" && query.times == 6));
         assert!(!kinds(&found).contains(&"repeated"), "{:?}", kinds(&found));
 
-        for framing in
-            ["begin", "COMMIT", " Rollback;", "SAVEPOINT sa_savepoint_1", "RELEASE SAVEPOINT x", "START TRANSACTION"]
-        {
+        for framing in [
+            "begin",
+            "COMMIT",
+            " Rollback;",
+            "SAVEPOINT sa_savepoint_1",
+            "RELEASE SAVEPOINT x",
+            "START TRANSACTION",
+            // What a pool sends to see that a connection is still there.
+            ";",
+            " ; ",
+        ] {
             assert!(frames_a_transaction(framing), "{framing}");
         }
         for query in ["select 1", "UPDATE begin_log SET n = 1", "ENDPOINTS", "WITH x AS (SELECT 1) SELECT * FROM x"] {
@@ -725,9 +743,20 @@ mod tests {
         for at in 0..4 {
             spans.push(marked(&format!("b{at}"), 120 + at * 5, "BEGIN;", "ee"));
         }
+        // So is the lone `;` a pool sends to see that a connection is still there, as a driver
+        // marked from the editor has it: seen on a real service, where it was said to be a query
+        // sent again.
+        for at in 0..4 {
+            spans.push(marked(&format!("p{at}"), 150 + at * 5, ";", "ff"));
+        }
         let found = of(&spans, TRACE).unwrap();
         let asked = found.by_query.iter().find(|query| query.text == by_id).unwrap();
         assert_eq!((asked.times, asked.same), (6, Some(4)));
+        // They are listed with how many times they went, and nothing is said of their values.
+        for framing in ["BEGIN;", ";"] {
+            let one = found.by_query.iter().find(|query| query.text == framing).unwrap();
+            assert_eq!((one.times, one.same), (4, None), "{framing}");
+        }
         // Six sendings of which four were the same: both are true, and both are said.
         assert_eq!(kinds(&found), ["same-values", "repeated", "not-database"]);
         assert_eq!(

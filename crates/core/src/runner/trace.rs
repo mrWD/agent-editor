@@ -515,4 +515,168 @@ mod tests {
         assert_eq!(given[0], ("OTEL_EXPORTER_OTLP_ENDPOINT".into(), "http://127.0.0.1:50127/otlp/t1".into()));
         assert!(given.iter().any(|(name, value)| name == "OTEL_TRACES_EXPORTER" && value == "otlp"));
     }
+
+    /// The marks of a query a service sends to its driver itself, as the sampler puts them on:
+    /// run in a real Python, with stand-ins for the two instrumentations it reaches into. They
+    /// call what they are handed inside a span, as the real ones do. What the real ones do with
+    /// real drivers is checked by hand (see docs/TEST-CASES.md).
+    #[test]
+    fn a_query_sent_straight_to_a_driver_is_marked_with_its_rows_and_its_values() {
+        let python = ["python3", "python"].into_iter().find(|name| {
+            std::process::Command::new(name).arg("--version").output().is_ok_and(|out| out.status.success())
+        });
+        // A machine without Python has no Python service to mark.
+        let Some(python) = python else { return };
+        let root = std::env::temp_dir().join(format!("ae-marks-{}", std::process::id()));
+        let package = root.join("opentelemetry/instrumentation");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(root.join("sampler.py"), SAMPLER).unwrap();
+        std::fs::write(root.join("opentelemetry/__init__.py"), "").unwrap();
+        std::fs::write(package.join("__init__.py"), "").unwrap();
+        std::fs::write(
+            root.join("opentelemetry/trace.py"),
+            r#"
+class SpanKind:
+    CLIENT = "client"
+    SERVER = "server"
+
+class Span:
+    def __init__(self, kind, attributes):
+        self.kind, self.attributes = kind, dict(attributes)
+    def is_recording(self):
+        return True
+    def set_attribute(self, name, value):
+        self.attributes[name] = value
+
+current = Span(SpanKind.SERVER, {})
+made = []
+
+def get_current_span():
+    return current
+
+class around:
+    def __init__(self, text):
+        self.span = Span(SpanKind.CLIENT, {"db.system": "postgresql", "db.statement": text})
+    def __enter__(self):
+        global current
+        self.before, current = current, self.span
+        made.append(self.span)
+    def __exit__(self, *more):
+        global current
+        current = self.before
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            package.join("dbapi.py"),
+            r#"
+from opentelemetry import trace
+
+class CursorTracer:
+    def traced_execution(self, cursor, query_method, *args, **kwargs):
+        assert query_method.__name__ in ("execute", "executemany"), query_method.__name__
+        with trace.around(args[0]):
+            return query_method(*args, **kwargs)
+
+    async def traced_execution_async(self, cursor, query_method, *args, **kwargs):
+        with trace.around(args[0]):
+            return await query_method(*args, **kwargs)
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            package.join("asyncpg.py"),
+            r#"
+from opentelemetry import trace
+
+class AsyncPGInstrumentor:
+    async def _do_execute(self, func, instance, args, kwargs):
+        with trace.around(args[0]):
+            return await func(*args, **kwargs)
+
+    async def _do_prepared_execute(self, func, instance, args, kwargs):
+        with trace.around(instance.query):
+            return await func(*args, **kwargs)
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("try.py"),
+            r#"
+import asyncio, json, runpy, sys
+sampler = runpy.run_path(sys.argv[1])
+sampler["_ae_mark_drivers"]()
+sampler["_ae_mark_drivers"]()  # a second time changes nothing
+from opentelemetry import trace
+from opentelemetry.instrumentation.dbapi import CursorTracer
+from opentelemetry.instrumentation.asyncpg import AsyncPGInstrumentor
+
+class Cursor:
+    description, rowcount = None, -1
+    def execute(self, query, vars=None):
+        gives = query.startswith("select")
+        self.description, self.rowcount = (("sku",),) if gives else None, 3 if gives else 1
+    def executemany(self, query, rows):
+        self.description, self.rowcount = None, len(rows)
+    async def execute_awaited(self, query, params=None):
+        self.execute(query, params)
+
+class Statement:
+    query = "select sku from t where id > $1"
+    async def fetch(self, *args):
+        return [1, 2, 3, 4, 5]
+
+class Connection:
+    async def fetch(self, query, *args):
+        return [1, 2]
+    async def fetchrow(self, query, *args):
+        return None
+    async def execute(self, query, *args):
+        return "UPDATE 1"
+
+tracer, cursor = CursorTracer(), Cursor()
+tracer.traced_execution(cursor, cursor.execute, "select sku from t where id = %s", (1,))
+tracer.traced_execution(cursor, cursor.execute, "select sku from t where id = %s", (1,))
+tracer.traced_execution(cursor, cursor.execute, "select sku from t where id = %s", vars=(2,))
+tracer.traced_execution(cursor, cursor.execute, "update t set sku = %s", ("tea",))
+tracer.traced_execution(cursor, cursor.executemany, "insert into t values (%s)", [(1,), (2,)])
+asyncio.run(tracer.traced_execution_async(cursor, cursor.execute_awaited, "select 1"))
+
+async def with_asyncpg():
+    wraps, connection, statement = AsyncPGInstrumentor(), Connection(), Statement()
+    await wraps._do_execute(connection.fetch, connection, ("select sku from t where id = $1", 1), {})
+    await wraps._do_execute(connection.fetchrow, connection, ("select sku from t where id = $1", 9), {})
+    await wraps._do_execute(connection.execute, connection, ("update t set sku = $1", "tea"), {})
+    await wraps._do_prepared_execute(statement.fetch, statement, (2,), {})
+asyncio.run(with_asyncpg())
+
+said = [[span.attributes.get("db.response.returned_rows"), span.attributes.get("ae.db.values")] for span in trace.made]
+print(json.dumps({"queries": said, "around": trace.current.attributes}))
+"#,
+        )
+        .unwrap();
+        let out = std::process::Command::new(python)
+            .arg(root.join("try.py"))
+            .arg(root.join("sampler.py"))
+            .env("PYTHONPATH", &root)
+            .env_remove("AE_PROFILE_TO")
+            .env_remove("AE_PROFILE_OTEL")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let queries = said["queries"].as_array().unwrap();
+        let (rows, marks): (Vec<_>, Vec<_>) =
+            queries.iter().map(|one| (one[0].as_u64(), one[1].as_str().unwrap_or_default())).unzip();
+        // A statement that gives rows back says how many; one that gives none, and a batch, say nothing.
+        assert_eq!(rows, [Some(3), Some(3), Some(3), None, None, Some(3), Some(2), Some(0), None, Some(5)], "{said}");
+        // Every query carries a mark; the same values make the same mark, however they were handed over.
+        assert!(marks.iter().all(|mark| mark.len() == 16), "{said}");
+        assert_eq!(marks[0], marks[1]);
+        assert_ne!(marks[0], marks[2]);
+        assert_eq!(marks[0], marks[6], "the value 1, to a driver of either kind");
+        // The span around the queries, of the request itself, is left as it was.
+        assert_eq!(said["around"], serde_json::json!({}));
+    }
 }
