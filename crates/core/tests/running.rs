@@ -973,6 +973,38 @@ async fn what_an_older_compose_prints_does_not_stop_the_start_and_a_refusal_is_s
 }
 
 #[tokio::test]
+async fn a_service_is_opened_on_the_port_its_file_names_first_and_a_job_that_ended_well_has_not_failed() {
+    let sandbox = Sandbox::new("run-ports");
+    let (web, debugger) = (free_port(), free_port());
+    let config = json!({ "name": "__PROJECT__", "services": {
+        "db": { "build": { "context": "." }, "ports": [
+            { "target": 8080, "published": web.to_string(), "protocol": "tcp" },
+            { "target": 5678, "published": debugger.to_string(), "protocol": "tcp" }
+        ] },
+        "worker": { "build": { "context": "." } }
+    } });
+    let (state, tools, _, id) = shop_with_docker(&sandbox, Some(config)).await;
+    dispatch(&state, "run.start", &json!({ "taskId": id })).await.unwrap();
+    let up = run_state_until(&state, &id, |s| service(s, "db")["state"] == "running").await;
+
+    // Docker lists what is published by number, the debugger first; the worker was a job that is done.
+    let project = up["composeProject"].as_str().unwrap();
+    std::fs::write(
+        tools.join(format!("running-{project}.json")),
+        format!(
+            "{{\"Service\":\"db\",\"State\":\"running\",\"ExitCode\":0,\"Publishers\":[{{\"PublishedPort\":{debugger},\"TargetPort\":5678}},{{\"PublishedPort\":{web},\"TargetPort\":8080}}]}}\n{{\"Service\":\"worker\",\"State\":\"exited\",\"ExitCode\":0,\"Publishers\":[]}}\n"
+        ),
+    )
+    .unwrap();
+    let shown = dispatch(&state, "run.state", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(service(&shown, "db")["address"], format!("localhost:{web}"));
+    assert_eq!(
+        (service(&shown, "worker")["state"].as_str(), service(&shown, "worker")["note"].as_str()),
+        (Some("stopped"), Some("It ran and ended with nothing wrong."))
+    );
+}
+
+#[tokio::test]
 async fn a_container_killed_for_memory_is_said_so_and_not_left_as_a_code() {
     let sandbox = Sandbox::new("run-oom");
     let (state, tools, _, id) = shop_with_docker(&sandbox, None).await;

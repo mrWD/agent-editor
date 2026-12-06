@@ -750,19 +750,18 @@ impl Runner {
                         let container =
                             containers.iter().find(|c| c.get("Service").and_then(Value::as_str) == Some(name));
                         let running = container.and_then(|c| c.get("State")).and_then(Value::as_str) == Some("running");
+                        // A job that did its work and left, like one that makes a bucket for the
+                        // others, has not failed: it is not running, and that is all.
+                        let ended_well = !running && container.is_some_and(ended_with_nothing_wrong);
                         let state = match (running, &starting, container, last_start) {
                             (true, ..) => "running",
                             (false, Some(_), ..) => "starting",
+                            (false, None, Some(_), _) if ended_well => "stopped",
                             (false, None, Some(_), _) | (false, None, None, Some(1..)) => "failed",
                             _ => "stopped",
                         };
                         let address = container
-                            .and_then(|c| c.get("Publishers"))
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|p| p.get("PublishedPort").and_then(Value::as_u64))
-                            .find(|port| *port > 0)
+                            .and_then(|container| port_to_open(service, container))
                             .map(|port| format!("localhost:{port}"));
                         // A moved port is worth saying only while the service is up on it.
                         let mut note = moved
@@ -771,6 +770,8 @@ impl Runner {
                             .map(|(_, wanted, given)| format!("Port {wanted} was taken, so this task uses {given}."));
                         if state == "failed" {
                             note = Some(env::scrub(&self.why_failed(task_id, name, container, root), &place.secrets));
+                        } else if ended_well && state == "stopped" {
+                            note = Some("It ran and ended with nothing wrong.".into());
                         }
                         let logs = self.terminals.find(task_id, &format!("logs:{name}")).or(starting.clone());
                         let image = service.get("image").and_then(Value::as_str);
@@ -1227,6 +1228,41 @@ impl Runner {
     }
 }
 
+/// True for a container that ended by itself with code 0.
+fn ended_with_nothing_wrong(container: &Value) -> bool {
+    container.get("State").and_then(Value::as_str) == Some("exited")
+        && container.get("ExitCode").and_then(Value::as_i64) == Some(0)
+}
+
+/// The port of a running container to open on this computer: the one the compose file names
+/// first, where it is published. Docker lists what a container publishes by number, so a
+/// debugger on 5678 comes before the service itself on 8080; the file is written by a person,
+/// who puts the service first. A file that names no port leaves Docker's first.
+fn port_to_open(service: &Value, container: &Value) -> Option<u64> {
+    let published: Vec<(u64, u64)> = container
+        .get("Publishers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p.get("TargetPort")?.as_u64()?, p.get("PublishedPort")?.as_u64()?)))
+        .filter(|(_, on_this_computer)| *on_this_computer > 0)
+        .collect();
+    let inside = |port: &Value| match port.get("target") {
+        Some(Value::String(text)) => text.parse().ok(),
+        Some(number) => number.as_u64(),
+        None => None,
+    };
+    service
+        .get("ports")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(inside)
+        .find_map(|target| published.iter().find(|(in_container, _)| *in_container == target))
+        .or(published.first())
+        .map(|(_, on_this_computer)| *on_this_computer)
+}
+
 /// Makes Docker's reading of a compose file a file Docker reads again, whatever its version.
 /// Compose 2.15 prints two things it then stumbles over:
 ///
@@ -1268,6 +1304,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn the_port_to_open_is_the_one_the_compose_file_names_first() {
+        // Docker lists by number: the debugger's port comes before the service's own.
+        let container = json!({ "Publishers": [
+            { "TargetPort": 5678, "PublishedPort": 5680 },
+            { "TargetPort": 8080, "PublishedPort": 8081 },
+            { "TargetPort": 9229, "PublishedPort": 0 }
+        ] });
+        let service =
+            json!({ "ports": [{ "target": 8080, "published": "8080" }, { "target": 5678, "published": "5678" }] });
+        assert_eq!(port_to_open(&service, &container), Some(8081));
+
+        // A port the file names first but that is not published on this computer is passed over.
+        let service = json!({ "ports": [{ "target": 9229 }, { "target": "5678" }] });
+        assert_eq!(port_to_open(&service, &container), Some(5680));
+
+        // With no port in the file, Docker's first stands; with nothing published there is none.
+        assert_eq!(port_to_open(&json!({ "image": "shop" }), &container), Some(5680));
+        assert_eq!(port_to_open(&service, &json!({ "Publishers": [] })), None);
     }
 
     #[test]
