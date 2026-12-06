@@ -1051,27 +1051,26 @@ impl Manager {
             }
         }
 
-        // The agent is gone. Forget it only if it is still the task's current agent.
-        let was_current = {
-            let mut live_map = self.live.write().unwrap();
-            match live_map.get(&task_id) {
-                Some(current) if Arc::ptr_eq(current, &live) => {
-                    live_map.remove(&task_id);
-                    true
-                }
-                _ => false,
-            }
-        };
-        if was_current {
-            let open: Vec<String> = live.permissions.lock().unwrap().drain().map(|(id, _)| id).collect();
-            for request_id in open {
-                self.emit(
-                    &task_id,
-                    json!({ "type": "permission_resolved", "requestId": request_id, "optionId": Value::Null }),
-                );
-            }
-            *live.state.lock().unwrap() = TaskState::Asleep;
-            self.emit(&task_id, json!({ "type": "state", "state": TaskState::Asleep }));
+        // The agent is gone. That is said only if it is still the task's current agent.
+        let is_current = || self.live.read().unwrap().get(&task_id).is_some_and(|current| Arc::ptr_eq(current, &live));
+        if !is_current() {
+            return;
+        }
+        let open: Vec<String> = live.permissions.lock().unwrap().drain().map(|(id, _)| id).collect();
+        for request_id in open {
+            self.emit(
+                &task_id,
+                json!({ "type": "permission_resolved", "requestId": request_id, "optionId": Value::Null }),
+            );
+        }
+        *live.state.lock().unwrap() = TaskState::Asleep;
+        self.emit(&task_id, json!({ "type": "state", "state": TaskState::Asleep }));
+        // It is taken off the record last, with all of the above said. Whoever waits for it to be
+        // off (`stop_agent_and_wait`, `forgotten`) starts the next agent then, and listens to it:
+        // an "asleep" that came after that would be read as the end of the new agent, not of this one.
+        let mut live_map = self.live.write().unwrap();
+        if live_map.get(&task_id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
+            live_map.remove(&task_id);
         }
     }
 
