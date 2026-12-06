@@ -1115,7 +1115,7 @@ impl Manager {
                     "{name} runs in a terminal and takes no pictures. Say it in words, or hand the task to an agent that does."
                 );
             }
-            return self.prompt_seated(row, text, shown, false).await;
+            return self.prompt_seated(row, text, shown).await;
         }
         let (mut live, mut needs_recap) = self.agent_for_message(&row).await?;
         if *live.state.lock().unwrap() != TaskState::Idle {

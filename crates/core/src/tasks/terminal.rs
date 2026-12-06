@@ -82,6 +82,19 @@ struct Turn {
     cancelled: bool,
 }
 
+impl Turn {
+    /// The turn a message of the user begins. The message is not in the program's hands yet.
+    fn of_the_user(text: &str) -> Self {
+        Turn {
+            text: Some(text.to_string()),
+            number: crate::plan::turn_number(),
+            typed_at: None,
+            said: true,
+            cancelled: false,
+        }
+    }
+}
+
 /// The running program of one task.
 pub(super) struct Seat {
     /// The terminal it runs in.
@@ -353,34 +366,59 @@ impl Manager {
             seen_seq: -1,
         };
         self.store.insert_task(&row)?;
+        // The task begins with a message, so the turn is the program's from before anyone hears of
+        // the task. Said as idle first, it was for a moment "your turn" in a task nobody could speak in.
+        *seat.turn.lock().unwrap() = Some(Turn::of_the_user(text));
+        *seat.state.lock().unwrap() = TaskState::Running;
         self.broadcast(
             "task.created",
-            json!(TaskInfo { row: row.clone(), state: TaskState::Idle, config: Some(seat.config()), race: None }),
+            json!(TaskInfo { row: row.clone(), state: TaskState::Running, config: Some(seat.config()), race: None }),
         );
         self.take_seat(&id, &agent, &seat, events, false);
-        self.prompt_seated(row, text.to_string(), None, at_start).await?;
+        self.emit(&id, json!({ "type": "state", "state": TaskState::Running }));
+        self.give_seated(row, text.to_string(), None, at_start, Some(seat)).await?;
         self.task(&id)
     }
 
     /// Gives a message to the task's program, starting the program first when
-    /// the task is asleep. `has_it` says the program was just started with
-    /// this very message, so there is nothing left to type.
+    /// the task is asleep.
     pub(super) async fn prompt_seated(
         self: &Arc<Self>,
         row: TaskRow,
         text: String,
         shown: Option<Value>,
+    ) -> Result<()> {
+        let running = self.seat_of(&row.id);
+        if let Some(seat) = &running {
+            {
+                // A program that began to print by itself does not keep the user from speaking.
+                let mut turn = seat.turn.lock().unwrap();
+                if seat.state() != TaskState::Idle && turn.as_ref().is_none_or(|turn| turn.said) {
+                    bail!("The agent is still working. Wait for it or stop the turn.");
+                }
+                // The turn is the program's from here, before the code is looked at: a second
+                // message that comes meanwhile is told to wait, and nobody is told "your turn".
+                *turn = Some(Turn::of_the_user(&text));
+            }
+            self.seat_state(&row.id, seat, TaskState::Running);
+        }
+        self.give_seated(row, text, shown, false, running).await
+    }
+
+    /// The rest of giving a message: the code is marked as the user leaves it,
+    /// the message is put together and typed. `running` is the task's program
+    /// with the turn already made its own, or `None` for a task that is asleep.
+    /// `has_it` says the program was just started with this very message, so
+    /// there is nothing left to type.
+    async fn give_seated(
+        self: &Arc<Self>,
+        row: TaskRow,
+        text: String,
+        shown: Option<Value>,
         has_it: bool,
+        running: Option<Arc<Seat>>,
     ) -> Result<()> {
         let task_id = row.id.as_str();
-        let running = self.seat_of(task_id);
-        if let Some(seat) = &running {
-            // A program that began to print by itself does not keep the user from speaking.
-            let turn = seat.turn.lock().unwrap();
-            if seat.state() != TaskState::Idle && turn.as_ref().is_none_or(|turn| turn.said) {
-                bail!("The agent is still working. Wait for it or stop the turn.");
-            }
-        }
 
         // The code as the user leaves it for this turn: a point to look back at and rewind to.
         {
@@ -391,6 +429,13 @@ impl Manager {
         self.sweep_in_background(task_id, Author::You, vec![]).await;
         let edited: Vec<String> =
             self.manual.lock().unwrap().remove(task_id).map(|set| set.into_iter().collect()).unwrap_or_default();
+        // Looking at the code took a moment, and the program may have ended in it. Whoever watches
+        // its terminal has said that it ended before it took the message, and the task is asleep.
+        if let Some(seat) = &running
+            && !self.seat_of(task_id).is_some_and(|current| Arc::ptr_eq(&current, seat))
+        {
+            return Ok(());
+        }
 
         // A program started afresh knows nothing of the task: tell it what was said before.
         let before = match running {
@@ -418,6 +463,9 @@ impl Manager {
             sent = format!("{note}\n\n{sent}");
         }
 
+        // A program that had the turn made its own is said to be running already. Saying it again
+        // here could come after the word that it ended, and leave a task "running" with nothing behind it.
+        let taken = running.is_some();
         let (seat, has_it) = match running {
             Some(seat) => (seat, has_it),
             None => {
@@ -435,15 +483,16 @@ impl Manager {
             Some(event) => self.emit(task_id, event),
             None => self.emit(task_id, json!({ "type": "user_message", "text": text, "edited": edited })),
         }
-        *seat.turn.lock().unwrap() = Some(Turn {
-            text: Some(text),
-            number: crate::plan::turn_number(),
+        {
+            // A turn that was taken before the code was looked at stays as it is: it may have been stopped since.
+            let mut turn = seat.turn.lock().unwrap();
+            let turn = turn.get_or_insert_with(|| Turn::of_the_user(&text));
             // A message the program was started with is in its hands already.
-            typed_at: has_it.then(Instant::now),
-            said: true,
-            cancelled: false,
-        });
-        self.seat_state(task_id, &seat, TaskState::Running);
+            turn.typed_at = has_it.then(Instant::now);
+        }
+        if !taken {
+            self.seat_state(task_id, &seat, TaskState::Running);
+        }
         if has_it {
             return Ok(());
         }
@@ -625,18 +674,21 @@ impl Manager {
         let (code, closed) = ended.unwrap_or((0, true));
         let name = &seat.name;
         let stopped = closed || turn.as_ref().is_some_and(|turn| turn.cancelled);
-        if turn.as_ref().is_some_and(|turn| turn.text.is_some() && turn.typed_at.is_none()) {
-            self.emit(
-                &task_id,
-                json!({ "type": "error", "message": format!("{name} ended before it took your message.") }),
-            );
-        } else if !stopped && code != 0 {
+        let untaken = turn.as_ref().is_some_and(|turn| turn.text.is_some() && turn.typed_at.is_none());
+        let fell = !stopped && code != 0;
+        // What a program printed as it fell is the best there is to say of why.
+        let words = || {
             let said = self.terminals().ok().and_then(|terminals| terminals.last_output(&task_id, AGENT));
-            let words = said.as_deref().and_then(last_words).map(|words| format!(" Its last words: {words}"));
-            self.emit(
-                &task_id,
-                json!({ "type": "error", "message": format!("{name} ended by itself with code {code}.{}", words.unwrap_or_default()) }),
-            );
+            said.as_deref().and_then(last_words).map(|words| format!(" Its last words: {words}")).unwrap_or_default()
+        };
+        let message = match (untaken, fell) {
+            (true, true) => Some(format!("{name} ended with code {code} before it took your message.{}", words())),
+            (true, false) => Some(format!("{name} ended before it took your message.")),
+            (false, true) => Some(format!("{name} ended by itself with code {code}.{}", words())),
+            (false, false) => None,
+        };
+        if let Some(message) = message {
+            self.emit(&task_id, json!({ "type": "error", "message": message }));
         }
         if let Some(turn) = turn {
             // What it changed before it went is still its doing.
