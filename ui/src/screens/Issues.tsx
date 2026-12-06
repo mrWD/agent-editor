@@ -115,6 +115,17 @@ export function Issues(): JSX.Element {
       foot,
     });
 
+  /**
+   * The task that works on an issue, as the lists say now. A panel is opened from a row, and it stays
+   * open while the lists are read again: a task found since then is the panel's to lead to as well,
+   * or the panel would offer to start a second one.
+   */
+  const taskNow = (list: Issue[] | undefined, issue: Issue) =>
+    (list?.find((one) => one.key === issue.key) ?? issue).taskId;
+  const taskOfMine = (issue: Issue) => taskNow(mine()?.issues, issue);
+  const taskIn = (projectId: string, issue: Issue) =>
+    taskNow(projects()?.find((one) => one.projectId === projectId)?.issues, issue);
+
   /** The request of a task that works on an issue, whole, in a panel of its own beside the issue's. */
   const requestDetails = createDetails();
   const requestOf = (taskId: string | null) => (taskId ? requests[taskId]?.request : undefined);
@@ -573,7 +584,7 @@ export function Issues(): JSX.Element {
                           onClick={() =>
                             openIssue(placeFor(issue.key), issue, 'linear', () => (
                               <IssueFoot
-                                taskId={issue.taskId}
+                                taskId={taskOfMine(issue)}
                                 busy={starting() !== null || chosenAgent() === '' || placeFor(issue.key) === ''}
                                 onStart={() => void start(placeFor(issue.key), issue, 'linear')}
                               />
@@ -743,7 +754,7 @@ export function Issues(): JSX.Element {
                           onClick={() =>
                             openIssue(project.projectId, issue, undefined, () => (
                               <IssueFoot
-                                taskId={issue.taskId}
+                                taskId={taskIn(project.projectId, issue)}
                                 busy={starting() !== null || chosenAgent() === ''}
                                 onStart={() => void start(project.projectId, issue)}
                               />
