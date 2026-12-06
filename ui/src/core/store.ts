@@ -1496,6 +1496,19 @@ export type RunService = {
   web: boolean;
   /** Whether the chosen profile starts it. */
   inProfile: boolean;
+  /** How many workers answer for it and what it may use, where its command and the compose file say. */
+  given?: RunGiven | null;
+};
+
+/** What a service is given to work with. A number that is not known is null. */
+export type RunGiven = {
+  workers: number | null;
+  /** Where the number of workers is from, in a few words. */
+  workersFrom: string | null;
+  /** The most of the processor it may use, in processors, when it has a limit of its own. */
+  cpus: number | null;
+  /** The most memory it may use, in bytes, when it has a limit of its own. */
+  memory: number | null;
 };
 
 export type RunState = {
@@ -1717,6 +1730,8 @@ export type RunOther = {
 };
 
 export type RunResources = {
+  /** What there is to share: the processors of this computer, and what Docker has for all its containers. */
+  has?: { computer: { cpus: number | null }; docker: { cpus: number; memory: number } | null };
   /** Memory by service of this task, in bytes. */
   memory: Record<string, number>;
   others: RunOther[];

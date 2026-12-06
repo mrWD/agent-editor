@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, lazy, on, onCleanup, onMount, Show, Su
 import { createStore, reconcile } from 'solid-js/store';
 import { recallCopy, rememberCopy } from '../core/kept';
 import { core } from '../core/client';
-import { readFrom, setRunCount, shownServices, size } from '../core/run';
+import { givenWords, readFrom, setRunCount, shownServices, size } from '../core/run';
 import {
   agentOf,
   envGet,
@@ -552,6 +552,9 @@ export function RunTab(props: { task: Task; visible: boolean }): JSX.Element {
                               <span class="run-docker">Docker</span>
                             </Show>
                             {service.runs}
+                            <Show when={givenWords(service, held.use?.has)}>
+                              {(words) => <span class="fine run-given">{words()}</span>}
+                            </Show>
                           </td>
                           <Show
                             when={service.state !== 'failed'}
