@@ -781,61 +781,6 @@ test.describe('The API of a task', () => {
     await expect(output).toContainText('answers differ (rows[0].sum: 40 in the base, 41 in the task)');
     await expect(output).toContainText('FAILED: 1 answer differs from the base: GET /report');
   });
-  test('API-27 API-28 a service with the sampler in it has a request profiled by the functions of the project, and a task is written from what was measured', async ({
-    app,
-    project,
-  }) => {
-    const view = await openApi(app, (await project()).dir);
-    task.profileTo = `${app.core.url}/profile/${app.taskId()}`;
-    await view.getByLabel('Address of the service').fill(task.address);
-    await view.getByLabel('Address of the service').press('Enter');
-    await anyRequest(view, '/profiled');
-    const request = view.getByRole('region', { name: 'Request' });
-    await request.getByRole('button', { name: 'Send', exact: true }).click();
-    const answer = request.getByRole('region', { name: 'Answer' });
-    await expect(answer.locator('.tag').first()).toHaveText('200 OK');
-
-    // The sampler knows the request only by its time; the profile comes a moment after the answer.
-    const profile = answer.getByRole('region', { name: 'Which of its own code' });
-    await expect(profile.getByRole('heading')).toContainText(
-      /\d+ ms at work in the project's code, \d+ ms waiting in it/,
-    );
-    const functions = profile
-      .getByRole('list', { name: 'The functions of the project, the heaviest first' })
-      .getByRole('listitem');
-    await expect(functions).toHaveText([
-      /pairs\s*app\/pairs\.py:12\s*\d+ ms/,
-      /report\s*app\/reports\.py:30\s*[\d.]+ ms\s*waited \d+ ms/,
-    ]);
-    await expect(profile.getByRole('list', { name: 'What the profile shows' })).toContainText(
-      /pairs in app\/pairs\.py is \d+ % of the request/,
-    );
-    await expect(profile).toContainText(
-      /The processor was at work for \d+ ms of \d+ ms; the collector of garbage ran 1 times, 24 ms in all/,
-    );
-    // Few looks at one short request: said, with what to do about it.
-    await expect(profile.getByRole('note')).toContainText('so the shares are rough. Send the request 10 or 20 times');
-
-    // What was measured becomes the text of a new task. Nothing starts until the user starts it.
-    await answer.getByRole('button', { name: 'Write a task from this' }).click();
-    const line = app.page.getByRole('textbox', { name: 'New task' });
-    await expect(line).toHaveValue(/^Make GET \/profiled faster: pairs is \d+ % of it$/);
-    const measured = app.page.getByRole('region', { name: 'What goes with the task' });
-    await measured.getByText('Read it').click();
-    await expect(measured.getByLabel('What was measured')).toContainText('Everything below was measured, not guessed.');
-    await expect(measured.getByLabel('What was measured')).toContainText(
-      /- pairs \(app\/pairs\.py:12\): \d+ ms, \d+ %/,
-    );
-    await expect(measured.getByLabel('What was measured')).toContainText(
-      '- GET /profiled answers the same as before the change, field for field',
-    );
-    // Started, the task has the numbers as its first message.
-    await app.page.getByLabel('Agent', { exact: true }).selectOption({ label: 'Practice agent' });
-    await app.page.getByRole('button', { name: 'Start', exact: true }).click();
-    await expect(app.conversation.locator('.bubble').first()).toContainText("Which of the project's own code the");
-    await expect(app.conversation.locator('.bubble').first()).toContainText('Done when:');
-  });
-
   test('the profile of a request is set against the same request at the base: which functions became cheaper, which dearer, which are gone', async ({
     app,
     project,
@@ -944,5 +889,60 @@ test.describe('The API of a task', () => {
     await expect(app.conversation.locator('.bubble').first()).toContainText(
       'This task is about one thing in it: this, which the numbers show: GET http://prices.local/now answered 404.',
     );
+  });
+
+  test('API-27 API-28 a service with the sampler in it has a request profiled by the functions of the project, and a task is written from what was measured', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    task.profileTo = `${app.core.url}/profile/${app.taskId()}`;
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    await anyRequest(view, '/profiled');
+    const request = view.getByRole('region', { name: 'Request' });
+    await request.getByRole('button', { name: 'Send', exact: true }).click();
+    const answer = request.getByRole('region', { name: 'Answer' });
+    await expect(answer.locator('.tag').first()).toHaveText('200 OK');
+
+    // The sampler knows the request only by its time; the profile comes a moment after the answer.
+    const profile = answer.getByRole('region', { name: 'Which of its own code' });
+    await expect(profile.getByRole('heading')).toContainText(
+      /\d+ ms at work in the project's code, \d+ ms waiting in it/,
+    );
+    const functions = profile
+      .getByRole('list', { name: 'The functions of the project, the heaviest first' })
+      .getByRole('listitem');
+    await expect(functions).toHaveText([
+      /pairs\s*app\/pairs\.py:12\s*\d+ ms/,
+      /report\s*app\/reports\.py:30\s*[\d.]+ ms\s*waited \d+ ms/,
+    ]);
+    await expect(profile.getByRole('list', { name: 'What the profile shows' })).toContainText(
+      /pairs in app\/pairs\.py is \d+ % of the request/,
+    );
+    await expect(profile).toContainText(
+      /The processor was at work for \d+ ms of \d+ ms; the collector of garbage ran 1 times, 24 ms in all/,
+    );
+    // Few looks at one short request: said, with what to do about it.
+    await expect(profile.getByRole('note')).toContainText('so the shares are rough. Send the request 10 or 20 times');
+
+    // What was measured becomes the text of a new task. Nothing starts until the user starts it.
+    await answer.getByRole('button', { name: 'Write a task from this' }).click();
+    const line = app.page.getByRole('textbox', { name: 'New task' });
+    await expect(line).toHaveValue(/^Make GET \/profiled faster: pairs is \d+ % of it$/);
+    const measured = app.page.getByRole('region', { name: 'What goes with the task' });
+    await measured.getByText('Read it').click();
+    await expect(measured.getByLabel('What was measured')).toContainText('Everything below was measured, not guessed.');
+    await expect(measured.getByLabel('What was measured')).toContainText(
+      /- pairs \(app\/pairs\.py:12\): \d+ ms, \d+ %/,
+    );
+    await expect(measured.getByLabel('What was measured')).toContainText(
+      '- GET /profiled answers the same as before the change, field for field',
+    );
+    // Started, the task has the numbers as its first message.
+    await app.page.getByLabel('Agent', { exact: true }).selectOption({ label: 'Practice agent' });
+    await app.page.getByRole('button', { name: 'Start', exact: true }).click();
+    await expect(app.conversation.locator('.bubble').first()).toContainText("Which of the project's own code the");
+    await expect(app.conversation.locator('.bubble').first()).toContainText('Done when:');
   });
 });
