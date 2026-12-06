@@ -4,9 +4,11 @@
 
 mod common;
 
+use ae_core::acp::{Connection, RpcError};
 use ae_core::tasks::TaskInfo;
 use common::*;
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::time::Duration;
 
 /// The current value of one setting of a task's running agent.
 fn current(task: &TaskInfo, option: &str) -> Option<String> {
@@ -266,4 +268,51 @@ async fn stopping_an_agent_started_through_a_launcher_leaves_nothing_running() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(running(), 0, "nothing of the agent is left running");
+}
+
+/// An agent that is gone answers nothing, so whoever asks it is told at once that it is gone.
+/// Left to wait, a message would keep its task "running" with nobody there to end the turn.
+#[tokio::test]
+async fn an_agent_that_was_stopped_is_asked_nothing_and_says_so_at_once() {
+    let sandbox = Sandbox::new("asked-after-stop");
+    let program = mock_agent().to_string_lossy().into_owned();
+    let (agent, _incoming) = Connection::spawn(&program, &[], &sandbox.project(), &[]).unwrap();
+    assert!(!agent.has_ended());
+    agent.kill().await;
+    assert!(agent.has_ended());
+    // Long enough for the end of its output to be read: whoever was waiting then has been told.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let asked = tokio::time::timeout(Duration::from_secs(5), agent.request("session/prompt", json!({}))).await;
+    let refused = asked.expect("the question is not left waiting").expect_err("nobody is there to answer");
+    assert_eq!(refused.code, RpcError::closed().code);
+}
+
+/// A message can come at the very moment its agent is being stopped: the stop was pressed in one
+/// window and Send in another, or a team hands the task on as its agent is put to sleep. The agent
+/// is then still on record, and the message must not go to it.
+#[tokio::test]
+async fn a_message_sent_as_its_agent_is_stopped_goes_to_a_fresh_agent() {
+    let sandbox = Sandbox::new("message-at-stop");
+    let manager = sandbox.manager();
+    let project = manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let mut events = manager.subscribe();
+    let task = manager.create(&project.id, "mock", "What does the limiter do?").await.unwrap();
+    let id = task.row.id.clone();
+    until(&mut events, &id, |e| state_is(e, "idle")).await;
+
+    // Both at once: the message finds the agent on record while its process is being ended.
+    let (stopped, sent) = tokio::join!(manager.stop_agent(&id), manager.prompt(&id, "And who calls it?".into()));
+    stopped.unwrap();
+    sent.unwrap();
+
+    let seen = until(&mut events, &id, |e| state_is(e, "idle")).await;
+    let place = |kind: &str| seen.iter().position(|e| is(e, kind)).unwrap_or_else(|| panic!("no {kind} in {seen:#?}"));
+    let asleep = seen.iter().position(|e| state_is(e, "asleep")).expect("the stopped agent was put to sleep");
+    assert!(asleep < place("agent_started"), "the end of the old agent is written before the new one starts");
+    assert!(place("agent_started") < place("user_message"), "the message waited for the fresh agent");
+    assert_eq!(seen[place("agent_started")]["resumed"], true);
+    assert!(place("user_message") < place("turn_end"), "and the fresh agent answered it");
+    assert!(!seen.iter().any(|e| is(e, "error")), "nothing was said to the agent that is gone");
+    manager.stop_all().await;
 }

@@ -977,6 +977,36 @@ impl Manager {
         Ok((live, loaded))
     }
 
+    /// The agent a message goes to: the one that runs, or a fresh one for a task that is asleep.
+    /// The second value says whether the agent has to be told what was said before: one that
+    /// was started afresh knows nothing of the task, unless it picked up its old session.
+    ///
+    /// An agent that has just ended is still on record until everything it left is written to the
+    /// conversation. A message that comes in that moment must not go to it: nobody would answer,
+    /// and the task would stay "running". Its end is waited for, and a fresh agent is started.
+    async fn agent_for_message(self: &Arc<Self>, row: &TaskRow) -> Result<(Arc<Live>, bool)> {
+        if let Some(live) = self.live_of(&row.id) {
+            if !live.conn.has_ended() {
+                return Ok((live, false));
+            }
+            self.forgotten(&row.id, &live).await;
+        }
+        let (live, loaded) = self.wake(row).await?;
+        Ok((live, !loaded))
+    }
+
+    /// Waits until an agent that has ended is no longer the agent of its task: what it left is
+    /// written by then, and the task is asleep. Given up on after two seconds, so that a message
+    /// is never held for long; the fresh agent then takes the place of the old one as it is.
+    async fn forgotten(&self, task_id: &str, ended: &Arc<Live>) {
+        for _ in 0..200 {
+            if !self.live_of(task_id).is_some_and(|current| Arc::ptr_eq(&current, ended)) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     /// Turns what the agent sends into events until the agent ends.
     async fn pump(self: Arc<Self>, task_id: String, live: Arc<Live>, mut incoming: mpsc::UnboundedReceiver<Incoming>) {
         while let Some(message) = incoming.recv().await {
@@ -1088,14 +1118,7 @@ impl Manager {
             }
             return self.prompt_seated(row, text, shown, false).await;
         }
-        // An agent that was started afresh knows nothing of the task, unless it picked up its old session.
-        let (live, needs_recap) = match self.live_of(task_id) {
-            Some(live) => (live, false),
-            None => {
-                let (live, loaded) = self.wake(&row).await?;
-                (live, !loaded)
-            }
-        };
+        let (mut live, mut needs_recap) = self.agent_for_message(&row).await?;
         if *live.state.lock().unwrap() != TaskState::Idle {
             bail!("The agent is still working. Wait for it or stop the turn.");
         }
@@ -1113,6 +1136,11 @@ impl Manager {
         }
         // Whatever changed on disk before this turn is not the agent's doing.
         self.sweep_in_background(task_id, Author::You, vec![]).await;
+        // Looking at the code took a moment, and the agent may have ended in it: it was stopped,
+        // or it fell over. Nothing below waits, so from here the message goes to an agent that is there.
+        if live.conn.has_ended() {
+            (live, needs_recap) = self.agent_for_message(&row).await?;
+        }
         live.touched.lock().unwrap().clear();
         let edited: Vec<String> =
             self.manual.lock().unwrap().remove(task_id).map(|set| set.into_iter().collect()).unwrap_or_default();
