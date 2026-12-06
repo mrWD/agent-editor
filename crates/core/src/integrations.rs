@@ -976,6 +976,8 @@ mod tests {
             assignee: None,
             updated_at: 0,
             links: vec![],
+            state_type: String::new(),
+            cycle: None,
         };
         assert_eq!(
             first_message(&issue),
@@ -1008,6 +1010,8 @@ mod tests {
                 },
                 crate::hosts::IssueLink { title: " ".into(), url: "https://example.com/log".into() },
             ],
+            state_type: "unstarted".into(),
+            cycle: None,
         };
         assert_eq!(
             first_message(&issue),
