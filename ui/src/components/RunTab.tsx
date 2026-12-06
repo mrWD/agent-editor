@@ -445,6 +445,13 @@ export function RunTab(props: { task: Task; visible: boolean }): JSX.Element {
               </Show>
             </div>
 
+            <Show when={state().filling}>
+              {(why) => (
+                <p class="fine run-trace" role="status">
+                  {why()}
+                </p>
+              )}
+            </Show>
             <Show when={commands().length > 0}>
               <div class="fine run-trace run-base" role="group" aria-label="The base of a service">
                 <Show

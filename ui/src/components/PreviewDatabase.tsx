@@ -208,7 +208,9 @@ export function DatabaseView(props: { taskId: string }): JSX.Element {
   const [upLine, setUpLine] = createSignal('');
   const [downLine, setDownLine] = createSignal('');
   const [snapshotAt, setSnapshotAt] = createSignal('');
+  const [onStart, setOnStart] = createSignal(false);
   const openSettings = () => {
+    setOnStart(db()?.settings.snapshotOnStart === true);
     setUpLine(db()?.settings.up ?? '');
     setDownLine(db()?.settings.down ?? '');
     setSnapshotAt(db()?.settings.snapshot ?? '');
@@ -218,7 +220,13 @@ export function DatabaseView(props: { taskId: string }): JSX.Element {
     setBusy('save');
     setProblem(null);
     try {
-      await core.request('db.set', { taskId, up: upLine(), down: downLine(), snapshot: snapshotAt() });
+      await core.request('db.set', {
+        taskId,
+        up: upLine(),
+        down: downLine(),
+        snapshot: snapshotAt(),
+        snapshotOnStart: onStart(),
+      });
       setSetting(false);
       await load();
     } catch (error) {
@@ -308,6 +316,14 @@ export function DatabaseView(props: { taskId: string }): JSX.Element {
             value={snapshotAt()}
             onInput={(event) => setSnapshotAt(event.currentTarget.value)}
           />
+          <span />
+          <label
+            class="api-set-tick"
+            title="Off: a task's new database stays empty until the snapshot is put back by hand. On: at the first start of a task from Run its database is started alone, the snapshot goes in, the migrations run over it, and then the rest starts. Only into a database that has no tables, and never into one other tasks may use."
+          >
+            <input type="checkbox" checked={onStart()} onChange={(event) => setOnStart(event.currentTarget.checked)} />
+            Put it into the empty database of a task when the task is first started
+          </label>
           <span />
           <span class="api-setup-end">
             <button type="submit" class="btn small" disabled={busy() !== null}>

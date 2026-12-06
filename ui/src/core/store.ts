@@ -1539,6 +1539,8 @@ export type RunState = {
   trace: { on: boolean; to: string | null; notes: string[]; sampler?: boolean };
   /** The base of one of the services, when the editor runs it. */
   base?: RunBase | null;
+  /** Why the rest is not started yet, while the project's snapshot is put into this task's new database. */
+  filling?: string | null;
 };
 
 /** The base of a service: the same service at the commit the task's branch started from, run by the editor. */

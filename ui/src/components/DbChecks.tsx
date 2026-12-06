@@ -1,6 +1,7 @@
 import { createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
 import {
   bytesWords,
+  filledWords,
   catalogueForAgent,
   catalogueWords,
   countWords,
@@ -268,6 +269,16 @@ export function SnapshotView(props: {
         {(kept) => (
           <>
             <p class="fine mono db-snapshot-path">{kept().path}</p>
+            <Show when={props.db.filled}>
+              {(filled) => {
+                const said = () => filledWords(filled(), whenLabel(filled().at));
+                return (
+                  <p class="fine db-filled" classList={{ bad: said().bad }} role="status">
+                    {said().text}
+                  </p>
+                );
+              }}
+            </Show>
             <div class="api-send">
               <button
                 type="button"

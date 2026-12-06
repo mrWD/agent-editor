@@ -275,6 +275,74 @@ test.describe('The database of a task', () => {
     rmSync(path.dirname(kept), { recursive: true, force: true });
   });
 
+  test('a project can say that its snapshot goes into the empty database of a task when the task is first started', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    shop.write('.env', 'DATABASE_URL=sqlite:///app.db\n');
+    shop.write('.gitignore', 'app.db\n');
+    shop.write('Procfile', 'web: exec sleep 60\n');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'A database and a service']);
+    // The snapshot of the project: three orders, kept outside it.
+    const kept = path.join(mkdtempSync(path.join(os.tmpdir(), 'ae-snapshot-')), 'shop.sqlite');
+    execFileSync('sqlite3', [
+      kept,
+      "create table orders (id integer primary key, sku text); insert into orders (sku) values ('tea'), ('cup'), ('pot');",
+    ]);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    await app.showView('Preview');
+    const view = app.page.getByRole('region', { name: 'Preview', exact: true });
+    await view
+      .getByRole('group', { name: 'What to preview on' })
+      .getByRole('button', { name: 'Database', exact: true })
+      .click();
+
+    // Off until it is switched on, and the switch says what it does before it is ticked.
+    await view.getByRole('button', { name: 'Set up' }).click();
+    const setup = view.getByRole('form', { name: 'How the migrations are run' });
+    await setup.getByLabel('Where the snapshot is kept').fill(kept);
+    const onStart = setup.getByLabel('Put it into the empty database of a task when the task is first started');
+    await expect(onStart).not.toBeChecked();
+    await expect(setup.getByTitle(/Only into a database that has no tables/)).toBeVisible();
+    await onStart.check();
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await expect(setup).toHaveCount(0);
+    expect(existsSync(path.join(folder, 'app.db'))).toBe(false);
+
+    // The first start from Run puts it in, and then starts what was asked for.
+    await app.showView('Code');
+    await app.openBottom('Run');
+    await app.bottom.getByRole('button', { name: 'Start all' }).click();
+    await expect(app.service('web')).toContainText('running');
+    const rows = () =>
+      execFileSync('sqlite3', [path.join(folder, 'app.db'), 'select count(*) from orders'], {
+        encoding: 'utf8',
+      }).trim();
+    expect(rows()).toBe('3');
+    // The Database view says what was done, and the switch is still on when it is looked at again.
+    await app.showView('Preview');
+    await expect(view.getByRole('region', { name: 'Snapshot of data' }).locator('.db-filled')).toHaveText(
+      /^It was put into app\.db when this task was first started, .+\.$/,
+    );
+    await view.getByRole('button', { name: 'Set up' }).click();
+    await expect(onStart).toBeChecked();
+    await app.showView('Code');
+
+    // Once for a task: what the task does to its rows is not undone by another start.
+    execFileSync('sqlite3', [path.join(folder, 'app.db'), 'delete from orders']);
+    await app.bottom.getByRole('button', { name: 'Stop all' }).click();
+    await expect(app.service('web')).toContainText('stopped');
+    await app.bottom.getByRole('button', { name: 'Start all' }).click();
+    await expect(app.service('web')).toContainText('running');
+    expect(rows()).toBe('0');
+    await app.bottom.getByRole('button', { name: 'Stop all' }).click();
+    rmSync(path.dirname(kept), { recursive: true, force: true });
+  });
+
   test('DB-10 DB-11 the catalogue of a real PostgreSQL is read, a mend goes into the query box, and the plan of a query is said in words', async ({
     app,
     project,

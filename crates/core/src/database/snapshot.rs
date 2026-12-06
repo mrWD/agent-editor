@@ -193,7 +193,7 @@ pub(super) fn take(runner: &Runner, place: &Place, db: &Db, path: &Path) -> Resu
 
 /// What kind of file a snapshot is, by how it starts.
 #[derive(Debug, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     /// What `pg_dump --format=custom` writes.
     PostgresDump,
     /// SQL as text.
@@ -202,7 +202,7 @@ enum Kind {
     Packed,
 }
 
-fn kind_of(path: &Path) -> Result<Kind> {
+pub(super) fn kind_of(path: &Path) -> Result<Kind> {
     use std::io::Read;
     let mut start = [0u8; 16];
     let mut file = std::fs::File::open(path).map_err(|_| anyhow!("There is no snapshot at {}", path.display()))?;

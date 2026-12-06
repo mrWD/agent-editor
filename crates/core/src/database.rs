@@ -29,6 +29,7 @@
 
 pub mod catalogue;
 pub mod explain;
+pub mod fill;
 pub mod migrations;
 pub mod snapshot;
 
@@ -1036,7 +1037,12 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
                 "snapshot": (!at.is_empty()).then(|| snapshot::kept(Path::new(&at))),
                 // Tests that erase data leave nothing to measure on: said beside the snapshot.
                 "erasers": snapshot::erasers(&place.root),
-                "settings": { "up": kept(up_key(&project_id)), "down": kept(down_key(&project_id)), "snapshot": at }
+                // What was done about the snapshot when this task was first started, if the project says to.
+                "filled": fill::done(manager, task_id),
+                "settings": {
+                    "up": kept(up_key(&project_id)), "down": kept(down_key(&project_id)), "snapshot": at,
+                    "snapshotOnStart": kept(fill::switch_key(&project_id)) == "on"
+                }
             }))
         }
         "db.set" => {
@@ -1060,6 +1066,10 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
                     }
                 };
                 manager.store().set_setting(&snapshot::key(&project_id), at.as_deref())?;
+            }
+            // Whether the snapshot goes into the new database of a task by itself. Off until it is switched on.
+            if let Some(on) = params.get("snapshotOnStart").and_then(Value::as_bool) {
+                manager.store().set_setting(&fill::switch_key(&project_id), on.then_some("on"))?;
             }
             Ok(json!({}))
         }

@@ -43,8 +43,32 @@ export type DbState = {
   snapshot: DbSnapshot | null;
   /** The files of the project's test setup that erase what a database holds, each with what does it. */
   erasers: string[];
-  settings: { up: string; down: string; snapshot: string };
+  settings: { up: string; down: string; snapshot: string; snapshotOnStart?: boolean };
+  /** What was done about the snapshot when this task was first started, for a project that says to. */
+  filled?: DbFilled | null;
 };
+
+/** What came of putting the snapshot into a task's new database by itself. */
+export type DbFilled = {
+  at: number;
+  /** The database it was about, as it is named. */
+  database: string;
+  /** Whether the snapshot is in it. */
+  put: boolean;
+  /** False when something went wrong. A database left alone for having tables is not that. */
+  ok: boolean;
+  note: string | null;
+};
+
+/**
+ * What was done about the snapshot at the first start of a task, in a sentence, and whether it
+ * went wrong. `when` is "4 min ago" for when it was done.
+ */
+export function filledWords(filled: DbFilled, when: string): { text: string; bad: boolean } {
+  if (filled.put && filled.ok)
+    return { text: `It was put into ${filled.database} when this task was first started, ${when}.`, bad: false };
+  return { text: filled.note ?? `It was not put into ${filled.database}.`, bad: !filled.ok };
+}
 
 /** A snapshot as it stands on the disk. */
 export type DbSnapshot = { path: string; there: boolean; bytes: number; at: number };
