@@ -409,9 +409,15 @@ fn of_task(of_task: &OfTask, from: u64, to: u64) -> Option<Profile> {
         .processes
         .values()
         .filter_map(|process| of_process(process, from, to))
-        // The process that answered is the one whose code was seen at work; the others only watched.
+        // The process that answered is the one whose code was seen at work. Another service of
+        // the task that stood by, a worker waiting for a job, waits in its own code for all of
+        // the time and would look the busiest of all if waiting counted. Only when none of them
+        // worked is it the one that used the processor, and then the one that waited.
         .max_by(|a, b| {
-            (a.working + a.waiting).total_cmp(&(b.working + b.waiting)).then(a.processor.total_cmp(&b.processor))
+            a.working
+                .total_cmp(&b.working)
+                .then(a.processor.total_cmp(&b.processor))
+                .then(a.waiting.total_cmp(&b.waiting))
         })
 }
 
@@ -570,6 +576,25 @@ mod tests {
         take_in(task, &posted(2, 0, 400, &report)).unwrap();
         let found = wait(task, 100 * MS, 300 * MS, Duration::from_millis(10)).unwrap();
         assert_eq!(found.functions[0].name, "pairs");
+        forget(task);
+    }
+
+    #[test]
+    fn a_service_that_stood_by_waiting_is_not_taken_for_the_one_that_answered() {
+        let task = "profile-test-stood-by";
+        // A worker of the same task, waiting for a job in its own code from start to end, and the
+        // service that answered: it worked for 20 ms of the 200 and waited for the database.
+        let stood_by = |_: u64| Some(("wait", vec![("worker.py", "wait_for_job", 8)]));
+        let answered = |at: u64| match at {
+            100..=119 => Some(("own", vec![("app.py", "report", 28)])),
+            120..=299 => Some(("wait", vec![("app.py", "report", 28), ("app.py", "rows", 21)])),
+            _ => None,
+        };
+        take_in(task, &posted(1, 0, 400, &stood_by)).unwrap();
+        take_in(task, &posted(2, 0, 400, &answered)).unwrap();
+        let found = wait(task, 100 * MS, 300 * MS, Duration::from_millis(10)).unwrap();
+        let names: Vec<&str> = found.functions.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(names, ["report", "rows"], "the worker waited longer than the service worked, and is not it");
         forget(task);
     }
 
