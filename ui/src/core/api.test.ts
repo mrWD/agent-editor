@@ -13,10 +13,14 @@ import {
   differencePlace,
   differenceWords,
   draftOf,
+  functionChangeWords,
   functionPlace,
   matching,
   msWords,
   parseIgnore,
+  profileChange,
+  profileChangeForAgent,
+  profileChangeWords,
   profileForAgent,
   profileWords,
   partCount,
@@ -28,6 +32,7 @@ import {
   runForAgent,
   runWords,
   runsWords,
+  samplerEnv,
   screenRunWords,
   shownBody,
   sizeWords,
@@ -35,6 +40,7 @@ import {
   spread,
   statusTone,
   taskFromMeasure,
+  tasksFromMeasure,
   timeChange,
   timeParts,
   timesSummary,
@@ -607,6 +613,79 @@ describe('which of its own code a request spent its time in', () => {
     ...over,
   });
 
+  it('is set against the profile of the base: what became cheaper, dearer, what is gone and what is new', () => {
+    const fn = (file: string, name: string, line: number, took: number) => ({
+      file,
+      name,
+      line,
+      took,
+      own: took,
+      waited: 0,
+      withCalls: took,
+    });
+    const base = profile({
+      window: 480,
+      functions: [
+        fn('app/pairs.py', 'pairs', 11, 310),
+        fn('app/rows.py', 'rows', 21, 26),
+        fn('app/totals.py', 'sum_all', 4, 48),
+        fn('app/dates.py', 'parse', 9, 20),
+        fn('app/reports.py', 'report', 30, 0),
+      ],
+    });
+    const task = profile({
+      window: 210,
+      functions: [
+        // Moved down the file by the change: still the same function.
+        fn('app/pairs.py', 'pairs', 19, 40),
+        fn('app/rows.py', 'rows', 21, 27),
+        fn('app/index.py', 'build', 5, 52),
+        fn('app/dates.py', 'parse', 9, 50),
+        fn('app/reports.py', 'report', 30, 0),
+      ],
+    });
+    const change = profileChange(base, task);
+    expect(change.rows.map((row) => [row.name, row.way])).toEqual([
+      ['pairs', 'cheaper'],
+      ['build', 'new'],
+      ['sum_all', 'gone'],
+      ['parse', 'dearer'],
+      // Held still, so it comes last. A function that was never the one at work is not listed at all.
+      ['rows', 'same'],
+    ]);
+    expect(change.rows.map(functionChangeWords)).toEqual([
+      '310 ms → 40 ms, 87 % cheaper',
+      'new: 52 ms',
+      'gone: it took 48 ms',
+      '20 ms → 50 ms, 2.5× dearer',
+      '26 ms → 27 ms, about the same',
+    ]);
+    expect(profileChangeWords(change)).toBe(
+      'The request took 480 ms in the base and 210 ms in the task: 1 function is cheaper, 1 function is dearer, 1 function is gone, 1 function is new.',
+    );
+    expect(profileChangeForAgent(change)).toEqual([
+      'The functions of the project in this request, the base against the task, by a sampler in each service:',
+      '- The request took 480 ms in the base and 210 ms in the task: 1 function is cheaper, 1 function is dearer, 1 function is gone, 1 function is new.',
+      '- pairs (app/pairs.py:19): 310 ms → 40 ms, 87 % cheaper',
+      '- build (app/index.py:5): new: 52 ms',
+      '- sum_all (app/totals.py:4): gone: it took 48 ms',
+      '- parse (app/dates.py:9): 20 ms → 50 ms, 2.5× dearer',
+    ]);
+    // Two profiles of the same code: nothing moved, and that is what is said.
+    expect(profileChangeWords(profileChange(base, base))).toBe(
+      'The request took 480 ms in the base and 480 ms in the task, and no function of the project moved by more than a time moves by itself.',
+    );
+    // With the answer, the comparison stands under the profile.
+    const made = answerForAgent(answer(), { headers: [], body: '' }, [], null, task, change);
+    expect(made.text).toContain('\n\nThe functions of the project in this request, the base against the task');
+    // What a base that is started by hand is started with to be profiled as well.
+    expect(samplerEnv('/data/python-sampler', 'http://127.0.0.1:50127/profile/t1')).toEqual([
+      'PYTHONPATH=/data/python-sampler',
+      'AE_PROFILE_TO=http://127.0.0.1:50127/profile/t1',
+      'AE_PROFILE_ROOT=<the folder of the base>',
+    ]);
+  });
+
   it('says how the time splits into work, waiting and what is outside the project', () => {
     expect(profileWords(profile())).toBe("86 ms at work in the project's code, 53 ms waiting in it, 11 ms outside it");
     expect(profileWords(profile({ working: 150, waiting: 0 }))).toBe("150 ms at work in the project's code");
@@ -651,6 +730,44 @@ describe('which of its own code a request spent its time in', () => {
       '- GET /report answers the same as before the change, field for field',
       '- it is faster, measured the same way: the same request, sent the same number of times',
     ]);
+    // Several things to work on: a task for each, and each says which one thing it is about.
+    const found = split({
+      findings: [
+        { kind: 'repeated', text: 'One query was sent 13 times for this one request' },
+        { kind: 'not-database', text: '75 % of the time is the service’s own code' },
+        { kind: 'failing-call', text: 'GET http://prices.local/now answered 404' },
+      ],
+    });
+    const each = tasksFromMeasure(many, found, profile());
+    expect(each.map((one) => one.title)).toEqual([
+      // `pairs` is 40 % of the request and `rows` 17 %; `report` only waited.
+      'Make GET /report faster: pairs is 40 % of it',
+      'Make GET /report faster: rows is 17 % of it',
+      'GET /report: one query is sent again and again',
+      // That an index will not help is not a fault to work on.
+      'GET /report: a call to another service fails',
+    ]);
+    const second = each[1]!.text.split('\n');
+    expect(second.slice(0, 4)).toEqual([
+      'GET /report answers 200 in 150 ms (median 150 ms, 148–160 ms over 3). Make it faster without changing what it answers.',
+      '',
+      'This task is about one thing in it: the function rows (app/rows.py:21), which is 26 ms of the request, 17 %.',
+      'Other tasks, written from the same measurement, are about the other things: leave those as they are.',
+    ]);
+    // The numbers come along whole, and what is done says the one thing first.
+    expect(second).toContain('- pairs (app/pairs.py:11): 60 ms, 40 %');
+    expect(second.slice(-4)).toEqual([
+      'Done when:',
+      '- rows takes less of the request than the 26 ms it takes now',
+      '- GET /report answers the same as before the change, field for field',
+      '- it is faster, measured the same way: the same request, sent the same number of times',
+    ]);
+    expect(each[2]!.text).toContain(
+      'This task is about one thing in it: this, which the numbers show: One query was sent 13 times for this one request.',
+    );
+    // One thing, or none, is one task: there is nothing to split.
+    expect(tasksFromMeasure(many, null, profile({ functions: profile().functions.slice(0, 1) }))).toEqual([]);
+    expect(tasksFromMeasure(many, null, null)).toEqual([]);
     // Without a function that stands out, it is called by how long it takes.
     const plain = taskFromMeasure(answer({ status: 200, took: 420 }), null, null);
     expect(plain.title).toBe('Make POST /api/orders faster: it takes 420 ms');

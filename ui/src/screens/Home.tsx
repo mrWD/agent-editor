@@ -62,8 +62,12 @@ function whereItStands(task: Task): string {
 /** The value of the project picker that means "a folder that is not a project yet". */
 const NEW_FOLDER = '__new__';
 
-/** What a measurement in the API view left for the next task: its line, its text, and the task it was measured in. */
-type FromMeasure = { title: string; text: string; taskId: string };
+/**
+ * What a measurement in the API view left for the next task: its line, its text, and the task it
+ * was measured in. `more` are the other tasks written from the same measurement, one for each
+ * thing it found: they wait behind this one.
+ */
+type FromMeasure = { title: string; text: string; taskId: string; more?: { title: string; text: string }[] };
 
 function NewTask(): JSX.Element {
   // A task written from a measurement: its numbers come along as the text of the task, under the
@@ -71,6 +75,14 @@ function NewTask(): JSX.Element {
   const waiting = recall<FromMeasure>(TASK_DRAFT);
   if (waiting) remember(TASK_DRAFT, null);
   const [measured, setMeasured] = createSignal<FromMeasure | null>(waiting);
+  /** The tasks that wait behind the one in the box. */
+  const behind = () => measured()?.more ?? [];
+  /** Puts the next of them in the box, with the rest behind it. With none left, the box is empty. */
+  const takeNext = () => {
+    const [from, [next, ...rest]] = [measured(), behind()];
+    setMeasured(from && next ? { ...next, taskId: from.taskId, more: rest } : null);
+    setWhat(next?.title ?? '');
+  };
   const [what, setWhat] = createSignal(waiting?.title ?? '');
   const [projectId, setProjectId] = createSignal((waiting && state.tasks[waiting.taskId]?.info.projectId) || '');
   const [folder, setFolder] = createSignal('');
@@ -222,6 +234,12 @@ function NewTask(): JSX.Element {
       // The numbers a measurement left go with the task, under the line it is called by.
       const text = measured() ? `${what().trim()}\n\n${measured()!.text}` : what().trim();
       const id = await createTask(target, agentId(), text, choices());
+      // With more tasks of the same measurement waiting, the next comes into the box and Home
+      // stays: the one that was started is on the lists below.
+      if (behind().length > 0) {
+        takeNext();
+        return;
+      }
       setMeasured(null);
       setWhat('');
       go(taskHref(id));
@@ -384,6 +402,19 @@ function NewTask(): JSX.Element {
             <button type="button" class="btn tiny ghost" onClick={() => setMeasured(null)}>
               Leave it out
             </button>
+            <Show when={behind().length > 0}>
+              <p class="new-task-behind" role="status">
+                {behind().length === 1 ? '1 more task was' : `${behind().length} more tasks were`} written from the same
+                measurement. Starting this one brings up the next:{' '}
+                {behind()
+                  .map((one) => one.title)
+                  .join('; ')}
+                .{' '}
+                <button type="button" class="btn tiny ghost" onClick={takeNext}>
+                  Skip this one
+                </button>
+              </p>
+            </Show>
             <details>
               <summary>Read it</summary>
               <pre class="api-body mono" tabindex="0" aria-label="What was measured">

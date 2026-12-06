@@ -1,6 +1,7 @@
 import { createSignal, For, Show, type JSX } from 'solid-js';
 import {
   callStatus,
+  functionChangeWords,
   functionPlace,
   msWords,
   partCount,
@@ -9,9 +10,12 @@ import {
   timeParts,
   timesWords,
   traceEnv,
+  profileChangeWords,
   profileWords,
+  samplerEnv,
   type ApiBreakdown,
   type ApiProfile,
+  type ProfileChange,
 } from '../core/api';
 import { core } from '../core/client';
 import type { PlanReading } from '../core/database';
@@ -260,6 +264,63 @@ export function ProfileView(props: { found: ApiProfile }): JSX.Element {
         project on the stack: its own code and the libraries it called.
         <Show when={props.found.more > 0}> {props.found.more} more functions are not listed.</Show>
       </p>
+    </section>
+  );
+}
+
+/**
+ * The functions of the project in one request, at the service that runs the base and at the
+ * task's: which became cheaper, which dearer, which are gone and which are new.
+ */
+export function ProfileAgainstBase(props: { change: ProfileChange; base: string }): JSX.Element {
+  return (
+    <section class="api-trace" aria-label="Against the base">
+      <h3 class="api-run-title">
+        Against the base
+        <span class="fine"> {profileChangeWords(props.change)}</span>
+      </h3>
+      <Show
+        when={props.change.rows.length > 0}
+        fallback={<p class="soft">No function of the project was at work in either of the two.</p>}
+      >
+        <ol class="api-functions api-compared" aria-label="The functions of the project, the base against the task">
+          <For each={props.change.rows}>
+            {(one) => (
+              <li data-way={one.way}>
+                <span class="mono api-function-name">{one.name}</span>
+                <span class="fine mono">{functionPlace(one)}</span>
+                <span class="mono api-compared-words">{functionChangeWords(one)}</span>
+              </li>
+            )}
+          </For>
+        </ol>
+      </Show>
+      <p class="fine">
+        The same request, sent the same number of times to <span class="mono">{props.base}</span>, where the base runs.
+        A function is told by its file and its name; the time is the time it was the innermost one of the project at
+        work.
+        <Show when={props.change.more > 0}> {props.change.more} more functions held still and are not listed.</Show>
+      </p>
+    </section>
+  );
+}
+
+/**
+ * What to do when the service that runs the base said nothing of a request: it runs without the
+ * sampler, and this is what it is started with to have it.
+ */
+export function BaseSamplerHelp(props: { folder: string; postTo: string; base: string }): JSX.Element {
+  return (
+    <section class="api-trace" aria-label="Against the base">
+      <h3 class="api-run-title">Against the base</h3>
+      <p class="fine" role="note">
+        The base at <span class="mono">{props.base}</span> answered, and no sampler in it said where the time went.
+        Start it again with these in its environment, then compare once more. It is the same sampler the task’s service
+        has; nothing in the project changes.
+      </p>
+      <pre class="api-body mono" tabindex="0" aria-label="What to start the base with">
+        {samplerEnv(props.folder, props.postTo).join('\n')}
+      </pre>
     </section>
   );
 }

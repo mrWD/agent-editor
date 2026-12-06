@@ -4635,6 +4635,24 @@ button.api-change-op:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The base against the task: a function, where it is, and how its time moved. */
+.api-compared li {
+  grid-template-columns: minmax(120px, 2fr) minmax(100px, 2fr) minmax(0, 4fr);
+}
+.api-compared-words {
+  text-align: right;
+}
+.api-compared li[data-way='cheaper'] .api-compared-words,
+.api-compared li[data-way='gone'] .api-compared-words {
+  color: var(--green);
+}
+.api-compared li[data-way='dearer'] .api-compared-words,
+.api-compared li[data-way='new'] .api-compared-words {
+  color: var(--accent);
+}
+.api-compared li[data-way='same'] {
+  color: var(--text-3);
+}
 .api-function-work {
   background: var(--accent);
 }
@@ -4647,8 +4665,13 @@ button.api-change-op:hover {
   gap: 6px 10px;
   font-size: 13px;
 }
-.new-task-measured details {
+.new-task-measured details,
+.new-task-behind {
   flex: 1 1 100%;
+}
+.new-task-behind {
+  margin: 0;
+  color: var(--text-2);
 }
 .new-task-measured pre {
   max-height: 260px;

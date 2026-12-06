@@ -987,29 +987,43 @@ impl Runner {
         // Whether it does is the image's to say: nothing is put before a command inside a container.
         if let Some(address) = &place.trace {
             let given = trace::env(&trace::in_container(address));
-            for service in config.get_mut("services").and_then(Value::as_object_mut).into_iter().flatten() {
-                let image = service.1.get("image").and_then(Value::as_str).unwrap_or_default().to_string();
-                if is_database(&image) {
-                    continue;
+            for service in services_to_look_into(&mut config) {
+                for (name, value) in &given {
+                    give(service, name, value, false);
                 }
-                let Some(service) = service.1.as_object_mut() else { continue };
-                let environment = service.entry("environment").or_insert_with(|| json!({}));
-                match environment {
-                    Value::Object(values) => {
-                        for (name, value) in &given {
-                            values.entry(name.clone()).or_insert_with(|| json!(value));
-                        }
-                    }
-                    Value::Array(lines) => {
-                        for (name, value) in &given {
-                            let named =
-                                |line: &Value| line.as_str().is_some_and(|line| line.split('=').next() == Some(name));
-                            if !lines.iter().any(named) {
-                                lines.push(json!(format!("{name}={value}")));
-                            }
-                        }
-                    }
-                    _ => {}
+            }
+        }
+        // With the sampler switched on, the folder it lies in is mounted into every such service
+        // and put first on its path, as it is for a command of this computer. A container that
+        // runs no Python never reads it.
+        if place.sampler
+            && let Some(post_to) = place.env.iter().find(|(name, _)| name == "AE_PROFILE_TO").map(|(_, to)| to.clone())
+            && let Ok(folder) = trace::sampler_folder(&self.data_dir)
+        {
+            for service in services_to_look_into(&mut config) {
+                // The path the service had stays behind the sampler's.
+                let before = said_in_environment(service, "PYTHONPATH");
+                let path = match before.filter(|before| !before.is_empty()) {
+                    Some(before) => format!("{}:{before}", trace::SAMPLER_IN_CONTAINER),
+                    None => trace::SAMPLER_IN_CONTAINER.to_string(),
+                };
+                give(service, "PYTHONPATH", &path, true);
+                give(service, "AE_PROFILE_TO", &trace::in_container(&post_to), true);
+                // Which files are the project's own is told by the folder the service works in.
+                // One that leaves it to its image is taken at where it starts.
+                if let Some(folder) = service.get("working_dir").and_then(Value::as_str).map(str::to_string) {
+                    give(service, "AE_PROFILE_ROOT", &folder, true);
+                }
+                if place.trace.is_some() {
+                    give(service, "AE_PROFILE_OTEL", "1", true);
+                }
+                let mount = json!({
+                    "type": "bind", "source": folder.to_string_lossy(), "target": trace::SAMPLER_IN_CONTAINER,
+                    "read_only": true
+                });
+                match service.entry("volumes").or_insert_with(|| json!([])) {
+                    Value::Array(mounts) => mounts.push(mount),
+                    other => *other = json!([mount]),
                 }
             }
         }
@@ -1246,6 +1260,55 @@ impl Runner {
             self.start(place, Some(&[service.to_string()]))?;
         }
         Ok(())
+    }
+}
+
+/// The services of a resolved compose file that may run the project's own code: all but the
+/// databases. What is said about traces and the sampler is said to these.
+fn services_to_look_into(config: &mut Value) -> Vec<&mut serde_json::Map<String, Value>> {
+    let services = config.get_mut("services").and_then(Value::as_object_mut);
+    services
+        .into_iter()
+        .flat_map(|services| services.values_mut())
+        .filter(|service| !service.get("image").and_then(Value::as_str).is_some_and(is_database))
+        .filter_map(Value::as_object_mut)
+        .collect()
+}
+
+/// What the environment of a service says under a name, in either of the two shapes a compose
+/// file writes an environment in.
+fn said_in_environment(service: &serde_json::Map<String, Value>, name: &str) -> Option<String> {
+    match service.get("environment")? {
+        Value::Object(values) => values.get(name)?.as_str().map(str::to_string),
+        Value::Array(lines) => lines
+            .iter()
+            .filter_map(Value::as_str)
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .map(str::to_string),
+        _ => None,
+    }
+}
+
+/// Puts a value into the environment of a service. One the service has already is left as it
+/// is, unless `anew`.
+fn give(service: &mut serde_json::Map<String, Value>, name: &str, value: &str, anew: bool) {
+    match service.entry("environment").or_insert_with(|| json!({})) {
+        Value::Object(values) => {
+            if anew || !values.contains_key(name) {
+                values.insert(name.to_string(), json!(value));
+            }
+        }
+        Value::Array(lines) => {
+            let named = |line: &Value| line.as_str().is_some_and(|line| line.split('=').next() == Some(name));
+            let had = lines.iter().any(named);
+            if anew {
+                lines.retain(|line| !named(line));
+            }
+            if anew || !had {
+                lines.push(json!(format!("{name}={value}")));
+            }
+        }
+        _ => {}
     }
 }
 

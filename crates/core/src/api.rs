@@ -398,11 +398,15 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     // Where a service of this task sends its traces, when the core listens at all.
     let traces_to = manager.own_address().map(|base| traces::address(&base, task_id));
     let profile_to = manager.own_address().map(|base| profile::address(&base, task_id));
+    // The folder of the sampler: what a service the user starts by hand, such as one that runs
+    // the base, has first on its path to be profiled as well.
+    let sampler = manager.data_dir().join("python-sampler").to_string_lossy().into_owned();
     let Some((source, branch)) = found else {
         return Ok(json!({
             "address": address, "source": null, "title": "", "version": "", "prefix": "", "operations": [],
             "note": note, "contract": null, "contractNote": null, "settings": settings,
-            "sets": sets, "compareWith": compare_with, "tracesTo": traces_to, "profileTo": profile_to
+            "sets": sets, "compareWith": compare_with, "tracesTo": traces_to, "profileTo": profile_to,
+            "samplerFolder": sampler
         }));
     };
 
@@ -475,7 +479,8 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
         "sets": sets,
         "compareWith": compare_with,
         "tracesTo": traces_to,
-        "profileTo": profile_to
+        "profileTo": profile_to,
+        "samplerFolder": sampler
     }))
 }
 
@@ -652,11 +657,30 @@ fn with_kept(manager: &Manager, project_id: &str, own: Vec<(String, String)>) ->
 /// Sends one request to the task's service and gives the answer with the time it took.
 /// With `times`, it is sent that many times one after another: the answer is the last one, and
 /// `runs` has the time of each, to see how much the time moves by itself.
+///
+/// With `base`, the same request goes to the service that runs the base instead: what it takes
+/// there, and which of its code the time goes to, is then set against the task's.
 fn send(manager: &Manager, params: &Value) -> Result<Value> {
     let task_id = text(params, "taskId")?;
     let task = manager.store().task(task_id)?;
     let address = text(params, "address")?;
-    let target = Target::parse(address)?;
+    let to_the_base = params.get("base").and_then(Value::as_bool).unwrap_or(false);
+    let target = match to_the_base {
+        false => Target::parse(address)?,
+        true => {
+            let kept = manager.store().setting(&project_key(&task.project_id, "base"))?.unwrap_or_default();
+            let base = measure::base_here(&kept)?;
+            if Target::parse(address).is_ok_and(|task| task.port == base.port) {
+                bail!(
+                    "The base and the task are one service, at port {}: there is nothing to compare. Start the base branch on another port.",
+                    base.port
+                );
+            }
+            // The sampler is there for a base the user starts by hand to have on its path.
+            let _ = crate::runner::trace::sampler_folder(manager.data_dir());
+            base
+        }
+    };
     let method = request_method(text(params, "method")?)?;
     let path = text(params, "path")?;
     request_path(path)?;
@@ -668,7 +692,10 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
 
     let mut headers = with_kept(manager, &task.project_id, headers_param(params)?);
     let url = format!("{}{path}", target.origin());
-    let _ = manager.store().set_setting(&went_key(task_id), Some(&target.authority()));
+    // Where the task's service is, for a check that sends by itself: not where the base is.
+    if !to_the_base {
+        let _ = manager.store().set_setting(&went_key(task_id), Some(&target.authority()));
+    }
     let agent = sender(SEND_PATIENCE);
     let mut runs: Vec<f64> = Vec::new();
     let mut statuses: Vec<u16> = Vec::new();
@@ -799,8 +826,9 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
 /// - `api.get { taskId, guess? }` gives the address, the operations and what the task changed.
 ///   `guess` is the addresses of the services that run, to ask when the user gave none.
 /// - `api.set { taskId, address?, spec?, base?, headers? }` keeps a choice.
-/// - `api.send { taskId, address, method, path, headers?, body?, times? }` gives the answer of the
-///   service; with `times`, the last of that many, and the time of each.
+/// - `api.send { taskId, address, method, path, headers?, body?, times?, base? }` gives the answer of
+///   the service; with `times`, the last of that many, and the time of each. With `base`, the
+///   request goes to the service that runs the base.
 /// - `api.keepSet { taskId, name, was?, requests, ignore? }` keeps requests together under a name,
 ///   for the project. `was` is the name the set had, when it is given another.
 /// - `api.dropSet { taskId, name }` forgets a set.
