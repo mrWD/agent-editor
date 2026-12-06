@@ -82,8 +82,11 @@ const SERVICE_PATHS: [&str; 12] = [
 const MAX_SPEC: u64 = 16 * 1024 * 1024;
 /// This much of an answer is shown. The rest is said to be there.
 const MAX_ANSWER: u64 = 2 * 1024 * 1024;
-/// How long a service may take to give its description.
-const SPEC_PATIENCE: Duration = Duration::from_secs(5);
+/// How long a service may take to give its description. A large service writes it when it is
+/// first asked, and that takes its time: twelve seconds on a real one of some five hundred
+/// operations, with the instrumentation in it. An address where nothing listens says so at once,
+/// so the wait is only ever for a service that is there.
+const SPEC_PATIENCE: Duration = Duration::from_secs(20);
 /// How long a request that is tried may take.
 const SEND_PATIENCE: Duration = Duration::from_secs(60);
 /// How many headers are kept for a project, and how long one may be.
@@ -147,6 +150,28 @@ enum Asked {
     NotThere,
     /// Nothing answers there at all.
     Silent(String),
+    /// Something is there, and did not answer in the time it was given.
+    Slow,
+}
+
+/// A service that is there and did not give its description in time.
+#[derive(Debug)]
+struct TooSlow;
+
+impl std::fmt::Display for TooSlow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no answer in {} seconds", SPEC_PATIENCE.as_secs())
+    }
+}
+
+impl std::error::Error for TooSlow {}
+
+/// What is said when a service is there and its description did not come in time.
+fn slow_words(authority: &str) -> String {
+    format!(
+        "The service at {authority} is there, and did not give its description in {} seconds. A large service writes it when it is first asked: look again in a moment.",
+        SPEC_PATIENCE.as_secs()
+    )
 }
 
 /// Asks one address for a description. `follow` lets the answer send the question on to another
@@ -166,6 +191,7 @@ fn ask(url: &str, headers: &[(String, String)], follow: bool) -> Asked {
     }
     let mut response = match request.call() {
         Ok(response) => response,
+        Err(ureq::Error::Timeout(_)) => return Asked::Slow,
         Err(error) => return Asked::Silent(error.to_string()),
     };
     if response.status().as_u16() != 200 {
@@ -198,6 +224,7 @@ fn from_service(
             Asked::Found(found) => return Ok(Some((path.to_string(), found))),
             Asked::NotThere => {}
             Asked::Silent(why) => bail!("{why}"),
+            Asked::Slow => return Err(TooSlow.into()),
         }
     }
     Ok(None)
@@ -379,6 +406,8 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
                 ));
             }
             Ok(None) => {}
+            // Slow is not silent: a service that is running must not be said to need starting.
+            Err(error) if note.is_none() && error.is::<TooSlow>() => note = Some(slow_words(&target.authority())),
             Err(_) if note.is_none() => {
                 note = Some(format!(
                     "Nothing answers at {}. Start the service in Run, or give another address.",
@@ -425,7 +454,10 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     if !the_base.is_empty() {
         match base_address(&the_base).and_then(|(origin, path)| {
             from_service(&origin, path.as_deref(), &[], true)
-                .map_err(|why| anyhow!("Nothing answers at {the_base}, where the base should run ({why})"))?
+                .map_err(|why| match why.is::<TooSlow>() {
+                    true => anyhow!("{}", slow_words(&the_base)),
+                    false => anyhow!("Nothing answers at {the_base}, where the base should run ({why})"),
+                })?
                 .ok_or_else(|| anyhow!("The service at {the_base} gave no description of its API"))
         }) {
             Ok((_, base)) => against = Some((the_base.clone(), Some(base))),
@@ -881,6 +913,18 @@ pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_service_that_is_slow_with_its_description_is_not_said_to_need_starting() {
+        let words = slow_words("localhost:8000");
+        assert!(
+            words
+                .starts_with("The service at localhost:8000 is there, and did not give its description in 20 seconds.")
+        );
+        assert!(!words.contains("Start the service"), "{words}");
+        // The patience covers a large service that writes its description when first asked.
+        assert!(SPEC_PATIENCE >= Duration::from_secs(15));
+    }
 
     #[test]
     fn a_path_of_a_file_never_leads_out_of_the_folder() {

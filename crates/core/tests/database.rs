@@ -588,6 +588,12 @@ async fn the_catalogue_of_a_real_postgresql_is_read_and_the_plan_of_a_query_is_s
     // The other schema went and came back with the rest: it did not stand in the snapshot's way.
     let sold = asked(&state, "db.query", count("select sold from stats.daily")).await.unwrap();
     assert_eq!(sold["rows"][0][0], "7");
+    // PostgreSQL was told to look at what the tables hold: a dump brings the rows and not what the
+    // planner knows of them, and without that every query on the database is planned by guessing.
+    let known =
+        "select count(*) from pg_stats where (schemaname, tablename) in (('public', 'lines'), ('stats', 'daily'))";
+    let known = asked(&state, "db.query", count(known)).await.unwrap();
+    assert!(known["rows"][0][0].as_str().unwrap().parse::<u32>().unwrap() >= 2, "{known}");
     // The indexes came back with the tables.
     let again = asked(&state, "db.catalogue", json!({ "taskId": id, "database": database })).await.unwrap();
     assert!(again["findings"].to_string().contains("ix_orders_sku_again"));
@@ -817,10 +823,12 @@ async fn a_database_in_a_container_is_started_alone_and_filled_before_the_rest_i
     let at_line =
         |what: &str| lines.iter().position(|line| line.contains(what)).unwrap_or_else(|| panic!("no {what} in {said}"));
     assert_eq!(lines[0], "UP | db", "{said}");
-    // It was asked how many tables it has, emptied, given the dump, and only then was the rest started.
+    // It was asked how many tables it has, emptied, given the dump and told to look at what it
+    // holds now, and only then was the rest started.
     let (counted, emptied, restored) = (at_line("pg_class"), at_line("drop schema"), at_line("pg_restore"));
+    let looked = at_line("| ANALYZE");
     let rest = lines.iter().rposition(|line| line.starts_with("UP |")).unwrap();
-    assert!(counted < emptied && emptied < restored && restored < rest, "{said}");
+    assert!(counted < emptied && emptied < restored && restored < looked && looked < rest, "{said}");
     assert_eq!(lines[rest], "UP |", "everything, as it was asked for: {said}");
     asked(&state, "run.stop", json!({ "taskId": id })).await.unwrap();
 }

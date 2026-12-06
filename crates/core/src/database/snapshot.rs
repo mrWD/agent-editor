@@ -28,6 +28,10 @@ use std::time::UNIX_EPOCH;
 const DUMP_SCRIPT: &str = r#"exec pg_dump --format=custom --no-owner --no-privileges -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}""#;
 const RESTORE_SCRIPT: &str = r#"exec pg_restore --no-owner --no-privileges -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}""#;
 const LOAD_SCRIPT: &str = r#"exec psql -X -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}""#;
+/// One statement, run inside the container with no limit on its time but the one of the caller.
+const STATEMENT_SCRIPT: &str = r#"exec psql -X -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" -c "$1""#;
+/// Has PostgreSQL look at what its tables hold (see `count_what_it_holds`).
+const COUNT_IT: &str = "ANALYZE";
 /// Everything a database holds goes, and the place for new tables is made anew. Every schema of
 /// the project's own goes, not `public` alone: a schema left standing is one the snapshot cannot
 /// make again ("schema \"analytics\" already exists"), with the rows of today in it.
@@ -154,6 +158,40 @@ fn finish(mut command: Command, place: &Place, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// Has a PostgreSQL that was just filled look at what its tables hold.
+///
+/// PostgreSQL plans a query by what it knows of its tables: how many rows, which values are
+/// common. A dump carries the rows and not that knowledge, and PostgreSQL gathers it by itself
+/// only for a table that has changed by enough rows, some time later. A database of a few
+/// thousand rows never gets there for most of its tables. Until it is told to look, it plans as
+/// if every table were of an unknown, middling size. On a real service that made the query
+/// behind every request two seconds long where it had been twenty milliseconds on the database
+/// the snapshot was taken from: whatever is measured on such a database is measured on a
+/// planner that is guessing.
+///
+/// So it is told to look, right after the snapshot is in. The snapshot is in either way: should
+/// this fail, that is written to the log and the snapshot is not said to have failed.
+fn count_what_it_holds(runner: &Runner, place: &Place, db: &Db) {
+    let command = match &db.way {
+        Way::Client { program, address } => {
+            let mut command = client(program.clone(), address);
+            command.args(["-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", COUNT_IT]);
+            command
+        }
+        Way::Compose { service } => {
+            let mut command = Command::new(&runner.docker);
+            command.args(runner.compose_args(&place.compose_project(), &place.task_id));
+            command.args(["exec", "-T", service, "sh", "-c", STATEMENT_SCRIPT, "sh", COUNT_IT]);
+            command.current_dir(&place.root).stdin(std::process::Stdio::null());
+            command
+        }
+        Way::File(_) => return,
+    };
+    if let Err(error) = finish(command, place, "The look at what the tables hold") {
+        tracing::warn!("{} has the snapshot, and could not be told to look at its tables: {error:#}", db.name);
+    }
+}
+
 /// Writes what a database holds into the snapshot. The file that was there stays until the new one is whole.
 pub(super) fn take(runner: &Runner, place: &Place, db: &Db, path: &Path) -> Result<Kept> {
     if !db.ready {
@@ -266,7 +304,9 @@ pub(super) fn restore(runner: &Runner, place: &Place, db: &Db, path: &Path) -> R
                 (Way::Compose { service }, _) => in_container(runner, place, service, LOAD_SCRIPT, path, false),
                 (Way::File(_), _) => unreachable!("a file is put back above"),
             };
-            finish(command, place, "The snapshot")
+            finish(command, place, "The snapshot")?;
+            count_what_it_holds(runner, place, db);
+            Ok(())
         }
         _ => bail!("A snapshot is put back into PostgreSQL and SQLite only so far, and {} is neither", db.name),
     }
