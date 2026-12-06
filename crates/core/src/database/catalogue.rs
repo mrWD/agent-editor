@@ -61,6 +61,9 @@ const DUPLICATES: &str = "select i.indrelid::regclass::text, \
 
 /// A table with this many rows is large enough for a whole reading of it to matter.
 pub const LARGE: u64 = 10_000;
+/// A table smaller than this, in bytes without its indexes, is read whole whatever indexes it
+/// has: that is the cheaper way. An index that was not used on it says nothing about the index.
+const TOO_SMALL_FOR_AN_INDEX: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,8 +180,14 @@ pub fn read(ask: &dyn Fn(&str) -> Result<Rows>) -> Result<Catalogue> {
             table,
         });
     }
+    // On a database that was just made for a task every index is unused, and hundreds of them
+    // said one by one bury what is worth reading. Only the tables an index is for are looked at.
+    let holds = |table: &str| tables.iter().find(|one| one.name == table).map_or(0, |one| one.table_bytes);
     for row in &ask(UNUSED)?.rows {
         let (table, name) = (cell(row, 0), cell(row, 1));
+        if holds(&table) < TOO_SMALL_FOR_AN_INDEX {
+            continue;
+        }
         findings.push(Finding {
             kind: "unused-index",
             text: format!(
@@ -216,7 +225,8 @@ mod tests {
         } else if sql == DUPLICATES {
             rows(&[&["orders", "ix_orders_sku, ix_orders_sku_again", "2228224"]])
         } else if sql == UNUSED {
-            rows(&[&["orders", "ix_orders_sku", "1114112"]])
+            // The index of `buyers` is on a table of 128 kB, which is read whole in any case.
+            rows(&[&["orders", "ix_orders_sku", "1114112"], &["buyers", "ix_buyers_city", "16384"]])
         } else {
             panic!("a question nobody expected: {sql}")
         })
@@ -246,6 +256,8 @@ mod tests {
         // An index nobody used here is said as that, and nothing is offered to drop.
         assert!(found.findings[3].text.starts_with("`ix_orders_sku` on `orders` was not used here (1.1 MB)."));
         assert_eq!(found.findings[3].fix, None);
+        // An index of a table too small to be read through one is passed over.
+        assert!(!found.findings.iter().any(|one| one.text.contains("ix_buyers_city")));
     }
 
     #[test]
