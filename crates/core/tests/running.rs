@@ -74,6 +74,8 @@ case "$*" in
   *" rm --stop --force --volumes "*) rm -f "$running" ;;
   *" down"*|*" stop "*) off; rm -f "$running" ;;
   "inspect --format "*) [ -f "$here/inspect.txt" ] && cat "$here/inspect.txt" || exit 1 ;;
+  # Where this computer is on Docker's own network: the test says it in `bridge.txt`.
+  "network inspect bridge "*) [ -f "$here/bridge.txt" ] && cat "$here/bridge.txt" || exit 1 ;;
   *) echo "unexpected call: $*" >&2; exit 2 ;;
 esac
 "#,
@@ -939,6 +941,136 @@ async fn with_traces_switched_on_a_python_service_is_started_with_the_instrument
     std::fs::remove_file(&log).unwrap();
     dispatch(&state, "run.restart", &json!({ "taskId": id, "service": "api" })).await.unwrap();
     assert_eq!(started(2).await, "plain main:app\n0\n");
+    dispatch(&state, "run.stop", &json!({ "taskId": id })).await.unwrap();
+    core.stop().await.unwrap();
+}
+
+/// A Docker that runs on this computer itself, as on Linux, carries nothing over to the address
+/// the editor listens on. The stand-in says that this computer is at 127.0.0.1 on Docker's
+/// network: an address every computer can listen on, as Linux can on the real one.
+#[tokio::test]
+async fn where_docker_runs_on_this_computer_itself_a_container_reaches_the_editor_through_a_door() {
+    let sandbox = Sandbox::new("run-door");
+    let tools = sandbox.0.join("tools");
+    let config = json!({ "name": "__PROJECT__", "services": {
+        "db": { "image": "postgres:16" },
+        "api": { "build": { "context": "." }, "extra_hosts": { "db.test": "10.0.0.4" } },
+        "worker": { "build": { "context": "." } }
+    } });
+    let docker = fake_docker_with(&tools, config);
+    let options = ae_core::Options { port: ae_core::Port::Free { prefer: None }, ..Default::default() };
+    let core = ae_core::startup::serve(sandbox.manager_with(hosts_with_docker(docker)), &options).await.unwrap();
+    let state = core.state().clone();
+    let own = core.addr().port();
+    let project_dir = sandbox.project();
+    std::fs::write(project_dir.join("compose.yaml"), "services:\n  db:\n    image: postgres:16\n").unwrap();
+    let project = state.manager.add_project(&project_dir.to_string_lossy(), None).unwrap();
+    let id = idle_task(&state, &project.id).await;
+    let written = || -> Value {
+        let file = sandbox.data().join("run").join(&id).join("compose.json");
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    };
+    let restarted = || async {
+        for _ in 0..200 {
+            if dispatch(&state, "run.restart", &json!({ "taskId": id })).await.is_ok() {
+                run_state_until(&state, &id, |s| service(s, "db")["state"] == "running").await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the start before never ended");
+    };
+    let said = |service: &Value, name: &str| service["environment"][name].as_str().unwrap_or_default().to_string();
+    dispatch(&state, "run.trace", &json!({ "taskId": id, "on": true })).await.unwrap();
+    dispatch(&state, "run.sampler", &json!({ "taskId": id, "on": true })).await.unwrap();
+
+    // Docker Desktop: the address Docker names is of a machine of its own, and cannot be listened
+    // on here. There is no door; a container is told the editor's own port, as it always was,
+    // and is given no name for this computer: Docker Desktop gives it one.
+    std::fs::write(tools.join("bridge.txt"), "192.0.2.1 192.0.2.0/24\n").unwrap();
+    dispatch(&state, "run.start", &json!({ "taskId": id })).await.unwrap();
+    run_state_until(&state, &id, |s| service(s, "db")["state"] == "running").await;
+    let desktop = written();
+    assert_eq!(
+        said(&desktop["services"]["api"], "OTEL_EXPORTER_OTLP_ENDPOINT"),
+        format!("http://host.docker.internal:{own}/otlp/{id}")
+    );
+    assert_eq!(desktop["services"]["api"]["extra_hosts"], json!({ "db.test": "10.0.0.4" }));
+    assert_eq!(desktop["services"]["worker"].get("extra_hosts"), None);
+    assert_eq!(dispatch(&state, "api.get", &json!({ "taskId": id })).await.unwrap()["door"], Value::Null);
+
+    // Docker on this computer itself: the editor listens at the address Docker names, and the
+    // services are told that address' port and the name it goes by in a container.
+    std::fs::write(tools.join("bridge.txt"), "127.0.0.1 127.0.0.0/8\n").unwrap();
+    restarted().await;
+    let given = written();
+    let traces_to = said(&given["services"]["api"], "OTEL_EXPORTER_OTLP_ENDPOINT");
+    let door: u16 = traces_to
+        .strip_prefix("http://host.docker.internal:")
+        .and_then(|rest| rest.strip_suffix(&format!("/otlp/{id}")))
+        .and_then(|port| port.parse().ok())
+        .unwrap_or_else(|| panic!("not an address behind a door: {traces_to}"));
+    // The editor's own port is taken at that address, by the editor: the door got another.
+    assert_ne!(door, own);
+    for name in ["api", "worker"] {
+        let service = &given["services"][name];
+        assert_eq!(said(service, "OTEL_EXPORTER_OTLP_ENDPOINT"), traces_to, "{name}");
+        assert_eq!(said(service, "AE_PROFILE_TO"), format!("http://host.docker.internal:{door}/profile/{id}"));
+    }
+    // The hosts a service names itself stay, in the shape they were written in.
+    assert_eq!(
+        given["services"]["api"]["extra_hosts"],
+        json!({ "db.test": "10.0.0.4", "host.docker.internal": "host-gateway" })
+    );
+    assert_eq!(given["services"]["worker"]["extra_hosts"], json!(["host.docker.internal:host-gateway"]));
+    // A database is told nothing, so it needs no name either.
+    assert_eq!(given["services"]["db"], json!({ "image": "postgres:16" }));
+    // What a container started by hand is to be given goes by the same door.
+    assert_eq!(dispatch(&state, "api.get", &json!({ "taskId": id })).await.unwrap()["door"], door);
+
+    // Behind the door is what a service sends, and nothing else of the editor.
+    let (task, unknown) = (id.clone(), "no-such-task".to_string());
+    let answers = tokio::task::spawn_blocking(move || {
+        let status = |sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>| sent.unwrap().status().as_u16();
+        let post = |path: String, kind: &str, body: &[u8]| {
+            let to = format!("http://127.0.0.1:{door}{path}");
+            status(ureq::post(to).config().http_status_as_error(false).build().header("content-type", kind).send(body))
+        };
+        let get = |port: u16, path: &str| {
+            status(
+                ureq::get(format!("http://127.0.0.1:{port}{path}")).config().http_status_as_error(false).build().call(),
+            )
+        };
+        [
+            // A trace, as an exporter posts it: taken.
+            post(format!("/otlp/{task}/v1/traces"), "application/x-protobuf", b""),
+            // Where a service stood: read, and refused for not being what a sampler posts.
+            post(format!("/profile/{task}"), "application/json", b"not what a sampler posts"),
+            post(format!("/profile/{unknown}"), "application/json", b"{}"),
+            get(door, "/api/health"),
+            get(door, "/ws"),
+            get(door, "/"),
+            get(own, "/api/health"),
+        ]
+    })
+    .await
+    .unwrap();
+    assert_eq!(answers, [200, 400, 404, 404, 404, 404, 200]);
+
+    // The next start comes in through the same door: one is opened for an address, once.
+    restarted().await;
+    assert_eq!(said(&written()["services"]["api"], "OTEL_EXPORTER_OTLP_ENDPOINT"), traces_to);
+
+    // With neither switch on nothing is told to a service, and Docker is not asked where this computer is.
+    dispatch(&state, "run.trace", &json!({ "taskId": id, "on": false })).await.unwrap();
+    dispatch(&state, "run.sampler", &json!({ "taskId": id, "on": false })).await.unwrap();
+    let asked = calls(&tools).matches("network inspect bridge").count();
+    restarted().await;
+    assert_eq!(
+        written()["services"]["api"],
+        json!({ "build": { "context": "." }, "extra_hosts": { "db.test": "10.0.0.4" } })
+    );
+    assert_eq!(calls(&tools).matches("network inspect bridge").count(), asked);
     dispatch(&state, "run.stop", &json!({ "taskId": id })).await.unwrap();
     core.stop().await.unwrap();
 }

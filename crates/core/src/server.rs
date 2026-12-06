@@ -183,13 +183,14 @@ fn frame(kind: u8, term_id: u32, bytes: &[u8]) -> Vec<u8> {
 /// bytes this interface already has.
 type Attached = HashMap<u32, u64>;
 
-/// Builds the HTTP routes. `ui_dir`, when given, is served as the interface.
-pub fn router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
-    state.watch_requests();
-    let api = Router::new()
-        .route("/api/health", get(health))
-        .route("/ws", get(upgrade))
-        .route("/mcp/{key}", axum::routing::post(mcp))
+/// What a service of a task sends to the editor: where it stood, and its traces. Both are taken
+/// from whoever knows a task by its id, and neither gives anything back.
+fn sent_by_services<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    Arc<Manager>: axum::extract::FromRef<S>,
+{
+    Router::new()
         .route(
             "/profile/{task}",
             axum::routing::post(profile).layer(axum::extract::DefaultBodyLimit::max(crate::api::profile::MAX_BODY)),
@@ -198,6 +199,55 @@ pub fn router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
             "/otlp/{task}/v1/traces",
             axum::routing::post(traces).layer(axum::extract::DefaultBodyLimit::max(crate::api::traces::MAX_BODY)),
         )
+}
+
+impl axum::extract::FromRef<AppState> for Arc<Manager> {
+    fn from_ref(state: &AppState) -> Self {
+        state.manager.clone()
+    }
+}
+
+/// The routes of the door for containers: what a service sends, and nothing else. The
+/// interface, the commands and the tools of agents are not behind it: a container is a program
+/// like any other, and what it can reach of the editor is what it needs.
+pub fn router_for_containers(manager: Arc<Manager>) -> Router {
+    sent_by_services().with_state(manager)
+}
+
+/// How the door for containers is opened (see `Runner::door_for_containers`): listening starts at
+/// the address asked for, on the port the editor itself has when that is free there, so that a
+/// rule of a firewall written once keeps holding. Must be made inside the runtime that serves.
+pub fn door_for_containers(manager: Arc<Manager>, prefer: u16) -> crate::runner::Door {
+    let runtime = tokio::runtime::Handle::current();
+    Box::new(move |at| {
+        let listener = std::net::TcpListener::bind(std::net::SocketAddr::new(at, prefer))
+            .or_else(|_| std::net::TcpListener::bind(std::net::SocketAddr::new(at, 0)))?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        let router = router_for_containers(manager.clone());
+        runtime.spawn(async move {
+            match tokio::net::TcpListener::from_std(listener) {
+                Ok(listener) => {
+                    if let Err(error) = axum::serve(listener, router).await {
+                        tracing::debug!("The door for containers closed: {error:#}");
+                    }
+                }
+                Err(error) => tracing::debug!("The door for containers could not be served: {error:#}"),
+            }
+        });
+        tracing::info!("Containers reach the editor at http://{at}:{port}");
+        Ok(port)
+    })
+}
+
+/// Builds the HTTP routes. `ui_dir`, when given, is served as the interface.
+pub fn router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
+    state.watch_requests();
+    let api = Router::new()
+        .route("/api/health", get(health))
+        .route("/ws", get(upgrade))
+        .route("/mcp/{key}", axum::routing::post(mcp))
+        .merge(sent_by_services())
         .route("/api/picture/{task}/{id}", get(picture))
         .route("/api/tracker/picture", get(tracker_picture))
         .with_state(state);
@@ -270,11 +320,11 @@ async fn mcp(
 /// Where a task's service stood, every few milliseconds: what the sampler the editor loaded into
 /// it saw (see `api::profile`).
 async fn profile(
-    State(state): State<AppState>,
+    State(manager): State<Arc<Manager>>,
     axum::extract::Path(task): axum::extract::Path<String>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    if state.manager.cwd(&task).is_err() {
+    if manager.cwd(&task).is_err() {
         return (axum::http::StatusCode::NOT_FOUND, "No such task").into_response();
     }
     match crate::api::profile::take_in(&task, &body) {
@@ -286,12 +336,12 @@ async fn profile(
 /// What a task's service did for the requests the editor sent it: OpenTelemetry's traces, posted
 /// the way its exporters post them. Only the traces the editor asked for are kept.
 async fn traces(
-    State(state): State<AppState>,
+    State(manager): State<Arc<Manager>>,
     axum::extract::Path(task): axum::extract::Path<String>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    if state.manager.cwd(&task).is_err() {
+    if manager.cwd(&task).is_err() {
         return (axum::http::StatusCode::NOT_FOUND, "No such task").into_response();
     }
     let said = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_string();

@@ -853,16 +853,25 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
 /// They wait for a service, so they run off the event loop.
 pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<Value> {
     let manager = state.manager.clone();
+    // The port containers come in at, where they have a door of their own: what a service in a
+    // container that is started by hand is to be given goes by it.
+    let door = state.runner.door_known();
+    let with_door = move |answer: Result<Value>| {
+        answer.map(|mut answer| {
+            answer["door"] = json!(door);
+            answer
+        })
+    };
     let (method, params) = (method.to_string(), params.clone());
     tokio::task::spawn_blocking(move || match method.as_str() {
-        "api.get" => get(&manager, &params),
+        "api.get" => with_door(get(&manager, &params)),
         "api.set" => set(&manager, &params),
         "api.send" => send(&manager, &params),
         "api.keepSet" => sets::keep(&manager, &params),
         "api.dropSet" => sets::drop(&manager, &params),
         "api.run" => measure::run(&manager, &params),
         "api.stop" => measure::stop(&params),
-        "api.trace" => trace(&manager, &params),
+        "api.trace" => with_door(trace(&manager, &params)),
         "api.profile" => profile_of(&manager, &params),
         other => bail!("Unknown method: {other}"),
     })

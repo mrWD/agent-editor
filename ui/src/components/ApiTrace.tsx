@@ -329,7 +329,7 @@ export function BaseSamplerHelp(props: { folder: string; postTo: string; base: s
  * How a service is made to say where its time goes: what to start it with.
  * Shown when a request came back and no trace of it did.
  */
-export function TraceHelp(props: { tracesTo: string | null; heard: boolean }): JSX.Element {
+export function TraceHelp(props: { tracesTo: string | null; heard: boolean; door?: number | null }): JSX.Element {
   const [inContainer, setInContainer] = createSignal(false);
   return (
     <details class="api-more api-trace-help">
@@ -346,7 +346,7 @@ export function TraceHelp(props: { tracesTo: string | null; heard: boolean }): J
                 : 'The service sent no trace of this request. Started with OpenTelemetry’s instrumentation and the values below, it says for every request sent from here how long the database took, how long other services took, and how long its own code took. Nothing in the project’s code changes.'}
             </p>
             <pre class="api-body mono" tabindex="0" aria-label="What to start the service with">
-              {traceEnv(address(), inContainer()).join('\n')}
+              {traceEnv(address(), inContainer(), props.door ?? null).join('\n')}
             </pre>
             <label class="api-set-tick">
               <input
@@ -356,6 +356,14 @@ export function TraceHelp(props: { tracesTo: string | null; heard: boolean }): J
               />
               The service runs in a container
             </label>
+            <Show when={inContainer() && props.door}>
+              <p class="fine" role="note">
+                Docker runs on this computer itself, so a container does not know that name unless it is told. A service
+                started in Run is told. One started by hand needs{' '}
+                <code class="mono api-name">--add-host host.docker.internal:host-gateway</code>, or in a compose file{' '}
+                <code class="mono api-name">extra_hosts: ["host.docker.internal:host-gateway"]</code>.
+              </p>
+            </Show>
             <p class="fine">
               For a service in Python: add <code class="mono api-name">opentelemetry-distro</code> and{' '}
               <code class="mono api-name">opentelemetry-exporter-otlp-proto-http</code> to its environment, run{' '}
