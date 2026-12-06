@@ -445,6 +445,13 @@ export function RunTab(props: { task: Task; visible: boolean }): JSX.Element {
                 <Show when={anyActive()}> Restart what is running to take it up.</Show>
               </p>
             </Show>
+            <Show when={services().length > 0 && state().trace.sampler === true && state().trace.on}>
+              <p class="fine run-trace">
+                With both on, a query SQLAlchemy sends also says how many rows it gave back and carries a mark of its
+                values: the API view can then say when one query went again with the same values, and when far more was
+                read than the answer holds. The mark is a hash made in the service. The values stay there.
+              </p>
+            </Show>
             <Show when={services().length > 0 && state().trace.on}>
               <p class="fine run-trace">
                 What is started from now on sends its traces to the editor: a Python service gets OpenTelemetry’s

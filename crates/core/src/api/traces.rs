@@ -34,6 +34,8 @@ struct OfTask {
     /// The traces the editor asked for, the oldest first.
     asked: VecDeque<String>,
     spans: HashMap<String, Vec<Span>>,
+    /// How many things the answer to the request of a trace held, where the editor read it.
+    answered: HashMap<String, u64>,
     /// When the service of this task last sent anything at all: it is instrumented, then.
     heard: Option<Instant>,
 }
@@ -65,11 +67,21 @@ pub fn begin(task_id: &str) -> (String, String) {
     while of_task.asked.len() > MOST_TRACES {
         if let Some(old) = of_task.asked.pop_front() {
             of_task.spans.remove(&old);
+            of_task.answered.remove(&old);
         }
     }
     // "01": sampled. A service that samples by its parent then records the whole request.
     let header = format!("00-{trace}-{parent}-01");
     (trace, header)
+}
+
+/// Notes how many things the answer to the request of a trace held (see `breakdown::things`):
+/// the rows the service read for it are then set against that. Only for a trace that was asked for.
+pub fn answered(task_id: &str, trace: &str, things: u64) {
+    let mut tasks = KEPT.tasks.lock().unwrap();
+    if let Some(of_task) = tasks.get_mut(task_id).filter(|of_task| of_task.asked.iter().any(|asked| asked == trace)) {
+        of_task.answered.insert(trace.to_string(), things);
+    }
 }
 
 /// Whether the service of a task has sent traces lately: a trace is then worth waiting for.
@@ -127,10 +139,10 @@ pub fn wait(task_id: &str, trace: &str, patience: Duration) -> Option<Breakdown>
     let until = Instant::now() + patience;
     let mut tasks = KEPT.tasks.lock().unwrap();
     loop {
-        let found = tasks
-            .get(task_id)
-            .and_then(|of_task| of_task.spans.get(trace))
-            .and_then(|spans| breakdown::of(spans, trace));
+        let found = tasks.get(task_id).and_then(|of_task| {
+            let answered = of_task.answered.get(trace).copied();
+            breakdown::of_answered(of_task.spans.get(trace)?, trace, answered)
+        });
         if found.is_some() {
             return found;
         }
