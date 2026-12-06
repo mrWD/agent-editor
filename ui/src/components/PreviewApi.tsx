@@ -10,6 +10,7 @@ import {
   guessKind,
   levelWord,
   matching,
+  profileChange,
   requestHeaders,
   requestPath,
   runsWords,
@@ -28,7 +29,7 @@ import {
   type ContractChange,
 } from '../core/api';
 import { ApiSets } from './ApiSets';
-import { Breakdown, ProfileView, TraceHelp } from './ApiTrace';
+import { BaseSamplerHelp, Breakdown, ProfileAgainstBase, ProfileView, TraceHelp } from './ApiTrace';
 import { core } from '../core/client';
 import { createKept, remember } from '../core/kept';
 import { addShown } from '../core/previewState';
@@ -84,6 +85,15 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
   );
   /** Where the time of each answer went, once the service has said: by the trace the request named. */
   const [traces, setTraces] = createKept<Record<string, ApiTrace & { of: string }>>(`task:${taskId}:api.traces`, {});
+  /**
+   * The profile of the same request at the service that runs the base, once it was asked for:
+   * by the answer it was asked beside. `profile` is null for a base without the sampler.
+   */
+  const [baseProfiles, setBaseProfiles] = createKept<Record<string, { profile: ApiProfile | null; of: number }>>(
+    `task:${taskId}:api.baseProfiles`,
+    {},
+  );
+  const [comparing, setComparing] = createSignal(false);
   /** Which of the project's own code each answer's time went to, once the sampler in the service has said: by when the request went. */
   const [profiles, setProfiles] = createKept<Record<string, { profile: ApiProfile | null; of: number }>>(
     `task:${taskId}:api.profiles`,
@@ -216,6 +226,50 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
   const changesOf = (id: string): ContractChange[] =>
     api()?.contract?.changes.filter((one) => one.operation === id) ?? [];
 
+  /** The base's profile of the answer on show. `undefined` until it was asked for. */
+  const baseProfiled = (): ApiProfile | null | undefined => {
+    const [got, found] = [answer(), baseProfiles()[key()]];
+    return got?.at && found?.of === got.at.from ? found.profile : undefined;
+  };
+  /** The profile of the answer on show against the base's. `null` until both are there. */
+  const against = () => {
+    const [mine, theirs] = [profiled(), baseProfiled()];
+    return mine && theirs ? profileChange(theirs, mine) : null;
+  };
+  /**
+   * Sends the request of the answer on show to the service that runs the base, the same number
+   * of times, and asks what the sampler in that service saw of it.
+   */
+  const compareWithBase = async () => {
+    const [got, address, at] = [answer(), api()?.address, key()];
+    if (!got?.at || !address || comparing()) return;
+    const sent = sentWith()[at] ?? { headers: [], body: '' };
+    const of = got.at.from;
+    setComparing(true);
+    setSendProblem(null);
+    try {
+      const there = await core.request<ApiAnswer>('api.send', {
+        taskId,
+        address,
+        base: true,
+        method: got.sent.method,
+        path: got.sent.url.replace(/^https?:\/\/[^/]+/, ''),
+        headers: sent.headers,
+        body: sent.body,
+        times: Math.max(1, (got.runs ?? []).length),
+      });
+      const when = there.at;
+      const found = when
+        ? await core.request<{ profile: ApiProfile | null }>('api.profile', { taskId, from: when.from, to: when.to })
+        : { profile: null };
+      setBaseProfiles((before) => ({ ...before, [at]: { profile: found.profile, of } }));
+    } catch (error) {
+      setSendProblem(said(error));
+    } finally {
+      setComparing(false);
+    }
+  };
+
   const request = createMemo(() => {
     const one = operation();
     if (!one) return { method: free().method, path: free().path.trim(), missing: [] as string[] };
@@ -285,6 +339,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
       api()?.settings.headers ?? [],
       traced()?.breakdown ?? null,
       profiled(),
+      against(),
     );
     addShown(taskId, made.title, made.text);
     setHanded(made.title);
@@ -738,6 +793,32 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
               )}
             </Show>
             <Show when={profiled()}>{(found) => <ProfileView found={found()} />}</Show>
+            <Show when={profiled() && api()?.compareWith}>
+              {(base) => (
+                <>
+                  <Show when={against()}>{(change) => <ProfileAgainstBase change={change()} base={base()} />}</Show>
+                  <Show when={baseProfiled() === null && api()?.profileTo}>
+                    {(postTo) => (
+                      <BaseSamplerHelp folder={api()?.samplerFolder ?? ''} postTo={postTo()} base={base()} />
+                    )}
+                  </Show>
+                  <div class="api-send">
+                    <button
+                      type="button"
+                      class="btn small ghost"
+                      disabled={comparing()}
+                      onClick={() => void compareWithBase()}
+                    >
+                      {comparing() ? 'Asking the base' : 'Profile the base too'}
+                    </button>
+                    <span class="fine">
+                      Sends the same request to <span class="mono">{base()}</span>, where the base runs, and sets the
+                      functions of the two against each other.
+                    </span>
+                  </div>
+                </>
+              )}
+            </Show>
             <Show when={traced()?.breakdown ?? profiled()}>
               <div class="api-send">
                 <button type="button" class="btn small ghost" onClick={writeTask}>

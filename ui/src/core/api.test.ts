@@ -12,10 +12,14 @@ import {
   differencePlace,
   differenceWords,
   draftOf,
+  functionChangeWords,
   functionPlace,
   matching,
   msWords,
   parseIgnore,
+  profileChange,
+  profileChangeForAgent,
+  profileChangeWords,
   profileForAgent,
   profileWords,
   partCount,
@@ -27,6 +31,7 @@ import {
   runForAgent,
   runWords,
   runsWords,
+  samplerEnv,
   screenRunWords,
   shownBody,
   sizeWords,
@@ -579,6 +584,79 @@ describe('which of its own code a request spent its time in', () => {
     coarse: null,
     rough: null,
     ...over,
+  });
+
+  it('is set against the profile of the base: what became cheaper, dearer, what is gone and what is new', () => {
+    const fn = (file: string, name: string, line: number, took: number) => ({
+      file,
+      name,
+      line,
+      took,
+      own: took,
+      waited: 0,
+      withCalls: took,
+    });
+    const base = profile({
+      window: 480,
+      functions: [
+        fn('app/pairs.py', 'pairs', 11, 310),
+        fn('app/rows.py', 'rows', 21, 26),
+        fn('app/totals.py', 'sum_all', 4, 48),
+        fn('app/dates.py', 'parse', 9, 20),
+        fn('app/reports.py', 'report', 30, 0),
+      ],
+    });
+    const task = profile({
+      window: 210,
+      functions: [
+        // Moved down the file by the change: still the same function.
+        fn('app/pairs.py', 'pairs', 19, 40),
+        fn('app/rows.py', 'rows', 21, 27),
+        fn('app/index.py', 'build', 5, 52),
+        fn('app/dates.py', 'parse', 9, 50),
+        fn('app/reports.py', 'report', 30, 0),
+      ],
+    });
+    const change = profileChange(base, task);
+    expect(change.rows.map((row) => [row.name, row.way])).toEqual([
+      ['pairs', 'cheaper'],
+      ['build', 'new'],
+      ['sum_all', 'gone'],
+      ['parse', 'dearer'],
+      // Held still, so it comes last. A function that was never the one at work is not listed at all.
+      ['rows', 'same'],
+    ]);
+    expect(change.rows.map(functionChangeWords)).toEqual([
+      '310 ms → 40 ms, 87 % cheaper',
+      'new: 52 ms',
+      'gone: it took 48 ms',
+      '20 ms → 50 ms, 2.5× dearer',
+      '26 ms → 27 ms, about the same',
+    ]);
+    expect(profileChangeWords(change)).toBe(
+      'The request took 480 ms in the base and 210 ms in the task: 1 function is cheaper, 1 function is dearer, 1 function is gone, 1 function is new.',
+    );
+    expect(profileChangeForAgent(change)).toEqual([
+      'The functions of the project in this request, the base against the task, by a sampler in each service:',
+      '- The request took 480 ms in the base and 210 ms in the task: 1 function is cheaper, 1 function is dearer, 1 function is gone, 1 function is new.',
+      '- pairs (app/pairs.py:19): 310 ms → 40 ms, 87 % cheaper',
+      '- build (app/index.py:5): new: 52 ms',
+      '- sum_all (app/totals.py:4): gone: it took 48 ms',
+      '- parse (app/dates.py:9): 20 ms → 50 ms, 2.5× dearer',
+    ]);
+    // Two profiles of the same code: nothing moved, and that is what is said.
+    expect(profileChangeWords(profileChange(base, base))).toBe(
+      'The request took 480 ms in the base and 480 ms in the task, and no function of the project moved by more than a time moves by itself.',
+    );
+    // With the answer, the comparison stands under the profile.
+    const made = answerForAgent(answer(), { headers: [], body: '' }, [], null, task, change);
+    expect(made.text).toContain('\n\nThe functions of the project in this request, the base against the task');
+    // What a base that is started by hand is started with to be profiled as well.
+    expect(samplerEnv('/data/python-sampler', 'http://127.0.0.1:50127/profile/t1')).toEqual([
+      'PYTHONPATH=/data/python-sampler',
+      'AE_PROFILE_TO=http://127.0.0.1:50127/profile/t1',
+      'AE_PROFILE_ROOT=<the folder of the base>',
+    ]);
   });
 
   it('says how the time splits into work, waiting and what is outside the project', () => {

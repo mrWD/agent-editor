@@ -1129,5 +1129,28 @@ async fn a_service_with_the_sampler_in_it_has_a_request_profiled_by_the_function
     // What is not the time of one request is refused in words.
     let odd = asked(&state, "api.profile", json!({ "taskId": task_id, "from": to, "to": from })).await.unwrap_err();
     assert!(odd.to_string().contains("of one request"), "{odd}");
+
+    // The same request to the service that runs the base, to set the two profiles against each
+    // other. Without a base that is refused with what to do; so is a base that is the task itself.
+    let to_base = || json!({ "taskId": task_id, "address": address, "method": "GET", "path": "/report", "base": true });
+    let no_base = asked(&state, "api.send", to_base()).await.unwrap_err().to_string();
+    assert!(no_base.starts_with("Give the address of a service that runs the base branch"), "{no_base}");
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": address })).await.unwrap();
+    let same = asked(&state, "api.send", to_base()).await.unwrap_err().to_string();
+    assert!(same.starts_with("The base and the task are one service"), "{same}");
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let base = counted("base", false, seen.clone()).await;
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": base })).await.unwrap();
+    let there = asked(&state, "api.send", to_base()).await.unwrap();
+    // It was the base that answered: its report has the base's sum, and says where it went.
+    assert_eq!(*seen.lock().unwrap(), ["base GET /report"]);
+    assert!(there["body"].as_str().unwrap().contains("\"sum\":40"), "{there}");
+    assert_eq!(there["sent"]["url"], format!("http://{base}/report"));
+    assert!(there["at"]["to"].as_u64().unwrap() > there["at"]["from"].as_u64().unwrap());
+    let state_now = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    // What a base that is started by hand has first on its path: the sampler, which is there to be found.
+    let folder = state_now["samplerFolder"].as_str().unwrap();
+    assert!(std::path::Path::new(folder).join("sitecustomize.py").is_file(), "{folder}");
     core.stop().await.unwrap();
 }

@@ -51,6 +51,8 @@ export type ApiState = {
   tracesTo: string | null;
   /** Where the sampler in a Python service of this task posts what it sees. */
   profileTo?: string | null;
+  /** The folder of the sampler: what a service started by hand has first on its `PYTHONPATH` to be profiled. */
+  samplerFolder?: string;
 };
 
 export type ApiAnswer = {
@@ -367,6 +369,7 @@ export function answerForAgent(
   kept: [string, string][],
   breakdown: ApiBreakdown | null = null,
   profile: ApiProfile | null = null,
+  against: ProfileChange | null = null,
 ): { title: string; text: string } {
   const secret = new Set(kept.map(([name]) => name.toLowerCase()));
   const lines = [`${answer.sent.method} ${answer.sent.url}`];
@@ -382,6 +385,7 @@ export function answerForAgent(
   );
   if (breakdown) lines.push('', ...breakdownForAgent(breakdown));
   if (profile) lines.push('', ...profileForAgent(profile));
+  if (against) lines.push('', ...profileChangeForAgent(against));
   const where = answer.sent.url.replace(/^https?:\/\/[^/]+/, '');
   return { title: `${answer.sent.method} ${where.split('?')[0]} answered ${answer.status}`, text: lines.join('\n') };
 }
@@ -783,6 +787,120 @@ export function profileWords(profile: ApiProfile): string {
 
 /** How many functions of a profile go to the agent. */
 const MOST_FUNCTIONS_FOR_AGENT = 12;
+
+// ----- the profile of the task against the profile of the base -----
+
+/** One function of the project in two profiles. A time is null where the function was not seen at work. */
+export type FunctionChange = {
+  file: string;
+  name: string;
+  line: number;
+  base: number | null;
+  task: number | null;
+  /** "gone" is in the base alone, "new" in the task alone; "same" moved by less than is worth a word. */
+  way: 'cheaper' | 'dearer' | 'gone' | 'new' | 'same';
+};
+
+/** The profile of one request at the task's service against the same request at the base. */
+export type ProfileChange = {
+  /** The time of the request as a whole at each, in milliseconds. */
+  base: number;
+  task: number;
+  /** The functions whose time moved, the furthest first, then the ones that held still. */
+  rows: FunctionChange[];
+  /** How many more functions held still than are listed. */
+  more: number;
+};
+
+/** How many functions of a comparison are listed. */
+const MOST_COMPARED = 30;
+
+/**
+ * Sets the profile of the task against the profile of the base: which functions of the project
+ * became cheaper, which dearer, which are gone and which are new. A function is told by its file
+ * and its name: its line moves whenever something above it changes. The time compared is the
+ * time it was the innermost function of the project at work, as the profile lists it.
+ */
+export function profileChange(base: ApiProfile, task: ApiProfile): ProfileChange {
+  const key = (one: ApiFunction) => `${one.file}\n${one.name}`;
+  const worked = (profile: ApiProfile) => profile.functions.filter((one) => one.took > 0);
+  const inBase = new Map(worked(base).map((one) => [key(one), one]));
+  const inTask = new Map(worked(task).map((one) => [key(one), one]));
+  const rows: FunctionChange[] = [];
+  for (const [at, one] of inTask) {
+    const before = inBase.get(at);
+    const [was, is] = [before?.took ?? null, one.took];
+    // Less than a millisecond, or less than a tenth, is what a time moves by itself.
+    const still = was !== null && Math.abs(is - was) < Math.max(1, Math.max(is, was) * 0.1);
+    const way = was === null ? 'new' : still ? 'same' : is < was ? 'cheaper' : 'dearer';
+    rows.push({ file: one.file, name: one.name, line: one.line, base: was, task: is, way });
+  }
+  for (const [at, one] of inBase)
+    if (!inTask.has(at))
+      rows.push({ file: one.file, name: one.name, line: one.line, base: one.took, task: null, way: 'gone' });
+  const moved = (row: FunctionChange) => Math.abs((row.task ?? 0) - (row.base ?? 0));
+  rows.sort(
+    (a, b) =>
+      Number(a.way === 'same') - Number(b.way === 'same') || moved(b) - moved(a) || a.name.localeCompare(b.name),
+  );
+  return {
+    base: base.window,
+    task: task.window,
+    rows: rows.slice(0, MOST_COMPARED),
+    more: Math.max(0, rows.length - MOST_COMPARED),
+  };
+}
+
+/** How one function moved, in words: "310 ms → 40 ms, 87 % cheaper", "new: 52 ms", "gone: it took 48 ms". */
+export function functionChangeWords(row: FunctionChange): string {
+  if (row.way === 'new') return `new: ${msWords(row.task ?? 0)}`;
+  if (row.way === 'gone') return `gone: it took ${msWords(row.base ?? 0)}`;
+  const [was, is] = [row.base ?? 0, row.task ?? 0];
+  const both = `${msWords(was)} → ${msWords(is)}`;
+  if (row.way === 'same') return `${both}, about the same`;
+  // A time that at least doubled is said in times: "150 % dearer" reads worse than "2.5× dearer".
+  if (is > was && is >= was * 2) return `${both}, ${(is / was).toFixed(1)}× dearer`;
+  return `${both}, ${percent(Math.abs(is - was), was)} % ${row.way}`;
+}
+
+/** The whole of a comparison in a sentence: "The request took 480 ms in the base and 210 ms in the task: 3 functions are cheaper, 1 is new." */
+export function profileChangeWords(change: ProfileChange): string {
+  const count = (way: FunctionChange['way']) => change.rows.filter((row) => row.way === way).length;
+  const said = (
+    [
+      ['cheaper', 'cheaper'],
+      ['dearer', 'dearer'],
+      ['gone', 'gone'],
+      ['new', 'new'],
+    ] as const
+  )
+    .map(([way, word]) => [count(way), word] as const)
+    .filter(([n]) => n > 0)
+    .map(([n, word]) => `${n} ${n === 1 ? 'function is' : 'functions are'} ${word}`);
+  const whole = `The request took ${msWords(change.base)} in the base and ${msWords(change.task)} in the task`;
+  return said.length > 0
+    ? `${whole}: ${said.join(', ')}.`
+    : `${whole}, and no function of the project moved by more than a time moves by itself.`;
+}
+
+/** A comparison as lines for the agent: the whole, then every function that moved. */
+export function profileChangeForAgent(change: ProfileChange): string[] {
+  const lines = [
+    'The functions of the project in this request, the base against the task, by a sampler in each service:',
+    `- ${profileChangeWords(change)}`,
+  ];
+  for (const row of change.rows.filter((one) => one.way !== 'same').slice(0, MOST_FUNCTIONS_FOR_AGENT))
+    lines.push(`- ${row.name} (${functionPlace(row)}): ${functionChangeWords(row)}`);
+  return lines;
+}
+
+/**
+ * What a service that is started by hand, such as one that runs the base, is started with to
+ * have the sampler in it. `root` is its own folder: the files under it are the project's.
+ */
+export function samplerEnv(folder: string, postTo: string): string[] {
+  return [`PYTHONPATH=${folder}`, `AE_PROFILE_TO=${postTo}`, 'AE_PROFILE_ROOT=<the folder of the base>'];
+}
 
 /** A profile as lines for the agent: the split, what it shows, the functions the time is in. */
 export function profileForAgent(profile: ApiProfile): string[] {

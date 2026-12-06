@@ -63,9 +63,10 @@ type Service = {
 /**
  * What a sampler in the service would post around one request that began now and takes 120 ms:
  * it looked every 4 ms, and saw the handler stand in a quadratic walk for the first three
- * quarters and wait for the rest.
+ * quarters and wait for the rest. The base, before the task's change, walked for half of that
+ * time and then summed everything up in a function the task no longer has.
  */
-function looksAround(now: number) {
+function looksAround(now: number, ofTask = true) {
   const nanos = (ms: number) => Math.round((now + ms) * 1_000_000);
   const [samples, ticks]: [unknown[], unknown[]] = [[], []];
   let used = 0;
@@ -74,16 +75,12 @@ function looksAround(now: number) {
     if (walking) used += 4_000_000;
     ticks.push([nanos(at), used]);
     if (at >= 0 && at < 120) {
-      const stack = walking
-        ? [
-            ['app/reports.py', 'report', 30],
-            ['app/pairs.py', 'pairs', 12],
-          ]
-        : [['app/reports.py', 'report', 30]];
+      const inner = ofTask || at < 44 ? ['app/pairs.py', 'pairs', ofTask ? 12 : 9] : ['app/totals.py', 'sum_all', 4];
+      const stack = walking ? [['app/reports.py', 'report', 30], inner] : [['app/reports.py', 'report', 30]];
       samples.push([nanos(at), walking ? 'own' : 'wait', stack]);
     }
   }
-  return { pid: 4242, every: 4, samples, ticks, collections: [[nanos(10), 24_000_000]] };
+  return { pid: ofTask ? 4242 : 4141, every: 4, samples, ticks, collections: [[nanos(10), 24_000_000]] };
 }
 
 /**
@@ -151,7 +148,7 @@ async function startService(ofTask: boolean): Promise<Service> {
       if (url.pathname === '/now') return say(200, { made: calls++, zone: 'UTC' });
       if (url.pathname === '/profiled') {
         // The sampler's looks go out at once; the answer takes as long as the looks say it did.
-        const body = JSON.stringify(looksAround(Date.now()));
+        const body = JSON.stringify(looksAround(Date.now(), ofTask));
         const posted = service.profileTo
           ? fetch(service.profileTo, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
           : Promise.resolve(null);
@@ -837,5 +834,68 @@ test.describe('The API of a task', () => {
     await app.page.getByRole('button', { name: 'Start', exact: true }).click();
     await expect(app.conversation.locator('.bubble').first()).toContainText("Which of the project's own code the");
     await expect(app.conversation.locator('.bubble').first()).toContainText('Done when:');
+  });
+
+  test('the profile of a request is set against the same request at the base: which functions became cheaper, which dearer, which are gone', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    task.profileTo = `${app.core.url}/profile/${app.taskId()}`;
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    await anyRequest(view, '/profiled');
+    const request = view.getByRole('region', { name: 'Request' });
+    await request.getByRole('button', { name: 'Send', exact: true }).click();
+    const answer = request.getByRole('region', { name: 'Answer' });
+    await expect(answer.getByRole('region', { name: 'Which of its own code' })).toBeVisible();
+    // Without a base on this computer there is nothing to set it against, and nothing offers to.
+    const compare = answer.getByRole('button', { name: 'Profile the base too' });
+    await expect(compare).toHaveCount(0);
+
+    await view.getByRole('button', { name: 'Set up' }).click();
+    const setup = view.getByRole('form', { name: 'How the API is read' });
+    await setup.getByLabel('A service that runs the base branch').fill(base.address);
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await expect(setup).toHaveCount(0);
+    await expect(compare).toBeVisible();
+    await expect(answer).toContainText(`Sends the same request to ${base.address}, where the base runs`);
+
+    // A base that runs without the sampler answers, and says nothing of where its time went:
+    // what to start it with is shown, with the folder of the sampler and where to post.
+    await compare.click();
+    const against = answer.getByRole('region', { name: 'Against the base' });
+    await expect(against.getByRole('note')).toContainText(
+      `The base at ${base.address} answered, and no sampler in it said where the time went.`,
+    );
+    await expect(against.getByLabel('What to start the base with')).toHaveText(
+      new RegExp(
+        `^PYTHONPATH=.*python-sampler\\s+AE_PROFILE_TO=${app.core.url}/profile/${app.taskId()}\\s+AE_PROFILE_ROOT=<the folder of the base>$`,
+      ),
+    );
+    expect(base.asked).toContain('GET /profiled');
+
+    // With the sampler in the base as well, the two are set against each other.
+    base.profileTo = task.profileTo;
+    await compare.click();
+    await expect(against.getByRole('heading')).toContainText(
+      /The request took \d+ ms in the base and \d+ ms in the task: 1 function is dearer, 1 function is gone\./,
+    );
+    const functions = against
+      .getByRole('list', { name: 'The functions of the project, the base against the task' })
+      .getByRole('listitem');
+    await expect(functions).toHaveText([
+      /sum_all\s*app\/totals\.py:4\s*gone: it took \d+ ms/,
+      /pairs\s*app\/pairs\.py:12\s*\d+ ms → \d+ ms, [\d.]+× dearer/,
+    ]);
+    await expect(against.getByRole('note')).toHaveCount(0);
+
+    // Shown to the agent, the comparison goes along under the profile.
+    await answer.getByRole('button', { name: 'Show it to the agent' }).click();
+    const card = app.conversation.getByRole('region', { name: 'From the preview: GET /profiled answered 200' });
+    await expect(card).toContainText(
+      'The functions of the project in this request, the base against the task, by a sampler in each service:',
+    );
+    await expect(card).toContainText(/- sum_all \(app\/totals\.py:4\): gone: it took \d+ ms/);
   });
 });
