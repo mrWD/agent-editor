@@ -523,9 +523,10 @@ export function RunTab(props: { task: Task; visible: boolean }): JSX.Element {
             </Show>
             <Show when={services().length > 0 && state().trace.sampler === true && state().trace.on}>
               <p class="fine run-trace">
-                With both on, a query SQLAlchemy sends also says how many rows it gave back and carries a mark of its
-                values: the API view can then say when one query went again with the same values, and when far more was
-                read than the answer holds. The mark is a hash made in the service. The values stay there.
+                With both on, a query of a Python service also says how many rows it gave back and carries a mark of its
+                values, whether it goes through SQLAlchemy, through Django or straight to the driver: the API view can
+                then say when one query went again with the same values, and when far more was read than the answer
+                holds. The mark is a hash made in the service. The values stay there.
               </p>
             </Show>
             <Show when={services().length > 0 && state().trace.on}>
