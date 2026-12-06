@@ -283,14 +283,20 @@ impl TaskEnv {
     /// Every text that must not be shown: the secrets, and the password inside an address.
     /// Longest first, so a secret that holds another is taken out whole.
     pub fn secrets(&self) -> Vec<String> {
-        let all = self.given.iter().map(|given| (&given.name, &given.value)).chain(self.own.iter());
+        let all = || self.given.iter().map(|given| (&given.name, &given.value)).chain(self.own.iter());
         let mut secrets: Vec<String> = Vec::new();
-        for (_, value) in all.filter(|(name, value)| is_secret(name, value)) {
+        for (_, value) in all().filter(|(name, value)| is_secret(name, value)) {
             secrets.push(value.clone());
             if let Some((from, to)) = password_in_url(value) {
                 secrets.push(value[from..to].to_string());
             }
         }
+        // A value that stands in the open under another name is hidden from nobody. The database
+        // of a project on this computer has `postgres` for its password, its user and its name:
+        // taking the word out of every text leaves an image called `••••••••:18` and tells no less.
+        let open: Vec<&String> =
+            all().filter(|(name, value)| !is_secret(name, value)).map(|(_, value)| value).collect();
+        secrets.retain(|secret| !open.contains(&secret));
         // A very short one would take ordinary words apart ("dev" inside "devices").
         secrets.retain(|secret| secret.chars().count() >= 4);
         secrets.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
@@ -400,6 +406,33 @@ mod tests {
             ),
             "could not connect to ••••••••: password •••••••• refused"
         );
+    }
+
+    #[test]
+    fn a_password_that_is_also_a_value_in_the_open_is_not_taken_out_of_every_text() {
+        let dir = std::env::temp_dir().join(format!("ae-env-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (data, cwd) = (dir.join("data"), dir.join("copy"));
+        for folder in [&data, &cwd] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        // The database of a project on this computer: one word for its user, its name and its password.
+        std::fs::write(
+            cwd.join(".env"),
+            "DB_USER=postgres\nDB_NAME=postgres\nDB_PASS=postgres\nMAIL_PASSWORD=hunter2pass\n",
+        )
+        .unwrap();
+        let env = TaskEnv::read(&data, "t1", &cwd, &cwd);
+        assert_eq!(env.secrets(), vec!["hunter2pass".to_string()]);
+        assert_eq!(
+            scrub("postgres:18 would not take hunter2pass", &env.secrets()),
+            "postgres:18 would not take ••••••••"
+        );
+        // Where the value is shown as the password, it is masked as any password is.
+        let shown = env.shown();
+        let of = |name: &str| shown["values"].as_array().unwrap().iter().find(|one| one["name"] == name).cloned();
+        assert_eq!(of("DB_PASS").unwrap()["value"], "••••••••");
+        assert_eq!(of("DB_USER").unwrap()["value"], "postgres");
     }
 
     #[test]
