@@ -92,6 +92,30 @@ fn ids(found: &Value) -> Vec<&str> {
     found["operations"].as_array().unwrap().iter().map(|one| one["id"].as_str().unwrap()).collect()
 }
 
+/// A large service writes its description when it is first asked, and takes seconds over it.
+/// Seen on a real one: asked once, the editor gave up after five seconds and said "Nothing
+/// answers", of a service that was running.
+#[tokio::test]
+async fn a_service_that_takes_its_time_over_its_description_is_waited_for() {
+    let sandbox = Sandbox::new("api-slow-description");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    let app = Router::new().route(
+        "/openapi.json",
+        get(|| async {
+            tokio::time::sleep(std::time::Duration::from_millis(6500)).await;
+            axum::Json(description(false))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let found = asked(&state, "api.get", json!({ "taskId": task_id, "guess": [address] })).await.unwrap();
+    assert_eq!(found["note"], Value::Null, "{}", found["note"]);
+    assert_eq!(found["title"], "Shop");
+    assert_eq!(found["address"], address.as_str());
+}
+
 #[tokio::test]
 async fn the_running_service_of_a_task_is_asked_for_its_description() {
     let sandbox = Sandbox::new("api-service");
