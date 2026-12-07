@@ -150,15 +150,19 @@ scripts/sonar-local.sh
   when what comes back is a picture. Nothing is written: no comment is added
   from here.
 - **Docker** is used by the Run tab when a project has a compose file.
-- **Sentry** needs an auth token that may read events, projects and the
-  organization, pasted on the Issues screen with the organization's name
-  (and the address of your own Sentry, if it is not sentry.io). Each project
-  is then joined to one of Sentry's projects. Its unresolved errors are
-  listed under the tracker's issues, and "Start" makes a task whose first
-  message is the error with its numbers and the stack trace of its newest
-  event. Sentry is only read; it resolves an issue itself when a commit that
-  says "Fixes SHOP-1A" reaches it, which is what the request of such a task
-  says.
+- **Sentry** is connected from its card at the head of the Issues screen, which
+  says the steps: a personal token made in Sentry with Read for Project, Issue
+  & Event and Organization is pasted there, and the organization is found by it
+  (it can be named as well, by its name or by the address of any page of it,
+  and so can the address of your own Sentry, if it is not sentry.io). Where the
+  editor is registered at Sentry as an application, "Sign in with Sentry" does
+  the same with nothing pasted: Sentry opens in the browser with a short code,
+  and approving there connects it. Each project is then joined to one of
+  Sentry's projects. Its unresolved errors are a list of their own on that
+  screen ("Sentry errors"), and "Start" makes a task whose first message is the
+  error with its numbers and the stack trace of its newest event. Sentry is
+  only read; it resolves an issue itself when a commit that says "Fixes
+  SHOP-1A" reaches it, which is what the request of such a task says.
 - **SonarQube or SonarCloud** needs its address and a token, given on the
   Health screen. Which of its projects a project is, is read from
   `sonar-project.properties` or given there. "Check now" then also reads the

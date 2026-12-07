@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { go, taskHref } from '../app/router';
 import { core } from '../core/client';
 import { countWords, looked, wordsOf, type IssueSort } from '../core/issueList';
@@ -8,8 +8,24 @@ import { stageWord } from '../core/stages';
 import { addStartedTask, agentOf, projectName, state, type TaskInfo } from '../core/store';
 import { ago, Chip, StageGlyph } from './bits';
 
-/** What of Sentry is connected. The token is never sent back: only that there is one. */
-type Status = { connected: boolean; url: string; org: string; projects: Record<string, string> };
+/** An organization of Sentry a token sees. */
+type Org = { slug: string; name: string };
+
+/** What of Sentry is connected. No token is ever sent back: only that there is one. */
+type Status = {
+  connected: boolean;
+  url: string;
+  org: string;
+  projects: Record<string, string>;
+  /** Connected by a sign-in through the browser, and not by a pasted token. */
+  signedIn: boolean;
+  /** Whether a sign-in through the browser can be offered: the editor is registered at Sentry. */
+  canSignIn: boolean;
+  /** A sign-in that waits to be approved in Sentry: the code it shows there, and its page. */
+  pending: { code: string; open: string; until: number } | null;
+  /** The organizations to pick from, when the token that was tried sees several. */
+  orgs?: Org[];
+};
 
 /** An unresolved issue of Sentry as the core lists it. */
 export type SentryIssue = {
@@ -39,38 +55,22 @@ export function sentryNumbers(issue: Pick<SentryIssue, 'count' | 'users'>): stri
   return `${times}, ${issue.users.toLocaleString('en-US')} ${issue.users === 1 ? 'user' : 'users'}`;
 }
 
+/** Where Sentry's own is: the address a token is made at when the user named no other. */
+const SENTRY_IO = 'https://sentry.io';
+
 /**
- * The part of the Issues screen about Sentry: connecting it, joining each
- * project to one of Sentry's, and the unresolved errors of the joined ones,
- * the most frequent first. "Start" makes a task whose first message is the
- * error with its stack trace.
+ * What the Issues screen knows of Sentry: whether it is connected, and the unresolved errors of
+ * the projects that are joined to one of Sentry's. The card that connects it stands at the head of
+ * the screen and the errors are a list of their own further down, so both read from here.
  */
-export function SentryIssues(props: {
-  /** The agent a task starts with, as picked at the head of the screen. */
-  agentId: string;
-  /** What was picked for the task ahead of its agent: its model and the rest the agent offers. */
-  options?: Record<string, string>;
-  /** Only the errors nobody works on yet. */
-  onlyFree: boolean;
-  /** What is typed into the search of the screen: only the errors that hold it are listed. */
-  query: string;
-  /** The order picked for the lists of the screen. Sentry's own is the most frequent first. */
-  sort: IssueSort;
-}): JSX.Element {
+export function createSentry() {
   const [status, setStatus] = createKept<Status | null>('sentry.status', null);
   const [listed, setListed] = createKept<Record<string, Listed>>('sentry.issues', {});
   const [problems, setProblems] = createSignal<Record<string, string>>({});
+  /** What went wrong with connecting, said at the card, and with an error's row, said over the lists. */
   const [problem, setProblem] = createSignal<string | null>(null);
+  const [listProblem, setListProblem] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal<string | null>(null);
-  /** The projects of the organization, read when one is about to be picked. */
-  const [theirs, setTheirs] = createSignal<{ slug: string; name: string }[] | null>(null);
-  /** The project of the editor that is being joined, and what is picked for it. */
-  const [joining, setJoining] = createSignal<string | null>(null);
-  const [picked, setPicked] = createSignal('');
-
-  const [token, setToken] = createSignal('');
-  const [org, setOrg] = createSignal('');
-  const [url, setUrl] = createSignal('');
 
   const loadIssues = async (now: Status) => {
     for (const projectId of Object.keys(now.projects)) {
@@ -111,6 +111,11 @@ export function SentryIssues(props: {
   onMount(() => {
     void load();
     const stop = core.onEvent((event) => {
+      // A sign-in that was refused in Sentry, or whose code ran out, says so once.
+      if (event.event === 'sentry.signin') {
+        const told = (event.data as { problem?: unknown } | null)?.problem;
+        if (typeof told === 'string') setProblem(told);
+      }
       if (
         ['integrations.changed', 'task.created', 'task.archived', 'projects.changed', 'link.open'].includes(event.event)
       )
@@ -119,26 +124,326 @@ export function SentryIssues(props: {
     onCleanup(stop);
   });
 
-  const act = async (name: string, work: () => Promise<unknown>) => {
+  /** Does one thing at a time. What goes wrong is said where the thing was asked for. */
+  const act = async (name: string, work: () => Promise<unknown>, where: 'card' | 'list' = 'card') => {
     if (busy()) return;
+    const say = where === 'card' ? setProblem : setListProblem;
     setBusy(name);
-    setProblem(null);
+    say(null);
     try {
       await work();
     } catch (error) {
-      setProblem(said(error));
+      say(said(error));
     } finally {
       setBusy(null);
     }
   };
 
-  const connect = () => {
-    const given = { token: token().trim(), org: org().trim(), url: url().trim() };
-    return act('connect', async () => {
-      setStatus(await core.request<Status>('sentry.connect', given));
-      setToken('');
-    });
+  /** How many unresolved errors the joined projects have between them. */
+  const count = () =>
+    Object.keys(status()?.projects ?? {}).reduce((sum, id) => sum + (listed()[id]?.issues.length ?? 0), 0);
+
+  return {
+    status,
+    setStatus,
+    listed,
+    setListed,
+    problems,
+    problem,
+    setProblem,
+    listProblem,
+    setListProblem,
+    busy,
+    act,
+    count,
   };
+}
+
+export type Sentry = ReturnType<typeof createSentry>;
+
+/**
+ * The card of Sentry at the head of the Issues screen. Not connected, it says what Sentry is for
+ * here and how to connect it, step by step; connected, it says to which organization.
+ */
+export function SentryConnect(props: {
+  sentry: Sentry;
+  /** Puts the errors of Sentry on show: asked for once it is connected, and from the card. */
+  onShow: () => void;
+}): JSX.Element {
+  // eslint-disable-next-line solid/reactivity -- the screen makes one of these and never another
+  const { status, setStatus, problem, setProblem, busy, act } = props.sentry;
+  const [token, setToken] = createSignal('');
+  const [org, setOrg] = createSignal('');
+  const [url, setUrl] = createSignal('');
+  /** The organizations the pasted token sees, when it sees several, and the one picked among them. */
+  const [orgs, setOrgs] = createSignal<Org[] | null>(null);
+  const [picked, setPicked] = createSignal('');
+
+  /** Where a token is made: at the user's own Sentry when they named one, else at Sentry's. */
+  const tokensAt = () => {
+    const own = url().trim().replace(/\/+$/, '');
+    return `${/^https?:\/\/[^/\s]+$/.test(own) ? own : SENTRY_IO}/settings/account/api/auth-tokens/`;
+  };
+
+  const connect = (orgNow: string) =>
+    // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
+    act('connect', async () => {
+      const now = await core.request<Status>('sentry.connect', {
+        token: token().trim(),
+        org: orgNow,
+        url: url().trim(),
+      });
+      setStatus(now);
+      // A token that sees several organizations is not kept until one of them is picked.
+      if (now.orgs && now.orgs.length > 0) {
+        setOrgs(now.orgs);
+        setPicked(now.orgs[0]!.slug);
+        return;
+      }
+      setOrgs(null);
+      setToken('');
+      if (now.connected) props.onShow();
+    });
+
+  const signIn = () =>
+    // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
+    act('signin', async () => {
+      const now = await core.request<Status>('sentry.signin', { url: url().trim() });
+      setStatus(now);
+      if (!now.pending) return;
+      signingIn = true;
+      window.open(now.pending.open, '_blank', 'noopener');
+    });
+  /** A sign-in begun from this card: once it connects, the errors are put on show, as after a token. */
+  let signingIn = false;
+  createEffect(() => {
+    if (!signingIn || status()?.connected !== true) return;
+    signingIn = false;
+    props.onShow();
+  });
+
+  const forget = () =>
+    act('connect', async () => {
+      setOrgs(null);
+      setStatus(await core.request<Status>('sentry.connect', { token: '' }));
+    });
+
+  return (
+    <Show when={status()}>
+      {(now) => (
+        <>
+          <Show when={problem()}>
+            <p class="banner danger flush" role="alert">
+              <span class="grow">{problem()}</span>
+              <button type="button" class="btn tiny" onClick={() => setProblem(null)}>
+                Dismiss
+              </button>
+            </p>
+          </Show>
+          <Show
+            when={!now().connected}
+            fallback={
+              <section class="issues-connect" aria-label="Sentry">
+                <span class="grow soft">
+                  Connected to Sentry, organization {now().org}
+                  {now().url === SENTRY_IO ? '' : ` at ${now().url}`}.{' '}
+                  {now().signedIn ? 'You signed in through your browser.' : 'The token is kept on this computer.'}{' '}
+                  Errors are only read: Sentry resolves one itself when a commit that says “Fixes” with its name reaches
+                  it.
+                </span>
+                <Show when={Object.keys(now().projects).length === 0 && state.projects.length > 0}>
+                  <button type="button" class="btn small" onClick={() => props.onShow()}>
+                    Pick the Sentry projects
+                  </button>
+                </Show>
+                <button type="button" class="btn small ghost" disabled={busy() !== null} onClick={() => void forget()}>
+                  {now().signedIn ? 'Sign out of Sentry' : 'Forget the token'}
+                </button>
+              </section>
+            }
+          >
+            <section class="issues-connect connect-how" aria-label="Sentry">
+              <div class="issues-linear-how">
+                <strong>Connect Sentry</strong> to see the errors of your running app here and start a task from one,
+                with its stack trace. <span class="soft">Sentry is only read.</span>
+              </div>
+              <Show
+                when={now().pending}
+                fallback={
+                  <>
+                    <Show when={now().canSignIn}>
+                      <div class="connect-row">
+                        <button
+                          type="button"
+                          class="btn small primary"
+                          disabled={busy() !== null}
+                          onClick={() => void signIn()}
+                        >
+                          {busy() === 'signin' ? 'Asking Sentry' : 'Sign in with Sentry'}
+                        </button>
+                        <span class="soft">Sentry opens in your browser. Approve there, and it is connected.</span>
+                      </div>
+                      <div class="soft">Or with a token:</div>
+                    </Show>
+                    <ol class="connect-steps">
+                      <li>
+                        <div class="connect-row">
+                          <a class="btn small" href={tokensAt()} target="_blank" rel="noreferrer">
+                            Open Sentry
+                          </a>
+                          <span>
+                            and press “Create New Token”. Give it <strong>Read</strong> for <strong>Project</strong>,{' '}
+                            <strong>Issue &amp; Event</strong> and <strong>Organization</strong>; the rest can stay at
+                            No Access.
+                          </span>
+                        </div>
+                      </li>
+                      <li>
+                        <div class="connect-row">
+                          <label for="sentry-token">Paste the token here</label>
+                          <input
+                            id="sentry-token"
+                            class="field"
+                            type="password"
+                            autocomplete="off"
+                            placeholder="sntryu_…"
+                            value={token()}
+                            onInput={(event) => {
+                              setToken(event.currentTarget.value);
+                              setOrgs(null);
+                            }}
+                            onKeyDown={(event) =>
+                              event.key === 'Enter' && token().trim() !== '' && void connect(org().trim())
+                            }
+                          />
+                          <button
+                            type="button"
+                            class="btn small"
+                            disabled={busy() !== null || token().trim() === ''}
+                            onClick={() => void connect(org().trim())}
+                          >
+                            {busy() === 'connect' ? 'Asking Sentry' : 'Connect Sentry'}
+                          </button>
+                          <span class="soft">Your organization is found by it. The token stays on this computer.</span>
+                        </div>
+                      </li>
+                    </ol>
+                    <Show when={orgs()}>
+                      {(seen) => (
+                        <div class="connect-row" role="group" aria-label="Which organization of Sentry">
+                          <label for="sentry-pick">The token sees {seen().length} organizations. Which one?</label>
+                          <select
+                            id="sentry-pick"
+                            class="issue-place"
+                            value={picked()}
+                            onChange={(event) => setPicked(event.currentTarget.value)}
+                          >
+                            <For each={seen()}>
+                              {(one) => (
+                                <option value={one.slug}>
+                                  {one.name || one.slug} ({one.slug})
+                                </option>
+                              )}
+                            </For>
+                          </select>
+                          <button
+                            type="button"
+                            class="btn small"
+                            disabled={busy() !== null}
+                            onClick={() => void connect(picked())}
+                          >
+                            Connect to it
+                          </button>
+                        </div>
+                      )}
+                    </Show>
+                    <details class="connect-more">
+                      <summary>A Sentry of your own, or a certain organization</summary>
+                      <div class="connect-row">
+                        <label for="sentry-url">Address of your own Sentry</label>
+                        <input
+                          id="sentry-url"
+                          class="field"
+                          placeholder="https://sentry.your-company.com"
+                          autocomplete="off"
+                          value={url()}
+                          onInput={(event) => setUrl(event.currentTarget.value)}
+                        />
+                        <span class="soft">Leave it empty for sentry.io.</span>
+                      </div>
+                      <div class="connect-row">
+                        <label for="sentry-org">Sentry organization</label>
+                        <input
+                          id="sentry-org"
+                          class="field"
+                          placeholder="acme, or https://acme.sentry.io"
+                          autocomplete="off"
+                          value={org()}
+                          onInput={(event) => setOrg(event.currentTarget.value)}
+                        />
+                        <span class="soft">Its name, or the address of any page of it. Empty: the token finds it.</span>
+                      </div>
+                    </details>
+                  </>
+                }
+              >
+                {(pending) => (
+                  <div class="connect-row" role="status">
+                    <span class="grow">
+                      Sentry is open in your browser and shows the code <strong class="mono">{pending().code}</strong>.
+                      If it is the same there, pick your organization and approve.{' '}
+                      <span class="soft">This connects by itself then.</span>
+                    </span>
+                    <a class="btn small" href={pending().open} target="_blank" rel="noreferrer">
+                      Open Sentry again
+                    </a>
+                    <button
+                      type="button"
+                      class="btn small ghost"
+                      onClick={() =>
+                        void act('signin', async () => setStatus(await core.request<Status>('sentry.signin.cancel')))
+                      }
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </Show>
+            </section>
+          </Show>
+        </>
+      )}
+    </Show>
+  );
+}
+
+/**
+ * The errors of Sentry on the Issues screen: each project is joined to one of Sentry's, and the
+ * unresolved errors of the joined ones are listed, the most frequent first. "Start" makes a task
+ * whose first message is the error with its stack trace.
+ */
+export function SentryIssues(props: {
+  sentry: Sentry;
+  /** The agent a task starts with, as picked at the head of the screen. */
+  agentId: string;
+  /** What was picked for the task ahead of its agent: its model and the rest the agent offers. */
+  options?: Record<string, string>;
+  /** Only the errors nobody works on yet. */
+  onlyFree: boolean;
+  /** What is typed into the search of the screen: only the errors that hold it are listed. */
+  query: string;
+  /** The order picked for the lists of the screen. Sentry's own is the most frequent first. */
+  sort: IssueSort;
+}): JSX.Element {
+  // eslint-disable-next-line solid/reactivity -- the screen makes one of these and never another
+  const { status, setStatus, listed, setListed, problems, listProblem, setListProblem, busy } = props.sentry;
+  const act = (name: string, work: () => Promise<unknown>) => props.sentry.act(name, work, 'list');
+  const setProblem = setListProblem;
+  /** The projects of the organization, read when one is about to be picked. */
+  const [theirs, setTheirs] = createSignal<{ slug: string; name: string }[] | null>(null);
+  /** The project of the editor that is being joined, and what is picked for it. */
+  const [joining, setJoining] = createSignal<string | null>(null);
+  const [picked, setPicked] = createSignal('');
 
   const openJoin = (projectId: string) => {
     setPicked(status()?.projects[projectId] ?? '');
@@ -185,92 +490,14 @@ export function SentryIssues(props: {
     <Show when={status()}>
       {(now) => (
         <>
-          <Show when={problem()}>
+          <Show when={listProblem()}>
             <p class="banner danger flush" role="alert">
-              <span class="grow">{problem()}</span>
-              <button type="button" class="btn tiny" onClick={() => setProblem(null)}>
+              <span class="grow">{listProblem()}</span>
+              <button type="button" class="btn tiny" onClick={() => setListProblem(null)}>
                 Dismiss
               </button>
             </p>
           </Show>
-          <section class="issues-connect" aria-label="Sentry">
-            <Show
-              when={!now().connected}
-              fallback={
-                <>
-                  <span class="grow soft">
-                    Connected to Sentry, organization {now().org}
-                    {now().url === 'https://sentry.io' ? '' : ` at ${now().url}`}. The token is kept on this computer.
-                    Errors are only read: Sentry resolves one itself when a commit that says “Fixes” with its name
-                    reaches it.
-                  </span>
-                  <button
-                    type="button"
-                    class="btn small ghost"
-                    disabled={busy() !== null}
-                    onClick={() =>
-                      void act('connect', async () =>
-                        setStatus(await core.request<Status>('sentry.connect', { token: '' })),
-                      )
-                    }
-                  >
-                    Forget the token
-                  </button>
-                </>
-              }
-            >
-              <div class="issues-linear-how grow">
-                <strong>Connect Sentry</strong> to start a task from an error, with its stack trace.{' '}
-                <span class="soft">
-                  Make a token under User settings, Auth tokens, that may read events, projects and the organization.
-                </span>
-              </div>
-              <label class="sr-only" for="sentry-org">
-                Sentry organization
-              </label>
-              <input
-                id="sentry-org"
-                class="field narrow"
-                placeholder="organization"
-                autocomplete="off"
-                value={org()}
-                onInput={(event) => setOrg(event.currentTarget.value)}
-              />
-              <label class="sr-only" for="sentry-url">
-                Address of your own Sentry
-              </label>
-              <input
-                id="sentry-url"
-                class="field"
-                placeholder="sentry.io, or https://your.sentry"
-                autocomplete="off"
-                value={url()}
-                onInput={(event) => setUrl(event.currentTarget.value)}
-              />
-              <label class="sr-only" for="sentry-token">
-                Sentry auth token
-              </label>
-              <input
-                id="sentry-token"
-                class="field"
-                type="password"
-                autocomplete="off"
-                placeholder="sntryu_…"
-                value={token()}
-                onInput={(event) => setToken(event.currentTarget.value)}
-                onKeyDown={(event) => event.key === 'Enter' && void connect()}
-              />
-              <button
-                type="button"
-                class="btn small"
-                disabled={busy() !== null || token().trim() === '' || org().trim() === ''}
-                onClick={() => void connect()}
-              >
-                {busy() === 'connect' ? 'Asking Sentry' : 'Connect Sentry'}
-              </button>
-            </Show>
-          </section>
-
           <Show when={now().connected}>
             <For each={state.projects}>
               {(project) => {

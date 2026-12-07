@@ -13,8 +13,14 @@
 //! itself when a commit that says "Fixes SHOP-1A" reaches it, which is what
 //! the merge request of such a task says by default.
 //!
-//! The token is kept with the other settings on this computer. It needs to
-//! read events and projects (`event:read`, `project:read`, `org:read`).
+//! Sentry is connected in one of two ways. A token the user makes in Sentry
+//! and pastes: it needs to read events, projects and the organization
+//! (`event:read`, `project:read`, `org:read`), and the organization is found
+//! by it. Or a sign-in through the browser (the device authorization grant,
+//! RFC 8628): Sentry shows a short code, the user approves there, and the
+//! editor is given a token for the organization that was picked. That way
+//! needs the editor to be registered at that Sentry (see `sentry_client`).
+//! Either token is kept with the other settings on this computer.
 
 mod times;
 
@@ -28,6 +34,17 @@ use std::time::Duration;
 const TOKEN: &str = "sentry.token";
 const ORG: &str = "sentry.org";
 const URL: &str = "sentry.url";
+/// What a sign-in through the browser gave for getting a new token when the one in use runs out.
+const REFRESH: &str = "sentry.refresh";
+/// The name the editor is registered under at a Sentry of the user's own, when they registered it there.
+const CLIENT: &str = "sentry.client";
+/// The name the editor is registered under at sentry.io, for signing in through the browser. It is
+/// no secret: an application without a server of its own has none to keep. Empty until the editor
+/// is registered there; until then only a token connects.
+const CLIENT_AT_SENTRY_IO: &str = "";
+/// What the editor asks to be allowed, by either way: to read, and nothing else.
+const SCOPES: &str = "org:read project:read event:read";
+const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// Where Sentry is when the user did not say: the one Sentry itself runs.
 const SENTRY_IO: &str = "https://sentry.io";
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -49,6 +66,57 @@ fn is_slug(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 100
         && text.chars().all(|sign| sign.is_ascii_alphanumeric() || "-_.".contains(sign))
+}
+
+/// The organization out of what was typed for it: its name, or an address of Sentry that has it,
+/// as `https://acme.sentry.io/issues/` and `https://sentry.io/organizations/acme/` do. An address
+/// of a Sentry of the user's own says where that Sentry is as well.
+fn org_of(typed: &str) -> Option<(String, Option<String>)> {
+    let typed = typed.trim();
+    let Some((scheme, rest)) = typed.split_once("://") else {
+        return is_slug(typed).then(|| (typed.to_string(), None));
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let ours = host == "sentry.io" || host.ends_with(".sentry.io");
+    let mut pieces = path.split(['/', '?', '#']).skip_while(|piece| *piece != "organizations").skip(1);
+    if let Some(named) = pieces.next().filter(|named| is_slug(named)) {
+        return Some((named.to_string(), (!ours).then(|| format!("{scheme}://{host}"))));
+    }
+    // Sentry's own puts the organization at the head of the address; `de` and `us` are where it keeps the data.
+    let first = host.strip_suffix(".sentry.io")?;
+    (is_slug(first) && !first.contains('.') && !["www", "de", "us", "docs"].contains(&first))
+        .then(|| (first.to_string(), None))
+}
+
+/// A sign-in through the browser that waits for the user to approve it in Sentry.
+pub struct SignIn {
+    /// Which sign-in this is: one that was cancelled or begun anew is no longer waited for.
+    number: u64,
+    /// The short code Sentry shows the user, so they can tell that it is this editor asking.
+    code: String,
+    /// The page of Sentry where it is approved.
+    open: String,
+    /// When the code runs out, in milliseconds since 1970.
+    until: u64,
+}
+
+/// What of Sentry is under way in this core.
+#[derive(Default)]
+pub struct UnderWay {
+    /// The sign-in through the browser that waits for the user to approve it there.
+    signin: std::sync::Mutex<Option<SignIn>>,
+    /// The token that ran out last and the one that took its place. Held while a new one is
+    /// asked for: what gets the next token is used up by it, so a second asker takes what the first got.
+    renewed: std::sync::Mutex<Option<(String, String)>>,
+}
+
+/// What the wait for an approval needs to ask Sentry with.
+pub struct Waiting {
+    number: u64,
+    base: String,
+    client: String,
+    device: String,
+    every: Duration,
 }
 
 /// The address of a Sentry, tidied: https, or http on this computer for one of the user's own.
@@ -283,26 +351,212 @@ impl Manager {
 
     /// Asks Sentry one thing and gives the JSON it answered. What it refuses is said in words.
     fn sentry_get(&self, base: &str, token: &str, path: &str) -> Result<Value> {
-        let mut response = ureq::get(&format!("{base}/api/0/{path}"))
-            .header("Authorization", &format!("Bearer {token}"))
-            .config()
-            .timeout_global(Some(PATIENCE))
-            .http_status_as_error(false)
-            .build()
-            .call()
-            .map_err(|error| anyhow!("Sentry could not be reached: {error}"))?;
+        let ask = |token: &str| {
+            ureq::get(&format!("{base}/api/0/{path}"))
+                .header("Authorization", &format!("Bearer {token}"))
+                .config()
+                .timeout_global(Some(PATIENCE))
+                .http_status_as_error(false)
+                .build()
+                .call()
+                .map_err(|error| anyhow!("Sentry could not be reached: {error}"))
+        };
+        let mut response = ask(token)?;
+        // A token of a sign-in runs out after a month; what came with it gets the next one.
+        if response.status().as_u16() == 401
+            && let Some(renewed) = self.sentry_renewed(base, token)?
+        {
+            response = ask(&renewed)?;
+        }
         match response.status().as_u16() {
             200..=299 => response.body_mut().read_json().map_err(|_| anyhow!("Sentry's answer could not be read")),
-            401 => bail!("Sentry did not accept the token. Make a new one under User settings, Auth tokens."),
+            401 => bail!("Sentry did not accept the token. Make a new one under User settings, Personal Tokens."),
             403 => bail!("The token may not read that. It needs event:read, project:read and org:read."),
             404 => bail!("Sentry knows nothing by that name. Check the organization and the project."),
             other => bail!("Sentry answered with an error ({other})"),
         }
     }
 
+    /// Posts a form to the part of Sentry that signs in, and gives how it answered: what it refuses
+    /// there is an answer too, with its reason in `error`.
+    fn sentry_post(&self, base: &str, path: &str, form: &[(&str, &str)]) -> Result<(u16, Value)> {
+        let mut response = ureq::post(&format!("{base}/oauth/{path}"))
+            .config()
+            .timeout_global(Some(PATIENCE))
+            .http_status_as_error(false)
+            .build()
+            .send_form(form.iter().copied())
+            .map_err(|error| anyhow!("Sentry could not be reached: {error}"))?;
+        let status = response.status().as_u16();
+        Ok((status, response.body_mut().read_json().unwrap_or(Value::Null)))
+    }
+
+    /// The name the editor is registered under at the Sentry at `base`, when it is registered there.
+    /// For a Sentry of the user's own it is kept in the settings (`sentry.client`) or told to the
+    /// core as `AE_SENTRY_CLIENT`; for sentry.io it is the editor's own.
+    fn sentry_client(&self, base: &str) -> Option<String> {
+        let kept = self.store().setting(CLIENT).ok().flatten();
+        let told = std::env::var("AE_SENTRY_CLIENT").ok();
+        let own = (base == SENTRY_IO).then(|| CLIENT_AT_SENTRY_IO.to_string());
+        kept.or(told).or(own).filter(|name| !name.is_empty())
+    }
+
+    /// The token that took the place of `token`, when that one was of a sign-in and ran out.
+    /// `None` when there is nothing to get a new one with.
+    fn sentry_renewed(&self, base: &str, token: &str) -> Result<Option<String>> {
+        let mut last = self.sentry.renewed.lock().unwrap();
+        if let Some((old, new)) = last.as_ref()
+            && old == token
+        {
+            return Ok(Some(new.clone()));
+        }
+        let kept = |key: &str| self.store().setting(key).ok().flatten().filter(|value| !value.is_empty());
+        let (Some(refresh), Some(client)) = (kept(REFRESH), self.sentry_client(base)) else { return Ok(None) };
+        if kept(TOKEN).as_deref() != Some(token) {
+            return Ok(None);
+        }
+        let form =
+            [("grant_type", "refresh_token"), ("client_id", client.as_str()), ("refresh_token", refresh.as_str())];
+        let (status, answer) = self.sentry_post(base, "token/", &form)?;
+        let new = text(&answer, "access_token");
+        if status != 200 || new.is_empty() {
+            bail!("Sentry no longer takes the sign-in. Sign in again.");
+        }
+        self.store().set_setting(TOKEN, Some(&new))?;
+        if let Some(next) = Some(text(&answer, "refresh_token")).filter(|next| !next.is_empty()) {
+            self.store().set_setting(REFRESH, Some(&next))?;
+        }
+        *last = Some((token.to_string(), new.clone()));
+        Ok(Some(new))
+    }
+
+    /// The organizations a token sees, for finding the one it is for: `[{ slug, name }]`.
+    fn sentry_orgs(&self, base: &str, token: &str) -> Result<Vec<Value>> {
+        let found = self.sentry_get(base, token, "organizations/")?;
+        Ok(found
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|one| is_slug(&text(one, "slug")))
+            .map(|one| json!({ "slug": text(one, "slug"), "name": text(one, "name") }))
+            .collect())
+    }
+
+    /// Begins a sign-in through the browser: Sentry gives a code for the user and a page to approve
+    /// it on. What comes back is what the wait for the approval asks with.
+    pub fn sentry_signin(&self, url: &str) -> Result<Waiting> {
+        let base = tidy_url(url)?;
+        let Some(client) = self.sentry_client(&base) else {
+            bail!("Signing in through the browser is not set up for this Sentry. Connect it with a token.");
+        };
+        let (status, answer) = self.sentry_post(&base, "device/code/", &[("client_id", &client), ("scope", SCOPES)])?;
+        let (device, code) = (text(&answer, "device_code"), text(&answer, "user_code"));
+        let plain =
+            |code: &str| code.len() <= 20 && code.chars().all(|sign| sign.is_ascii_alphanumeric() || sign == '-');
+        if status != 200 || device.is_empty() || code.is_empty() || !plain(&code) {
+            let why = Some(text(&answer, "error")).filter(|why| !why.is_empty() && plain(&why.replace('_', "-")));
+            bail!("Sentry did not begin the sign-in ({}). Connect it with a token.", why.unwrap_or(status.to_string()));
+        }
+        // Only a page of that same Sentry is opened, whatever the answer names.
+        let page = format!("{base}/oauth/device/");
+        let open = Some(text(&answer, "verification_uri_complete"))
+            .filter(|open| open.starts_with(&page))
+            .unwrap_or_else(|| format!("{page}?user_code={code}"));
+        let number = crate::tasks::now_ms();
+        let lasts = answer.get("expires_in").and_then(Value::as_u64).unwrap_or(600).clamp(30, 3600);
+        let every = answer.get("interval").and_then(Value::as_u64).unwrap_or(5).clamp(1, 60);
+        *self.sentry.signin.lock().unwrap() = Some(SignIn { number, code, open, until: number + lasts * 1000 });
+        self.broadcast("integrations.changed", json!({}));
+        Ok(Waiting { number, base, client, device, every: Duration::from_secs(every) })
+    }
+
+    /// Waits for the user to approve the sign-in in Sentry, asking as often as Sentry allows, and
+    /// keeps what it gives. A sign-in that was cancelled or begun anew meanwhile is let go.
+    pub async fn sentry_await(self: Arc<Self>, mut waiting: Waiting) {
+        let ended: Result<()> = loop {
+            tokio::time::sleep(waiting.every).await;
+            let until = match self.sentry.signin.lock().unwrap().as_ref() {
+                Some(waited) if waited.number == waiting.number => waited.until,
+                _ => return,
+            };
+            if crate::tasks::now_ms() > until {
+                break Err(anyhow!("The code ran out before it was approved in Sentry. Sign in again."));
+            }
+            let (asking, base, client, device) =
+                (self.clone(), waiting.base.clone(), waiting.client.clone(), waiting.device.clone());
+            let asked = tokio::task::spawn_blocking(move || -> Result<Option<String>> {
+                let form =
+                    [("client_id", client.as_str()), ("device_code", device.as_str()), ("grant_type", DEVICE_GRANT)];
+                let (status, answer) = asking.sentry_post(&base, "token/", &form)?;
+                let token = text(&answer, "access_token");
+                if status == 200 && !token.is_empty() {
+                    asking.sentry_signed_in(waiting.number, &base, &token, &text(&answer, "refresh_token"))?;
+                    return Ok(None);
+                }
+                Ok(Some(text(&answer, "error")))
+            })
+            .await;
+            match asked {
+                Ok(Ok(None)) => break Ok(()),
+                Ok(Ok(Some(why))) => match why.as_str() {
+                    "authorization_pending" => {}
+                    "slow_down" => waiting.every += Duration::from_secs(5),
+                    "access_denied" => break Err(anyhow!("The sign-in was refused in Sentry.")),
+                    "expired_token" => {
+                        break Err(anyhow!("The code ran out before it was approved in Sentry. Sign in again."));
+                    }
+                    _ => break Err(anyhow!("Sentry ended the sign-in. Sign in again, or connect it with a token.")),
+                },
+                // What it gave could not be kept or used: that is said.
+                Ok(Err(error)) if !error.to_string().starts_with("Sentry could not be reached") => break Err(error),
+                // Not reached this once: the next asking may.
+                _ => {}
+            }
+        };
+        {
+            let mut waited = self.sentry.signin.lock().unwrap();
+            if waited.as_ref().is_some_and(|waited| waited.number == waiting.number) {
+                *waited = None;
+            }
+        }
+        if let Err(problem) = ended {
+            self.broadcast("sentry.signin", json!({ "problem": problem.to_string() }));
+        }
+        self.broadcast("integrations.changed", json!({}));
+    }
+
+    /// Keeps what an approved sign-in gave. Its token is for the one organization the user picked in Sentry.
+    fn sentry_signed_in(&self, number: u64, base: &str, token: &str, refresh: &str) -> Result<()> {
+        let orgs = self.sentry_orgs(base, token)?;
+        let Some(org) = orgs.first().and_then(|org| org["slug"].as_str()) else {
+            bail!("Sentry signed in, but gave no organization to read. Sign in again and pick one.");
+        };
+        // Kept and no longer waited for in one step: whoever asks what is connected sees it waited
+        // for or connected, never the half of it. Cancelled while Sentry was asked: nothing is kept.
+        let mut waited = self.sentry.signin.lock().unwrap();
+        if !waited.as_ref().is_some_and(|waited| waited.number == number) {
+            return Ok(());
+        }
+        self.store().set_setting(URL, (base != SENTRY_IO).then_some(base))?;
+        self.store().set_setting(REFRESH, (!refresh.is_empty()).then_some(refresh))?;
+        self.store().set_setting(ORG, Some(org))?;
+        self.store().set_setting(TOKEN, Some(token))?;
+        *waited = None;
+        Ok(())
+    }
+
+    /// Stops waiting for a sign-in the user gave up on.
+    pub fn sentry_signin_cancel(&self) {
+        *self.sentry.signin.lock().unwrap() = None;
+        self.broadcast("integrations.changed", json!({}));
+    }
+
     /// What is connected: no token is ever said back, only that there is one.
     pub fn sentry_status(&self) -> Value {
         let kept = |key: &str| self.store().setting(key).ok().flatten().unwrap_or_default();
+        let waited = self.sentry.signin.lock().unwrap();
+        let pending =
+            waited.as_ref().map(|waited| json!({ "code": waited.code, "open": waited.open, "until": waited.until }));
         let mut projects = serde_json::Map::new();
         for project in self.store().projects().unwrap_or_default() {
             if let Some(slug) = self.store().setting(&project_setting(&project.id)).ok().flatten() {
@@ -313,33 +567,62 @@ impl Manager {
             "connected": self.sentry_place().is_some(),
             "url": if kept(URL).is_empty() { SENTRY_IO.to_string() } else { kept(URL) },
             "org": kept(ORG),
-            "projects": projects
+            "projects": projects,
+            // Whether it was a sign-in through the browser that connected it, and not a pasted token.
+            "signedIn": self.sentry_place().is_some() && !kept(REFRESH).is_empty(),
+            "canSignIn": self.sentry_client(SENTRY_IO).is_some(),
+            "pending": pending
         })
     }
 
-    /// Connects Sentry: the token is tried on the organization before it is kept. An empty token disconnects.
-    pub fn sentry_connect(&self, token: &str, org: &str, url: &str) -> Result<()> {
-        let (token, org) = (token.trim(), org.trim());
+    /// Connects Sentry with a token the user made there: it is tried on the organization before it
+    /// is kept. An empty token disconnects. Without an organization the one the token sees is
+    /// taken; when it sees several, nothing is kept and they are given back to pick from.
+    pub fn sentry_connect(&self, token: &str, org: &str, url: &str) -> Result<Vec<Value>> {
+        let token = token.trim();
         if token.is_empty() {
-            for key in [TOKEN, ORG, URL] {
+            for key in [TOKEN, REFRESH, ORG, URL] {
                 self.store().set_setting(key, None)?;
             }
+            *self.sentry.signin.lock().unwrap() = None;
             self.broadcast("integrations.changed", json!({}));
-            return Ok(());
+            return Ok(Vec::new());
         }
-        if !is_slug(org) {
-            bail!("Give the organization as it stands in Sentry's address: sentry.io/organizations/<this>/");
-        }
+        let named = match org.trim() {
+            "" => None,
+            typed => Some(org_of(typed).ok_or_else(|| {
+                anyhow!("Give the organization as it stands in Sentry's address: <this>.sentry.io. Or leave it empty: the token finds it.")
+            })?),
+        };
         if token.contains(char::is_whitespace) || token.len() > 400 {
             bail!("That is not a token of Sentry");
         }
-        let url = tidy_url(url)?;
-        self.sentry_get(&url, token, &format!("organizations/{org}/"))?;
+        // An address pasted for the organization says where a Sentry of the user's own is, unless they said so themselves.
+        let theirs = named.as_ref().and_then(|(_, base)| base.clone()).unwrap_or_default();
+        let url = tidy_url(if url.trim().is_empty() { &theirs } else { url })?;
+        let org = match named {
+            Some((org, _)) => {
+                self.sentry_get(&url, token, &format!("organizations/{org}/"))?;
+                org
+            }
+            None => {
+                let mut seen = self.sentry_orgs(&url, token)?;
+                match seen.len() {
+                    0 => bail!(
+                        "The token sees no organization. Give yours as it stands in Sentry's address: <this>.sentry.io"
+                    ),
+                    1 => text(&seen.remove(0), "slug"),
+                    _ => return Ok(seen),
+                }
+            }
+        };
         self.store().set_setting(TOKEN, Some(token))?;
-        self.store().set_setting(ORG, Some(org))?;
+        self.store().set_setting(REFRESH, None)?;
+        self.store().set_setting(ORG, Some(&org))?;
         self.store().set_setting(URL, (url != SENTRY_IO).then_some(url.as_str()))?;
+        *self.sentry.signin.lock().unwrap() = None;
         self.broadcast("integrations.changed", json!({}));
-        Ok(())
+        Ok(Vec::new())
     }
 
     /// The projects of the organization, for picking one: `[{ slug, name }]`.
@@ -437,8 +720,17 @@ impl Manager {
 
 /// The commands of the interface that are about Sentry.
 ///
-/// - `sentry.status` gives `{ connected, url, org, projects: { <projectId>: slug } }`.
-/// - `sentry.connect { token, org, url? }` tries the token and keeps it; an empty token disconnects.
+/// - `sentry.status` gives `{ connected, url, org, projects: { <projectId>: slug }, signedIn,
+///   canSignIn, pending }`. `canSignIn` says whether a sign-in through the browser can be offered;
+///   `pending` is `{ code, open, until }` while one waits to be approved in Sentry, else `null`.
+/// - `sentry.connect { token, org?, url? }` tries the token and keeps it; an empty token disconnects.
+///   `org` may be an address of Sentry that has the organization in it. Without it the organization
+///   the token sees is taken; when it sees several, nothing is kept and the status comes with
+///   `orgs: [{ slug, name }]` to pick from.
+/// - `sentry.signin { url? }` begins a sign-in through the browser and gives the status, with the
+///   code and the page to open in `pending`. When it is approved or given up `integrations.changed`
+///   is said; what went wrong is said as `sentry.signin { problem }`.
+/// - `sentry.signin.cancel` stops waiting for it.
 /// - `sentry.projects` gives `{ projects: [{ slug, name }] }` of the organization.
 /// - `sentry.join { projectId, slug }` joins a project to one of Sentry's; an empty slug parts them.
 /// - `sentry.issues { projectId }` gives `{ slug, issues: [{ id, key, title, culprit, level, count,
@@ -459,8 +751,19 @@ pub async fn command(manager: &Arc<Manager>, method: &str, params: &Value) -> Re
         "sentry.status" => {}
         "sentry.connect" => {
             let (token, org, url) = (word("token"), word("org"), word("url"));
-            tokio::task::spawn_blocking(move || asking.sentry_connect(&token, &org, &url)).await??;
+            let orgs = tokio::task::spawn_blocking(move || asking.sentry_connect(&token, &org, &url)).await??;
+            if !orgs.is_empty() {
+                let mut status = manager.sentry_status();
+                status["orgs"] = json!(orgs);
+                return Ok(status);
+            }
         }
+        "sentry.signin" => {
+            let url = word("url");
+            let waiting = tokio::task::spawn_blocking(move || asking.sentry_signin(&url)).await??;
+            tokio::spawn(manager.clone().sentry_await(waiting));
+        }
+        "sentry.signin.cancel" => manager.sentry_signin_cancel(),
         "sentry.projects" => {
             let projects = tokio::task::spawn_blocking(move || asking.sentry_projects()).await??;
             return Ok(json!({ "projects": projects }));
@@ -494,6 +797,31 @@ pub async fn command(manager: &Arc<Manager>, method: &str, params: &Value) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_organization_is_read_out_of_its_name_or_out_of_an_address_of_sentry() {
+        let named = |name: &str, base: Option<&str>| Some((name.to_string(), base.map(str::to_string)));
+        assert_eq!(org_of(" acme "), named("acme", None));
+        // As Sentry's own writes it today, and as it did before.
+        assert_eq!(org_of("https://acme.sentry.io"), named("acme", None));
+        assert_eq!(org_of("https://acme.sentry.io/issues/?project=1"), named("acme", None));
+        assert_eq!(org_of("https://sentry.io/organizations/acme/issues/"), named("acme", None));
+        assert_eq!(org_of("https://de.sentry.io/organizations/acme/"), named("acme", None));
+        // A Sentry of the user's own: where it is comes with the name.
+        assert_eq!(
+            org_of("https://sentry.example.com/organizations/acme/projects/"),
+            named("acme", Some("https://sentry.example.com"))
+        );
+        // No organization in it: Sentry's own pages, where it keeps the data, somebody's host, no name at all.
+        for none in
+            ["https://sentry.io/", "https://sentry.io/settings/", "https://de.sentry.io/", "https://a.b.sentry.io/"]
+        {
+            assert_eq!(org_of(none), None, "{none}");
+        }
+        for none in ["https://sentry.example.com/", "a/b", "two words", ""] {
+            assert_eq!(org_of(none), None, "{none}");
+        }
+    }
 
     fn issue() -> Value {
         json!({

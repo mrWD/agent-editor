@@ -111,6 +111,8 @@ export class Core {
       TMPDIR: os.tmpdir(),
       LANG: 'en_US.UTF-8',
       AE_LINEAR_URL: LINEAR_URL,
+      // The name the editor signs in to Sentry under: only a test's own stand-in knows it.
+      AE_SENTRY_CLIENT: 'ae-tests',
       // The browser that takes screenshots, Xcode's xcrun and Android's adb are stand-ins: no test starts the real ones.
       AE_BROWSER: path.join(this.toolsDir, 'browser'),
       AE_XCRUN: path.join(this.toolsDir, 'xcrun'),

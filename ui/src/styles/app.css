@@ -6661,6 +6661,56 @@ button.picked-source:hover {
 .issues-linear-how {
   line-height: 1.5;
 }
+/* How to connect a service, as steps one under another: what to press there, what to paste here. */
+.issues-connect.connect-how {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 12px 14px;
+}
+.connect-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  line-height: 1.5;
+}
+.connect-row strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.connect-steps {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding-left: 22px;
+}
+.connect-steps li::marker {
+  color: var(--text-2);
+}
+.connect-more summary {
+  width: fit-content;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.connect-more[open] summary {
+  margin-bottom: 8px;
+}
+.connect-more .connect-row + .connect-row {
+  margin-top: 8px;
+}
+.connect-more label {
+  min-width: 190px;
+}
+.connect-more .field {
+  width: 340px;
+  max-width: 100%;
+}
+/* A long sentence beside buttons takes the room the buttons leave, and they stay on its line. */
+.issues-connect > .grow,
+.connect-row > .grow {
+  flex: 1 1 320px;
+}
 .issues-linear-how strong {
   color: var(--text);
   font-weight: 600;
