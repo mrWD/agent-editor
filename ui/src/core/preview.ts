@@ -638,6 +638,96 @@ export function deviceButton(device: Device): { label: string; can: boolean } {
   return { label: 'Starting', can: false };
 }
 
+// ---------- an app that was built for a device ----------
+
+/** What a device tab puts on its device: the address of an app that runs here, or an app built for the device. */
+export type DeviceShows = 'address' | 'build';
+
+/** An app the task built for a device, as the core found it. */
+export type DeviceBuild = {
+  /** Where it is, in full: what is handed back to have it installed. */
+  path: string;
+  /** "Shop.app", "app-debug.apk". */
+  name: string;
+  /** The folder it is in, told from the folder of the task. */
+  where: string;
+  /** When it was built, in milliseconds. 0 when nobody knows. */
+  builtAt: number;
+};
+
+export function readBuilds(raw: unknown): DeviceBuild[] {
+  const data = (raw ?? {}) as Record<string, unknown>;
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  return (Array.isArray(data.builds) ? data.builds : []).flatMap((one: unknown) => {
+    const build = (one ?? {}) as Record<string, unknown>;
+    const path = text(build.path);
+    if (!path) return [];
+    const builtAt = typeof build.builtAt === 'number' && Number.isFinite(build.builtAt) ? build.builtAt : 0;
+    const name = text(build.name) || path.split(/[\\/]/).pop() || path;
+    return [{ path, name, where: text(build.where), builtAt } satisfies DeviceBuild];
+  });
+}
+
+/**
+ * How long ago something was built, in the words a person would use: a build is
+ * looked at to see whether it is the one of a moment ago or the one of last week.
+ */
+export function builtAgo(builtAt: number, now: number): string {
+  if (!builtAt) return '';
+  const minutes = Math.floor(Math.max(0, now - builtAt) / 60_000);
+  if (minutes < 1) return 'built just now';
+  if (minutes < 60) return `built ${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `built ${hours} h ago`;
+  const days = Math.floor(hours / 24);
+  return `built ${days} ${days === 1 ? 'day' : 'days'} ago`;
+}
+
+/** "ios/build/Debug-iphonesimulator · built 3 min ago": what stands next to a listed build's name. */
+export function buildLine(build: DeviceBuild, now: number): string {
+  return [build.where, builtAgo(build.builtAt, now)].filter(Boolean).join(' · ');
+}
+
+/** The words of a build of each kind: what it is, how one is made, and what a path of one looks like. */
+export function buildWords(kind: DeviceKind): {
+  /** What the choice in the tab is called. */
+  one: string;
+  /** Said when the task has built none. */
+  none: string;
+  /** What to type where a path is asked for. */
+  path: string;
+} {
+  return kind === 'ios'
+    ? {
+        one: 'an app built for the simulator',
+        none: 'No app built for the simulator was found: not in the folder of this task, and not among what Xcode built from it. Build one (in Xcode with a simulator picked, or with xcodebuild -sdk iphonesimulator), then press Look again.',
+        path: 'build/Debug-iphonesimulator/Shop.app',
+      }
+    : {
+        one: 'an .apk',
+        none: 'No .apk was found where Gradle puts what it builds (…/build/outputs/apk). Build one (./gradlew assembleDebug), then press Look again.',
+        path: 'app/build/outputs/apk/debug/app-debug.apk',
+      };
+}
+
+/** What the button of a listed device says when a build goes onto it, and whether it can be pressed. */
+export function installButton(device: Device): { label: string; can: boolean } {
+  if (device.state === 'running') return { label: 'Install and show', can: true };
+  if (device.state === 'off') return { label: 'Start, install and show', can: true };
+  return { label: 'Starting', can: false };
+}
+
+/** What the core says of an app it put on a device. */
+export type InstalledApp = {
+  name: string;
+  /** What the app calls itself, when that could be read. */
+  id: string | null;
+  /** Whether it was started from here. */
+  started: boolean;
+  /** What is left to do by hand when it was not. */
+  note: string | null;
+};
+
 /** What is passed on to a device: a touch on its picture, typed text, one of its buttons. */
 export type DeviceTouch =
   | { what: 'tap'; x: number; y: number }

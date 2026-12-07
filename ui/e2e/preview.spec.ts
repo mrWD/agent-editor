@@ -11,6 +11,8 @@ import {
   standInNote,
   test,
   unique,
+  writeBuiltApk,
+  writeBuiltApp,
 } from './support/fixtures';
 import { DARK, LIGHT, openPreview, pageOf, Preview, startPage, type TestApp } from './support/previewPage';
 
@@ -1165,6 +1167,148 @@ test.describe('The iOS simulator and the Android emulator', () => {
     await preview.only('Web');
     await expect.poll(() => core.calls('adb')).toContain('-s emulator-5556 emu kill');
     expect(core.calls('adb')).not.toContain('-s emulator-5554 emu kill');
+  });
+
+  test('PV-35 an app the task built for the simulator is found, installed on the simulator that is picked and started', async ({
+    app,
+    core,
+    project,
+  }) => {
+    setSimulators(core.toolsDir, [
+      { udid: PHONE, name: 'iPhone 17 Pro' },
+      { udid: PAD, name: 'iPad Air', running: true },
+    ]);
+    // An app of its own: nothing runs on this computer, and no address is ever typed.
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: (await project()).dir });
+    const folder = await app.folderOf(taskId);
+    await app.showView('Preview');
+    const preview = new Preview(app);
+    await preview.only('iOS simulator');
+    const asked = (start: string) => core.calls('xcrun').filter((call) => call.startsWith(start)).length;
+
+    // A device shows the app that runs here until it is told otherwise, and none runs.
+    await expect(preview.view.getByRole('heading', { name: 'Nothing is running' })).toBeVisible();
+    const shows = preview.view.getByRole('group', { name: 'What the simulator shows' });
+    await expect(shows.getByRole('button', { name: 'The running app' })).toHaveAttribute('aria-pressed', 'true');
+    await shows.getByRole('button', { name: 'A built app' }).click();
+
+    // Nothing was built yet: the tab says where it looked and how one is built, and no device takes nothing.
+    const builds = preview.view.getByRole('group', { name: 'What to install' });
+    await expect(builds).toContainText('No app built for the simulator was found');
+    const rows = preview.devices('iOS simulators').getByRole('listitem');
+    await expect(rows).toHaveText([
+      /^iPad AiriOS 27\.0 · runningInstall and show$/,
+      /^iPhone 17 ProiOS 27\.0 · offStart, install and show$/,
+    ]);
+    await expect(rows.getByRole('button', { name: 'Install and show iPad Air' })).toBeDisabled();
+    await expect(preview.view).toContainText('Nothing is built here: the task, or you, build it first.');
+
+    // The task builds one, for a simulator and for a phone itself. Only the first is for a simulator.
+    const products = 'build/Build/Products';
+    const built = writeBuiltApp(folder, `${products}/Debug-iphonesimulator/Shop.app`, 'com.example.shop');
+    writeBuiltApp(folder, `${products}/Debug-iphoneos/Shop.app`, 'com.example.shop');
+    await preview.view.getByRole('button', { name: 'Look again' }).click();
+    const found = builds.getByRole('radio', { name: /^Shop\.app/ });
+    await expect(found).toHaveCount(1);
+    await expect(found).toBeChecked();
+    await expect(builds).toContainText('build/Build/Products/Debug-iphonesimulator · built just now');
+    // Looking built nothing and installed nothing.
+    expect(asked('simctl install')).toBe(0);
+
+    // The simulator that is off is started, the build is installed on it and the app is started.
+    await rows.getByRole('button', { name: 'Start, install and show iPhone 17 Pro' }).click();
+    const device = preview.device('iPhone 17 Pro', 'simulator');
+    await expect(device).toBeVisible();
+    expect(simulatorRuns(core.toolsDir, PHONE)).toBe(true);
+    expect(standInNote(core.toolsDir, 'xcrun', `${PHONE}.installed`)).toBe(built);
+    expect(standInNote(core.toolsDir, 'xcrun', `${PHONE}.launched`)).toBe('com.example.shop');
+    expect(asked('simctl openurl')).toBe(0);
+    await expect(device.getByRole('img', { name: 'The screen of iPhone 17 Pro' })).toBeVisible();
+    await expect(device).toContainText('Shop.app on iPhone 17 Pro');
+    await expect(device).toContainText('com.example.shop');
+    await expect(device).toContainText(
+      'Agent Editor started this simulator and shuts it down when you leave this tab. Shop.app stays installed on it.',
+    );
+
+    // Reload is "install it again": what the task built since goes onto the simulator as it is.
+    const again = preview.view.getByRole('button', { name: 'Install the app again' });
+    await expect(again).toBeEnabled();
+    await again.click();
+    await expect.poll(() => asked('simctl install')).toBe(2);
+    await expect.poll(() => standInNote(core.toolsDir, 'xcrun', `${PHONE}.launches`)).toBe('2');
+    expect(asked('simctl bootstatus')).toBe(1);
+
+    // Back at the list the choice still stands, and the simulator the core started is off again.
+    await device.getByRole('button', { name: 'Another simulator' }).click();
+    await expect(shows.getByRole('button', { name: 'A built app' })).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => simulatorRuns(core.toolsDir, PHONE)).toBe(false);
+    expect(asked('simctl uninstall')).toBe(0);
+
+    // A path that was typed and is no build is refused in words, and nothing is installed for it.
+    await builds.getByRole('textbox', { name: 'The path of an app built for the simulator' }).fill('README.md');
+    await expect(builds.getByRole('radio', { name: 'Another, by its path' })).toBeChecked();
+    await rows.getByRole('button', { name: 'Install and show iPad Air' }).click();
+    await expect(preview.view.getByRole('alert')).toContainText(
+      'README.md is not an app built for the simulator: that is a folder whose name ends in .app, with an Info.plist right in it.',
+    );
+    expect(asked('simctl install')).toBe(2);
+    expect(simulatorRuns(core.toolsDir, PAD)).toBe(true);
+
+    // The other choice is the app that runs here, and still none does.
+    await shows.getByRole('button', { name: 'The running app' }).click();
+    await expect(preview.view.getByRole('heading', { name: 'Nothing is running' })).toBeVisible();
+    await expect(preview.view.getByRole('button', { name: 'Open the address again' })).toBeDisabled();
+  });
+
+  test('PV-44 an .apk the task built is installed on the emulator and started, and what adb refuses is said in its words', async ({
+    app,
+    core,
+    project,
+  }) => {
+    setEmulators(core.toolsDir, [{ serial: 'emulator-5554', name: 'Pixel_9_API_35' }]);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: (await project()).dir });
+    const folder = await app.folderOf(taskId);
+    const apk = writeBuiltApk(folder, 'android/app/build/outputs/apk/debug/app-debug.apk', 'com.example.shop.debug');
+    // The tests of the app are an .apk too, and nothing to show.
+    writeBuiltApk(folder, 'android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk');
+    await app.showView('Preview');
+    const preview = new Preview(app);
+    await preview.only('Android emulator');
+    const asked = (part: string) => core.calls('adb').filter((call) => call.includes(part)).length;
+
+    await preview.view
+      .getByRole('group', { name: 'What the emulator shows' })
+      .getByRole('button', { name: 'A built app' })
+      .click();
+    const builds = preview.view.getByRole('group', { name: 'What to install' });
+    await expect(builds.getByRole('radio')).toHaveCount(2);
+    await expect(builds.getByRole('radio', { name: /^app-debug\.apk/ })).toBeChecked();
+    await expect(builds).toContainText('android/app/build/outputs/apk/debug · built just now');
+
+    await preview.view.getByRole('button', { name: 'Install and show Pixel 9 API 35' }).click();
+    const device = preview.device('Pixel 9 API 35', 'emulator');
+    await expect(device.getByRole('img', { name: 'The screen of Pixel 9 API 35' })).toBeVisible();
+    expect(core.calls('adb')).toContain(`-s emulator-5554 install -r -t ${apk}`);
+    expect(core.calls('adb')).toContain(
+      '-s emulator-5554 shell monkey -p com.example.shop.debug -c android.intent.category.LAUNCHER 1',
+    );
+    // An app that runs on the emulator itself needs no way to a port of this computer.
+    expect(asked(' reverse tcp:')).toBe(0);
+    await expect(device).toContainText('app-debug.apk on Pixel 9 API 35');
+    await expect(device).toContainText(
+      'It was running already, so it stays on when you leave this tab. app-debug.apk stays installed on it.',
+    );
+
+    // The emulator refuses the next build: adb's own words, and the screen that was on show stays.
+    writeFileSync(path.join(core.toolsDir, 'state', 'adb', 'will-not-install'), '');
+    await preview.view.getByRole('button', { name: 'Install the app again' }).click();
+    await expect(device.getByRole('alert')).toHaveText(
+      'Pixel 9 API 35 did not take app-debug.apk. adb said: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package signatures do not match newer version]',
+    );
+    await expect(device.getByRole('img', { name: 'The screen of Pixel 9 API 35' })).toBeVisible();
+    expect(asked(' uninstall')).toBe(0);
   });
 
   test('PV-42 the page and the two devices are one tab, "App": each is turned on by itself and they stand side by side', async ({

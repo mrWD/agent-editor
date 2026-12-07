@@ -11,14 +11,22 @@
 //! that goes through `idb` when this Mac has it, and otherwise stays in the
 //! Simulator's own window.
 //!
+//! An app of its own has no address. For one, the tab is given what the task
+//! built instead, an `.app` for a simulator or an `.apk` for an emulator (see
+//! [`builds`]): the core installs it on the device and starts it, and the rest
+//! is the same picture of the same screen.
+//!
 //! Nothing here runs between two questions of the interface: no loop of the
 //! core takes pictures. What a device tab did to a device is undone when the
 //! tab is left, the window goes away, the task is archived or the core stops:
 //! a simulator or an emulator the core started is shut down, a port it opened
 //! on an emulator is closed. A device that was running already is never shut
-//! down.
+//! down. An app that was installed stays installed: taking it off again would
+//! take what it kept on the device with it, and that may not be the core's.
 
-use crate::preview::{Previews, split_address};
+mod builds;
+
+use crate::preview::{Previews, Target, split_address};
 use crate::tasks::{Manager, now_ms};
 use crate::tools::{self, Ran, Tools, words};
 use anyhow::{Context, Result, anyhow, bail};
@@ -40,6 +48,8 @@ const BOOT_LIMIT: Duration = Duration::from_secs(300);
 /// So does the first address after a start: the device's browser starts for the first time. (Measured on a
 /// busy Mac: a simulator that had just been started for the first time took more than 20 seconds over it.)
 const OPEN_LIMIT: Duration = Duration::from_secs(120);
+/// Copying an app to a device and unpacking it there. A large one on a busy computer takes minutes.
+const INSTALL_LIMIT: Duration = Duration::from_secs(600);
 /// One picture of a screen. A simulator on a busy Mac took 9 to 12 seconds for one (measured by hand).
 const SCREEN_LIMIT: Duration = Duration::from_secs(30);
 
@@ -80,6 +90,33 @@ impl Kind {
     }
 }
 
+/// What a device tab puts on its device.
+#[derive(Debug, Clone)]
+enum Show {
+    /// The address of an app that runs on this computer, and the page of it.
+    Address(Target, String),
+    /// An app that was built for the device: where its `.app` or `.apk` is.
+    Build(PathBuf),
+}
+
+impl Show {
+    /// The port of this computer the device is given a way to. 0 for an app that runs on the device itself.
+    fn port(&self) -> u16 {
+        match self {
+            Show::Address(target, _) => target.port,
+            Show::Build(_) => 0,
+        }
+    }
+
+    /// What the tab says is on the device: the address as it was typed, or the name of the build.
+    fn shown(&self) -> String {
+        match self {
+            Show::Address(target, path) => format!("{}{}", target.authority(), if path == "/" { "" } else { path }),
+            Show::Build(build) => build.file_name().unwrap_or(build.as_os_str()).to_string_lossy().into_owned(),
+        }
+    }
+}
+
 /// A device as the interface lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Device {
@@ -98,7 +135,7 @@ struct Session {
     kind: Kind,
     id: String,
     name: String,
-    /// The port of the app on this computer.
+    /// The port of the app on this computer. 0 when the app is one that was installed on the device.
     port: u16,
     /// The window of the interface that asked. 0 when nobody said.
     window: u64,
@@ -555,9 +592,9 @@ impl Devices {
         Ok(devices)
     }
 
-    /// Opens an address on a device and makes it the device this task's tab shows.
-    async fn open(&self, task_id: &str, window: u64, kind: Kind, id: &str, address: &str) -> Result<Value> {
-        let (target, path) = split_address(address)?;
+    /// Opens an address on a device, or installs a built app on it and starts that, and makes it the
+    /// device this task's tab shows.
+    async fn open(&self, task_id: &str, window: u64, kind: Kind, id: &str, show: Show) -> Result<Value> {
         // An emulator that is off is asked for by its name in the Device Manager. One of that name that
         // runs by now is that emulator (the tab asks again on Reload); otherwise it is started below.
         let mut id = id.to_string();
@@ -580,16 +617,16 @@ impl Devices {
             if before.kind != kind || before.id != id {
                 // Another device was on show: that is over first.
                 self.close(task_id).await;
-            } else if before.port != target.port {
-                // The same device for an app on another port: the device stays on, as it is; only the
-                // way to the old port is taken back.
+            } else if before.port != show.port() {
+                // The same device for an app on another port, or for one that needs no port: the device
+                // stays on, as it is; only the way to the old port is taken back.
                 self.sessions.lock().unwrap().remove(task_id);
                 self.take_back_port(before).await;
             }
         }
         // What this call starts is shut down again when the call fails: no tab shows it then.
         let mut mine = None;
-        let opened = self.open_on(task_id, window, kind, id, to_start, (&target, &path), before, &mut mine).await;
+        let opened = self.open_on(task_id, window, kind, id, to_start, &show, before, &mut mine).await;
         if opened.is_err()
             && let Some(id) = mine
         {
@@ -608,7 +645,7 @@ impl Devices {
         kind: Kind,
         mut id: String,
         to_start: Option<(String, bool)>,
-        (target, path): (&crate::preview::Target, &str),
+        show: &Show,
         before: Option<Session>,
         mine: &mut Option<String>,
     ) -> Result<Value> {
@@ -627,7 +664,7 @@ impl Devices {
             .find(|device| device.id == id)
             .ok_or_else(|| anyhow!("That device is not there any more. Look again for the ones that are."))?;
         let name = device.name.clone();
-        let shown = format!("{}{}", target.authority(), if path == "/" { "" } else { path });
+        let shown = show.shown();
         // What is known of the device from the last time this tab showed it. A way to the port is
         // the core's own only for the very port it was made for.
         let same = before.as_ref().filter(|before| before.kind == kind && before.id == id);
@@ -635,77 +672,51 @@ impl Devices {
             kind,
             id: id.to_string(),
             name: name.clone(),
-            port: target.port,
+            port: show.port(),
             window,
-            reversed: same.is_some_and(|before| before.reversed && before.port == target.port),
+            reversed: same.is_some_and(|before| before.reversed && before.port == show.port()),
             size: same.and_then(|before| before.size),
             scale: same.and_then(|before| before.scale),
         };
 
         match kind {
-            Kind::Ios => {
-                if device.state != "running" {
-                    // One that is off is the core's from the moment it is asked to start, also when the
-                    // start fails or runs out of time. One that somebody else was starting is theirs.
-                    if device.state == "off" {
-                        self.started.lock().unwrap().insert(id.to_string());
-                        *mine = Some(id.to_string());
-                    }
-                    // `-b` starts a simulator that is off, and the command returns when it is ready for an address.
-                    let ran = self.ask_xcrun(words(["simctl", "bootstatus", id, "-b"]), BOOT_LIMIT).await;
-                    if let Some(said) = failure(&ran) {
-                        bail!("{name} did not start. xcrun said: {said}");
-                    }
+            Kind::Ios if device.state != "running" => {
+                // One that is off is the core's from the moment it is asked to start, also when the
+                // start fails or runs out of time. One that somebody else was starting is theirs.
+                if device.state == "off" {
+                    self.started.lock().unwrap().insert(id.to_string());
+                    *mine = Some(id.to_string());
                 }
-                // The simulator shares this computer's network: the app's own address works in it as it is.
-                let url = format!("{}{path}", target.origin());
-                let ran = self.ask_xcrun(words(["simctl", "openurl", id, &url]), OPEN_LIMIT).await;
+                // `-b` starts a simulator that is off, and the command returns when it is ready for an address.
+                let ran = self.ask_xcrun(words(["simctl", "bootstatus", id, "-b"]), BOOT_LIMIT).await;
                 if let Some(said) = failure(&ran) {
-                    // Whatever the tab started is not left running behind a failure.
-                    self.let_go(session).await;
-                    bail!("{name} did not open {shown}. xcrun said: {said}");
+                    bail!("{name} did not start. xcrun said: {said}");
                 }
             }
-            Kind::Android => {
-                if device.state != "running" {
-                    self.let_go(session).await;
-                    bail!("{name} is still starting. Wait for its home screen, then look again.");
-                }
-                // "localhost" on the emulator is the emulator itself. The port is passed on to this computer,
-                // unless a rule for it is there already: one the core did not make is somebody else's and
-                // stays. It is looked for every time: an emulator that was started again has lost its rules.
-                let port = target.port.to_string();
-                let rule = format!("tcp:{port}");
-                let listed = match self.ask_adb(id, ["reverse", "--list"], QUICK).await {
-                    Ok(listed) => listed,
-                    Err(error) => {
-                        self.let_go(session).await;
-                        return Err(error);
-                    }
-                };
-                if !passes_on(&listed.text(), target.port) {
-                    let ran = self.ask_adb(id, ["reverse", &rule, &rule], QUICK).await;
-                    if let Some(said) = failure(&ran) {
-                        self.let_go(session).await;
-                        bail!("{name} could not be given a way to port {port} of this computer. adb said: {said}");
-                    }
-                    session.reversed = true;
-                }
-                let url = device_word(&format!("http://localhost:{port}{path}"));
-                let view = ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", &url];
-                let ran = self.ask_adb(id, view, OPEN_LIMIT).await;
-                // `am` reports some failures in words only, with a code that says all is well.
-                let complaint = ran
-                    .as_ref()
-                    .ok()
-                    .filter(|ran| ran.text().contains("Error:"))
-                    .map(|ran| ran.text().trim().to_string());
-                if let Some(said) = failure(&ran).or(complaint) {
-                    self.let_go(session).await;
-                    bail!("{name} did not open {shown}. adb said: {said}");
-                }
+            Kind::Android if device.state != "running" => {
+                self.let_go(session).await;
+                bail!("{name} is still starting. Wait for its home screen, then look again.");
             }
+            _ => {}
         }
+        let put = match (kind, show) {
+            (Kind::Ios, Show::Address(target, path)) => {
+                self.address_on_simulator(id, target, path).await.map(|()| None)
+            }
+            (Kind::Android, Show::Address(target, path)) => {
+                self.address_on_emulator(&mut session, target, path).await.map(|()| None)
+            }
+            (Kind::Ios, Show::Build(build)) => self.build_on_simulator(id, build).await.map(Some),
+            (Kind::Android, Show::Build(build)) => self.build_on_emulator(id, build).await.map(Some),
+        };
+        let app = match put {
+            Ok(app) => app,
+            Err(said) => {
+                // Whatever the tab started is not left running behind a failure.
+                self.let_go(session).await;
+                bail!("{name} {said:#}");
+            }
+        };
 
         let started_here = self.started.lock().unwrap().contains(id);
         let (touch, touch_needs) = self.touch(kind);
@@ -715,10 +726,142 @@ impl Devices {
             bail!("The window that asked for {name} is gone");
         }
         self.sessions.lock().unwrap().insert(task_id.to_string(), session);
-        Ok(json!({
+        let mut opened = json!({
             "kind": kind, "id": id, "name": name, "address": shown, "startedHere": started_here,
             "touch": touch, "touchNeeds": touch_needs
-        }))
+        });
+        if let Some(app) = app {
+            opened["app"] = app;
+        }
+        Ok(opened)
+    }
+
+    /// Opens the address of an app in a simulator. An error is what follows the name of the device:
+    /// "did not open …".
+    async fn address_on_simulator(&self, id: &str, target: &Target, path: &str) -> Result<()> {
+        // The simulator shares this computer's network: the app's own address works in it as it is.
+        let url = format!("{}{path}", target.origin());
+        let ran = self.ask_xcrun(words(["simctl", "openurl", id, &url]), OPEN_LIMIT).await;
+        if let Some(said) = failure(&ran) {
+            bail!("did not open {}. xcrun said: {said}", Show::Address(target.clone(), path.to_string()).shown());
+        }
+        Ok(())
+    }
+
+    /// Gives an emulator a way to the port of an app on this computer and opens the address there.
+    /// A way the core made is noted in the session, also when the address then does not open.
+    async fn address_on_emulator(&self, session: &mut Session, target: &Target, path: &str) -> Result<()> {
+        let id = session.id.clone();
+        let id = id.as_str();
+        // "localhost" on the emulator is the emulator itself. The port is passed on to this computer,
+        // unless a rule for it is there already: one the core did not make is somebody else's and
+        // stays. It is looked for every time: an emulator that was started again has lost its rules.
+        let port = target.port.to_string();
+        let rule = format!("tcp:{port}");
+        let listed = match self.ask_adb(id, ["reverse", "--list"], QUICK).await {
+            Ok(listed) => listed,
+            Err(error) => bail!("could not be asked about its ports: {error:#}"),
+        };
+        if !passes_on(&listed.text(), target.port) {
+            let ran = self.ask_adb(id, ["reverse", &rule, &rule], QUICK).await;
+            if let Some(said) = failure(&ran) {
+                bail!("could not be given a way to port {port} of this computer. adb said: {said}");
+            }
+            session.reversed = true;
+        }
+        let url = device_word(&format!("http://localhost:{port}{path}"));
+        let view = ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", &url];
+        let ran = self.ask_adb(id, view, OPEN_LIMIT).await;
+        // `am` reports some failures in words only, with a code that says all is well.
+        let complaint =
+            ran.as_ref().ok().filter(|ran| ran.text().contains("Error:")).map(|ran| ran.text().trim().to_string());
+        if let Some(said) = failure(&ran).or(complaint) {
+            bail!("did not open {}. adb said: {said}", Show::Address(target.clone(), path.to_string()).shown());
+        }
+        Ok(())
+    }
+
+    /// Installs an app that was built for the simulator and starts it. Gives what the tab says of it:
+    /// its name, what it calls itself, and whether it was started.
+    async fn build_on_simulator(&self, id: &str, build: &Path) -> Result<Value> {
+        let app = Show::Build(build.to_path_buf()).shown();
+        let mut install = words(["simctl", "install", id]);
+        install.push(build.as_os_str().to_owned());
+        if let Some(said) = failure(&self.ask_xcrun(install, INSTALL_LIMIT).await) {
+            bail!("did not take {app}. xcrun said: {said}");
+        }
+        // The app is started by what it calls itself, which its Info.plist says. A built one is not
+        // text: the system's own `plutil` reads it, and `xcrun` finds that like any other tool.
+        let mut ask = words(["plutil", "-extract", "CFBundleIdentifier", "raw", "-o", "-"]);
+        ask.push(build.join("Info.plist").into_os_string());
+        let bundle = Self::said(self.ask_xcrun(ask, QUICK).await).filter(|bundle| builds::is_app_id(bundle));
+        let Some(bundle) = bundle else {
+            let note = format!(
+                "{app} is installed. It was not started from here: its Info.plist does not say what the app calls itself. Open it on the simulator."
+            );
+            return Ok(json!({ "name": app, "id": null, "started": false, "note": note }));
+        };
+        // One that runs already is the one from before this install: it is ended, so what shows is what was built.
+        let start = words(["simctl", "launch", "--terminate-running-process", id, &bundle]);
+        if let Some(said) = failure(&self.ask_xcrun(start, OPEN_LIMIT).await) {
+            bail!("took {app} and did not start it. xcrun said: {said}");
+        }
+        Ok(json!({ "name": app, "id": bundle, "started": true, "note": null }))
+    }
+
+    /// Installs an .apk on an emulator and starts the app in it.
+    async fn build_on_emulator(&self, id: &str, build: &Path) -> Result<Value> {
+        let app = Show::Build(build.to_path_buf()).shown();
+        // `-r` puts it over the one that is there and keeps what that one stored; `-t` takes a build
+        // Android Studio marked as one for trying out.
+        let mut install = words(["-s", id, "install", "-r", "-t"]);
+        install.push(build.as_os_str().to_owned());
+        let ran = tools::run(&self.adb()?, install, self.tools.limit(INSTALL_LIMIT)).await;
+        // The reason is quoted by itself: adb puts the whole path of the file before it, and an older
+        // adb gives it with a code that says all is well.
+        if let Some(said) = ran.as_ref().ok().and_then(install_refusal).or_else(|| failure(&ran)) {
+            bail!("did not take {app}. adb said: {said}");
+        }
+        let Some(package) = builds::package_of(build) else {
+            let note = format!(
+                "{app} is installed. It was not started from here: nothing beside the file says what the app calls itself (Gradle leaves output-metadata.json there). Open it from the emulator's list of apps."
+            );
+            return Ok(json!({ "name": app, "id": null, "started": false, "note": note }));
+        };
+        // The app's first screen, without knowing what it is called: what a press on its icon starts.
+        let start = ["shell", "monkey", "-p", &package, "-c", "android.intent.category.LAUNCHER", "1"];
+        let ran = self.ask_adb(id, start, OPEN_LIMIT).await;
+        // It says "No activities found to run, monkey aborted" with a code that says all is well.
+        let aborted = |ran: &Ran| {
+            let said = format!("{}\n{}", ran.text(), String::from_utf8_lossy(&ran.stderr));
+            said.lines()
+                .map(str::trim)
+                .find(|line| line.contains("monkey aborted") || line.contains("No activities"))
+                .map(str::to_string)
+        };
+        if let Some(said) = failure(&ran).or_else(|| ran.as_ref().ok().and_then(aborted)) {
+            bail!("took {app} and did not start it. adb said: {said}");
+        }
+        Ok(json!({ "name": app, "id": package, "started": true, "note": null }))
+    }
+
+    /// Where Xcode keeps what it builds, when that is a place to look for the builds of a task.
+    fn derived_data(&self) -> Option<PathBuf> {
+        if let Some(named) = &self.tools.derived_data {
+            return Some(named.clone());
+        }
+        // An `xcrun` that was named is a stand-in: the builds of this computer's own projects are not its.
+        if self.tools.xcrun.is_some() || !cfg!(target_os = "macos") {
+            return None;
+        }
+        dirs::home_dir().map(|home| home.join("Library/Developer/Xcode/DerivedData"))
+    }
+
+    /// The apps a task has built for a device of this kind, the newest first.
+    async fn builds(&self, kind: Kind, folder: PathBuf) -> Result<Vec<builds::Build>> {
+        let derived = self.derived_data();
+        let found = tokio::task::spawn_blocking(move || builds::find(kind, &folder, derived.as_deref())).await;
+        found.context("The folder of the task could not be read for builds")
     }
 
     /// A picture of the screen of the device this task shows. `have` is the mark of the picture the
@@ -996,6 +1139,13 @@ impl Devices {
     }
 }
 
+/// Why adb did not install a file, when it said so: "Failure [INSTALL_FAILED_…: …]".
+fn install_refusal(ran: &Ran) -> Option<String> {
+    let said = format!("{}\n{}", ran.text(), String::from_utf8_lossy(&ran.stderr));
+    let reason = said.lines().rev().find_map(|line| line.find("Failure [").map(|at| line[at..].trim().to_string()))?;
+    Some(reason.chars().take(300).collect())
+}
+
 /// What went wrong with a run, in the tool's own words, or `None` when it went well.
 fn failure(ran: &Result<Ran>) -> Option<String> {
     match ran {
@@ -1013,6 +1163,13 @@ fn failure(ran: &Result<Ran>) -> Option<String> {
 ///   "running", "off" or "starting".
 /// - `devices.open { taskId, kind, id, address }` starts the device when it is off, opens the address
 ///   on it and gives `{ kind, id, name, address, startedHere }`. Asked again, it opens the address again.
+/// - `devices.builds { taskId, kind }` gives `{ kind, builds: [{ path, name, where, builtAt }] }`: the apps
+///   the task has built for a device of that kind, the newest first. Nothing is built for it.
+/// - `devices.install { taskId, kind, id, path }` starts the device when it is off, installs the build
+///   at `path` (one that was listed, or a path a person typed) and starts the app. It gives what
+///   `devices.open` gives, with `address` the name of the build and
+///   `app: { name, id, started, note }`: `id` is what the app calls itself, and `note` says what is
+///   left to do by hand when it could not be started from here. Asked again, it installs again.
 /// - `devices.screen { taskId, have? }` gives `{ at, mark, png }`, a PNG in base64, or
 ///   `{ at, mark, same: true }` when the screen is the picture marked `have`.
 ///   An emulator that is off is listed with the id `avd:<its name>`; started, its id is what adb calls it.
@@ -1040,7 +1197,19 @@ pub async fn command(previews: &Previews, manager: &Manager, method: &str, param
         "devices.open" => {
             // The door tells which window asks, so the device can be let go when that window is gone.
             let window = params.get("window").and_then(Value::as_u64).unwrap_or(0);
-            devices.open(task_id, window, Kind::read(params)?, text("id")?, text("address")?).await
+            let (target, path) = split_address(text("address")?)?;
+            devices.open(task_id, window, Kind::read(params)?, text("id")?, Show::Address(target, path)).await
+        }
+        "devices.builds" => {
+            let kind = Kind::read(params)?;
+            let found = devices.builds(kind, manager.cwd(task_id)?).await?;
+            Ok(json!({ "kind": kind, "builds": found }))
+        }
+        "devices.install" => {
+            let window = params.get("window").and_then(Value::as_u64).unwrap_or(0);
+            let kind = Kind::read(params)?;
+            let build = builds::named(kind, &manager.cwd(task_id)?, text("path")?)?;
+            devices.open(task_id, window, kind, text("id")?, Show::Build(build)).await
         }
         "devices.screen" => {
             devices.screen(task_id, params.get("have").and_then(Value::as_str), manager.data_dir()).await
@@ -1173,6 +1342,33 @@ mod tests {
         assert_eq!(android_text("a'b; $(x)").unwrap(), r"'a'\''b;%s$(x)'");
         assert!(android_text("привет").is_err());
         assert!(android_text("line\nbreak").is_err(), "Enter is a key of its own");
+    }
+
+    #[test]
+    fn the_reason_adb_gives_for_not_installing_is_quoted_without_the_path_before_it() {
+        let ran = |code: i32, stdout: &str, stderr: &str| Ran {
+            code: Some(code),
+            timed_out: false,
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        let long = format!("/a/{}/app-debug.apk", "very-long-folder/".repeat(30));
+        let failed = ran(
+            1,
+            "Performing Streamed Install\n",
+            &format!("adb: failed to install {long}: Failure [INSTALL_FAILED_OLDER_SDK: Requires newer sdk version]\n"),
+        );
+        assert_eq!(
+            install_refusal(&failed).as_deref(),
+            Some("Failure [INSTALL_FAILED_OLDER_SDK: Requires newer sdk version]")
+        );
+        // An older adb: the same words on the other stream, and a code that says all is well.
+        assert_eq!(
+            install_refusal(&ran(0, "Failure [INSTALL_FAILED_ALREADY_EXISTS]\n", "")).as_deref(),
+            Some("Failure [INSTALL_FAILED_ALREADY_EXISTS]")
+        );
+        assert_eq!(install_refusal(&ran(0, "Performing Streamed Install\nSuccess\n", "")), None);
+        assert_eq!(install_refusal(&ran(1, "", "adb: device offline\n")), None, "that is told as any failure is");
     }
 
     #[tokio::test]

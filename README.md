@@ -549,6 +549,17 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   tab is left; one that ran already is left alone. They need Xcode and the
   Android tools (`adb`, and `emulator` to start one that is off); tapping a
   simulator also needs `idb`, and without it stays in the Simulator window.
+  An app of its own, one that is built and installed and has no address, is
+  shown the same way. Switch a device to **A built app** and it lists what
+  the task built for it, the newest first: an `.app` built for the
+  simulator, found in the folder of the task or among what Xcode built from
+  it (its DerivedData), or an `.apk` where Gradle puts what it builds. The
+  device you pick gets the build installed and the app started, and Reload
+  installs it again. Nothing is built from here; a build made for a phone
+  itself is not offered to a simulator; the app stays installed when the
+  tab is left. An `.apk` is started by the name Gradle notes beside it
+  (`output-metadata.json`); one without that note is installed and left for
+  you to open. A build that lies elsewhere can be named by its path.
   Map shows the files the task changed, what
   they define, who needs them and what they call, and draws a flow the agent
   describes.
@@ -633,9 +644,11 @@ run); GitLab and Linear against the real services; Codex and Gemini; the
 real language servers for Rust, Go and Python (the one for TypeScript and
 JavaScript was tried by hand; the tests use a practice server); the
 screenshot with a real browser, the real iOS simulator and Android emulator
-(this Mac has neither Xcode nor the Android tools; starting an emulator,
-touch through `adb` and `idb`, and light and dark are written from the tools'
-documentation), and a notification of the real system (the tests use
+(the device tabs were written on a Mac with neither Xcode nor the Android
+tools; starting an emulator, touch through `adb` and `idb`, and light and
+dark are written from the tools' documentation; a built app was installed
+and started on a real simulator once, by hand, and never on a real
+emulator), and a notification of the real system (the tests use
 stand-ins for each); Sentry and SonarQube against the real services (each
 is tested against a stand-in server that answers in the documented shapes);
 a tool server with a real agent (the practice agent says back what it was

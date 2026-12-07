@@ -27,7 +27,7 @@ const OUTPUT_PATIENCE: Duration = Duration::from_millis(1500);
 /// Where the programs the Preview runs are. `None` means: look for it on this computer.
 ///
 /// Tests name stand-ins here, and so do `AE_BROWSER`, `AE_XCRUN`, `AE_ADB`, `AE_EMULATOR`, `AE_IDB`,
-/// `AE_TERRAFORM` and `AE_HELM`.
+/// `AE_TERRAFORM`, `AE_HELM` and, for a folder, `AE_DERIVED_DATA`.
 /// A program that is named is the only one used, even when it is not there:
 /// a test must never fall through to the real Chrome, Xcode or Android tools.
 #[derive(Debug, Clone, Default)]
@@ -40,6 +40,9 @@ pub struct Tools {
     pub emulator: Option<PathBuf>,
     /// `idb`, which taps and types on an iOS simulator. Looked for only when `xcrun` was not named.
     pub idb: Option<PathBuf>,
+    /// The folder Xcode keeps what it builds in. Looked for in the home folder only when `xcrun` was not
+    /// named: next to a stand-in, the builds of this computer's real projects are never listed.
+    pub derived_data: Option<PathBuf>,
     /// `terraform` and `helm`, which the Infra view starts in a terminal when asked to.
     pub terraform: Option<PathBuf>,
     pub helm: Option<PathBuf>,
@@ -57,6 +60,7 @@ impl Tools {
             adb: named("AE_ADB"),
             emulator: named("AE_EMULATOR"),
             idb: named("AE_IDB"),
+            derived_data: named("AE_DERIVED_DATA"),
             terraform: named("AE_TERRAFORM"),
             helm: named("AE_HELM"),
             patience: None,
