@@ -48,7 +48,7 @@ fn nanoseconds(value: &str, unit: &str) -> Option<f64> {
     Some(number(value)? * each)
 }
 
-/// `BenchmarkParse-8   	 1000000	      1234 ns/op	     512 B/op`
+/// `BenchmarkParse-8      1000000        1234 ns/op       512 B/op`
 fn go_line(line: &str) -> Option<Timing> {
     let mut words = line.split_whitespace();
     let name = words.next().filter(|name| name.starts_with("Benchmark") && name.len() > 9)?;

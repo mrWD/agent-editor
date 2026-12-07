@@ -239,7 +239,10 @@ fn packages_for_base(task_root: &Path, base_root: &Path, folder: &str) -> &'stat
     let mut how = "";
     for place in ["", folder] {
         let (task, base) = (task_root.join(place), base_root.join(place));
-        if !base.join("package.json").is_file() {
+        // A package that names nothing to install needs nothing installed.
+        let package = std::fs::read_to_string(base.join("package.json")).ok();
+        let package: Option<Value> = package.and_then(|text| serde_json::from_str(&text).ok());
+        if !package.as_ref().is_some_and(runner::wants_packages) {
             continue;
         }
         if base.join("node_modules").exists() {
@@ -576,8 +579,10 @@ mod tests {
         assert_eq!(packages_for_base(&grown.0, &other.0, ""), "installs");
         assert!(!other.0.join("node_modules").exists());
 
-        // Something that is no package at all needs nothing.
+        // Something that is no package at all needs nothing, and neither does one that names nothing to install.
         let plain = Folder::new("packages-plain");
+        assert_eq!(packages_for_base(&plain.0, &plain.0, ""), "");
+        plain.write("package.json", r#"{ "scripts": { "build": "node build.mjs" } }"#);
         assert_eq!(packages_for_base(&plain.0, &plain.0, ""), "");
     }
 }

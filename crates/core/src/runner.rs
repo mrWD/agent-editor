@@ -434,7 +434,7 @@ pub fn install_command(root: &Path) -> String {
 }
 
 /// Whether a `package.json` names anything to install.
-fn wants_packages(package: &Value) -> bool {
+pub(crate) fn wants_packages(package: &Value) -> bool {
     let named = |list: &str| package.get(list).and_then(Value::as_object).is_some_and(|names| !names.is_empty());
     // A workspace root may name nothing itself: its packages do.
     named("dependencies")
