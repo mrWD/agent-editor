@@ -5104,6 +5104,52 @@ button.api-change-op:hover {
   font-size: 12px;
 }
 
+/* ---------- Preview of a project's emails ---------- */
+
+/* How a message is looked at: its widths, its theme, its pictures. */
+.emails-look {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* The frames stand side by side at their own widths; the row scrolls when they do not fit. */
+.emails-frames {
+  /* As high as its pages: the column around it scrolls, the frames are not squeezed. */
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding-bottom: 6px;
+  overflow-x: auto;
+}
+.emails-frame {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+/* A message is drawn on white unless it says otherwise, as in a mail client. */
+.emails-frame iframe {
+  /* The page is as wide as the frame says: the line around it is not taken out of that. */
+  box-sizing: content-box;
+  display: block;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: #fff;
+}
+.emails-says {
+  max-width: 80ch;
+}
+.emails-places ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
 /* ---------- Preview of a project's infrastructure ---------- */
 
 .infra-tool {

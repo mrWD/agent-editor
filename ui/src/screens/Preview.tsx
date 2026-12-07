@@ -19,6 +19,7 @@ import { addPictures, pictureCount } from '../components/Pictures';
 import { ApiView } from '../components/PreviewApi';
 import { DatabaseView } from '../components/PreviewDatabase';
 import { DeviceView } from '../components/PreviewDevice';
+import { EmailsView } from '../components/PreviewEmails';
 import { InfraView } from '../components/PreviewInfra';
 import { JobsView } from '../components/PreviewJobs';
 import { ScreenRequests } from '../components/ScreenRequests';
@@ -74,7 +75,7 @@ type Tool = 'none' | 'pick' | 'draw';
 type Screen = 'web' | 'ios' | 'android';
 /** The order they stand in, left to right. */
 const SCREENS: readonly Screen[] = ['web', 'ios', 'android'];
-type Kind = 'app' | 'api' | 'db' | 'jobs' | 'infra';
+type Kind = 'app' | 'api' | 'db' | 'jobs' | 'infra' | 'emails';
 
 /** What is known about the page in one frame. */
 type FrameState = {
@@ -258,6 +259,15 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       .request<{ has: boolean }>('infra.has', { taskId })
       .then((answer) => setHasInfra(answer.has))
       // An older core that knows no infrastructure: the kind is not offered.
+      .catch(() => {});
+  };
+  /** Whether the project has templates of emails: Emails is offered only then, the same way. */
+  const [hasEmails, setHasEmails] = createKept<boolean>(`task:${taskId}:preview.emails`, false);
+  const loadEmails = () => {
+    core
+      .request<{ has: boolean }>('emails.has', { taskId })
+      .then((answer) => setHasEmails(answer.has))
+      // An older core that knows no emails: the kind is not offered.
       .catch(() => {});
   };
   const [tool, setTool] = createSignal<Tool>('none');
@@ -655,6 +665,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     })();
     loadShotTool();
     loadInfra();
+    loadEmails();
 
     let infraTimer: ReturnType<typeof setTimeout> | undefined;
     const stopEvents = core.onEvent((event) => {
@@ -662,6 +673,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
         void loadRun();
         loadShotTool();
         loadInfra();
+        loadEmails();
         setLinks((n) => n + 1);
         return;
       }
@@ -671,7 +683,11 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       // The task may have written the project's first Dockerfile, or removed its last.
       if (event.event === 'files.changed' || event.event === 'git.changed') {
         clearTimeout(infraTimer);
-        infraTimer = setTimeout(loadInfra, 1500);
+        infraTimer = setTimeout(() => {
+          loadInfra();
+          // Or its first template of an email.
+          loadEmails();
+        }, 1500);
       }
     });
     // A dev script says where it serves a moment after it starts; the app answers a moment after that.
@@ -943,6 +959,11 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               Infra
             </button>
           </Show>
+          <Show when={hasEmails() || kind() === 'emails'}>
+            <button type="button" aria-pressed={kind() === 'emails'} onClick={() => setKind('emails')}>
+              Emails
+            </button>
+          </Show>
         </div>
         <Show when={!isData()}>
           <div class="switcher several" role="group" aria-label="Where the app is shown">
@@ -1204,6 +1225,9 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       </Show>
       <Show when={kind() === 'infra'}>
         <InfraView taskId={taskId} />
+      </Show>
+      <Show when={kind() === 'emails'}>
+        <EmailsView taskId={taskId} />
       </Show>
 
       <div class="preview-stage" hidden={isData()}>
