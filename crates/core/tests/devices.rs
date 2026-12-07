@@ -1046,11 +1046,11 @@ async fn an_emulator_that_refuses_an_apk_says_why_in_the_words_of_adb() {
 
     std::fs::write(tools.join("will-not-install"), "").unwrap();
     let error = install(&state, &task_id, "android", EMULATOR, path).await.unwrap_err().to_string();
-    assert!(
-        error.starts_with("Pixel 9 API 35 did not take app-debug.apk. adb said: adb: failed to install"),
-        "{error}"
+    // The reason alone: adb puts the whole path of the file before it, and a long path would push it out of sight.
+    assert_eq!(
+        error,
+        "Pixel 9 API 35 did not take app-debug.apk. adb said: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package signatures do not match newer version]"
     );
-    assert!(error.ends_with("Existing package signatures do not match newer version]"), "{error}");
     std::fs::remove_file(tools.join("will-not-install")).unwrap();
 
     // An older adb says it failed and ends as if all were well: the words are believed, not the code.

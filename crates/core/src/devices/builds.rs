@@ -24,7 +24,7 @@ const MAX_BUILDS: usize = 12;
 const MAX_NOTE: u64 = 256 * 1024;
 
 /// Folders no build of the app itself is in: what the project depends on, and what a build keeps for itself.
-const NEVER_IN: [&str; 18] = [
+const NEVER_IN: [&str; 17] = [
     ".git",
     ".build",
     "node_modules",
@@ -41,13 +41,13 @@ const NEVER_IN: [&str; 18] = [
     "target",
     "__pycache__",
     "intermediates",
-    "Intermediates.noindex",
     // Flutter copies the .apk of Gradle here, without the note that says what the app calls itself.
     "flutter-apk",
 ];
-/// Folders that look like one thing from outside: an app is never inside them.
-const BUNDLES: [&str; 8] =
-    [".framework", ".xcarchive", ".dSYM", ".xcodeproj", ".xcworkspace", ".xcassets", ".bundle", ".build"];
+/// Folders that look like one thing from outside, and the ones Xcode keeps for itself beside its
+/// products (`Intermediates.noindex`, `ModuleCache.noindex`): an app is never inside them.
+const BUNDLES: [&str; 9] =
+    [".framework", ".xcarchive", ".dSYM", ".xcodeproj", ".xcworkspace", ".xcassets", ".bundle", ".build", ".noindex"];
 
 /// A built app, as the interface lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -312,6 +312,7 @@ mod tests {
         task.app("node_modules/react-native/template/Hello.app");
         task.app("ios/Pods/Thing/Demo.app");
         task.app("build/Shop.xcarchive/Products/Applications/Shop.app");
+        task.app("build/Build/Intermediates.noindex/Shop.build/Debug-iphonesimulator/Shop.app");
         task.app("build/Build/Products/Debug-iphonesimulator/Shop.app/PlugIns/Widget.app");
         task.write("ios/Shop/Info.plist", "");
 

@@ -817,10 +817,9 @@ impl Devices {
         let mut install = words(["-s", id, "install", "-r", "-t"]);
         install.push(build.as_os_str().to_owned());
         let ran = tools::run(&self.adb()?, install, self.tools.limit(INSTALL_LIMIT)).await;
-        // An older adb says "Failure [...]" with a code that says all is well.
-        let refused =
-            |ran: &Ran| ran.text().lines().map(str::trim).find(|line| line.starts_with("Failure")).map(str::to_string);
-        if let Some(said) = failure(&ran).or_else(|| ran.as_ref().ok().and_then(refused)) {
+        // The reason is quoted by itself: adb puts the whole path of the file before it, and an older
+        // adb gives it with a code that says all is well.
+        if let Some(said) = ran.as_ref().ok().and_then(install_refusal).or_else(|| failure(&ran)) {
             bail!("did not take {app}. adb said: {said}");
         }
         let Some(package) = builds::package_of(build) else {
@@ -1140,6 +1139,13 @@ impl Devices {
     }
 }
 
+/// Why adb did not install a file, when it said so: "Failure [INSTALL_FAILED_…: …]".
+fn install_refusal(ran: &Ran) -> Option<String> {
+    let said = format!("{}\n{}", ran.text(), String::from_utf8_lossy(&ran.stderr));
+    let reason = said.lines().rev().find_map(|line| line.find("Failure [").map(|at| line[at..].trim().to_string()))?;
+    Some(reason.chars().take(300).collect())
+}
+
 /// What went wrong with a run, in the tool's own words, or `None` when it went well.
 fn failure(ran: &Result<Ran>) -> Option<String> {
     match ran {
@@ -1336,6 +1342,33 @@ mod tests {
         assert_eq!(android_text("a'b; $(x)").unwrap(), r"'a'\''b;%s$(x)'");
         assert!(android_text("привет").is_err());
         assert!(android_text("line\nbreak").is_err(), "Enter is a key of its own");
+    }
+
+    #[test]
+    fn the_reason_adb_gives_for_not_installing_is_quoted_without_the_path_before_it() {
+        let ran = |code: i32, stdout: &str, stderr: &str| Ran {
+            code: Some(code),
+            timed_out: false,
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        let long = format!("/a/{}/app-debug.apk", "very-long-folder/".repeat(30));
+        let failed = ran(
+            1,
+            "Performing Streamed Install\n",
+            &format!("adb: failed to install {long}: Failure [INSTALL_FAILED_OLDER_SDK: Requires newer sdk version]\n"),
+        );
+        assert_eq!(
+            install_refusal(&failed).as_deref(),
+            Some("Failure [INSTALL_FAILED_OLDER_SDK: Requires newer sdk version]")
+        );
+        // An older adb: the same words on the other stream, and a code that says all is well.
+        assert_eq!(
+            install_refusal(&ran(0, "Failure [INSTALL_FAILED_ALREADY_EXISTS]\n", "")).as_deref(),
+            Some("Failure [INSTALL_FAILED_ALREADY_EXISTS]")
+        );
+        assert_eq!(install_refusal(&ran(0, "Performing Streamed Install\nSuccess\n", "")), None);
+        assert_eq!(install_refusal(&ran(1, "", "adb: device offline\n")), None, "that is told as any failure is");
     }
 
     #[tokio::test]
