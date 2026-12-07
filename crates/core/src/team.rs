@@ -283,6 +283,9 @@ impl Manager {
         let (manager, task_id) = (self.clone(), task_id.to_string());
         tokio::spawn(async move {
             loop {
+                // A task that is held back for the load begins no new step until it is let go. The
+                // step stays "waiting" meanwhile; stopping the team ends the wait.
+                manager.load_gate(&task_id, || manager.team_run_goes_on(&task_id, run)).await;
                 let team = {
                     // Held while the team is read and written, so a new run cannot begin in between.
                     let runs = manager.team_runs.lock().unwrap();

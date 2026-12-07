@@ -294,6 +294,18 @@ impl Checks {
         *self.scrub.lock().unwrap() = names;
     }
 
+    /// The checks of a task that are running as a program of their own right now: (check, process).
+    pub(crate) fn running(&self, task_id: &str) -> Vec<(String, u32)> {
+        let runs = self.runs.lock().unwrap();
+        let mut found: Vec<(String, u32)> = runs
+            .iter()
+            .filter(|((task, _), _)| task == task_id)
+            .filter_map(|((_, check), run)| Some((check.clone(), (*run.pid.lock().unwrap())?)))
+            .collect();
+        found.sort();
+        found
+    }
+
     /// Notes that files of a task changed just now.
     pub fn note_change(&self, task_id: &str) {
         self.changed_at.lock().unwrap().insert(task_id.to_string(), now_ms());

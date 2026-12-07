@@ -301,6 +301,12 @@ impl Manager {
                 }
                 Then::RunChecks { which } => {
                     let only = (which == "e2e").then_some("e2e");
+                    // Over the user's limit on the processor nothing new is started: the checks wait for the load to fall.
+                    if self.load_defers_checks(task_id, only, &one.name) {
+                        let note = format!("The checks of “{}” wait for the processor to be less busy", task.title);
+                        self.note_run(&one.id, &note, |_| {});
+                        continue;
+                    }
                     let note = match self.checks_run(task_id, only) {
                         Ok(()) => format!("Started the checks of “{}”", task.title),
                         Err(error) => format!("Could not start the checks of “{}”: {error:#}", task.title),
@@ -337,10 +343,17 @@ impl Manager {
                     if minute < due || one.ran_on_day == Some(day) {
                         continue;
                     }
+                    // Over the user's limit on the processor it waits: it is due at the next look as well.
+                    if self.load_holds_new(&one.name) {
+                        continue;
+                    }
                     let mut started = Vec::new();
                     for project in &projects {
                         match self.create(&project.id, agent_id, text).await {
-                            Ok(task) => started.push(format!("“{}” in {}", task.row.title, project.name)),
+                            Ok(task) => {
+                                self.started_by_itself(&task.row.id);
+                                started.push(format!("“{}” in {}", task.row.title, project.name))
+                            }
                             Err(error) => started.push(format!("could not start in {}: {error:#}", project.name)),
                         }
                     }
@@ -352,7 +365,8 @@ impl Manager {
                     self.note_run(&one.id, &note, |one| one.ran_on_day = Some(day));
                 }
                 When::IssueLabeled { label } => {
-                    if !look_at_issues {
+                    // Not looked at while nothing new is started: an issue that is new now is new at the next look.
+                    if !look_at_issues || self.load_holds_new(&one.name) {
                         continue;
                     }
                     looked = true;
@@ -377,6 +391,7 @@ impl Manager {
                             }
                             match self.start_issue(&project.id, &issue.key, agent_id, None, &[]).await {
                                 Ok(task) => {
+                                    self.started_by_itself(&task.row.id);
                                     // What the automation is for goes after what the issue says.
                                     let _ = self.prompt_when_idle(&task.row.id, text.clone());
                                     started.push(format!("{} in {}", issue.key, project.name));
@@ -426,6 +441,12 @@ impl Manager {
         clean
     }
 
+    /// Notes that a task was started by an automation, not by the user: when the computer is too
+    /// busy, such a task is held back before one the user started.
+    fn started_by_itself(&self, task_id: &str) {
+        let _ = self.store().set_setting(&crate::load::started_by_key(task_id), Some("automation"));
+    }
+
     /// Sends a message to a task as soon as its agent has finished the turn it is in.
     fn prompt_when_idle(self: &Arc<Self>, task_id: &str, text: String) -> Result<()> {
         let (manager, id) = (self.clone(), task_id.to_string());
@@ -433,6 +454,8 @@ impl Manager {
             for _ in 0..600 {
                 match manager.state_of(&id) {
                     crate::tasks::TaskState::Idle => {
+                        // A task that is held back for the load begins no new turn until it is let go.
+                        manager.load_gate(&id, || true).await;
                         let _ = manager.prompt(&id, text).await;
                         return;
                     }

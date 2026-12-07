@@ -7,7 +7,9 @@
 //! - `leave_note`: a note for whoever works on this task next;
 //! - `read_notes`: the notes left on this task so far;
 //! - `report_problem`: something wrong in the project that is outside this
-//!   task. It shows on the Health screen, where the user decides.
+//!   task. It shows on the Health screen, where the user decides;
+//! - `machine_load`: how busy the computer is, the user's limit, and how much
+//!   of the load is this task's own. Asking interrupts nobody.
 //!
 //! And for setting the editor up when the user asks for that (see `setup`):
 //! - `setup_guide`: what "working" means and the steps to get there;
@@ -55,6 +57,11 @@ fn tools() -> Value {
                 },
                 "required": ["title"]
             }
+        },
+        {
+            "name": "machine_load",
+            "description": "How busy this computer's processor is, the limit its user set, and how much of the load is what this task has started. Ask before you start something heavy (a whole test suite, a build, another set of services) and decide by the answer: wait, make it smaller, or use a service that already runs.",
+            "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "setup_guide",
@@ -234,6 +241,7 @@ impl Manager {
                 }
                 Ok("The user is told on the Health screen. Do not fix it as part of this task.".into())
             }
+            "machine_load" => Ok(self.load_report(task_id)),
             "setup_guide" => Ok(crate::setup::GUIDE.into()),
             "setup_status" => Ok(self.setup_report()),
             "add_project" => {

@@ -556,6 +556,7 @@ impl Manager {
             "defaultAgent": self.chosen_agent(),
             "notifications": self.notifications_as_set(),
             "keepAwake": self.keep_awake(),
+            "cpuLimit": self.cpu_limit_as_set(),
             "formatOnSave": self.new_projects_format(),
             "ruleOffers": self.rule_offers_wanted()
         })
@@ -577,6 +578,14 @@ impl Manager {
                 }
                 "notifications" => self.set_notifications(value)?,
                 "keepAwake" => self.set_keep_awake(switch(name, value)?)?,
+                "cpuLimit" => match value {
+                    Value::Null => self.set_cpu_limit(None)?,
+                    limit => self.set_cpu_limit(Some(
+                        limit
+                            .as_u64()
+                            .ok_or_else(|| anyhow!("{name} is a number of percent, or nothing for no limit"))?,
+                    ))?,
+                },
                 "formatOnSave" => {
                     self.store().set_setting(FORMAT_ON_SAVE, (!switch(name, value)?).then_some("off"))?;
                 }
@@ -610,6 +619,8 @@ pub async fn command(manager: &Arc<Manager>, method: &str, params: &Value) -> Re
             let window = params.get("window").and_then(Value::as_u64).unwrap_or(0);
             let front = params.get("front").and_then(Value::as_bool).unwrap_or(false);
             manager.window_attention(window, front);
+            // The task a window shows is never held back for the load, in front or not.
+            manager.window_shows(window, params.get("taskId").and_then(Value::as_str));
             return Ok(json!({}));
         }
         other => bail!("Unknown method: {other}"),

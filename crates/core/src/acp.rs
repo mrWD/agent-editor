@@ -79,6 +79,8 @@ pub struct Connection {
     in_order: Arc<AtomicBool>,
     next_id: AtomicU64,
     child: Mutex<Option<Child>>,
+    /// The number of the process that was started: the head of the agent's own group.
+    pid: Option<u32>,
     /// Set once the agent is gone or going: it is being stopped, or its output has ended.
     /// From then on nothing is asked of it. See `request`.
     ended: Arc<AtomicBool>,
@@ -117,6 +119,7 @@ impl Connection {
         }
 
         let mut child = command.spawn().with_context(|| format!("Could not start the agent: {program}"))?;
+        let pid = child.id();
         let mut stdin = child.stdin.take().context("The agent has no stdin")?;
         let stdout = child.stdout.take().context("The agent has no stdout")?;
         let stderr = child.stderr.take().context("The agent has no stderr")?;
@@ -184,6 +187,7 @@ impl Connection {
             in_order,
             next_id: AtomicU64::new(1),
             child: Mutex::new(Some(child)),
+            pid,
             ended,
             closed,
         });
@@ -264,6 +268,11 @@ impl Connection {
     /// Such an agent may still be on record for a moment, while what it left is written down.
     pub fn has_ended(&self) -> bool {
         self.ended.load(Ordering::SeqCst)
+    }
+
+    /// The process the agent was started as, while it runs.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid.filter(|_| !self.has_ended())
     }
 
     /// Sends a notification: no answer is expected.
