@@ -75,7 +75,7 @@ export function LoadChip(): JSX.Element {
                     {held.title}
                   </a>
                   <span>
-                    {heldHow(held)}: {held.why}. Nothing is lost; it goes on when the load falls.
+                    {heldHow(held)}: {held.why}. Nothing is lost; it is let go when the load falls.
                   </span>
                 </div>
                 <button type="button" class="btn small" onClick={() => letGo(held.taskId)}>
@@ -92,8 +92,8 @@ export function LoadChip(): JSX.Element {
           {now()
             .asked.map(titleOf)
             .filter((title) => title)
+            .map((title) => `“${title}”`)
             .join(', ')}
-          .
         </p>
       </Show>
       <Show when={now().holdingNew}>

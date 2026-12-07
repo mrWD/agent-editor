@@ -430,7 +430,7 @@ impl Manager {
             Why::Opened => "Let go: you opened this task, and the editor never holds back the task on screen.".into(),
             Why::Wrote => "Let go: you wrote to this task.".into(),
             Why::ByHand => "Let go: you let this task go on.".into(),
-            Why::NoLimit => "Let go: the limit on the processor was turned off.".into(),
+            Why::NoLimit => "Let go: the processor is not limited any more.".into(),
         };
         self.emit(
             task_id,

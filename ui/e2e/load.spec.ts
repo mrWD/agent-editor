@@ -98,7 +98,7 @@ test.describe('A limit on the processor', () => {
     await expect(panel(app).getByRole('status')).toContainText(/^Over your limit/);
     // After a moment over the limit: nothing new is started, and the agent of the task is asked.
     await expect(panel(app)).toContainText('The editor starts nothing new by itself until the load falls.');
-    await expect(panel(app)).toContainText(`Asked to lighten the load, once: ${title}.`);
+    await expect(panel(app)).toContainText(`Asked to lighten the load, once: “${title}”`);
     // It has nothing running that could be slowed and no next turn to hold: the editor says it is done.
     await expect(panel(app)).toContainText('The editor has no step left to take.');
     await app.page.keyboard.press('Escape');
@@ -163,7 +163,7 @@ test.describe('A task the editor holds back', () => {
     await expect(held).toHaveCount(1);
     await expect(held).toContainText(teamTitle);
     await expect(held).toContainText(
-      /Its next turn waits: the processor was above 70% for \d+ s \(90%\), and this task took 40%\. Nothing is lost; it goes on when the load falls\./,
+      /Its next turn waits: the processor was above 70% for \d+ s \(90%\), and this task took 40%\. Nothing is lost; it is let go when the load falls\./,
     );
 
     // Let go by hand: it is not held any more, although the load is as high as it was.

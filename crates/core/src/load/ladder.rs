@@ -360,7 +360,8 @@ impl Ladder {
             "Nothing more of the editor’s to hold back: the rest is other programs on this computer."
         } else {
             "The editor has no step left to take. What still runs is the task on screen, the last task that is \
-             working or one that waits for you, which it never holds back, or it has nothing left to slow down or hold."
+             working, one that waits for you or one you let go on, none of which it holds back, or it has nothing \
+             left to slow down or hold."
         })
     }
 }

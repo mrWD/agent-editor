@@ -595,7 +595,7 @@ async fn turning_the_limit_off_lets_everything_go_and_a_hundred_only_shows_the_l
     assert_eq!(ae_core::load::slow::is_slow(pid), Some(true));
     set(&state, json!({ "cpuLimit": null })).await;
     seconds(manager, 60, 61).await;
-    assert_eq!(said(manager, &first).last().unwrap().1, "Let go: the limit on the processor was turned off.");
+    assert_eq!(said(manager, &first).last().unwrap().1, "Let go: the processor is not limited any more.");
     assert_eq!(ae_core::load::slow::is_slow(pid), Some(false));
     let shown = manager.load_state();
     assert_eq!(
