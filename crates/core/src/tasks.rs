@@ -242,6 +242,8 @@ pub struct Manager {
     pub(crate) plans: crate::plan::Plans,
     /// Which run of each task's team is the one that counts: a run that was stopped and gone on from is not.
     pub(crate) team_runs: Mutex<HashMap<String, u64>>,
+    /// What of Sentry is under way: a sign-in that waits to be approved, a token that was renewed.
+    pub(crate) sentry: crate::sentry::UnderWay,
     events: broadcast::Sender<Value>,
 }
 
@@ -282,6 +284,7 @@ impl Manager {
             seqs: Mutex::new(HashMap::new()),
             manual: Mutex::new(HashMap::new()),
             hand_edits: Mutex::new(Default::default()),
+            sentry: Default::default(),
             checks: Default::default(),
             mcp_base: Mutex::new(None),
             mcp_keys: Mutex::new(HashMap::new()),
