@@ -210,6 +210,8 @@ pub struct Manager {
     pub(crate) notifier: crate::notify::Notifier,
     /// The helper that keeps the computer awake while an agent works.
     pub(crate) awake: crate::awake::KeepAwake,
+    /// The load of the computer and what the editor is doing to keep it under the user's limit.
+    pub(crate) load: crate::load::Load,
     store: Store,
     data_dir: PathBuf,
     live: RwLock<HashMap<String, Arc<Live>>>,
@@ -275,6 +277,7 @@ impl Manager {
             agents_now,
             notifier: Default::default(),
             awake: Default::default(),
+            load: Default::default(),
             store,
             data_dir,
             live: RwLock::new(HashMap::new()),
@@ -446,6 +449,21 @@ impl Manager {
             .map(|live| *live.state.lock().unwrap())
             .or_else(|| self.seat_of(task_id).map(|seat| seat.state()))
             .unwrap_or(TaskState::Asleep)
+    }
+
+    /// The process a task's agent runs as, when it speaks the protocol and is running.
+    pub(crate) fn agent_pid(&self, task_id: &str) -> Option<u32> {
+        self.live_of(task_id)?.conn.pid()
+    }
+
+    /// Whether a task's agent can be sent a message of the editor's own: it speaks the protocol and is running.
+    pub(crate) fn agent_can_be_told(&self, task_id: &str) -> bool {
+        self.live_of(task_id).is_some_and(|live| !live.conn.has_ended())
+    }
+
+    /// The terminals the server lent, once it has.
+    pub(crate) fn lent_terminals(&self) -> Option<Arc<crate::terminals::Terminals>> {
+        self.terminals.get().cloned()
     }
 
     fn info(&self, row: TaskRow) -> TaskInfo {
@@ -1166,7 +1184,12 @@ impl Manager {
         if let Some(note) = self.plan_note(task_id) {
             sent = format!("{note}\n\n{sent}");
         }
-        let rules = self.rules_note(&row.project_id, &row.agent_id);
+        // The limit on the processor is told with the rules: once, and again when it changes.
+        let standing: Vec<String> = [self.rules_note(&row.project_id, &row.agent_id), self.load_note_for_agent()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let rules = (!standing.is_empty()).then(|| standing.join("\n\n"));
         {
             let mut told = live.rules_told.lock().unwrap();
             if *told != rules {
@@ -1370,6 +1393,8 @@ impl Manager {
         self.stop_checks(None);
         // Nothing of the core's may outlive it, the helper that keeps the computer awake least of all.
         self.awake.stop();
+        // What was slowed down is put back before it is stopped: nothing of that may be left behind either.
+        self.load_stop();
         let all: Vec<_> = self.live.read().unwrap().values().cloned().collect();
         for live in all {
             live.conn.kill().await;

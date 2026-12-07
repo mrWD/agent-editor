@@ -438,6 +438,63 @@ anything. A plan is asked not to lock or refresh the state, but a provider
 may still want the credentials of its cloud: they are the ones of the task's
 environment, as for anything else the task runs.
 
+## A limit on the processor
+
+Several tasks at work are several agents, and each starts things of its own:
+tests, builds, local servers. The agent itself mostly waits for its model;
+what it started is what fills the machine. Settings → The computer has a
+limit for that: no limit, 50%, 70%, 90% or a number of your own, as a share
+of all processors together. 100% limits nothing and only shows the load.
+
+With a limit set the core looks at the machine every three seconds. It asks
+the system how busy all processors are, and how much processor time the
+processes of each task used: the agent with every command it started, the
+task's terminals, the checks of "Done when". The time of children that have
+ended is counted with their parent, so a build made of a thousand short
+compiler runs is not mistaken for an idle one. Everything else on the
+computer is one number. The load is the average over half a minute, so a
+short burst is no reason to act.
+
+- **In the header** stand the load and the limit, "72% / 70%", and how many
+  tasks are held back. A press opens what each task takes, what everything
+  else takes, what is held back with the numbers behind it, and "Let it go
+  on" for each.
+- **Over the limit for twenty seconds** the editor takes one step, then
+  waits half a minute to see what the step did before it takes the next:
+  1. Nothing new is started by the editor itself. An automation that is due
+     waits, checks an automation wanted start when the load is down. A task
+     you start yourself starts all the same and says what the load is.
+  2. For one task at a time, those an automation or a race started first,
+     then the heaviest: its agent is asked, once per overload and after its
+     turn, to stop servers it does not need and to run fewer tests at once.
+     What goes is the agent's decision.
+  3. The task's busy commands are slowed down: on macOS they are put in the
+     system's background class, which keeps them running on the cores the
+     system keeps for work that can wait, and can be undone. Nothing stops.
+  4. The task's next turn is held: the turn under way finishes, and the next
+     step of a team begins when the load falls.
+- **Never held back:** the task a window shows, the last task that is
+  working, a task that waits for your answer (its commands may still be
+  slowed), and a task you let go by hand or wrote to.
+- **Under the limit by ten points for half a minute** the tasks are let go
+  one by one, the last one held first. No task is held longer than ten
+  minutes: then it goes on and the next one takes its place.
+- **Every step is a line in the task's conversation** with the numbers:
+  "Held by the editor after this turn: the processor has been above your
+  limit of 70% for 40 s (82% now), and what this task runs took 35% of the
+  machine". A held task says "held back" on the rail.
+- **Agents know.** Each agent is told the limit once, with the project's
+  rules, and the editor's tool `machine_load` tells an agent the load, the
+  limit and its own share whenever it asks, without interrupting anybody.
+
+What is not there yet: containers are not counted to their task or slowed
+(with Docker Desktop they run in a virtual machine, which is part of
+"everything else"); processes are never frozen and services never stopped
+for the load; there is no limit on memory; an agent that runs in a terminal
+is not asked. Measuring works on macOS and Linux and is not there on Windows;
+slowing a process down and putting it back is macOS only, because a lowered
+priority cannot be raised again by an ordinary user.
+
 ## Where it stands
 
 Milestones are listed in PLAN.md under "План разработки по вехам"; the state

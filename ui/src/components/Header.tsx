@@ -4,6 +4,7 @@ import { core } from '../core/client';
 import { byFolder } from '../core/rail';
 import { projectFilter, setProjectFilter, state, type Project } from '../core/store';
 import { Icon, modKey } from './bits';
+import { LoadChip } from './LoadChip';
 import { openSearch } from './SearchPalette';
 
 /** Up to this many projects get a button each in the switcher of Home; more go into one list. */
@@ -96,6 +97,7 @@ export function Header(): JSX.Element {
             </Show>
           </div>
         </Show>
+        <LoadChip />
         <button type="button" class="search-link" onClick={openSearch}>
           <Icon.Search />
           Search

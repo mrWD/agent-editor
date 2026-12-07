@@ -71,6 +71,15 @@ impl AppState {
                 state.manager.requests_round().await;
             }
         });
+        // The load of the computer is looked at far more often, and on its own: a slow answer of a
+        // code host must not hold it up.
+        let manager = self.manager.clone();
+        runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(manager.load_every()).await;
+                manager.load_round().await;
+            }
+        });
     }
 
     /// Lets the automations do what is due: by the clock, by a new issue, by a
@@ -722,6 +731,7 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         | "agents.try"
         | "notifications.attention" => crate::settings::command(manager, method, params).await,
 
+        "load.get" | "load.release" => crate::load::command(manager, method, params),
         "ci.get" | "ci.act" => crate::ci::command(manager, method, params).await,
         "deploys.get" => crate::deploys::command(manager, method, params).await,
         "sonar.status" | "sonar.connect" | "sonar.key" => crate::sonar::command(manager, method, params).await,
@@ -766,6 +776,8 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
                     &choices,
                 )
                 .await?;
+            // Started by the user, so it starts whatever the load; it says so when the load is over the limit.
+            manager.load_warns_new(&task.row.id);
             Ok(json!(task))
         }
         "setup.start" => {
@@ -787,6 +799,8 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             // A message of pictures alone has no words.
             let text = params.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
             let pictures = crate::pictures::Picture::list_from(params)?;
+            // A task the user writes to is the one they work with: it is not held back for the load.
+            manager.load_user_wrote(text_param(params, "taskId")?);
             manager.prompt_with_pictures(text_param(params, "taskId")?, text, pictures).await?;
             Ok(json!({}))
         }

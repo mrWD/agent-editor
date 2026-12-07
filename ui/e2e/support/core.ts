@@ -127,6 +127,10 @@ export class Core {
       AE_TERMINAL_QUIET_MS: '500',
       // The core looks at what is due (automations, requests that merge by themselves) often, so tests need not wait.
       AE_WATCH_EVERY_MS: '1500',
+      // The load of the computer is whatever a test writes into this file, never the real one, and it is
+      // looked at five times a second: an overload that would take half a minute takes two seconds.
+      AE_LOAD_STAND_IN: path.join(this.root, 'load.json'),
+      AE_LOAD_EVERY_MS: '200',
       GIT_CONFIG_GLOBAL: gitConfig,
       GIT_CONFIG_NOSYSTEM: '1',
       NPM_CONFIG_UPDATE_NOTIFIER: 'false',

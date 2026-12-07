@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { askPermission, hrefOf, inFront, permission, refusal, show, type Notice } from './notify';
+import { askPermission, hrefOf, inFront, permission, refusal, show, taskShown, type Notice } from './notify';
 
 /** A stand-in for the browser's notifications: it notes what was shown and answers a request as told. */
 function browser(start: string, answer = start) {
@@ -87,6 +87,17 @@ describe('whether this window is in front', () => {
     // Another tab of the same browser window.
     expect(inFront(page('hidden', true))).toBe(false);
     expect(inFront(page('hidden', false))).toBe(false);
+  });
+});
+
+describe('the task a window shows', () => {
+  it('is read from the address, whatever view of the task is open', () => {
+    expect(taskShown('#/task/1a2b-3c/code')).toBe('1a2b-3c');
+    expect(taskShown('#/task/1a2b-3c')).toBe('1a2b-3c');
+    expect(taskShown('#/task/1a2b-3c/changes')).toBe('1a2b-3c');
+    expect(taskShown('#/')).toBeNull();
+    expect(taskShown('#/settings')).toBeNull();
+    expect(taskShown('')).toBeNull();
   });
 });
 

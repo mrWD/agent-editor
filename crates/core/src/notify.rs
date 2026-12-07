@@ -146,6 +146,7 @@ impl Drop for Window {
     fn drop(&mut self) {
         // A window that is gone is not looking.
         self.manager.notifier.windows.lock().unwrap().remove(&self.id);
+        self.manager.window_shows(self.id, None);
     }
 }
 

@@ -140,6 +140,7 @@ async fn the_tools_speak_the_protocol_and_only_to_a_known_key() {
             "leave_note",
             "read_notes",
             "report_problem",
+            "machine_load",
             "setup_guide",
             "setup_status",
             "add_project",

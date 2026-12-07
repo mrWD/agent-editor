@@ -107,6 +107,11 @@ export function show(
   }
 }
 
+/** The task a window with this address shows, if it shows one. */
+export function taskShown(hash: string): string | null {
+  return /^#\/task\/([^/]+)/.exec(hash)?.[1] ?? null;
+}
+
 let watching = false;
 
 /** Tells the core when this window comes to the front or leaves it, and shows what the core sends. Call once. */
@@ -114,12 +119,15 @@ export function watchNotifications() {
   if (watching) return;
   watching = true;
   /** What the core was last told; `null` when it has to be told again. */
-  let told: boolean | null = null;
+  let told: string | null = null;
   const report = () => {
     const front = inFront();
-    if (front === told) return;
-    told = front;
-    core.request('notifications.attention', { front }).catch(() => {
+    // The task this window shows is told too: the core never holds that one back for the load.
+    const taskId = taskShown(location.hash);
+    const saying = `${front}:${taskId ?? ''}`;
+    if (saying === told) return;
+    told = saying;
+    core.request('notifications.attention', { front, taskId }).catch(() => {
       told = null;
     });
   };
@@ -128,6 +136,8 @@ export function watchNotifications() {
   window.addEventListener('focus', soon);
   window.addEventListener('blur', soon);
   document.addEventListener('visibilitychange', soon);
+  // Another task on screen is news as well.
+  window.addEventListener('hashchange', soon);
   // Not every way of leaving a window is announced (another desktop, a screen that locks).
   setInterval(report, 5000);
 

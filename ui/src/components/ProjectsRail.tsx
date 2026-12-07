@@ -3,6 +3,7 @@ import { route, taskHref } from '../app/router';
 import { alwaysShown, byFolder, finds, fitCount, foldOrder, totals } from '../core/rail';
 import { requests, stageOfTask } from '../core/requests';
 import { countIn, listed, restLine, STAGES, summary, type Stage } from '../core/stages';
+import { heldOf, load } from '../core/load';
 import { agentOf, setProjectFolder, state, type Task } from '../core/store';
 import { StageGlyph } from './bits';
 
@@ -55,10 +56,11 @@ function noteOf(task: Task): string {
     }
     case 'merged':
       return 'merged';
+    // A task the editor holds back for the load says so: it is waiting, not stuck.
     case 'turn':
-      return 'your turn';
+      return heldOf(load(), task.info.id) ? 'held back' : 'your turn';
     case 'running':
-      return 'running';
+      return heldOf(load(), task.info.id) ? 'running, held back' : 'running';
   }
 }
 
