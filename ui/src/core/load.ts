@@ -1,0 +1,163 @@
+import { createSignal } from 'solid-js';
+import { core } from './client';
+
+/**
+ * The load of the computer and the limit the user set for it.
+ *
+ * The core measures and decides; this keeps what it says for the header to
+ * show, and holds the words the numbers are said in.
+ */
+
+/** A task the editor is holding back until the load falls. */
+export type HeldTask = {
+  taskId: string;
+  title: string;
+  /** Its commands run in the system's background class. */
+  slowed: boolean;
+  /** Its next turn does not begin. */
+  held: boolean;
+  since: number;
+  /** What it took of the machine when it was first held back, in percent. */
+  share: number;
+  /** The numbers behind the step, in words. */
+  why: string;
+};
+
+export type Load = {
+  /** Percent of all processors together; `null` when the user set no limit. */
+  limit: number | null;
+  /** False on a system the editor cannot measure; `note` says why. */
+  available: boolean;
+  note: string | null;
+  /** How many seconds the load is averaged over. */
+  window: number;
+  /** How busy the whole machine is, in percent; `null` until it was measured. */
+  busy: number | null;
+  /** What each task's processes take, the heaviest first. */
+  tasks: { taskId: string; title: string; share: number }[];
+  /** Everything on the computer that is not a task of the editor. */
+  other: number | null;
+  over: boolean;
+  /** For how many seconds the load has been over the limit. */
+  overFor: number | null;
+  /** True while the editor starts nothing new by itself. */
+  holdingNew: boolean;
+  /** What waits for the load to fall, by name: automations. */
+  waiting: string[];
+  held: HeldTask[];
+  /** The tasks whose agent was asked to lighten the load in this overload. */
+  asked: string[];
+  /** Why the editor takes no further step although the load is over the limit. */
+  stuck: string | null;
+};
+
+/** The limit as Settings shows it. */
+export type CpuLimit = {
+  limit: number | null;
+  available: boolean;
+  note: string | null;
+  /** Whether this system can slow a process down and put it back. */
+  canSlow: boolean;
+  window: number;
+  /** The lowest limit that can be set. */
+  lowest: number;
+};
+
+const [load, setLoad] = createSignal<Load | null>(null);
+export { load };
+
+let watching = false;
+
+/** Keeps the load current: asked for when the connection opens, then told by the core. Call once. */
+export function watchLoad() {
+  if (watching) return;
+  watching = true;
+  const ask = () =>
+    core
+      .request<Load>('load.get')
+      .then(setLoad)
+      .catch(() => {});
+  core.onEvent((event) => {
+    if (event.event === 'link.open') void ask();
+    else if (event.event === 'load.changed') setLoad(event.data as Load);
+  });
+}
+
+/** Lets a task go on although the load is over the limit. It is not held again while the overload lasts. */
+export function releaseTask(taskId: string) {
+  return core.request<Load>('load.release', { taskId }).then(setLoad);
+}
+
+/** The task as it is held back right now, if it is. */
+export function heldOf(state: Load | null, taskId: string): HeldTask | undefined {
+  return state?.held.find((held) => held.taskId === taskId);
+}
+
+// ----- the limit, as Settings offers it -----
+
+/** The limits offered by name; any other number is "another number". */
+export const LIMITS = [50, 70, 90] as const;
+export type LimitChoice = 'off' | '50' | '70' | '90' | 'own';
+
+export function choiceOf(limit: number | null): LimitChoice {
+  if (limit === null) return 'off';
+  return (LIMITS as readonly number[]).includes(limit) ? (String(limit) as LimitChoice) : 'own';
+}
+
+/** Reads a limit the user typed: the number, or what is wrong with it in words. */
+export function readLimit(text: string, lowest: number): number | string {
+  const typed = text.trim().replace(/\s*%$/, '');
+  if (!/^\d+$/.test(typed)) return 'A limit is a whole number of percent.';
+  const limit = Number(typed);
+  if (limit < lowest || limit > 100) return `A limit is between ${lowest} and 100 percent.`;
+  return limit;
+}
+
+// ----- the words -----
+
+/** What the header shows: the load and the limit, as "72% / 70%". `null` when there is nothing to show yet. */
+export function chipText(state: Load | null): string | null {
+  if (!state || state.limit === null || state.busy === null) return null;
+  return `${state.busy}% / ${state.limit}%`;
+}
+
+const tasksWord = (count: number) => (count === 1 ? '1 task' : `${count} tasks`);
+
+/** How many tasks are held back, as the header says it next to the numbers. `null` for none. */
+export function heldWord(state: Load): string | null {
+  return state.held.length > 0 ? `${state.held.length} held` : null;
+}
+
+/** The same in a full sentence, for whoever cannot see the colours. */
+export function chipLabel(state: Load): string {
+  const parts = [`Processor: ${state.busy}% busy, your limit is ${state.limit}%.`];
+  if (state.over) parts.push('Over the limit.');
+  if (state.held.length > 0) parts.push(`${tasksWord(state.held.length)} held back by the editor.`);
+  return parts.join(' ');
+}
+
+/** What is being done to a task that is held back. */
+export function heldHow(held: Pick<HeldTask, 'slowed' | 'held'>): string {
+  if (held.slowed && held.held) return 'Slowed down, and its next turn waits';
+  if (held.slowed) return 'Slowed down';
+  return 'Its next turn waits';
+}
+
+/** One line under the numbers: where things stand. */
+export function standing(state: Load): string {
+  if (state.limit === null || state.busy === null) return '';
+  if (state.limit >= 100) return 'A limit of 100% limits nothing: the load is only shown.';
+  if (state.over) {
+    const how = state.overFor !== null && state.overFor > 0 ? ` for ${lasting(state.overFor)}` : '';
+    return `Over your limit${how}. A short burst is no reason to act; a lasting one is answered one step at a time.`;
+  }
+  if (state.held.length > 0 || state.holdingNew) {
+    return 'Back under your limit. What was held back is let go one task at a time.';
+  }
+  return 'Under your limit.';
+}
+
+/** A number of seconds as it is read. */
+export function lasting(seconds: number): string {
+  return seconds < 120 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
+}

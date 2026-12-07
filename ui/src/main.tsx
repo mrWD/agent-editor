@@ -5,6 +5,7 @@ import './styles/app.css';
 
 import { render } from 'solid-js/web';
 import { App } from './app/App';
+import { watchLoad } from './core/load';
 import { watchNotifications } from './core/notify';
 import { watchRequests } from './core/requests';
 import { watchSettings } from './core/settings';
@@ -16,4 +17,5 @@ startStore();
 watchRequests();
 watchSettings();
 watchNotifications();
+watchLoad();
 render(() => <App />, document.getElementById('root')!);

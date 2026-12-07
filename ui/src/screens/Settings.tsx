@@ -5,6 +5,7 @@ import { recallCopy, rememberCopy } from '../core/kept';
 import { Chip } from '../components/bits';
 import { core } from '../core/client';
 import { askPermission, permission, refusal, type Permission } from '../core/notify';
+import { choiceOf, LIMITS, readLimit, type LimitChoice } from '../core/load';
 import { showOnboardingAgain } from '../core/onboarding';
 import { chooseTheme, themeChoice, type ThemeChoice } from '../core/theme';
 import {
@@ -117,6 +118,24 @@ export function Settings(): JSX.Element {
   const [allowed, setAllowed] = createSignal<Permission>(permission());
   /** Why the browser did not let notifications be turned on, when it did not. */
   const [refused, setRefused] = createSignal<string | null>(null);
+
+  /** True while "Another number" is picked for the limit on the processor and no number is set yet. */
+  const [ownLimit, setOwnLimit] = createSignal(false);
+  /** What is wrong with the number that was typed for it. */
+  const [limitProblem, setLimitProblem] = createSignal<string | null>(null);
+  const limitChoice = (): LimitChoice => (ownLimit() ? 'own' : choiceOf(settings()?.cpuLimit.limit ?? null));
+  const chooseLimit = (choice: LimitChoice) => {
+    setLimitProblem(null);
+    // "Another number" changes nothing by itself: the number that is typed does.
+    setOwnLimit(choice === 'own');
+    if (choice !== 'own') void act(() => setSettings({ cpuLimit: choice === 'off' ? null : Number(choice) }));
+  };
+  const typeLimit = (text: string) => {
+    const limit = readLimit(text, settings()?.cpuLimit.lowest ?? 10);
+    if (typeof limit === 'string') return setLimitProblem(limit);
+    setLimitProblem(null);
+    void act(() => setSettings({ cpuLimit: limit })).then(() => setOwnLimit(choiceOf(limit) === 'own'));
+  };
 
   const load = async () => {
     try {
@@ -533,6 +552,55 @@ export function Settings(): JSX.Element {
                     disabled={busy() || (!known().keepAwake.available && !known().keepAwake.on)}
                     onChange={(on) => act(() => setSettings({ keepAwake: on }))}
                   />
+                </div>
+                <div class="stage-row setting-row">
+                  <div class="setting-what">
+                    <label class="name" for="cpu-limit">
+                      Limit on the processor
+                    </label>
+                    <span class="soft">
+                      {known().cpuLimit.available
+                        ? `How busy the whole computer may get, all processors together, averaged over ${known().cpuLimit.window} s. Over the limit the editor starts nothing new by itself and holds tasks back one at a time: it asks the agent of the heaviest task to lighten the load, ${known().cpuLimit.canSlow ? 'slows that task’s commands down, ' : ''}and holds its next turn. The task on screen and the last task at work are never held back. The header shows the load and what is held; 100% limits nothing and only shows the load.`
+                        : known().cpuLimit.note}
+                    </span>
+                    <Show when={limitProblem()}>
+                      <span class="fine bad" role="alert">
+                        {limitProblem()}
+                      </span>
+                    </Show>
+                  </div>
+                  <div class="limit-choice">
+                    <select
+                      id="cpu-limit"
+                      class="select-button"
+                      disabled={busy() || !known().cpuLimit.available}
+                      onChange={(event) => chooseLimit(event.currentTarget.value as LimitChoice)}
+                    >
+                      <option value="off" selected={limitChoice() === 'off'}>
+                        No limit
+                      </option>
+                      <For each={LIMITS}>
+                        {(limit) => (
+                          <option value={String(limit)} selected={limitChoice() === String(limit)}>
+                            {limit}%
+                          </option>
+                        )}
+                      </For>
+                      <option value="own" selected={limitChoice() === 'own'}>
+                        Another number…
+                      </option>
+                    </select>
+                    <Show when={limitChoice() === 'own'}>
+                      <input
+                        class="field limit-own mono"
+                        inputmode="numeric"
+                        aria-label="Limit on the processor, in percent"
+                        placeholder="80"
+                        value={known().cpuLimit.limit ?? ''}
+                        onChange={(event) => typeLimit(event.currentTarget.value)}
+                      />
+                    </Show>
+                  </div>
                 </div>
               </section>
 
