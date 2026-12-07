@@ -164,6 +164,8 @@ impl AppState {
         self.manager.stop_checks(Some(task_id));
         self.lsp.stop_task(task_id).await;
         self.previews.close(task_id).await;
+        // The copy of the base that was kept to measure the task against goes with it.
+        crate::perf::forget(self.manager.data_dir(), task_id);
         if let Ok((project, root)) = self.run_place(task_id) {
             let runner = self.runner.clone();
             let id = task_id.to_string();
@@ -1392,6 +1394,9 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         "devices.list" | "devices.open" | "devices.builds" | "devices.install" | "devices.screen" | "devices.input"
         | "devices.scheme" | "devices.front" | "devices.close" => {
             crate::devices::command(&state.previews, manager, method, params).await
+        }
+        "perf.has" | "perf.get" | "perf.set" | "perf.run" | "perf.state" | "perf.stop" => {
+            crate::perf::command(state, method, params).await
         }
 
         "search.files" | "search.text" => {

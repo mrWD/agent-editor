@@ -36,6 +36,7 @@ pub mod notify;
 pub mod onboarding;
 pub mod overlaps;
 pub mod paths;
+pub mod perf;
 pub mod pictures;
 pub mod plan;
 pub mod preview;
