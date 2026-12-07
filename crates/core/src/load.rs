@@ -708,7 +708,9 @@ impl Manager {
                 }))
             })
             .collect();
-        let mut asked: Vec<&String> = ladder.told.iter().collect();
+        // One whose agent is still in its turn has not been asked yet: it is asked when the turn is over.
+        let to_tell = self.load.to_tell.lock().unwrap();
+        let mut asked: Vec<&String> = ladder.told.iter().filter(|task_id| !to_tell.contains(*task_id)).collect();
         asked.sort();
         state["asked"] = json!(asked);
         state["stuck"] = json!(ladder.stuck(&self.load_seen(&tasks, &shares)));
