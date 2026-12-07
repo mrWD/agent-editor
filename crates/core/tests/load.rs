@@ -11,7 +11,7 @@
 mod common;
 
 use ae_core::automations::{Then, When};
-use ae_core::load::measure::{Measured, Root, TaskUse};
+use ae_core::load::measure::{Measured, Memory, Root, TaskUse};
 use ae_core::server::{AppState, dispatch};
 use ae_core::tasks::Manager;
 use common::*;
@@ -20,6 +20,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// The memory of the computer these tests pretend to run on.
+const TOTAL: u64 = 16 << 30;
+
 /// What the stand-in says, and what it was asked about last.
 #[derive(Default)]
 struct Machine {
@@ -27,6 +30,9 @@ struct Machine {
     busy: f64,
     /// Percent each task takes.
     tasks: HashMap<String, f64>,
+    /// Percent of the computer's memory that is taken, when the test says, and percent each task holds.
+    memory: Option<f64>,
+    held: HashMap<String, f64>,
     /// What the editor had started for each task at the last look.
     roots: HashMap<String, Vec<Root>>,
 }
@@ -51,11 +57,15 @@ fn machine(manager: &Arc<Manager>) -> Arc<Mutex<Machine>> {
                     parts: vec![("its commands".into(), share / 100.0)],
                     hot: commands.clone(),
                     all: commands,
+                    // What it holds in memory, when the test says.
+                    memory: machine.held.get(task_id).map_or(0, |share| (share / 100.0 * TOTAL as f64) as u64),
+                    ..Default::default()
                 };
                 (task_id.clone(), used)
             })
             .collect();
-        Some(Measured { busy: machine.busy / 100.0, tasks })
+        let memory = machine.memory.map(|used| Memory { used: (used / 100.0 * TOTAL as f64) as u64, total: TOTAL });
+        Some(Measured { busy: machine.busy / 100.0, tasks, memory, docker: None })
     }));
     manager.load_looked_at_every(1000);
     machine
@@ -595,7 +605,7 @@ async fn turning_the_limit_off_lets_everything_go_and_a_hundred_only_shows_the_l
     assert_eq!(ae_core::load::slow::is_slow(pid), Some(true));
     set(&state, json!({ "cpuLimit": null })).await;
     seconds(manager, 60, 61).await;
-    assert_eq!(said(manager, &first).last().unwrap().1, "Let go: the processor is not limited any more.");
+    assert_eq!(said(manager, &first).last().unwrap().1, "Let go: there is no limit any more.");
     assert_eq!(ae_core::load::slow::is_slow(pid), Some(false));
     let shown = manager.load_state();
     assert_eq!(
@@ -617,6 +627,7 @@ echo "$*" >> "$here/calls.log"
 case "$1" in
   ps) cat "$here/ps.txt" 2>/dev/null ;;
   stats) cat "$here/stats.txt" 2>/dev/null ;;
+  info) cat "$here/info.txt" 2>/dev/null ;;
   inspect) cat "$here/inspect.txt" 2>/dev/null || echo "0 0 0" ;;
 esac
 exit 0
@@ -732,4 +743,186 @@ async fn a_container_left_limited_by_a_run_that_ended_without_warning_gets_back_
     // And once is enough.
     manager.recover().unwrap();
     assert_eq!(docker_calls(&tools, "update").len(), 2);
+}
+
+// ----- memory -----
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn memory_has_a_limit_of_its_own_and_nothing_is_slowed_down_for_it() {
+    let sandbox = Sandbox::new("load-memory");
+    let state = AppState::new(sandbox.manager());
+    let manager = &state.manager;
+    let machine = machine(manager);
+    let project = manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let heavy = idle_task(manager, &project.id, "What does the limiter do?").await;
+    let light = idle_task(manager, &project.id, "And who calls it?").await;
+
+    // A setting of its own, with the same numbers as the one for the processor.
+    let fresh = dispatch(&state, "settings.get", &json!({})).await.unwrap();
+    assert_eq!(
+        (fresh["memoryLimit"]["limit"].clone(), fresh["memoryLimit"]["available"].as_bool()),
+        (Value::Null, Some(true))
+    );
+    let refused = dispatch(&state, "settings.set", &json!({ "memoryLimit": 5 })).await.unwrap_err().to_string();
+    assert!(refused.contains("between 10 and 100"), "{refused}");
+    let set_to = set(&state, json!({ "memoryLimit": 80 })).await;
+    assert_eq!((set_to["memoryLimit"]["limit"].as_u64(), set_to["cpuLimit"]["limit"].clone()), (Some(80), Value::Null));
+
+    // The processor has nothing to do, and memory is nearly full; the heavy task has a command running.
+    let pid = sleeper(manager, &machine, &heavy).await;
+    {
+        let mut machine = machine.lock().unwrap();
+        machine.busy = 20.0;
+        machine.tasks = HashMap::from([(heavy.clone(), 5.0), (light.clone(), 1.0)]);
+        machine.memory = Some(90.0);
+        machine.held = HashMap::from([(heavy.clone(), 30.0), (light.clone(), 2.0)]);
+    }
+    let mut events = manager.subscribe();
+    seconds(manager, 1, 12).await;
+    let asked = until(&mut events, &heavy, |e| state_is(e, "idle")).await;
+    let told = thought(&asked);
+    assert!(told.contains("this computer is over the limit its user set for memory"), "{told}");
+    assert!(told.contains("of the memory of this computer was taken, and the limit is 80%"), "{told}");
+    assert!(told.contains("What this task has started holds 30% of it"), "{told}");
+    assert!(told.contains("stop local servers and containers you do not need right now"), "{told}");
+    // Every agent is told the limit once, with the rules: this one hears it with this message.
+    assert!(told.contains("the user has set a limit for it: 80% of its memory."), "{told}");
+    let lines = said(manager, &heavy);
+    assert_eq!(lines[0].0, "told");
+    assert!(lines[0].1.starts_with("The editor asked Practice agent to free memory: the memory of this computer has been above your limit of 80% for"), "{}", lines[0].1);
+    assert!(lines[0].1.ends_with("and what this task runs held 30% of it. It is asked once."), "{}", lines[0].1);
+
+    // Slowing a command down frees no memory: that step is not taken, on any system.
+    seconds(manager, 12, 60).await;
+    assert_eq!(steps(manager, &heavy), ["told"]);
+    assert!(!ae_core::load::slow::is_slow(pid).unwrap_or(false));
+    let shown = manager.load_state();
+    assert_eq!(
+        (shown["limit"].clone(), shown["busy"].clone(), shown["over"].as_bool()),
+        (Value::Null, Value::Null, Some(false))
+    );
+    assert_eq!((shown["driving"].as_str(), shown["holdingNew"].as_bool()), (Some("memory"), Some(true)));
+    assert_eq!(
+        shown["memory"],
+        json!({
+            "limit": 80, "over": true,
+            "pools": [{
+                "of": "memory", "used": 90.0, "over": true, "other": 58.0,
+                "tasks": [
+                    { "taskId": heavy, "title": "What does the limiter do?", "share": 30.0 },
+                    { "taskId": light, "title": "And who calls it?", "share": 2.0 }
+                ]
+            }]
+        })
+    );
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "machine_load" } });
+    let report =
+        manager.mcp_answer(&heavy, &call).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert_eq!(
+        report,
+        "The memory of this computer: 90% is taken, and the user’s limit is 80%. What this task has started holds 30% of it. \
+         That is over the limit: start nothing that needs much memory, and stop local servers and containers you do not need right now."
+    );
+
+    // With a limit on the processor too, the editor goes by whichever is further over its limit.
+    set(&state, json!({ "cpuLimit": 70 })).await;
+    {
+        let mut machine = machine.lock().unwrap();
+        machine.busy = 95.0;
+        machine.tasks = HashMap::from([(heavy.clone(), 40.0), (light.clone(), 1.0)]);
+        machine.memory = Some(85.0);
+    }
+    seconds(manager, 60, 90).await;
+    let shown = manager.load_state();
+    assert_eq!(
+        (shown["driving"].as_str(), shown["over"].as_bool(), shown["memory"]["over"].as_bool()),
+        (Some("processor"), Some(true), Some(true))
+    );
+    if cfg!(target_os = "macos") {
+        // For the processor a command can be slowed, and is.
+        assert_eq!(steps(manager, &heavy), ["told", "slowed"]);
+        assert_eq!(shown["held"][0]["of"], "processor");
+    }
+    // The processor calms down and memory does not: nothing is let go, because memory is still over.
+    machine.lock().unwrap().busy = 20.0;
+    seconds(manager, 90, 130).await;
+    let shown = manager.load_state();
+    assert_eq!((shown["driving"].as_str(), shown["holdingNew"].as_bool()), (Some("memory"), Some(true)));
+    assert_eq!(steps(manager, &heavy).iter().filter(|step| *step == "released").count(), 0);
+    // Memory falls under the limit by the margin: everything is let go.
+    machine.lock().unwrap().memory = Some(50.0);
+    seconds(manager, 130, 170).await;
+    let shown = manager.load_state();
+    assert_eq!(
+        (shown["held"].clone(), shown["holdingNew"].as_bool(), shown["memory"]["over"].as_bool()),
+        (json!([]), Some(false), Some(false))
+    );
+    if cfg!(target_os = "macos") {
+        let lines = said(manager, &heavy);
+        assert_eq!(
+            lines.last().unwrap().1,
+            "Let go by the editor: the memory of this computer is down to 50%, under your limit of 80%. This task goes on as before."
+        );
+    }
+    state.manager.stop_checks(None);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn the_memory_docker_has_for_its_containers_is_a_pool_of_its_own() {
+    let sandbox = Sandbox::new("load-docker-memory");
+    let (hosts, tools) = docker_stand_in(&sandbox);
+    let state = AppState::new(sandbox.manager_with(hosts));
+    let manager = &state.manager;
+    let machine = machine(manager);
+    let project = manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let with_services = idle_task(manager, &project.id, "What does the limiter do?").await;
+    let noted = sandbox.data().join("run").join(&with_services);
+    std::fs::create_dir_all(&noted).unwrap();
+    std::fs::write(noted.join("project"), "ae-shop-1a2b\n").unwrap();
+    // Docker keeps a machine of 8 GB. The task's database holds 2 GB of it, and what somebody
+    // else runs there holds 5.2 GB: together nine tenths.
+    std::fs::write(tools.join("ps.txt"), "aaa111bbb222\tae-shop-1a2b\tdb\nccc333ddd444\tsomebody-elses\tbackend\n")
+        .unwrap();
+    std::fs::write(tools.join("stats.txt"), "aaa111bbb222\t1.00%\t2GiB / 8GiB\nccc333ddd444\t3.00%\t5.2GiB / 8GiB\n")
+        .unwrap();
+    std::fs::write(tools.join("info.txt"), format!("{}\n", 8u64 << 30)).unwrap();
+
+    // With a limit on the processor alone, nobody asks how full Docker's memory is.
+    set(&state, json!({ "cpuLimit": 70 })).await;
+    machine.lock().unwrap().busy = 20.0;
+    seconds(manager, 0, 4).await;
+    assert_eq!(docker_calls(&tools, "info"), Vec::<String>::new());
+
+    set(&state, json!({ "cpuLimit": null, "memoryLimit": 80 })).await;
+    let mut events = manager.subscribe();
+    seconds(manager, 4, 20).await;
+    // How much memory Docker has is asked once; what is held, with the containers, in one answer.
+    assert_eq!(docker_calls(&tools, "info"), ["info --format {{.MemTotal}}"]);
+    assert!(docker_calls(&tools, "stats").last().unwrap().ends_with("{{.MemUsage}}"), "every container is asked");
+    until(&mut events, &with_services, |e| state_is(e, "idle")).await;
+    let lines = said(manager, &with_services);
+    assert!(
+        lines[0].1.starts_with("The editor asked Practice agent to free memory: the memory Docker has for its containers has been above your limit of 80% for"),
+        "{}",
+        lines[0].1
+    );
+    assert!(
+        lines[0].1.ends_with("(90% now), and what this task runs held 25% of it. It is asked once."),
+        "{}",
+        lines[0].1
+    );
+    let shown = manager.load_state();
+    assert_eq!(shown["driving"], "docker");
+    assert_eq!(
+        shown["memory"]["pools"],
+        json!([{
+            "of": "docker", "used": 90.0, "over": true, "other": 65.0,
+            "tasks": [{ "taskId": with_services, "title": "What does the limiter do?", "share": 25.0 }]
+        }])
+    );
+    // Nothing of anybody's was changed for it.
+    seconds(manager, 20, 50).await;
+    assert_eq!(docker_calls(&tools, "update"), Vec::<String>::new());
 }

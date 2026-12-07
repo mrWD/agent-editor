@@ -1,5 +1,5 @@
 import { core } from './client';
-import type { CpuLimit } from './load';
+import type { CpuLimit, MemoryLimit } from './load';
 import { reloadAgents } from './store';
 
 /** An agent as Settings shows it: with the command that starts it. */
@@ -58,6 +58,8 @@ export type Settings = {
   keepAwake: KeepAwake;
   /** The limit on the processor the editor keeps the computer under. */
   cpuLimit: CpuLimit;
+  /** The limit on memory, kept the same way. */
+  memoryLimit: MemoryLimit;
   /** What a new project starts with. Each project has its own switch afterwards. */
   formatOnSave: boolean;
   /** Whether rewriting a line an agent wrote offers a rule at all. A project can stop the offer for itself. */
@@ -91,6 +93,8 @@ export function setSettings(change: {
   keepAwake?: boolean;
   /** Percent of all processors together; `null` takes the limit away. */
   cpuLimit?: number | null;
+  /** Percent of the memory there is; `null` takes the limit away. */
+  memoryLimit?: number | null;
   formatOnSave?: boolean;
   ruleOffers?: boolean;
 }) {

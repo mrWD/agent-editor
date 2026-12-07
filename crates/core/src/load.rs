@@ -43,10 +43,14 @@ use std::time::Duration;
 const SETTING: &str = "cpuLimit";
 /// How often the load is looked at, in milliseconds. `AE_LOAD_EVERY_MS` shortens it for tests.
 const EVERY_MS: u64 = 3000;
+/// Where the limit on memory is kept: percent of the memory there is, or nothing for "no limit".
+const MEMORY_SETTING: &str = "memoryLimit";
 /// The lowest limit that can be set: under it the editor would hold everything all the time.
 const LOWEST: u64 = 10;
 /// Docker is asked about the containers every this many looks: it takes a second or two to answer.
 const CONTAINERS_EVERY: u64 = 3;
+/// How much memory Docker has is asked again after this long, in milliseconds.
+const MEMORY_ASKED_EVERY_MS: u64 = 10 * 60 * 1000;
 /// A container is worth holding back when it takes at least this much of one processor.
 const BUSY_CONTAINER: f64 = 0.05;
 /// Where the containers the editor has limited are written down, each with what it was allowed
@@ -63,6 +67,60 @@ struct Listed {
     /// When it was asked.
     at: Option<u64>,
     by_task: HashMap<String, Vec<containers::Running>>,
+    /// The memory Docker has for all its containers and what they hold of it. Asked only while
+    /// memory has a limit and a task has containers.
+    pool: Option<measure::Memory>,
+    /// How much memory Docker has, and when it said so.
+    there_is: Option<(u64, u64)>,
+}
+
+/// What a limit is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Of {
+    /// All processors of the computer together.
+    Processor,
+    /// The memory of the computer.
+    Memory,
+    /// The memory Docker has for its containers, where it keeps a virtual machine of a set size.
+    DockerMemory,
+}
+
+impl Of {
+    /// The name the interface knows it by.
+    fn key(self) -> &'static str {
+        match self {
+            Of::Processor => "processor",
+            Of::Memory => "memory",
+            Of::DockerMemory => "docker",
+        }
+    }
+
+    /// What it is called in a sentence.
+    fn subject(self) -> &'static str {
+        match self {
+            Of::Processor => "the processor",
+            Of::Memory => "the memory of this computer",
+            Of::DockerMemory => "the memory Docker has for its containers",
+        }
+    }
+
+    /// "took 35% of the machine", "held 35% of it": what a task did with its share.
+    fn took(self, share: &str) -> String {
+        match self {
+            Of::Processor => format!("took {share} of the machine"),
+            Of::Memory | Of::DockerMemory => format!("held {share} of it"),
+        }
+    }
+}
+
+/// What the ladder goes by at a moment: of everything that has a limit, what is furthest over it.
+struct Driving {
+    of: Of,
+    /// How much of it is taken, in percent, averaged over the window.
+    busy: f64,
+    limit: u8,
+    /// What each task takes of it, in percent.
+    shares: HashMap<String, f64>,
 }
 
 /// What the editor knows about the load and what it is doing about it.
@@ -83,6 +141,8 @@ pub struct Load {
     containers: Mutex<Listed>,
     /// The containers the editor has limited, by task, each with what it was allowed before.
     limited: Mutex<HashMap<String, Vec<(String, containers::Before)>>>,
+    /// What each task that is held back is held back for: the processor, or memory.
+    held_of: Mutex<HashMap<String, Of>>,
     /// Checks an automation wanted to start while nothing new was started: (task, which).
     checks: Mutex<Vec<(String, Option<String>)>>,
     /// What else waits for the load to fall, by name: automations.
@@ -105,6 +165,7 @@ impl Default for Load {
             slowed: Default::default(),
             containers: Default::default(),
             limited: Default::default(),
+            held_of: Default::default(),
             checks: Default::default(),
             waiting: Default::default(),
             said: Mutex::new(Value::Null),
@@ -113,34 +174,49 @@ impl Default for Load {
 }
 
 /// A stand-in that reads the load from a file each time it is asked: `{ "busy": 85, "tasks":
-/// { "<task id>": 40 } }`, both in percent. For the tests that drive a whole core from outside.
+/// { "<task id>": 40 }, "memory": { "used": 60, "tasks": { "<task id>": 20 } } }`, all in percent;
+/// the part about memory may be left out. For the tests that drive a whole core from outside.
 fn from_file(file: std::path::PathBuf) -> StandIn {
+    /// The computer of these tests has 16 GB.
+    const TOTAL: u64 = 16 << 30;
     Arc::new(move |roots| {
         let said: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
-        let tasks = said.get("tasks").and_then(Value::as_object);
-        let tasks = tasks
-            .into_iter()
-            .flatten()
-            .filter_map(|(task_id, share)| {
-                let commands: Vec<u32> =
-                    roots.get(task_id).into_iter().flatten().filter(|root| !root.agent).map(|root| root.pid).collect();
-                let share = share.as_f64()? / 100.0;
-                let used = TaskUse {
-                    share,
-                    parts: vec![("what it runs".into(), share)],
-                    hot: commands.clone(),
-                    all: commands,
-                };
-                Some((task_id.clone(), used))
-            })
-            .collect();
-        Some(Measured { busy: said.get("busy")?.as_f64()? / 100.0, tasks })
+        let of = |part: &Value| -> HashMap<String, f64> {
+            let tasks = part.get("tasks").and_then(Value::as_object);
+            tasks.into_iter().flatten().filter_map(|(id, share)| Some((id.clone(), share.as_f64()? / 100.0))).collect()
+        };
+        let held = of(&said["memory"]);
+        let mut tasks: HashMap<String, TaskUse> = HashMap::new();
+        for (task_id, share) in of(&said) {
+            let commands: Vec<u32> =
+                roots.get(&task_id).into_iter().flatten().filter(|root| !root.agent).map(|root| root.pid).collect();
+            let used = tasks.entry(task_id).or_default();
+            used.share = share;
+            used.parts = vec![("what it runs".into(), share)];
+            used.hot = commands.clone();
+            used.all = commands;
+        }
+        for (task_id, share) in held {
+            let used = tasks.entry(task_id).or_default();
+            used.memory = (share * TOTAL as f64) as u64;
+            used.memory_parts = vec![("what it runs".into(), used.memory)];
+        }
+        let memory = said["memory"]["used"]
+            .as_f64()
+            .map(|used| measure::Memory { used: (used / 100.0 * TOTAL as f64) as u64, total: TOTAL });
+        Some(Measured { busy: said.get("busy")?.as_f64()? / 100.0, tasks, memory, docker: None })
     })
 }
 
 /// A share of the machine as the user reads it.
 fn percent(value: f64) -> String {
     format!("{}%", value.round().clamp(0.0, 100.0) as u64)
+}
+
+/// An amount of memory as the user reads it.
+fn size(bytes: u64) -> String {
+    let megabytes = bytes as f64 / (1u64 << 20) as f64;
+    if megabytes >= 1000.0 { format!("{:.1} GB", megabytes / 1024.0) } else { format!("{megabytes:.0} MB") }
 }
 
 /// A length of time as the user reads it.
@@ -157,28 +233,58 @@ struct Now {
     limit: Option<u8>,
     /// What each task takes, in percent, averaged over the window.
     shares: HashMap<String, f64>,
+    /// What all of that is of.
+    of: Of,
 }
 
 impl Manager {
     // ----- the setting -----
 
-    /// The limit the user set: percent of all processors together. `None` for no limit.
-    pub fn cpu_limit(&self) -> Option<u8> {
-        let kept = self.store().setting(SETTING).ok().flatten()?;
+    fn limit_kept(&self, key: &str) -> Option<u8> {
+        let kept = self.store().setting(key).ok().flatten()?;
         kept.parse::<u8>().ok().filter(|limit| (LOWEST..=100).contains(&u64::from(*limit)))
     }
 
-    /// Sets the limit, or takes it away. Whatever is held is let go at the next look.
-    pub fn set_cpu_limit(&self, limit: Option<u64>) -> Result<()> {
+    fn keep_limit(&self, key: &str, limit: Option<u64>) -> Result<()> {
         if let Some(why) = measure::unavailable().filter(|_| limit.is_some()) {
             bail!("{why}");
         }
         if let Some(limit) = limit.filter(|limit| !(LOWEST..=100).contains(limit)) {
             bail!("A limit is between {LOWEST} and 100 percent, and {limit} is not.");
         }
-        self.store().set_setting(SETTING, limit.map(|limit| limit.to_string()).as_deref())?;
+        self.store().set_setting(key, limit.map(|limit| limit.to_string()).as_deref())?;
         self.load_say(crate::tasks::now_ms());
         Ok(())
+    }
+
+    /// The limit the user set: percent of all processors together. `None` for no limit.
+    pub fn cpu_limit(&self) -> Option<u8> {
+        self.limit_kept(SETTING)
+    }
+
+    /// Sets the limit, or takes it away. Whatever is held is let go at the next look.
+    pub fn set_cpu_limit(&self, limit: Option<u64>) -> Result<()> {
+        self.keep_limit(SETTING, limit)
+    }
+
+    /// The limit the user set on memory: percent of the memory there is, of the computer and of
+    /// Docker each. `None` for no limit.
+    pub fn memory_limit(&self) -> Option<u8> {
+        self.limit_kept(MEMORY_SETTING)
+    }
+
+    pub fn set_memory_limit(&self, limit: Option<u64>) -> Result<()> {
+        self.keep_limit(MEMORY_SETTING, limit)
+    }
+
+    /// The limit on memory as Settings shows it.
+    pub(crate) fn memory_limit_as_set(&self) -> Value {
+        json!({
+            "limit": self.memory_limit(),
+            "available": measure::unavailable().is_none(),
+            "note": measure::unavailable(),
+            "lowest": LOWEST
+        })
     }
 
     /// The limit as Settings shows it: what it is, whether this system can be measured (`note`
@@ -274,12 +380,25 @@ impl Manager {
             .collect();
         let names: Vec<String> = projects.iter().map(|(_, project)| project.clone()).collect();
         let mut by_task: HashMap<String, Vec<containers::Running>> = HashMap::new();
-        for one in containers::running(&self.docker_path(), &names) {
+        let docker = self.docker_path();
+        // How full Docker's own memory is matters only while memory has a limit, and only where
+        // a task has something in it: then one answer of Docker's says both.
+        let whole = self.memory_limit().is_some();
+        let (found, held) = containers::running(&docker, &names, whole);
+        for one in found {
             if let Some((task_id, _)) = projects.iter().find(|(_, project)| *project == one.project) {
                 by_task.entry(task_id.clone()).or_default().push(one);
             }
         }
-        *self.load.containers.lock().unwrap() = Listed { at: Some(at), by_task };
+        // How much memory Docker has does not change while it runs: asked once, and again after a while.
+        let known = self.load.containers.lock().unwrap().there_is;
+        let there_is = match (held, known) {
+            (None, _) => known,
+            (Some(_), Some((total, asked))) if at.saturating_sub(asked) < MEMORY_ASKED_EVERY_MS => Some((total, asked)),
+            (Some(_), _) => containers::memory_there_is(&docker).map(|total| (total, at)),
+        };
+        let pool = held.zip(there_is).map(|(used, (total, _))| measure::Memory { used, total });
+        *self.load.containers.lock().unwrap() = Listed { at: Some(at), by_task, pool, there_is };
     }
 
     /// The containers of a task that are busy enough to be worth holding back.
@@ -292,12 +411,27 @@ impl Manager {
     /// inside Docker, where the look at the task's own processes does not reach.
     fn load_add_containers(&self, look: &mut Measured) {
         let processors = measure::processors();
-        for (task_id, running) in self.load.containers.lock().unwrap().by_task.iter() {
+        let known = self.load.containers.lock().unwrap();
+        // Docker's memory is a pool of its own where it is not the computer's: a virtual machine
+        // of a set size. Where containers run on the computer itself, their memory is the computer's.
+        let apart = known.pool.filter(|pool| {
+            look.memory.is_none_or(|computer| pool.total.abs_diff(computer.total) > computer.total / 10)
+        });
+        look.docker = apart;
+        for (task_id, running) in known.by_task.iter() {
             let used = look.tasks.entry(task_id.clone()).or_default();
             for one in running {
                 let share = (one.cores / processors).min(1.0);
                 used.share = (used.share + share).min(1.0);
-                used.parts.push((format!("the container “{}”", one.service), share));
+                let name = format!("the container “{}”", one.service);
+                used.parts.push((name.clone(), share));
+                let held = one.memory.unwrap_or(0);
+                if apart.is_some() {
+                    used.docker_memory += held;
+                } else {
+                    used.memory += held;
+                }
+                used.memory_parts.push((name, held));
             }
         }
     }
@@ -358,6 +492,52 @@ impl Manager {
         Some((busy, shares))
     }
 
+    /// How full memory is and what each task holds of it, in percent, averaged over the looks of
+    /// the window: of the computer, and of Docker where that is a pool of its own.
+    fn load_memory(&self) -> Vec<(Of, f64, HashMap<String, f64>)> {
+        let looks = self.load.looks.lock().unwrap();
+        let mut pools = Vec::new();
+        for of in [Of::Memory, Of::DockerMemory] {
+            let pool = |look: &Measured| if of == Of::Memory { look.memory } else { look.docker };
+            let with: Vec<(&Measured, measure::Memory)> = looks
+                .iter()
+                .filter_map(|(_, look)| Some((look, pool(look).filter(|memory| memory.total > 0)?)))
+                .collect();
+            if with.is_empty() {
+                continue;
+            }
+            let count = with.len() as f64;
+            let taken = with.iter().map(|(_, memory)| memory.used as f64 / memory.total as f64).sum::<f64>() / count;
+            let mut shares: HashMap<String, f64> = HashMap::new();
+            for (look, memory) in &with {
+                for (task_id, used) in &look.tasks {
+                    let held = if of == Of::Memory { used.memory } else { used.docker_memory };
+                    if held > 0 {
+                        *shares.entry(task_id.clone()).or_default() +=
+                            held as f64 / memory.total as f64 / count * 100.0;
+                    }
+                }
+            }
+            pools.push((of, (taken * 100.0).min(100.0), shares));
+        }
+        pools
+    }
+
+    /// What the ladder goes by right now: of everything that has a limit under 100, what is
+    /// furthest over its limit, or nearest to it. `None` when nothing is limited or measured.
+    fn load_driving(&self) -> Option<Driving> {
+        let mut all = Vec::new();
+        if let (Some(limit), Some((busy, shares))) = (self.cpu_limit(), self.load_average()) {
+            all.push(Driving { of: Of::Processor, busy, limit, shares });
+        }
+        if let Some(limit) = self.memory_limit() {
+            all.extend(self.load_memory().into_iter().map(|(of, busy, shares)| Driving { of, busy, limit, shares }));
+        }
+        // A limit of 100 limits nothing.
+        all.retain(|one| one.limit < 100);
+        all.into_iter().max_by(|a, b| (a.busy - f64::from(a.limit)).total_cmp(&(b.busy - f64::from(b.limit))))
+    }
+
     /// What a task had running at the last look.
     fn load_last(&self, task_id: &str) -> TaskUse {
         let looks = self.load.looks.lock().unwrap();
@@ -365,7 +545,7 @@ impl Manager {
     }
 
     /// The tasks as the ladder sees them.
-    fn load_seen(&self, tasks: &[crate::store::TaskRow], shares: &HashMap<String, f64>) -> Vec<Seen> {
+    fn load_seen(&self, tasks: &[crate::store::TaskRow], shares: &HashMap<String, f64>, of: Of) -> Vec<Seen> {
         let on_screen: HashSet<String> = self.load.shown.lock().unwrap().values().cloned().collect();
         tasks
             .iter()
@@ -386,8 +566,10 @@ impl Manager {
                     // A team writes to its agents itself; a note of the editor's in between would cross it.
                     can_be_told: !team && self.agent_can_be_told(&task.id),
                     // Commands, where this system can slow a process and put it back; containers anywhere.
-                    can_be_slowed: (slow::available() && !self.load_last(&task.id).hot.is_empty())
-                        || !self.load_busy_containers(&task.id).is_empty(),
+                    // Slowing frees no memory, so for memory there is no such step.
+                    can_be_slowed: of == Of::Processor
+                        && ((slow::available() && !self.load_last(&task.id).hot.is_empty())
+                            || !self.load_busy_containers(&task.id).is_empty()),
                     has_next_turn: team,
                 }
             })
@@ -402,19 +584,19 @@ impl Manager {
     /// The same at a moment that is given. Tests pass their own clock.
     pub async fn load_round_at(self: &Arc<Self>, at: u64) {
         let pace = self.load_pace();
-        let Some(limit) = self.cpu_limit() else {
+        let nothing = |at: u64| Now { at, busy: 0.0, limit: None, shares: HashMap::new(), of: Of::Processor };
+        if self.cpu_limit().is_none() && self.memory_limit().is_none() {
             // No limit: nothing is measured, and whatever was held is let go.
             let steps = self.load.ladder.lock().unwrap().round(at, 0.0, None, &[], &pace);
-            let now = Now { at, busy: 0.0, limit: None, shares: HashMap::new() };
             for step in steps {
-                self.load_carry_out(step, &now).await;
+                self.load_carry_out(step, &nothing(at)).await;
             }
             self.load.looks.lock().unwrap().clear();
             *self.load.probe.lock().unwrap() = Probe::default();
             self.load.to_tell.lock().unwrap().clear();
             self.load_say(at);
             return;
-        };
+        }
         let tasks = self.store().tasks().unwrap_or_default();
         let roots = self.load_roots(&tasks);
         let manager = self.clone();
@@ -436,10 +618,19 @@ impl Manager {
                 looks.pop_front();
             }
         }
-        let Some((busy, shares)) = self.load_average() else { return };
-        let seen = self.load_seen(&tasks, &shares);
-        let steps = self.load.ladder.lock().unwrap().round(at, busy, Some(limit), &seen, &pace);
-        let now = Now { at, busy, limit: Some(limit), shares };
+        let Some(driving) = self.load_driving() else {
+            // Every limit there is limits nothing: the load is shown, and whatever was held is let go.
+            let steps = self.load.ladder.lock().unwrap().round(at, 0.0, None, &[], &pace);
+            for step in steps {
+                self.load_carry_out(step, &nothing(at)).await;
+            }
+            self.load.to_tell.lock().unwrap().clear();
+            self.load_say(at);
+            return;
+        };
+        let seen = self.load_seen(&tasks, &driving.shares, driving.of);
+        let steps = self.load.ladder.lock().unwrap().round(at, driving.busy, Some(driving.limit), &seen, &pace);
+        let now = Now { at, busy: driving.busy, limit: Some(driving.limit), shares: driving.shares, of: driving.of };
         for step in steps {
             self.load_carry_out(step, &now).await;
         }
@@ -454,15 +645,16 @@ impl Manager {
         let limit = now.limit.map_or_else(String::new, |limit| percent(f64::from(limit)));
         let numbers = |task_id: &str| {
             format!(
-                "the processor has been above your limit of {limit} for {} ({} now), and what this task runs took {} of the machine",
+                "{} has been above your limit of {limit} for {} ({} now), and what this task runs {}",
+                now.of.subject(),
                 span(ladder_over),
                 percent(now.busy),
-                percent(now.shares.get(task_id).copied().unwrap_or(0.0))
+                now.of.took(&percent(now.shares.get(task_id).copied().unwrap_or(0.0)))
             )
         };
         let facts = |step: &str, task_id: &str| {
             json!({
-                "step": step, "busy": now.busy.round(), "limit": now.limit,
+                "step": step, "of": now.of.key(), "busy": now.busy.round(), "limit": now.limit,
                 "share": now.shares.get(task_id).copied().unwrap_or(0.0).round(), "overFor": ladder_over / 1000
             })
         };
@@ -481,6 +673,7 @@ impl Manager {
                 self.load.to_tell.lock().unwrap().insert(task_id);
             }
             Step::Slow { task_id } => {
+                self.load.held_of.lock().unwrap().insert(task_id.clone(), now.of);
                 let hot = self.load_last(&task_id).hot;
                 let done: HashSet<u32> = hot.into_iter().filter(|pid| slow::slow(*pid)).collect();
                 let commands = !done.is_empty();
@@ -519,6 +712,7 @@ impl Manager {
                 );
             }
             Step::Hold { task_id } => {
+                self.load.held_of.lock().unwrap().entry(task_id.clone()).or_insert(now.of);
                 self.emit(
                     &task_id,
                     json!({
@@ -556,11 +750,13 @@ impl Manager {
             self.load_note_limited();
         }
         self.load.to_tell.lock().unwrap().remove(task_id);
+        self.load.held_of.lock().unwrap().remove(task_id);
         let limit = percent(f64::from(now.limit.unwrap_or(held.limit)));
         let text = match why {
             Why::Gone => return,
             Why::Lower => format!(
-                "Let go by the editor: the processor is down to {}, under your limit of {limit}. This task goes on as before.",
+                "Let go by the editor: {} is down to {}, under your limit of {limit}. This task goes on as before.",
+                now.of.subject(),
                 percent(now.busy)
             ),
             Why::Waited => format!(
@@ -570,7 +766,7 @@ impl Manager {
             Why::Opened => "Let go: you opened this task, and the editor never holds back the task on screen.".into(),
             Why::Wrote => "Let go: you wrote to this task.".into(),
             Why::ByHand => "Let go: you let this task go on.".into(),
-            Why::NoLimit => "Let go: the processor is not limited any more.".into(),
+            Why::NoLimit => "Let go: there is no limit any more.".into(),
         };
         self.emit(
             task_id,
@@ -616,28 +812,48 @@ impl Manager {
             self.load.to_tell.lock().unwrap().remove(&task_id);
             let over = self.load.ladder.lock().unwrap().over_for(now.at).unwrap_or(0);
             let share = now.shares.get(&task_id).copied().unwrap_or(0.0);
-            let parts: Vec<String> = self
-                .load_parts(&task_id)
-                .into_iter()
-                .filter(|(_, part)| *part >= 0.5)
-                .map(|(name, part)| format!("{name} {}", percent(part)))
-                .collect();
+            let parts: Vec<String> = match now.of {
+                Of::Processor => self
+                    .load_parts(&task_id)
+                    .into_iter()
+                    .filter(|(_, part)| *part >= 0.5)
+                    .map(|(name, part)| format!("{name} {}", percent(part)))
+                    .collect(),
+                _ => self
+                    .load_last(&task_id)
+                    .memory_parts
+                    .into_iter()
+                    .filter(|(_, held)| *held >= 10 << 20)
+                    .map(|(name, held)| format!("{name} {}", size(held)))
+                    .collect(),
+            };
             let of_which = if parts.is_empty() { String::new() } else { format!(" ({})", parts.join(", ")) };
-            let note = format!(
-                "Note from the editor: this computer is over the limit its user set for the processor. Over the last {} s {} of all its processors were busy, and the limit is {}. What this task has started takes {} of the machine{of_which}. Please lighten that: stop local servers you do not need right now, start no new ones, and run tests in fewer workers or only the tests you need. What can go is yours to decide. The editor’s tool machine_load says how the load stands at any time.\n\nSay in a line what you did, then carry on where you were. You are asked this once.",
-                self.load_pace().window / 1000,
-                percent(now.busy),
-                percent(f64::from(limit)),
-                percent(share)
-            );
+            let window = self.load_pace().window / 1000;
+            let (busy, limit_said, share_said) = (percent(now.busy), percent(f64::from(limit)), percent(share));
+            let closing = "What can go is yours to decide. The editor’s tool machine_load says how the load stands at any time.\n\nSay in a line what you did, then carry on where you were. You are asked this once.";
+            let (note, asked_to) = match now.of {
+                Of::Processor => (
+                    format!(
+                        "Note from the editor: this computer is over the limit its user set for the processor. Over the last {window} s {busy} of all its processors were busy, and the limit is {limit_said}. What this task has started takes {share_said} of the machine{of_which}. Please lighten that: stop local servers you do not need right now, start no new ones, and run tests in fewer workers or only the tests you need. {closing}"
+                    ),
+                    "lighten the load",
+                ),
+                of => (
+                    format!(
+                        "Note from the editor: this computer is over the limit its user set for memory. Over the last {window} s {busy} of {} was taken, and the limit is {limit_said}. What this task has started holds {share_said} of it{of_which}. Please free some of it: stop local servers and containers you do not need right now, and start no new ones. {closing}",
+                        of.subject()
+                    ),
+                    "free memory",
+                ),
+            };
             let agent = self.store().task(&task_id).map(|task| self.agent_name(&task.agent_id)).unwrap_or_default();
             let shown = json!({
                 "type": "tracker",
                 "text": format!(
-                    "The editor asked {agent} to lighten the load: the processor has been above your limit of {} for {} ({} now), and what this task runs took {} of the machine. It is asked once.",
-                    percent(f64::from(limit)), span(over), percent(now.busy), percent(share)
+                    "The editor asked {agent} to {asked_to}: {} has been above your limit of {limit_said} for {} ({busy} now), and what this task runs {}. It is asked once.",
+                    now.of.subject(), span(over), now.of.took(&share_said)
                 ),
-                "load": { "step": "told", "busy": now.busy.round(), "limit": limit, "share": share.round(), "overFor": over / 1000 }
+                "load": { "step": "told", "of": now.of.key(), "busy": now.busy.round(), "limit": limit, "share": share.round(), "overFor": over / 1000 }
             });
             if let Err(error) = self.prompt_as(&task_id, note, Some(shown)).await {
                 tracing::debug!("Could not ask the agent of {task_id} to lighten the load: {error:#}");
@@ -679,8 +895,13 @@ impl Manager {
         let step = self.load.ladder.lock().unwrap().release(task_id, why);
         let Some(Step::Release { held, why }) = step else { return };
         let at = crate::tasks::now_ms();
-        let (busy, shares) = self.load_average().unwrap_or_default();
-        self.load_let_go(&held, why, &Now { at, busy, limit: self.cpu_limit(), shares });
+        let now = match self.load_driving() {
+            Some(driving) => {
+                Now { at, busy: driving.busy, limit: Some(driving.limit), shares: driving.shares, of: driving.of }
+            }
+            None => Now { at, busy: 0.0, limit: None, shares: HashMap::new(), of: Of::Processor },
+        };
+        self.load_let_go(&held, why, &now);
         self.load_say(at);
     }
 
@@ -716,74 +937,116 @@ impl Manager {
 
     /// A task the user started while the load is over the limit starts all the same, and says so.
     pub(crate) fn load_warns_new(&self, task_id: &str) {
-        let Some(limit) = self.cpu_limit() else { return };
         if !self.load.ladder.lock().unwrap().episode {
             return;
         }
-        let busy = self.load_average().map_or(0.0, |(busy, _)| busy);
+        let Some(driving) = self.load_driving() else { return };
+        let mut subject = driving.of.subject().to_string();
+        subject[..1].make_ascii_uppercase();
         self.emit(
             task_id,
             json!({
                 "type": "tracker",
                 "text": format!(
-                    "The processor is above your limit of {} ({} now). This task starts all the same, because you started it; what the editor starts by itself waits for the load to fall.",
-                    percent(f64::from(limit)), percent(busy)
+                    "{subject} is above your limit of {} ({} now). This task starts all the same, because you started it; what the editor starts by itself waits for the load to fall.",
+                    percent(f64::from(driving.limit)), percent(driving.busy)
                 ),
-                "load": { "step": "warned", "busy": busy.round(), "limit": limit }
+                "load": { "step": "warned", "of": driving.of.key(), "busy": driving.busy.round(), "limit": driving.limit }
             }),
         );
     }
 
     /// What every agent is told once about the limit, with the project's rules.
     pub(crate) fn load_note_for_agent(&self) -> Option<String> {
-        let limit = self.cpu_limit().filter(|limit| *limit < 100)?;
+        let processor = self.cpu_limit().filter(|limit| *limit < 100);
+        let memory = self.memory_limit().filter(|limit| *limit < 100);
+        let limits: Vec<String> = [
+            processor.map(|limit| format!("{limit}% of the processor, all cores together")),
+            memory.map(|limit| format!("{limit}% of its memory")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if limits.is_empty() {
+            return None;
+        }
         Some(format!(
-            "Note from the editor: this computer is shared with the user’s own work and with other tasks, and the user has set a limit for it: {limit}% of the processor, all cores together. Do not start a second copy of a service that already runs. Run only the tests you need first, and the whole suite last. Before anything heavy (a full test run, a build, another set of services), ask the editor’s tool machine_load how the load stands, if you have the editor’s tools."
+            "Note from the editor: this computer is shared with the user’s own work and with other tasks, and the user has set a limit for it: {}. Do not start a second copy of a service that already runs. Run only the tests you need first, and the whole suite last. Before anything heavy (a full test run, a build, another set of services), ask the editor’s tool machine_load how the load stands, if you have the editor’s tools.",
+            limits.join(", and ")
         ))
     }
 
     /// The load in words, for the agent of a task that asks through the editor's tools.
     pub(crate) fn load_report(&self, task_id: &str) -> String {
-        let Some(limit) = self.cpu_limit() else {
-            return "The user has set no limit for the processor, so the editor does not measure the load. Be considerate all the same: the computer is shared with the user’s own work.".into();
-        };
-        let Some((busy, shares)) = self.load_average() else {
-            return format!(
-                "The user’s limit for the processor is {limit}% of all cores together. The editor has not measured the load yet; ask again in a few seconds."
-            );
-        };
-        let mine = shares.get(task_id).copied().unwrap_or(0.0);
-        let others: f64 = shares.iter().filter(|(id, _)| id.as_str() != task_id).map(|(_, share)| share).sum();
-        let parts: Vec<String> = self
-            .load_parts(task_id)
-            .into_iter()
-            .filter(|(_, part)| *part >= 0.5)
-            .map(|(name, part)| format!("{name} {}", percent(part)))
-            .collect();
-        let mut lines = vec![
-            format!(
-                "Processor of this computer, averaged over the last {} s: {} of all cores are busy. The user’s limit is {limit}%{}.",
-                self.load_pace().window / 1000,
-                percent(busy),
-                if limit >= 100 { ", which limits nothing" } else { "" }
-            ),
-            format!(
-                "What this task has started takes {}{}.",
-                percent(mine),
-                if parts.is_empty() { String::new() } else { format!(": {}", parts.join(", ")) }
-            ),
-            format!(
-                "The other tasks of the editor take {}, and everything else on the computer {}.",
-                percent(others),
-                percent((busy - mine - others).max(0.0))
-            ),
-        ];
-        let ladder = self.load.ladder.lock().unwrap();
-        if busy > f64::from(limit) && limit < 100 {
-            lines.push("The load is over the limit. Before you start something heavy, wait or make it smaller: only the tests you need, fewer workers, a service that already runs instead of a second one. Stop local servers you do not need right now.".into());
-        } else if limit < 100 {
-            lines.push(format!("There is room for about {} more before the limit.", percent(f64::from(limit) - busy)));
+        let (processor, memory) = (self.cpu_limit(), self.memory_limit());
+        if processor.is_none() && memory.is_none() {
+            return "The user has set no limit for the processor or for memory, so the editor does not measure the load. Be considerate all the same: the computer is shared with the user’s own work.".into();
         }
+        let mut lines = Vec::new();
+        match (processor, self.load_average()) {
+            (Some(limit), None) => lines.push(format!(
+                "The user’s limit for the processor is {limit}% of all cores together. The editor has not measured the load yet; ask again in a few seconds."
+            )),
+            (Some(limit), Some((busy, shares))) => {
+                let mine = shares.get(task_id).copied().unwrap_or(0.0);
+                let others: f64 = shares.iter().filter(|(id, _)| id.as_str() != task_id).map(|(_, share)| share).sum();
+                let parts: Vec<String> = self
+                    .load_parts(task_id)
+                    .into_iter()
+                    .filter(|(_, part)| *part >= 0.5)
+                    .map(|(name, part)| format!("{name} {}", percent(part)))
+                    .collect();
+                lines.push(format!(
+                    "Processor of this computer, averaged over the last {} s: {} of all cores are busy. The user’s limit is {limit}%{}.",
+                    self.load_pace().window / 1000,
+                    percent(busy),
+                    if limit >= 100 { ", which limits nothing" } else { "" }
+                ));
+                lines.push(format!(
+                    "What this task has started takes {}{}.",
+                    percent(mine),
+                    if parts.is_empty() { String::new() } else { format!(": {}", parts.join(", ")) }
+                ));
+                lines.push(format!(
+                    "The other tasks of the editor take {}, and everything else on the computer {}.",
+                    percent(others),
+                    percent((busy - mine - others).max(0.0))
+                ));
+                if busy > f64::from(limit) && limit < 100 {
+                    lines.push("The load is over the limit. Before you start something heavy, wait or make it smaller: only the tests you need, fewer workers, a service that already runs instead of a second one. Stop local servers you do not need right now.".into());
+                } else if limit < 100 {
+                    lines.push(format!(
+                        "There is room for about {} more before the limit.",
+                        percent(f64::from(limit) - busy)
+                    ));
+                }
+            }
+            (None, _) => {}
+        }
+        if let Some(limit) = memory {
+            let pools = self.load_memory();
+            if pools.is_empty() {
+                lines.push(format!(
+                    "The user’s limit for memory is {limit}%. The editor has not measured it yet; ask again in a few seconds."
+                ));
+            }
+            for (of, taken, shares) in pools {
+                let mine = shares.get(task_id).copied().unwrap_or(0.0);
+                let mut subject = of.subject().to_string();
+                subject[..1].make_ascii_uppercase();
+                let over = if taken > f64::from(limit) && limit < 100 {
+                    " That is over the limit: start nothing that needs much memory, and stop local servers and containers you do not need right now."
+                } else {
+                    ""
+                };
+                lines.push(format!(
+                    "{subject}: {} is taken, and the user’s limit is {limit}%. What this task has started holds {} of it.{over}",
+                    percent(taken),
+                    percent(mine)
+                ));
+            }
+        }
+        let ladder = self.load.ladder.lock().unwrap();
         if let Some(held) = ladder.holds(task_id) {
             let what = match (held.slowed, held.held) {
                 (true, true) => "its commands run slowed down, and its next turn waits",
@@ -803,7 +1066,7 @@ impl Manager {
     }
 
     fn load_state_at(&self, at: u64) -> Value {
-        let limit = self.cpu_limit();
+        let (limit, memory_limit) = (self.cpu_limit(), self.memory_limit());
         let pace = self.load_pace();
         let mut state = json!({
             "limit": limit,
@@ -812,38 +1075,72 @@ impl Manager {
             "window": pace.window / 1000,
             "busy": null, "tasks": [], "other": null,
             "over": false, "overFor": null, "holdingNew": false, "waiting": [],
-            "held": [], "asked": [], "stuck": null
+            "held": [], "asked": [], "stuck": null,
+            "memory": { "limit": memory_limit, "over": false, "pools": [] },
+            "driving": null
         });
-        let (Some(limit), Some((busy, shares))) = (limit, self.load_average()) else { return state };
+        if limit.is_none() && memory_limit.is_none() {
+            return state;
+        }
         let tasks = self.store().tasks().unwrap_or_default();
         let title = |task_id: &str| tasks.iter().find(|task| task.id == task_id).map(|task| task.title.clone());
-        let mut rows: Vec<(String, f64)> = shares.iter().map(|(id, share)| (id.clone(), *share)).collect();
-        rows.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        let editor: f64 = rows.iter().map(|(_, share)| share).sum();
+        // The tasks that take a whole percent or more, the heaviest first, and what all tasks take together.
+        let rows = |shares: &HashMap<String, f64>| -> (Vec<Value>, f64) {
+            let mut rows: Vec<(&String, f64)> = shares.iter().map(|(id, share)| (id, *share)).collect();
+            rows.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+            let listed = rows
+                .iter()
+                .filter(|(_, share)| share.round() >= 1.0)
+                .filter_map(|(id, share)| Some(json!({ "taskId": id, "title": title(id)?, "share": share.round() })))
+                .collect();
+            (listed, rows.iter().map(|(_, share)| share).sum())
+        };
+        let mut over = false;
+        if let (Some(limit), Some((busy, shares))) = (limit, self.load_average()) {
+            let (listed, editor) = rows(&shares);
+            state["busy"] = json!(busy.round());
+            state["other"] = json!((busy - editor).max(0.0).round());
+            state["tasks"] = json!(listed);
+            over = limit < 100 && busy > f64::from(limit);
+            state["over"] = json!(over);
+        }
+        if let Some(limit) = memory_limit {
+            let mut pools = Vec::new();
+            for (of, taken, shares) in self.load_memory() {
+                let (listed, editor) = rows(&shares);
+                let full = limit < 100 && taken > f64::from(limit);
+                over |= full;
+                state["memory"]["over"] = json!(state["memory"]["over"] == true || full);
+                pools.push(json!({
+                    "of": of.key(), "used": taken.round(), "over": full,
+                    "tasks": listed, "other": (taken - editor).max(0.0).round()
+                }));
+            }
+            state["memory"]["pools"] = json!(pools);
+        }
+        let driving = self.load_driving();
         let ladder = self.load.ladder.lock().unwrap();
-        let limited = limit < 100;
-        state["busy"] = json!(busy.round());
-        state["other"] = json!((busy - editor).max(0.0).round());
-        state["tasks"] = rows
-            .iter()
-            .filter(|(_, share)| share.round() >= 1.0)
-            .filter_map(|(id, share)| Some(json!({ "taskId": id, "title": title(id)?, "share": share.round() })))
-            .collect();
-        state["over"] = json!(limited && busy > f64::from(limit));
-        state["overFor"] = json!(ladder.over_for(at).filter(|_| limited).map(|ms| ms / 1000));
+        state["driving"] = json!(driving.as_ref().map(|driving| driving.of.key()));
+        state["overFor"] = json!(ladder.over_for(at).filter(|_| over).map(|ms| ms / 1000));
         state["holdingNew"] = json!(ladder.episode);
         state["waiting"] = json!(*self.load.waiting.lock().unwrap());
+        let held_of = self.load.held_of.lock().unwrap();
         state["held"] = ladder
             .held
             .iter()
             .filter_map(|held| {
+                let of = held_of.get(&held.task_id).copied().unwrap_or(Of::Processor);
+                let took = match of {
+                    Of::Processor => format!("took {}", percent(held.share)),
+                    _ => format!("held {} of it", percent(held.share)),
+                };
                 Some(json!({
                     "taskId": held.task_id, "title": title(&held.task_id)?,
                     "slowed": held.slowed, "held": held.held, "since": held.since,
-                    "share": held.share.round(),
+                    "share": held.share.round(), "of": of.key(),
                     "why": format!(
-                        "the processor was above {} for {} ({}), and this task took {}",
-                        percent(f64::from(held.limit)), span(held.over_for), percent(held.busy), percent(held.share)
+                        "{} was above {} for {} ({}), and this task {took}",
+                        of.subject(), percent(f64::from(held.limit)), span(held.over_for), percent(held.busy)
                     )
                 }))
             })
@@ -853,7 +1150,9 @@ impl Manager {
         let mut asked: Vec<&String> = ladder.told.iter().filter(|task_id| !to_tell.contains(*task_id)).collect();
         asked.sort();
         state["asked"] = json!(asked);
-        state["stuck"] = json!(ladder.stuck(&self.load_seen(&tasks, &shares)));
+        if let Some(driving) = &driving {
+            state["stuck"] = json!(ladder.stuck(&self.load_seen(&tasks, &driving.shares, driving.of)));
+        }
         state
     }
 

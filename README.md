@@ -494,9 +494,26 @@ short burst is no reason to act.
   rules, and the editor's tool `machine_load` tells an agent the load, the
   limit and its own share whenever it asks, without interrupting anybody.
 
+**Memory has a limit of its own**, the row under the one for the processor.
+It is for two pools, each by itself: the memory of the computer (what is
+neither free nor handed over the moment it is asked for), and the memory
+Docker has for its containers where Docker keeps a virtual machine of a set
+size, in which containers run out of memory long before the computer does.
+A task's part of the computer's memory is what its processes hold; its part
+of Docker's is what its containers hold, and how full Docker is counts every
+container in it, whoever started it, by reading their numbers. The header
+shows the fuller pool beside the processor, "72% / 70% · mem 91% / 80%", and
+the panel each pool with what holds it. The editor goes by whatever is
+furthest over its limit, and takes the same steps with one difference:
+slowing things down frees no memory, so for memory nothing is slowed. What
+is left is to start nothing new, to ask the agent of the task that holds
+most to stop what it does not need, and to hold that task's next turn. A
+computer keeps its memory well filled on purpose, macOS most of all: it is
+worth watching the number for a while before choosing a limit.
+
 What is not there yet: processes and containers are never frozen and
-services never stopped for the load; there is no limit on memory; an agent that runs in a terminal
-is not asked. Measuring works on macOS and Linux and is not there on Windows;
+services never stopped for the load, which for memory are the steps that
+would free the most; an agent that runs in a terminal is not asked. Measuring works on macOS and Linux and is not there on Windows;
 slowing a process down and putting it back is macOS only, because a lowered
 priority cannot be raised again by an ordinary user.
 
