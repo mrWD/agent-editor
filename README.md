@@ -644,10 +644,11 @@ run); GitLab and Linear against the real services; Codex and Gemini; the
 real language servers for Rust, Go and Python (the one for TypeScript and
 JavaScript was tried by hand; the tests use a practice server); the
 screenshot with a real browser, the real iOS simulator and Android emulator
-(this Mac has neither Xcode nor the Android tools; starting an emulator,
-touch through `adb` and `idb`, and light and dark are written from the tools'
-documentation; a built app was installed and started on a real simulator
-once, by hand, and never on a real emulator), and a notification of the real system (the tests use
+(the device tabs were written on a Mac with neither Xcode nor the Android
+tools; starting an emulator, touch through `adb` and `idb`, and light and
+dark are written from the tools' documentation; a built app was installed
+and started on a real simulator once, by hand, and never on a real
+emulator), and a notification of the real system (the tests use
 stand-ins for each); Sentry and SonarQube against the real services (each
 is tested against a stand-in server that answers in the documented shapes);
 a tool server with a real agent (the practice agent says back what it was
