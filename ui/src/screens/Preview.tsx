@@ -29,6 +29,8 @@ import {
   BEZEL,
   cornerRadius,
   deviceName,
+  type DeviceKind,
+  type DeviceShows,
   frameHeight,
   frameLabel,
   joinAddress,
@@ -270,6 +272,14 @@ export function PreviewView(props: { task: Task }): JSX.Element {
   const [shotSaid, setShotSaid] = createSignal<{ text: string; failed: boolean; when: string } | null>(null);
   /** Goes up with each press of Reload on a device tab: the address is opened on the device again. */
   const [deviceReloads, setDeviceReloads] = createSignal(0);
+  // What each device shows: the address of the app that runs here, or an app the task built for it.
+  const [deviceShows, setDeviceShows] = createKept<Record<DeviceKind, DeviceShows>>(
+    `task:${taskId}:preview.deviceShows`,
+    { ios: 'address', android: 'address' },
+  );
+  /** Whether a device on show takes the address, and whether one takes a build: Reload does for each what is its. */
+  const addressOnDevice = () => devicesOn().some((device) => deviceShows()[device] === 'address');
+  const buildOnDevice = () => devicesOn().some((device) => deviceShows()[device] === 'build');
   const [stage, setStage] = createSignal({ width: 0, height: 0 });
   /** Counts the times the core was reached anew, so the relay is asked for again after a restart. */
   const [links, setLinks] = createSignal(0);
@@ -1080,15 +1090,21 @@ export function PreviewView(props: { task: Task }): JSX.Element {
             {/* One press for all that is on show: the frames are loaded anew, a device opens the address again. */}
             <button
               type="button"
-              aria-label={webOn() ? 'Reload the preview' : 'Open the address again'}
+              aria-label={
+                webOn() ? 'Reload the preview' : addressOnDevice() ? 'Open the address again' : 'Install the app again'
+              }
               title={
                 !webOn()
-                  ? 'Open the address on the device again'
-                  : devicesOn().length > 0
-                    ? 'Load every frame anew, and open the address on the devices again'
-                    : 'Load every frame anew'
+                  ? addressOnDevice()
+                    ? 'Open the address on the device again'
+                    : 'Install the build on the device again'
+                  : devicesOn().length === 0
+                    ? 'Load every frame anew'
+                    : addressOnDevice()
+                      ? 'Load every frame anew, and open the address on the devices again'
+                      : 'Load every frame anew, and install the build on the device again'
               }
-              disabled={webOn() && devicesOn().length === 0 ? !pageUrl() : !address()}
+              disabled={webOn() && devicesOn().length === 0 ? !pageUrl() : !address() && !buildOnDevice()}
               onClick={() => {
                 if (webOn() && pageUrl()) reloadAll(false);
                 if (devicesOn().length > 0) setDeviceReloads((n) => n + 1);
@@ -1227,7 +1243,14 @@ export function PreviewView(props: { task: Task }): JSX.Element {
                     role="group"
                     aria-label={device === 'ios' ? 'iOS simulator' : 'Android emulator'}
                   >
-                    <DeviceView taskId={taskId} kind={device} address={address()} reloads={deviceReloads()}>
+                    <DeviceView
+                      taskId={taskId}
+                      kind={device}
+                      address={address()}
+                      reloads={deviceReloads()}
+                      shows={deviceShows()[device]}
+                      onShows={(shows) => setDeviceShows({ ...deviceShows(), [device]: shows })}
+                    >
                       {/* How to start the app is said once, by the page beside; alone, a device says it itself. */}
                       <Show when={webOn()} fallback={<NothingRuns />}>
                         <div class="center-note">

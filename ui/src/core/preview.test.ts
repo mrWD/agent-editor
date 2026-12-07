@@ -7,12 +7,17 @@ import {
   describeDrawing,
   describePicked,
   describePointed,
+  buildLine,
+  buildWords,
+  builtAgo,
   deviceButton,
   deviceKeys,
   deviceLine,
   deviceSetup,
   deviceName,
   deviceWords,
+  installButton,
+  readBuilds,
   elementName,
   FRAME_HEAD,
   frameHeight,
@@ -518,6 +523,56 @@ describe('simulators and emulators', () => {
     expect(deviceButton(device('starting'))).toEqual({ label: 'Starting', can: false });
     expect(deviceLine(device('running'))).toBe('iOS 27.0 · running');
     expect(deviceLine({ ...device('off'), system: '' })).toBe('off');
+  });
+
+  it('reads the builds of a task and says how old each is', () => {
+    const found = readBuilds({
+      kind: 'ios',
+      builds: [
+        {
+          path: '/t/build/Debug-iphonesimulator/Shop.app',
+          name: 'Shop.app',
+          where: 'build/Debug-iphonesimulator',
+          builtAt: 1_000_000,
+        },
+        { path: '/t/out/app-debug.apk' },
+        { name: 'No path.app' },
+        null,
+      ],
+    });
+    expect(found).toEqual([
+      {
+        path: '/t/build/Debug-iphonesimulator/Shop.app',
+        name: 'Shop.app',
+        where: 'build/Debug-iphonesimulator',
+        builtAt: 1_000_000,
+      },
+      // What the core did not say is read from the path, and a time nobody knows is not made up.
+      { path: '/t/out/app-debug.apk', name: 'app-debug.apk', where: '', builtAt: 0 },
+    ]);
+    expect(readBuilds(null)).toEqual([]);
+    expect(readBuilds({ builds: 'none' })).toEqual([]);
+
+    const minute = 60_000;
+    expect(buildLine(found[0], 1_000_000 + 20_000)).toBe('build/Debug-iphonesimulator · built just now');
+    expect(buildLine(found[0], 1_000_000 + 3 * minute)).toBe('build/Debug-iphonesimulator · built 3 min ago');
+    expect(buildLine(found[0], 1_000_000 + 150 * minute)).toBe('build/Debug-iphonesimulator · built 2 h ago');
+    expect(builtAgo(1_000_000, 1_000_000 + 25 * 60 * minute)).toBe('built 1 day ago');
+    expect(builtAgo(1_000_000, 1_000_000 + 80 * 60 * minute)).toBe('built 3 days ago');
+    // A clock that is a little behind the file does not make a build one of the future.
+    expect(builtAgo(1_000_000, 999_000)).toBe('built just now');
+    expect(buildLine(found[1], 5_000_000)).toBe('');
+  });
+
+  it('offers to install on what runs, to start what is off first, and nothing for what is starting', () => {
+    const device = (state: 'running' | 'off' | 'starting') => ({ id: 'A', name: 'A', system: 'iOS 27.0', state });
+    expect(installButton(device('running'))).toEqual({ label: 'Install and show', can: true });
+    expect(installButton(device('off'))).toEqual({ label: 'Start, install and show', can: true });
+    expect(installButton(device('starting'))).toEqual({ label: 'Starting', can: false });
+    expect(buildWords('ios').one).toBe('an app built for the simulator');
+    expect(buildWords('android').one).toBe('an .apk');
+    expect(buildWords('ios').none).toContain('Look again');
+    expect(buildWords('android').none).toContain('./gradlew assembleDebug');
   });
 
   it('names each kind and the window where one taps', () => {

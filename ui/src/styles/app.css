@@ -7266,6 +7266,63 @@ button.picked-source:hover {
   color: var(--text);
   font-weight: 500;
 }
+/* What a device shows: the app that runs here, or one that was built. Above the list, never above a device on show. */
+.device-shows {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 12px 8px 0;
+}
+/* The builds a task has, one of them chosen, and a path for one that was not found. */
+.device-builds {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: min(100%, 520px);
+  min-width: 0;
+  margin: 6px 0;
+  padding: 0;
+  border: 0;
+}
+.device-builds legend {
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--text);
+  font-weight: 500;
+}
+.device-build {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.device-build:has(input[type='radio']:checked) {
+  border-color: var(--line-strong);
+}
+.device-build label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.device-builds input[type='radio'] {
+  accent-color: var(--text);
+}
+.device-builds input[type='text'] {
+  flex: 1 1 180px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--ground-deep);
+  color: var(--text);
+  font-size: 13px;
+}
 .device {
   flex: 1 1 0;
   min-height: 0;
