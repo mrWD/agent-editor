@@ -349,6 +349,24 @@ case "$1 $2" in
     if [ $((count % 2)) = 1 ]; then cat "$state/screen-a.png" > "$6"; else cat "$state/screen-b.png" > "$6"; fi
     echo "Wrote screenshot to: $6" >&2 ;;
   "simctl ui") exit 0 ;;
+  "simctl install")
+    [ "$(state_of "$3")" = Booted ] || { echo "Unable to lookup in current state: Shutdown" >&2; exit 149; }
+    if [ -f "$state/will-not-install" ]; then
+      echo "An error was encountered processing the command (code=1): This app could not be installed at this time." >&2; exit 1
+    fi
+    echo "$4" > "$state/$3.installed" ;;
+  "plutil -extract")
+    # The last word is the Info.plist of a built app, which a real build does not write as text. Here
+    # what the app calls itself lies in a file beside it.
+    for word in "$@"; do last="$word"; done
+    cat "$(dirname "$last")/bundle-id" 2>/dev/null || {
+      echo "$last: Could not extract value, error: No value at that key path or invalid key path: CFBundleIdentifier" >&2; exit 1
+    } ;;
+  "simctl launch")
+    count=$(cat "$state/$4.launches" 2>/dev/null || echo 0)
+    echo $((count + 1)) > "$state/$4.launches"
+    echo "$5" > "$state/$4.launched"
+    echo "$5: 4242" ;;
   "open -a") exit 0 ;;
   *) echo "unexpected call: $*" >&2; exit 2 ;;
 esac
@@ -424,6 +442,17 @@ case "$1 $2" in
     echo "$last" > "$state/$serial.url"
     echo "Starting: Intent { act=android.intent.action.VIEW }" ;;
   "exec-out screencap") cat "$state/screen.png" ;;
+  "install -r")
+    for word in "$@"; do last="$word"; done
+    echo "Performing Streamed Install"
+    if [ -f "$state/will-not-install" ]; then
+      echo "adb: failed to install $last: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package signatures do not match newer version]" >&2; exit 1
+    fi
+    echo "$last" > "$state/$serial.installed"
+    echo "Success" ;;
+  "shell monkey")
+    echo "$4" > "$state/$serial.launched"
+    echo "Events injected: 1" ;;
   *) echo "unexpected call: $*" >&2; exit 2 ;;
 esac
 `;
@@ -537,6 +566,30 @@ export function setEmulators(dir: string, emulators: Emulator[]) {
 /** Says which emulators the Device Manager "knows": the `emulator` stand-in lists them, running or not. */
 export function setAvds(dir: string, names: string[]) {
   writeFileSync(path.join(dir, 'state', 'emulator', 'avds.txt'), names.map((name) => `${name}\n`).join(''));
+}
+
+/**
+ * An app as a build for the simulator leaves it, in a folder of a task: a folder whose name ends in
+ * `.app` with an Info.plist in it. `bundle` is what the `plutil` stand-in then says the app calls itself.
+ */
+export function writeBuiltApp(folder: string, app: string, bundle?: string): string {
+  const target = path.join(folder, app);
+  mkdirSync(target, { recursive: true });
+  writeFileSync(path.join(target, 'Info.plist'), 'bplist00');
+  if (bundle) writeFileSync(path.join(target, 'bundle-id'), `${bundle}\n`);
+  return target;
+}
+
+/** An .apk as Gradle leaves it, with the note beside it that says what the app calls itself. */
+export function writeBuiltApk(folder: string, apk: string, applicationId?: string): string {
+  const target = path.join(folder, apk);
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, 'PK');
+  if (applicationId) {
+    const note = { version: 3, applicationId, elements: [{ outputFile: path.basename(apk) }] };
+    writeFileSync(path.join(path.dirname(target), 'output-metadata.json'), JSON.stringify(note));
+  }
+  return target;
 }
 
 /** What the stand-in of a device tool keeps in one of its files; empty when the file is not there. */
