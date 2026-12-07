@@ -12,7 +12,8 @@
 //! - First nothing new is started. Then one task at a time climbs: its agent
 //!   is asked to lighten the load, its commands are slowed down, its next turn
 //!   is held. Only when it has no rung left does another task begin.
-//! - Tasks in the background go first, then the heaviest.
+//! - Tasks in the background go first, then the heaviest. A task the user
+//!   marked as important comes after all the others.
 //! - Never: the task on screen, the last task that is working, a task that
 //!   waits for the user's answer (its commands may still be slowed).
 //! - Undoing goes the other way round, one task at a time, the last one held first.
@@ -79,6 +80,8 @@ pub struct Seen {
     pub on_screen: bool,
     /// Started by an automation, or an entrant of a race.
     pub background: bool,
+    /// Marked by the user as one that matters: its turn to be held back comes last.
+    pub important: bool,
     /// Its agent can be sent a note: it speaks the protocol and is running.
     pub can_be_told: bool,
     /// It has processes that are busy, and this system can slow a process down.
@@ -332,7 +335,8 @@ impl Ladder {
             .filter(|task| !task.on_screen && task.share >= WORTH && !self.spared.contains(&task.id))
             .collect();
         // A task that is on the ladder climbs on before another one begins: the one touched last first.
-        // Then those in the background, then the heaviest. One whose wait was up comes last.
+        // Then those in the background, then the heaviest; among those, the ones the user marked as
+        // important come after all that are not. One whose wait was up comes last.
         let rank = |task: &Seen| -> (u8, u64, u8) {
             if let Some(at) = self.rested.get(&task.id) {
                 return (2, *at, 0);
@@ -343,7 +347,7 @@ impl Ladder {
             if self.told.contains(&task.id) {
                 return (0, u64::MAX, 0);
             }
-            (1, 0, u8::from(!task.background))
+            (1, u64::from(task.important), u8::from(!task.background))
         };
         queue.sort_by(|a, b| rank(a).cmp(&rank(b)).then(b.share.total_cmp(&a.share)).then(a.id.cmp(&b.id)));
         queue.into_iter().find_map(|task| Some((task, self.rung(task, working_free)?)))
@@ -381,6 +385,7 @@ mod tests {
             doing: Doing::Working,
             on_screen: false,
             background: false,
+            important: false,
             can_be_told: true,
             can_be_slowed: true,
             has_next_turn: false,
@@ -517,6 +522,42 @@ mod tests {
         team.can_be_slowed = false;
         let mut ladder = Ladder::default();
         assert_eq!(names(&run(&mut ladder, 0, 10, 90.0, &[team])), ["7: hold new", "7: hold t"]);
+    }
+
+    #[test]
+    fn a_task_marked_as_important_is_the_last_to_be_held_back() {
+        let mut heavy = task("a", 40.0);
+        heavy.important = true;
+        // Important beats both "the heaviest first" and "background first".
+        let mut important_background = task("d", 30.0);
+        important_background.important = true;
+        important_background.background = true;
+        let tasks = [heavy, task("b", 20.0), task("c", 10.0), important_background];
+        let mut ladder = Ladder::default();
+        let taken = run(&mut ladder, 0, 100, 90.0, &tasks);
+        assert_eq!(
+            names(&taken),
+            [
+                "7: hold new",
+                "7: tell b",
+                "17: slow b",
+                "27: hold b",
+                "37: tell c",
+                "47: slow c",
+                "57: hold c",
+                // Only when the others are held: the important ones, the one in the background first.
+                "67: tell d",
+                "77: slow d",
+                "87: hold d"
+            ]
+        );
+        // The one that is left is the last task that is working: important or not, it is left alone.
+        assert!(!ladder.told.contains("a"));
+        // It is last in the queue, not out of it: with nobody else to hold, it is held.
+        let mut alone = [task("a", 40.0), task("z", 1.0)];
+        alone[0].important = true;
+        let mut ladder = Ladder::default();
+        assert_eq!(names(&run(&mut ladder, 0, 10, 90.0, &alone)), ["7: hold new", "7: tell a"]);
     }
 
     #[test]

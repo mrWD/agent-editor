@@ -66,6 +66,14 @@ export type Load = {
   memory: { limit: number | null; over: boolean; pools: MemoryPool[] };
   /** What the editor goes by right now: of what has a limit, what is furthest over it. */
   driving: 'processor' | 'memory' | 'docker' | null;
+  /**
+   * The battery: whether the computer runs on it (`null` when that is not known), whether the limit
+   * on the processor is lower then, by how many points, and the limit as it was set. `limit` above
+   * is the one that counts right now.
+   */
+  battery: { on: boolean | null; lowers: boolean; by: number; set: number | null };
+  /** The tasks the user marked as important: their turn to be held back comes last. */
+  important: string[];
 };
 
 /** The limit on memory as Settings shows it. */
@@ -81,6 +89,9 @@ export type CpuLimit = {
   window: number;
   /** The lowest limit that can be set. */
   lowest: number;
+  /** Whether the limit is lower while the computer runs on its battery, and by how many points. */
+  onBattery: boolean;
+  lowerBy: number;
 };
 
 const [load, setLoad] = createSignal<Load | null>(null);
@@ -106,6 +117,11 @@ export function watchLoad() {
 /** Lets a task go on although the load is over the limit. It is not held again while the overload lasts. */
 export function releaseTask(taskId: string) {
   return core.request<Load>('load.release', { taskId }).then(setLoad);
+}
+
+/** Marks a task as one that matters, or takes the mark away: its turn to be held back comes last. */
+export function setImportant(taskId: string, on: boolean) {
+  return core.request<Load>('load.important', { taskId, on }).then(setLoad);
 }
 
 /** The task as it is held back right now, if it is. */
@@ -213,6 +229,13 @@ export function standing(state: Load): string {
     return 'Back under your limit. What was held back is let go one task at a time.';
   }
   return 'Under your limit.';
+}
+
+/** What the battery does to the limit right now, in a sentence. `null` when it does nothing. */
+export function batteryNote(state: Load): string | null {
+  const { on, lowers, set } = state.battery;
+  if (!on || !lowers || set === null || state.limit === null || state.limit >= set) return null;
+  return `On battery: your limit of ${set}% is ${state.limit}% for now.`;
 }
 
 /** A number of seconds as it is read. */

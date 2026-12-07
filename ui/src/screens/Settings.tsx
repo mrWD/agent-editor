@@ -626,6 +626,22 @@ export function Settings(): JSX.Element {
                   disabled={busy() || !known().cpuLimit.available}
                   onSet={(limit) => act(() => setSettings({ cpuLimit: limit }))}
                 />
+                <div class="stage-row setting-row">
+                  <div class="setting-what">
+                    <span class="name">A lower limit on battery</span>
+                    <span class="soft">
+                      While the computer runs on its battery, the limit on the processor is {known().cpuLimit.lowerBy}{' '}
+                      points lower: less work at once, a longer charge and a cooler machine. Plugged in, the limit is
+                      the one you set.
+                    </span>
+                  </div>
+                  <Switch
+                    on={known().cpuLimit.onBattery}
+                    label="A lower limit on battery"
+                    disabled={busy() || !known().cpuLimit.available}
+                    onChange={(on) => act(() => setSettings({ cpuLimitOnBattery: on }))}
+                  />
+                </div>
                 <LimitRow
                   id="memory-limit"
                   name="Limit on memory"

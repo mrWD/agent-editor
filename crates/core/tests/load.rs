@@ -33,6 +33,8 @@ struct Machine {
     /// Percent of the computer's memory that is taken, when the test says, and percent each task holds.
     memory: Option<f64>,
     held: HashMap<String, f64>,
+    /// Whether the computer runs on its battery, when the test says.
+    on_battery: Option<bool>,
     /// What the editor had started for each task at the last look.
     roots: HashMap<String, Vec<Root>>,
 }
@@ -65,7 +67,7 @@ fn machine(manager: &Arc<Manager>) -> Arc<Mutex<Machine>> {
             })
             .collect();
         let memory = machine.memory.map(|used| Memory { used: (used / 100.0 * TOTAL as f64) as u64, total: TOTAL });
-        Some(Measured { busy: machine.busy / 100.0, tasks, memory, docker: None })
+        Some(Measured { busy: machine.busy / 100.0, tasks, memory, docker: None, on_battery: machine.on_battery })
     }));
     manager.load_looked_at_every(1000);
     machine
@@ -925,4 +927,106 @@ async fn the_memory_docker_has_for_its_containers_is_a_pool_of_its_own() {
     // Nothing of anybody's was changed for it.
     seconds(manager, 20, 50).await;
     assert_eq!(docker_calls(&tools, "update"), Vec::<String>::new());
+}
+
+// ----- an important task, and the battery -----
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn a_task_the_user_marked_as_important_is_held_back_after_the_others() {
+    let sandbox = Sandbox::new("load-important");
+    let state = AppState::new(sandbox.manager());
+    let manager = &state.manager;
+    let machine = machine(manager);
+    let project = manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let heavy = idle_task(manager, &project.id, "What does the limiter do?").await;
+    let lighter = idle_task(manager, &project.id, "And who calls it?").await;
+    set(&state, json!({ "cpuLimit": 70 })).await;
+
+    // The mark is kept with the task and said with the load.
+    assert!(dispatch(&state, "load.important", &json!({ "taskId": "no-such-task" })).await.is_err());
+    let shown = dispatch(&state, "load.important", &json!({ "taskId": heavy, "on": true })).await.unwrap();
+    assert_eq!(shown["important"], json!([heavy]));
+    {
+        let mut machine = machine.lock().unwrap();
+        machine.busy = 90.0;
+        machine.tasks = HashMap::from([(heavy.clone(), 40.0), (lighter.clone(), 20.0)]);
+    }
+    // Over the limit the heaviest task would be asked first. It is important, so the other one is.
+    let mut events = manager.subscribe();
+    seconds(manager, 0, 8).await;
+    until(&mut events, &lighter, |e| state_is(e, "idle")).await;
+    assert_eq!(steps(manager, &lighter), ["told"]);
+    assert_eq!(steps(manager, &heavy), Vec::<String>::new());
+    // It is last, not spared: with the other one done with, its turn comes.
+    seconds(manager, 8, 30).await;
+    until(&mut events, &heavy, |e| state_is(e, "idle")).await;
+    assert_eq!(steps(manager, &heavy), ["told"]);
+
+    let shown = dispatch(&state, "load.important", &json!({ "taskId": heavy, "on": false })).await.unwrap();
+    assert_eq!(shown["important"], json!([]));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn on_its_battery_the_computer_gets_a_lower_limit_when_the_user_wants_that() {
+    let sandbox = Sandbox::new("load-battery");
+    let state = AppState::new(sandbox.manager());
+    let manager = &state.manager;
+    let machine = machine(manager);
+    let project = manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let task = idle_task(manager, &project.id, "What does the limiter do?").await;
+    let set_to = set(&state, json!({ "cpuLimit": 70 })).await;
+    assert_eq!(
+        (set_to["cpuLimit"]["onBattery"].as_bool(), set_to["cpuLimit"]["lowerBy"].as_u64()),
+        (Some(false), Some(20))
+    );
+    // Busy, but under the limit, and running on the battery.
+    {
+        let mut machine = machine.lock().unwrap();
+        machine.busy = 60.0;
+        machine.tasks = HashMap::from([(task.clone(), 30.0)]);
+        machine.on_battery = Some(true);
+    }
+    seconds(manager, 0, 20).await;
+    let shown = manager.load_state();
+    assert_eq!((shown["limit"].as_u64(), shown["over"].as_bool()), (Some(70), Some(false)));
+    assert_eq!(shown["battery"], json!({ "on": true, "lowers": false, "by": 20, "set": 70 }));
+    assert_eq!(steps(manager, &task), Vec::<String>::new());
+
+    // The user wants a lower limit on the battery: 70 is 50 for now, and 60 is over it.
+    let set_to = set(&state, json!({ "cpuLimitOnBattery": true })).await;
+    assert_eq!(
+        (set_to["cpuLimit"]["onBattery"].as_bool(), set_to["cpuLimit"]["limit"].as_u64()),
+        (Some(true), Some(70))
+    );
+    let mut events = manager.subscribe();
+    seconds(manager, 20, 30).await;
+    until(&mut events, &task, |e| state_is(e, "idle")).await;
+    let shown = manager.load_state();
+    assert_eq!((shown["limit"].as_u64(), shown["over"].as_bool()), (Some(50), Some(true)));
+    assert_eq!(shown["battery"], json!({ "on": true, "lowers": true, "by": 20, "set": 70 }));
+    let line = &said(manager, &task)[0].1;
+    assert!(line.contains("the processor has been above your limit of 50% for"), "{line}");
+
+    // Plugged in again: the limit is the one that was set.
+    machine.lock().unwrap().on_battery = Some(false);
+    seconds(manager, 30, 32).await;
+    let shown = manager.load_state();
+    assert_eq!(
+        (shown["limit"].as_u64(), shown["over"].as_bool(), shown["battery"]["on"].as_bool()),
+        (Some(70), Some(false), Some(false))
+    );
+
+    // A limit of 100 limits nothing, on the battery as well; and the lowest a limit goes is 10.
+    machine.lock().unwrap().on_battery = Some(true);
+    set(&state, json!({ "cpuLimit": 100 })).await;
+    seconds(manager, 32, 34).await;
+    assert_eq!(manager.load_state()["limit"], 100);
+    set(&state, json!({ "cpuLimit": 20 })).await;
+    seconds(manager, 34, 36).await;
+    assert_eq!(manager.load_state()["limit"], 10);
+    let refused =
+        dispatch(&state, "settings.set", &json!({ "cpuLimitOnBattery": "yes" })).await.unwrap_err().to_string();
+    assert!(refused.contains("on or off"), "{refused}");
 }

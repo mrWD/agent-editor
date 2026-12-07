@@ -483,6 +483,15 @@ short burst is no reason to act.
 - **Never held back:** the task a window shows, the last task that is
   working, a task that waits for your answer (its commands may still be
   slowed), and a task you let go by hand or wrote to.
+- **A task that matters** is marked "Important" on its row in the header's
+  panel. Its turn to be held back comes after every task without the mark,
+  whatever it takes; it is last in the queue, not out of it.
+- **On battery** the limit on the processor can be twenty points lower: the
+  switch "A lower limit on battery" under the limit. A limit of 70% is then
+  50% while the computer runs on its battery and 70% again when it is
+  plugged in; the header shows the limit that counts and says why. What the
+  computer draws its power from is asked every half a minute (`pmset` on
+  macOS, `/sys/class/power_supply` on Linux).
 - **Under the limit by ten points for half a minute** the tasks are let go
   one by one, the last one held first. No task is held longer than ten
   minutes: then it goes on and the next one takes its place.

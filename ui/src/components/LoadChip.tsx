@@ -2,6 +2,7 @@ import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js'
 import { taskHref } from '../app/router';
 import {
   anyOver,
+  batteryNote,
   chipLabel,
   chipText,
   fullest,
@@ -11,6 +12,7 @@ import {
   POOL_NAMES,
   processorText,
   releaseTask,
+  setImportant,
   standing,
 } from '../core/load';
 import { state } from '../core/store';
@@ -48,6 +50,13 @@ export function LoadChip(): JSX.Element {
     releaseTask(taskId).catch((error: unknown) => setProblem(error instanceof Error ? error.message : String(error)));
   };
   const titleOf = (taskId: string) => state.tasks[taskId]?.info.title;
+  const important = (taskId: string) => load()?.important.includes(taskId) ?? false;
+  const mark = (taskId: string) => {
+    setProblem(null);
+    setImportant(taskId, !important(taskId)).catch((error: unknown) =>
+      setProblem(error instanceof Error ? error.message : String(error)),
+    );
+  };
 
   // Read anew wherever it is shown: the core says the load again every few seconds.
   const now = () => load()!;
@@ -67,6 +76,9 @@ export function LoadChip(): JSX.Element {
       <p class="soft" role="status">
         {standing(now())}
       </p>
+      <Show when={batteryNote(now())}>
+        <p class="soft">{batteryNote(now())}</p>
+      </Show>
       <Show when={processorText(now())}>
         <ul class="load-shares" aria-label="What takes it">
           <For each={now().tasks}>
@@ -75,6 +87,16 @@ export function LoadChip(): JSX.Element {
                 <a href={taskHref(task.taskId)} onClick={() => setOpen(false)}>
                   {task.title}
                 </a>
+                {/* A task that matters is held back after all the others. */}
+                <button
+                  type="button"
+                  class="btn tiny load-important"
+                  aria-pressed={important(task.taskId)}
+                  title="An important task is held back after all the others"
+                  onClick={() => mark(task.taskId)}
+                >
+                  Important
+                </button>
                 <span class="mono">{task.share}%</span>
               </li>
             )}
