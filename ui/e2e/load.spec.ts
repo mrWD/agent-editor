@@ -105,10 +105,10 @@ test.describe('A limit on the processor', () => {
 
     // In the task: the line of the editor with the numbers, and the agent's answer to it.
     await app.openTask(taskId);
-    // The line stands in the conversation, and in "where you stopped" above it too.
+    // The line stands in the conversation, and in "where you stopped" above it too, there with when it was said.
     const asked = app.conversation.getByText(/^The editor asked Practice agent to lighten the load: /).first();
     await expect(asked).toHaveText(
-      /the processor has been above your limit of 70% for \d+ s \(85% now\), and what this task runs took 40% of the machine\. It is asked once\.$/,
+      /the processor has been above your limit of 70% for \d+ s \(85% now\), and what this task runs took 40% of the machine\. It is asked once\./,
     );
     // The agent took it as a turn of its own and has finished it.
     await app.turnEnds();
@@ -175,10 +175,11 @@ test.describe('A task the editor holds back', () => {
     // Both steps are lines of the task's conversation, with the numbers.
     await app.openTask(teamTask);
     const pane = app.page.getByRole('complementary', { name: /^Conversation with / });
-    await expect(pane.getByText(/^Held by the editor after this turn: /)).toHaveText(
-      /the processor has been above your limit of 70% for \d+ s \(90% now\), and what this task runs took 40% of the machine\. The turn that is under way finishes; the next one begins when the load falls\. Nothing is lost\.$/,
+    // Each may stand twice: in the conversation, and in "where you stopped" above it.
+    await expect(pane.getByText(/^Held by the editor after this turn: /).first()).toHaveText(
+      /the processor has been above your limit of 70% for \d+ s \(90% now\), and what this task runs took 40% of the machine\. The turn that is under way finishes; the next one begins when the load falls\. Nothing is lost\./,
     );
-    await expect(pane.getByText('Let go: you let this task go on.')).toBeVisible();
+    await expect(pane.getByText('Let go: you let this task go on.').first()).toBeVisible();
     await core.request('team.stop', { taskId: teamTask });
   });
 });
