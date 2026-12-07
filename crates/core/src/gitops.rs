@@ -634,6 +634,14 @@ pub fn snapshot_tree(root: &Path) -> Result<String> {
         // file, so only the files that changed are read again.
         if index.is_file() {
             std::fs::copy(&index, &temp).context("Could not copy the index")?;
+            // Git takes a file for unchanged when its length and the second it was last changed
+            // still hold, unless the file is as new as the index itself: then it reads the file.
+            // A copy is a new file on Linux, newer than every file in it, so a change of the same
+            // length made in the second the index was written would be missed. The copy is given
+            // the time of the original.
+            if let Ok(written) = std::fs::metadata(&index).and_then(|index| index.modified()) {
+                let _ = std::fs::File::options().write(true).open(&temp).and_then(|copy| copy.set_modified(written));
+            }
         } else if rev(root, "HEAD").is_some() {
             with_temp(&["read-tree", "HEAD"])?;
         }
@@ -1327,6 +1335,46 @@ mod tests {
         assert!(refused.contains("gone.txt") && refused.contains("Nothing was changed"), "{refused}");
         assert_eq!(std::fs::read_to_string(dir.join("gone.txt")).unwrap(), "the task's version\n");
         assert!(changes(&dir).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_rewritten_to_the_same_size_in_the_second_git_last_looked_is_in_the_snapshot() {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        let dir = repo("same-second");
+        let (file, index) = (dir.join("gone.txt"), dir.join(".git/index"));
+        let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let next_second = || std::thread::sleep(Duration::from_millis(1010 - u64::from(now().subsec_millis())));
+        let changed_at = |path: &Path| {
+            std::fs::metadata(path).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs()
+        };
+        // Git keeps when a file was last changed and how long it is, and takes a file for unchanged
+        // when both still hold. It keeps the time to the second, so a change of the same length in
+        // the second git wrote its notes can only be told by reading the file, which git does for a
+        // file as new as its notes. Three things have to fall into one second for this: git's
+        // notes, the file as git saw it, and the change. Tried until they do.
+        let mut written = None;
+        for attempt in 0..20 {
+            next_second();
+            std::fs::write(&file, format!("a{attempt:02}\n")).unwrap();
+            git(&dir, &["add", "-A"]).unwrap();
+            let rewritten = format!("b{attempt:02}\n");
+            std::fs::write(&file, &rewritten).unwrap();
+            if changed_at(&file) == changed_at(&index) && now().as_secs() == changed_at(&index) {
+                written = Some(rewritten);
+                break;
+            }
+        }
+        let Some(written) = written else {
+            // A computer too busy to do three small things within one second shows nothing here.
+            eprintln!("skipped: the three steps never fell into one second");
+            return;
+        };
+        // The snapshot is taken in a later second, as it is when a person or an agent did the change.
+        next_second();
+        let tree = snapshot_tree(&dir).unwrap();
+        let kept = git(&dir, &["show", &format!("{tree}:gone.txt")]).unwrap();
+        assert_eq!(kept, written, "the snapshot holds the file as it is now");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
