@@ -1,6 +1,6 @@
 import { ChoiceSelects, createChoices } from '../components/AgentChoices';
 import { createDetails, DetailDock, IssuePanel, RequestPanel } from '../components/DetailPanel';
-import { SentryIssues } from '../components/SentryIssues';
+import { createSentry, SentryConnect, SentryIssues } from '../components/SentryIssues';
 import { requestName, type Detail } from '../core/details';
 import { refreshRequests, requests, requestsLoaded } from '../core/requests';
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
@@ -388,6 +388,10 @@ export function Issues(): JSX.Element {
       setTeamOf(null);
     });
 
+  /** What is known of Sentry: its card stands at the head of the screen, its errors are a list of their own. */
+  const sentry = createSentry();
+  const sentryOn = () => sentry.status()?.connected === true;
+
   /** One line on what is connected, so nothing has to be guessed. */
   const connected = createMemo(() => {
     const status = services();
@@ -396,6 +400,7 @@ export function Issues(): JSX.Element {
     if (status.github.signedIn) parts.push('GitHub');
     if (status.gitlab.signedIn) parts.push('GitLab');
     if (status.linear.hasKey) parts.push('Linear');
+    if (sentryOn()) parts.push('Sentry');
     if (parts.length === 0) return 'Nothing is connected yet.';
     return `${parts.join(', ')} ${parts.length === 1 ? 'is' : 'are'} connected.`;
   });
@@ -403,9 +408,12 @@ export function Issues(): JSX.Element {
   /** The list on show, as it can be shown now: one that is gone from the screen is all of them. */
   const sectionNow = () => {
     if (section() === 'mine') return mine() ? 'mine' : 'all';
+    if (section() === 'sentry') return sentryOn() ? 'sentry' : 'all';
     return (projects() ?? []).some((project) => project.projectId === section()) ? section() : 'all';
   };
   const shows = (id: string) => sectionNow() === 'all' || sectionNow() === id;
+  /** How many lists the screen has to pick among: one for each project, what is assigned in Linear, the errors of Sentry. */
+  const lists = () => (projects() ?? []).length + (mine() ? 1 : 0) + (sentryOn() ? 1 : 0);
   /** Every issue of the lists that are on show, for what the filters offer. */
   const listed = (): Issue[] => [
     ...(shows('mine') ? (mine()?.issues ?? []) : []),
@@ -530,9 +538,9 @@ export function Issues(): JSX.Element {
             </Show>
           </div>
           {/* Which list is on show, and which of its issues: one list at a time reads better than three one under another. */}
-          <Show when={(projects() ?? []).length + (mine() ? 1 : 0) > 1 || states().length > 1 || cycles().length > 0}>
+          <Show when={lists() > 1 || states().length > 1 || cycles().length > 0}>
             <div class="issues-pick">
-              <Show when={(projects() ?? []).length + (mine() ? 1 : 0) > 1}>
+              <Show when={lists() > 1}>
                 <div class="switcher" role="group" aria-label="Which list to show">
                   <button type="button" aria-pressed={sectionNow() === 'all'} onClick={() => setSection('all')}>
                     All
@@ -555,6 +563,12 @@ export function Issues(): JSX.Element {
                       </button>
                     )}
                   </For>
+                  {/* The errors of Sentry come after a hundred issues in "All": here they are one press away. */}
+                  <Show when={sentryOn()}>
+                    <button type="button" aria-pressed={sectionNow() === 'sentry'} onClick={() => setSection('sentry')}>
+                      Sentry errors <span class="count">{sentry.count()}</span>
+                    </button>
+                  </Show>
                 </div>
               </Show>
               <span class="grow" />
@@ -674,6 +688,9 @@ export function Issues(): JSX.Element {
               </>
             )}
           </Show>
+
+          {/* Sentry is not found by hunting: its card is here whether it is connected or not. */}
+          <SentryConnect sentry={sentry} onShow={() => setSection('sentry')} />
 
           <Show when={shows('mine') && mine()}>
             {(linear) => (
@@ -954,8 +971,9 @@ export function Issues(): JSX.Element {
           </For>
 
           {/* The errors of Sentry are a list of their own: on show with all of them, not under one project's. */}
-          <Show when={sectionNow() === 'all'}>
+          <Show when={shows('sentry')}>
             <SentryIssues
+              sentry={sentry}
               agentId={chosenAgent()}
               options={choices.choices()}
               onlyFree={filter() === 'free'}

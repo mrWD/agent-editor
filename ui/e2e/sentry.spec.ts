@@ -3,6 +3,10 @@ import type { AddressInfo } from 'node:net';
 import { expect, test, type App } from './support/fixtures';
 
 const TOKEN = 'sntryu_good';
+/** The token the stand-in gives to a sign-in through the browser that was approved. */
+const SIGNED_IN = 'signed_in';
+/** The name the core of the tests signs in under (`AE_SENTRY_CLIENT`). */
+const CLIENT = 'ae-tests';
 
 const ISSUE = {
   id: '4001',
@@ -52,6 +56,7 @@ const EVENT = {
 
 /** What the stand-in answers to each address it knows, for whoever shows the token. */
 const ANSWERS: Record<string, unknown> = {
+  '/api/0/organizations/': [{ slug: 'acme', name: 'Acme' }],
   '/api/0/organizations/acme/': { slug: 'acme' },
   '/api/0/organizations/acme/projects/': [
     { slug: 'shop-web', name: 'Shop web' },
@@ -62,24 +67,77 @@ const ANSWERS: Record<string, unknown> = {
   '/api/0/organizations/acme/issues/4001/events/latest/': EVENT,
 };
 
-/** A server of the test's own that answers as Sentry does. The real one is never reached. */
-async function startSentry(): Promise<{ url: string; server: Server }> {
+type StandIn = {
+  url: string;
+  server: Server;
+  /** What the user does on Sentry's page of a sign-in: from then on the one who waits is given a token. */
+  approve: () => void;
+};
+
+/**
+ * A server of the test's own that answers as Sentry does, and signs in through the browser as
+ * Sentry documents it (RFC 8628). The real one is never reached.
+ */
+async function startSentry(): Promise<StandIn> {
+  let approved = false;
   const server = createServer((request, response) => {
     const path = (request.url ?? '').split('?')[0]!;
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const answer = (status: number, body: unknown) => {
+      response.writeHead(status, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(body));
+    };
+    if (request.method === 'POST') {
+      let sent = '';
+      request.on('data', (chunk) => (sent += String(chunk)));
+      request.on('end', () => {
+        const form = new URLSearchParams(sent);
+        if (form.get('client_id') !== CLIENT) return answer(400, { error: 'invalid_client' });
+        if (path === '/oauth/device/code/') {
+          return answer(200, {
+            device_code: 'device-1',
+            user_code: 'ABCD-EFGH',
+            verification_uri: `${url}/oauth/device/`,
+            verification_uri_complete: `${url}/oauth/device/?user_code=ABCD-EFGH`,
+            expires_in: 600,
+            interval: 1,
+          });
+        }
+        if (path === '/oauth/token/' && form.get('device_code') === 'device-1') {
+          return approved
+            ? answer(200, { access_token: SIGNED_IN, refresh_token: 'renew-1' })
+            : answer(400, { error: 'authorization_pending' });
+        }
+        answer(400, { error: 'invalid_grant' });
+      });
+      return;
+    }
+    // The page a sign-in is approved on: the test approves by `approve`, so it only has to be there.
+    if (path === '/oauth/device/') {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      return response.end('<title>Sentry</title><p>Approve the sign-in.</p>');
+    }
     const known = ANSWERS[path];
-    const status = request.headers.authorization !== `Bearer ${TOKEN}` ? 401 : known === undefined ? 404 : 200;
-    response.writeHead(status, { 'content-type': 'application/json' });
-    response.end(JSON.stringify(status === 200 ? known : { detail: 'no' }));
+    const shown = request.headers.authorization;
+    const let_in = shown === `Bearer ${TOKEN}` || shown === `Bearer ${SIGNED_IN}`;
+    const status = !let_in ? 401 : known === undefined ? 404 : 200;
+    answer(status, status === 200 ? known : { detail: 'no' });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, server };
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    server,
+    approve: () => {
+      approved = true;
+    },
+  };
 }
 
 const card = (app: App) => app.page.getByRole('region', { name: 'Sentry', exact: true });
 
 test.describe('Errors from Sentry', () => {
   test.use({ freshCore: true });
-  let sentry: { url: string; server: Server };
+  let sentry: StandIn;
   test.beforeEach(async () => {
     sentry = await startSentry();
   });
@@ -95,19 +153,22 @@ test.describe('Errors from Sentry', () => {
     await app.addProject(shop.dir);
     await app.page.goto(`${app.core.url}/#/issues`);
 
+    // The organization may be given as the address of any page of it: its name is read out of that.
     // A token Sentry does not take is said to be one, and nothing is connected.
-    await card(app).getByLabel('Sentry organization').fill('acme');
+    await card(app).getByText('A Sentry of your own, or a certain organization').click();
+    await card(app).getByLabel('Sentry organization').fill('https://acme.sentry.io/issues/?project=1');
     await card(app).getByLabel('Address of your own Sentry').fill(sentry.url);
-    await card(app).getByLabel('Sentry auth token').fill('sntryu_bad');
+    await card(app).getByLabel('Paste the token here').fill('sntryu_bad');
     await card(app).getByRole('button', { name: 'Connect Sentry' }).click();
     await expect(app.page.getByRole('alert').filter({ hasText: 'Sentry did not accept the token' })).toBeVisible();
-    await card(app).getByLabel('Sentry auth token').fill(TOKEN);
+    await card(app).getByLabel('Paste the token here').fill(TOKEN);
     await card(app).getByRole('button', { name: 'Connect Sentry' }).click();
     await expect(card(app)).toContainText(`Connected to Sentry, organization acme at ${sentry.url}.`);
     // The token is on this computer and nowhere on the page.
     await expect(app.page.locator('body')).not.toContainText(TOKEN);
 
-    // Each project is joined to one of Sentry's, picked from the organization's own.
+    // Each project is joined to one of Sentry's, picked from the organization's own. Connecting
+    // put the errors on show, so the way to that is not looked for at the foot of the screen.
     const errors = app.page.getByRole('region', { name: `Errors of ${shop.name} in Sentry` });
     await expect(errors).toContainText('not joined to a project of Sentry yet');
     await errors.getByRole('button', { name: 'Pick its Sentry project' }).click();
@@ -150,5 +211,71 @@ test.describe('Errors from Sentry', () => {
     await card(app).getByRole('button', { name: 'Forget the token' }).click();
     await expect(card(app).getByRole('button', { name: 'Connect Sentry' })).toBeVisible();
     await expect(errors).toHaveCount(0);
+  });
+
+  test('SE-05 SE-06 SE-07 the card of Sentry heads the screen and says the steps, a token alone finds the organization, and a sign-in through the browser needs nothing typed', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.addProject(shop.dir);
+    await app.page.goto(`${app.core.url}/#/issues`);
+
+    // Not connected, the card says what Sentry is for here and what to do, a step at a time. It
+    // stands above the lists of issues, not under them.
+    await expect(card(app)).toContainText('Connect Sentry to see the errors of your running app here');
+    await expect(card(app).getByRole('listitem')).toHaveCount(2);
+    await expect(card(app).getByRole('listitem').first()).toContainText(
+      'Give it Read for Project, Issue & Event and Organization',
+    );
+    const lists = app.page.locator('section.stage').first();
+    const above = await card(app).evaluate(
+      (one, other) => !other || !!(one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING),
+      await lists.elementHandle({ timeout: 2000 }).catch(() => null),
+    );
+    expect(above).toBe(true);
+    // The token is made at Sentry's own, or at the user's when they named theirs.
+    const tokens = card(app).getByRole('link', { name: 'Open Sentry' });
+    await expect(tokens).toHaveAttribute('href', 'https://sentry.io/settings/account/api/auth-tokens/');
+    await card(app).getByText('A Sentry of your own, or a certain organization').click();
+    await card(app).getByLabel('Address of your own Sentry').fill(sentry.url);
+    await expect(tokens).toHaveAttribute('href', `${sentry.url}/settings/account/api/auth-tokens/`);
+
+    // A token is all that is pasted: the organization it sees is found by it.
+    await card(app).getByLabel('Paste the token here').fill(TOKEN);
+    await card(app).getByRole('button', { name: 'Connect Sentry' }).click();
+    await expect(card(app)).toContainText(
+      `Connected to Sentry, organization acme at ${sentry.url}. The token is kept on this computer.`,
+    );
+    await expect(app.page.locator('.issues-status')).toContainText('Sentry');
+    // Connected with no project joined yet, the card leads to where they are joined.
+    await card(app).getByRole('button', { name: 'Pick the Sentry projects' }).click();
+    await expect(app.page.getByRole('region', { name: `Errors of ${shop.name} in Sentry` })).toBeVisible();
+    await card(app).getByRole('button', { name: 'Forget the token' }).click();
+
+    // Signing in: Sentry opens in the browser with a code, and the card says the same code and waits.
+    const opened = app.page.waitForEvent('popup');
+    await card(app).getByRole('button', { name: 'Sign in with Sentry' }).click();
+    const waiting = card(app).getByRole('status');
+    await expect(waiting).toContainText('Sentry is open in your browser and shows the code ABCD-EFGH.');
+    const page = `${sentry.url}/oauth/device/?user_code=ABCD-EFGH`;
+    await expect(waiting.getByRole('link', { name: 'Open Sentry again' })).toHaveAttribute('href', page);
+    const popup = await opened;
+    expect(popup.url()).toBe(page);
+    await popup.close();
+    // Given up, the steps are back; begun again and approved in Sentry, it connects by itself.
+    await waiting.getByRole('button', { name: 'Cancel' }).click();
+    await expect(card(app).getByRole('button', { name: 'Sign in with Sentry' })).toBeVisible();
+    const again = app.page.waitForEvent('popup');
+    await card(app).getByRole('button', { name: 'Sign in with Sentry' }).click();
+    await (await again).close();
+    await expect(waiting).toBeVisible();
+    sentry.approve();
+    await expect(card(app)).toContainText(
+      `Connected to Sentry, organization acme at ${sentry.url}. You signed in through your browser.`,
+    );
+    await expect(app.page.locator('body')).not.toContainText(SIGNED_IN);
+    await card(app).getByRole('button', { name: 'Sign out of Sentry' }).click();
+    await expect(card(app).getByRole('button', { name: 'Sign in with Sentry' })).toBeVisible();
   });
 });
