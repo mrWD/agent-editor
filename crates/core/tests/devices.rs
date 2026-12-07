@@ -50,6 +50,22 @@ case "$1 $2" in
     cat "$here/screen.png" > "$6"
     echo "Wrote screenshot to: $6" >&2 ;;
   "simctl ui") exit 0 ;;
+  "simctl install")
+    if [ -f "$here/will-not-install" ]; then
+      echo "An error was encountered processing the command (code=1): This app could not be installed at this time." >&2; exit 1
+    fi
+    echo "$4" > "$here/$3.installed" ;;
+  "plutil -extract")
+    # The last word is the Info.plist. What the app calls itself lies in a file beside it: a real
+    # Info.plist of a built app is not text, which is why the core asks a tool.
+    for word in "$@"; do last="$word"; done
+    cat "$(dirname "$last")/bundle-id" 2>/dev/null || {
+      echo "$last: Could not extract value, error: No value at that key path or invalid key path: CFBundleIdentifier" >&2; exit 1
+    } ;;
+  "simctl launch")
+    if [ -f "$here/will-not-launch" ]; then echo "The request to open \"$5\" failed." >&2; exit 4; fi
+    echo "$5" > "$here/$4.launched"
+    echo "$5: 4242" ;;
   "open -a") exit 0 ;;
   *) echo "unexpected call: $*" >&2; exit 2 ;;
 esac
@@ -85,6 +101,20 @@ case "$1 $2" in
     echo "$last" > "$here/$serial.url"
     echo "Starting: Intent { act=android.intent.action.VIEW }" ;;
   "exec-out screencap") cat "$here/screen.png" ;;
+  "install -r")
+    for word in "$@"; do last="$word"; done
+    echo "Performing Streamed Install"
+    if [ -f "$here/will-not-install" ]; then
+      echo "adb: failed to install $last: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package signatures do not match newer version]" >&2; exit 1
+    fi
+    # An older adb says that it failed and ends as if all were well.
+    if [ -f "$here/says-failure" ]; then echo "Failure [INSTALL_FAILED_OLDER_SDK]"; exit 0; fi
+    echo "$last" > "$here/$serial.installed"
+    echo "Success" ;;
+  "shell monkey")
+    if [ -f "$here/nothing-to-start" ]; then echo "** No activities found to run, monkey aborted." >&2; exit 0; fi
+    echo "$4" > "$here/$serial.launched"
+    echo "Events injected: 1" ;;
   *) echo "unexpected call: $*" >&2; exit 2 ;;
 esac
 "#;
@@ -152,8 +182,17 @@ fn stand_ins(sandbox: &Sandbox) -> (Arc<Previews>, PathBuf) {
     std::fs::write(tools.join("emulators.txt"), emulators).unwrap();
     std::fs::write(tools.join(format!("{EMULATOR}.name")), "Pixel_9_API_35\n").unwrap();
     let browser = Some(PathBuf::from("/nonexistent/ae-test/browser"));
-    let previews =
-        Previews::with_tools(Tools { browser, xcrun: Some(xcrun), adb: Some(adb), emulator, idb, ..Tools::default() });
+    // Where "Xcode" keeps its builds: a folder of the test's own, empty until a test puts one there.
+    let derived_data = Some(tools.join("DerivedData"));
+    let previews = Previews::with_tools(Tools {
+        browser,
+        xcrun: Some(xcrun),
+        adb: Some(adb),
+        emulator,
+        idb,
+        derived_data,
+        ..Tools::default()
+    });
     (Arc::new(previews), tools)
 }
 
@@ -186,6 +225,40 @@ fn note(tools: &Path, file: &str) -> String {
 
 async fn open(state: &AppState, task_id: &str, kind: &str, id: &str, address: &str) -> anyhow::Result<Value> {
     dispatch(state, "devices.open", &json!({ "taskId": task_id, "kind": kind, "id": id, "address": address })).await
+}
+
+async fn install(state: &AppState, task_id: &str, kind: &str, id: &str, path: &str) -> anyhow::Result<Value> {
+    dispatch(state, "devices.install", &json!({ "taskId": task_id, "kind": kind, "id": id, "path": path })).await
+}
+
+async fn builds(state: &AppState, task_id: &str, kind: &str) -> Vec<Value> {
+    let found = dispatch(state, "devices.builds", &json!({ "taskId": task_id, "kind": kind })).await.unwrap();
+    assert_eq!(found["kind"], kind);
+    found["builds"].as_array().unwrap().clone()
+}
+
+/// An app as a build for the simulator leaves it, in the folder of a task: a folder with an
+/// Info.plist, and beside that what the `plutil` stand-in says the app calls itself.
+fn built_app(folder: &Path, app: &str, bundle: Option<&str>) -> PathBuf {
+    let app = folder.join(app);
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("Info.plist"), "bplist00").unwrap();
+    if let Some(bundle) = bundle {
+        std::fs::write(app.join("bundle-id"), format!("{bundle}\n")).unwrap();
+    }
+    app
+}
+
+/// An .apk as Gradle leaves it, with the note beside it that says what the app calls itself.
+fn built_apk(folder: &Path, apk: &str, package: Option<&str>) -> PathBuf {
+    let apk = folder.join(apk);
+    std::fs::create_dir_all(apk.parent().unwrap()).unwrap();
+    std::fs::write(&apk, "PK").unwrap();
+    if let Some(package) = package {
+        let note = json!({ "version": 3, "applicationId": package, "elements": [{ "outputFile": "app-debug.apk" }] });
+        std::fs::write(apk.with_file_name("output-metadata.json"), note.to_string()).unwrap();
+    }
+    apk
 }
 
 async fn close(state: &AppState, task_id: &str) {
@@ -747,5 +820,253 @@ async fn a_simulator_is_touched_through_idb_in_points_and_says_what_it_needs_wit
     let error = input(state.clone(), json!({ "what": "tap", "x": 0.5, "y": 0.5 })).await.unwrap_err();
     assert_eq!(error, NEEDS_IDB);
     assert_eq!(asked(&tools, "idb").len(), before, "the real idb is never looked for next to a stand-in");
+    state.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn an_app_built_for_the_simulator_is_found_installed_started_and_left_installed() {
+    let sandbox = Sandbox::new("devices-build-ios");
+    let (state, task_id, tools) = core_with_devices(&sandbox).await;
+    let folder = state.manager.cwd(&task_id).unwrap();
+
+    // Nothing was built yet, and looking builds nothing and asks no tool.
+    assert!(builds(&state, &task_id, "ios").await.is_empty());
+    assert!(asked(&tools, "xcrun").is_empty());
+
+    let products = "build/Build/Products";
+    let app = built_app(&folder, &format!("{products}/Debug-iphonesimulator/Shop.app"), Some("com.example.shop"));
+    built_app(&folder, &format!("{products}/Debug-iphoneos/Shop.app"), Some("com.example.shop"));
+    let found = builds(&state, &task_id, "ios").await;
+    assert_eq!(found.len(), 1, "the one for a phone itself is not for a simulator: {found:?}");
+    assert_eq!(found[0]["name"], "Shop.app");
+    assert_eq!(found[0]["where"], "build/Build/Products/Debug-iphonesimulator");
+    assert_eq!(found[0]["path"], app.to_string_lossy().as_ref());
+    assert!(found[0]["builtAt"].as_u64().is_some_and(|at| at > 0));
+
+    // The simulator that is off is started, the build is installed on it and the app started by
+    // what its Info.plist says it calls itself.
+    let path = found[0]["path"].as_str().unwrap();
+    let shown = install(&state, &task_id, "ios", OFF, path).await.unwrap();
+    assert_eq!(
+        shown,
+        json!({
+            "kind": "ios", "id": OFF, "name": "iPhone 17 Pro", "address": "Shop.app", "startedHere": true,
+            "touch": true, "touchNeeds": null,
+            "app": { "name": "Shop.app", "id": "com.example.shop", "started": true, "note": null }
+        })
+    );
+    assert_eq!(note(&tools, &format!("{OFF}.installed")), app.to_string_lossy());
+    assert_eq!(note(&tools, &format!("{OFF}.launched")), "com.example.shop");
+    let calls = asked(&tools, "xcrun");
+    let order: Vec<usize> = [
+        format!("simctl bootstatus {OFF} -b"),
+        format!("simctl install {OFF} {}", app.display()),
+        format!("plutil -extract CFBundleIdentifier raw -o - {}/Info.plist", app.display()),
+        format!("simctl launch --terminate-running-process {OFF} com.example.shop"),
+    ]
+    .iter()
+    .map(|call| calls.iter().position(|made| made == call).unwrap_or_else(|| panic!("{call} in {calls:?}")))
+    .collect();
+    assert!(order.is_sorted(), "{calls:?}");
+    assert!(!calls.iter().any(|call| call.starts_with("simctl openurl")), "an app of its own has no address");
+
+    // Its screen is the same picture of the same screen.
+    let screen = dispatch(&state, "devices.screen", &json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(screen["png"], PIXEL);
+
+    // Asked again, as Reload does after another build: installed and started again, on the simulator as it is.
+    install(&state, &task_id, "ios", OFF, "build/Build/Products/Debug-iphonesimulator/Shop.app").await.unwrap();
+    let calls = asked(&tools, "xcrun");
+    assert_eq!(calls.iter().filter(|call| call.starts_with("simctl install")).count(), 2, "{calls:?}");
+    assert_eq!(calls.iter().filter(|call| call.starts_with("simctl bootstatus")).count(), 1, "{calls:?}");
+
+    // The tab goes back to the address of an app that runs here: the same simulator stays on for it.
+    open(&state, &task_id, "ios", OFF, "localhost:3000").await.unwrap();
+    assert_eq!(note(&tools, &format!("{OFF}.url")), "http://localhost:3000/");
+    assert_eq!(asked(&tools, "xcrun").iter().filter(|call| call.starts_with("simctl shutdown")).count(), 0);
+
+    // Leaving shuts down the simulator the core started. The app is not taken off it.
+    close(&state, &task_id).await;
+    assert_eq!(note(&tools, &format!("{OFF}.state")), "Shutdown");
+    let calls = asked(&tools, "xcrun");
+    assert!(!calls.iter().any(|call| call.contains("uninstall") || call.contains("terminate ")), "{calls:?}");
+    state.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_build_xcode_kept_elsewhere_is_listed_and_one_without_a_name_is_installed_and_not_started() {
+    let sandbox = Sandbox::new("devices-build-derived");
+    let (state, task_id, tools) = core_with_devices(&sandbox).await;
+    let folder = state.manager.cwd(&task_id).unwrap();
+
+    // What Xcode built from a project of this task, in its own place; and what it built from elsewhere.
+    let derived = tools.join("DerivedData");
+    let plist = |from: &Path| {
+        format!(
+            "<plist version=\"1.0\"><dict><key>WorkspacePath</key><string>{}</string></dict></plist>",
+            from.display()
+        )
+    };
+    let ours = built_app(&derived, "Shop-abc/Build/Products/Debug-iphonesimulator/Shop.app", None);
+    std::fs::write(derived.join("Shop-abc/info.plist"), plist(&folder.join("Shop.xcodeproj"))).unwrap();
+    built_app(&derived, "Other-def/Build/Products/Debug-iphonesimulator/Other.app", Some("com.example.other"));
+    std::fs::write(derived.join("Other-def/info.plist"), plist(&sandbox.0.join("elsewhere/Other.xcodeproj"))).unwrap();
+
+    let found = builds(&state, &task_id, "ios").await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["where"], "Xcode's DerivedData, Debug-iphonesimulator");
+    assert_eq!(found[0]["path"], ours.to_string_lossy().as_ref());
+
+    // Its Info.plist does not say what the app calls itself: it is installed, and the tab says what is left to do.
+    let shown = install(&state, &task_id, "ios", RUNNING, found[0]["path"].as_str().unwrap()).await.unwrap();
+    assert_eq!(shown["startedHere"], false);
+    assert_eq!(
+        shown["app"],
+        json!({
+            "name": "Shop.app", "id": null, "started": false,
+            "note": "Shop.app is installed. It was not started from here: its Info.plist does not say what the app calls itself. Open it on the simulator."
+        })
+    );
+    assert_eq!(note(&tools, &format!("{RUNNING}.installed")), ours.to_string_lossy());
+    assert!(!asked(&tools, "xcrun").iter().any(|call| call.starts_with("simctl launch")));
+    // The screen is shown all the same: the app can be opened on it by hand.
+    dispatch(&state, "devices.screen", &json!({ "taskId": task_id })).await.unwrap();
+    close(&state, &task_id).await;
+    assert_eq!(note(&tools, &format!("{RUNNING}.state")), "Booted", "it ran before and stays on");
+    state.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_simulator_that_will_not_take_or_start_the_build_says_so_and_does_not_stay_running_for_it() {
+    let sandbox = Sandbox::new("devices-build-refused");
+    let (state, task_id, tools) = core_with_devices(&sandbox).await;
+    let folder = state.manager.cwd(&task_id).unwrap();
+    built_app(&folder, "out/Shop.app", Some("com.example.shop"));
+    std::fs::write(folder.join("out/notes.txt"), "").unwrap();
+
+    // What is not a build is refused before any device is asked anything.
+    let error = install(&state, &task_id, "ios", OFF, "out/notes.txt").await.unwrap_err().to_string();
+    assert!(error.starts_with("out/notes.txt is not an app built for the simulator"), "{error}");
+    let error = install(&state, &task_id, "ios", OFF, "").await.unwrap_err().to_string();
+    assert_eq!(error, "Pick an app that was built for the simulator, or give the path of one.");
+    assert!(asked(&tools, "xcrun").is_empty());
+
+    // The simulator refuses it, in its own words; the one the core started for it is shut down again.
+    std::fs::write(tools.join("will-not-install"), "").unwrap();
+    let error = install(&state, &task_id, "ios", OFF, "out/Shop.app").await.unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "iPhone 17 Pro did not take Shop.app. xcrun said: An error was encountered processing the command (code=1): This app could not be installed at this time."
+    );
+    assert_eq!(note(&tools, &format!("{OFF}.state")), "Shutdown");
+    let error = dispatch(&state, "devices.screen", &json!({ "taskId": task_id })).await.unwrap_err().to_string();
+    assert_eq!(error, "No device is on show for this task. Pick one again.");
+    std::fs::remove_file(tools.join("will-not-install")).unwrap();
+
+    // It is installed and will not start.
+    std::fs::write(tools.join("will-not-launch"), "").unwrap();
+    let error = install(&state, &task_id, "ios", RUNNING, "out/Shop.app").await.unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "iPad Air took Shop.app and did not start it. xcrun said: The request to open \"com.example.shop\" failed."
+    );
+    assert_eq!(note(&tools, &format!("{RUNNING}.state")), "Booted", "one that ran before is never shut down");
+    state.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn an_apk_is_found_installed_on_an_emulator_and_started_without_a_way_to_any_port() {
+    let sandbox = Sandbox::new("devices-build-android");
+    let (state, task_id, tools) = core_with_devices(&sandbox).await;
+    let folder = state.manager.cwd(&task_id).unwrap();
+    let apk = built_apk(&folder, "android/app/build/outputs/apk/debug/app-debug.apk", Some("com.example.shop.debug"));
+    built_apk(&folder, "android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk", None);
+
+    let found = builds(&state, &task_id, "android").await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["name"], "app-debug.apk");
+    assert_eq!(found[0]["where"], "android/app/build/outputs/apk/debug");
+    assert!(builds(&state, &task_id, "ios").await.is_empty());
+
+    // The address of an app that runs here was on show first: the emulator has a way to its port.
+    open(&state, &task_id, "android", EMULATOR, "localhost:3000").await.unwrap();
+    assert_eq!(note(&tools, &format!("{EMULATOR}.reverse")), "UsbFfs tcp:3000 tcp:3000");
+
+    // The build goes onto the same emulator: the way to the port is taken back, the .apk is put over
+    // the one that is there and the app started by the name Gradle noted beside the file.
+    let shown = install(&state, &task_id, "android", EMULATOR, found[0]["path"].as_str().unwrap()).await.unwrap();
+    assert_eq!(
+        shown,
+        json!({
+            "kind": "android", "id": EMULATOR, "name": "Pixel 9 API 35", "address": "app-debug.apk",
+            "startedHere": false, "touch": true, "touchNeeds": null,
+            "app": { "name": "app-debug.apk", "id": "com.example.shop.debug", "started": true, "note": null }
+        })
+    );
+    assert_eq!(note(&tools, &format!("{EMULATOR}.reverse")), "");
+    assert_eq!(note(&tools, &format!("{EMULATOR}.installed")), apk.to_string_lossy());
+    assert_eq!(note(&tools, &format!("{EMULATOR}.launched")), "com.example.shop.debug");
+    let calls = asked(&tools, "adb");
+    assert!(calls.contains(&format!("-s {EMULATOR} install -r -t {}", apk.display())), "{calls:?}");
+    let start = format!("-s {EMULATOR} shell monkey -p com.example.shop.debug -c android.intent.category.LAUNCHER 1");
+    assert!(calls.contains(&start), "{calls:?}");
+    let screen = dispatch(&state, "devices.screen", &json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(screen["png"], PIXEL);
+
+    // Leaving takes nothing back that is not there, and the app stays.
+    let before = asked(&tools, "adb").len();
+    close(&state, &task_id).await;
+    let after = asked(&tools, "adb");
+    assert!(!after[before..].iter().any(|call| call.contains("reverse") || call.contains("uninstall")), "{after:?}");
+
+    // An .apk with no note beside it is installed, and the tab says how to open it.
+    let bare = built_apk(&folder, "downloads/build/outputs/shop.apk", None);
+    let shown = install(&state, &task_id, "android", EMULATOR, &bare.to_string_lossy()).await.unwrap();
+    assert_eq!(shown["app"]["started"], false);
+    assert_eq!(shown["app"]["id"], Value::Null);
+    let said = shown["app"]["note"].as_str().unwrap();
+    assert!(said.starts_with("shop.apk is installed. It was not started from here"), "{said}");
+    assert!(said.ends_with("Open it from the emulator's list of apps."), "{said}");
+    assert_eq!(asked(&tools, "adb").iter().filter(|call| call.contains("shell monkey")).count(), 1);
+    close(&state, &task_id).await;
+    state.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn an_emulator_that_refuses_an_apk_says_why_in_the_words_of_adb() {
+    let sandbox = Sandbox::new("devices-build-android-refused");
+    let (state, task_id, tools) = core_with_devices(&sandbox).await;
+    let folder = state.manager.cwd(&task_id).unwrap();
+    built_apk(&folder, "app/build/outputs/apk/debug/app-debug.apk", Some("com.example.shop"));
+    let path = "app/build/outputs/apk/debug/app-debug.apk";
+
+    let error = install(&state, &task_id, "android", EMULATOR, "app/build.gradle").await.unwrap_err().to_string();
+    assert_eq!(error, "app/build.gradle is not an .apk file.");
+    assert!(asked(&tools, "adb").is_empty());
+
+    std::fs::write(tools.join("will-not-install"), "").unwrap();
+    let error = install(&state, &task_id, "android", EMULATOR, path).await.unwrap_err().to_string();
+    assert!(
+        error.starts_with("Pixel 9 API 35 did not take app-debug.apk. adb said: adb: failed to install"),
+        "{error}"
+    );
+    assert!(error.ends_with("Existing package signatures do not match newer version]"), "{error}");
+    std::fs::remove_file(tools.join("will-not-install")).unwrap();
+
+    // An older adb says it failed and ends as if all were well: the words are believed, not the code.
+    std::fs::write(tools.join("says-failure"), "").unwrap();
+    let error = install(&state, &task_id, "android", EMULATOR, path).await.unwrap_err().to_string();
+    assert_eq!(error, "Pixel 9 API 35 did not take app-debug.apk. adb said: Failure [INSTALL_FAILED_OLDER_SDK]");
+    std::fs::remove_file(tools.join("says-failure")).unwrap();
+
+    // Installed, and nothing in it to start.
+    std::fs::write(tools.join("nothing-to-start"), "").unwrap();
+    let error = install(&state, &task_id, "android", EMULATOR, path).await.unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "Pixel 9 API 35 took app-debug.apk and did not start it. adb said: ** No activities found to run, monkey aborted."
+    );
+    let error = dispatch(&state, "devices.screen", &json!({ "taskId": task_id })).await.unwrap_err().to_string();
+    assert_eq!(error, "No device is on show for this task. Pick one again.");
     state.manager.stop_all().await;
 }

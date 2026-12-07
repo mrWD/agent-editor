@@ -1375,8 +1375,10 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         "db.get" | "db.set" | "db.schema" | "db.query" | "db.try" | "db.catalogue" | "db.explain"
         | "db.keepSnapshot" | "db.restore" => crate::database::command(state, method, params).await,
         "shots.state" | "shots.take" => crate::shots::command(&state.previews, manager, method, params).await,
-        "devices.list" | "devices.open" | "devices.screen" | "devices.input" | "devices.scheme" | "devices.front"
-        | "devices.close" => crate::devices::command(&state.previews, manager, method, params).await,
+        "devices.list" | "devices.open" | "devices.builds" | "devices.install" | "devices.screen" | "devices.input"
+        | "devices.scheme" | "devices.front" | "devices.close" => {
+            crate::devices::command(&state.previews, manager, method, params).await
+        }
 
         "search.files" | "search.text" => {
             let root = manager.cwd(text_param(params, "taskId")?)?;
