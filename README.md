@@ -374,6 +374,40 @@ OpenTelemetry's instrumentation itself, because both get into a service the
 same way and only one can be first. A service in a container gets the
 sampler too: its folder is mounted into the container, read only.
 
+## Size and speed in Preview
+
+"It got bigger" and "it got slower" are said of two things: what the task
+made, and what there was before. For a project that builds something or has a
+benchmark, Preview has one more thing to look at, **Perf**, which puts the
+two side by side. The second is the commit the task's branch left its base
+at: the core keeps a copy of the project as it was then, outside the project
+and taken out of git (no second working copy is registered), and runs the
+very same command there. Nothing is measured by looking. Each side is built
+or run when its button is pressed, in a terminal of the task, and what it
+printed stays on show.
+
+- **The size of the build.** The `build` script of a `package.json`, at the
+  top of the project or in a folder right under it. The folder it writes
+  (`dist`, `build`, `out`, `.next/static` and the like, or one the project
+  names) is weighed as a server sends it, packed with gzip, kind by kind:
+  scripts, styles, pages, pictures, fonts. Source maps are not counted. A
+  build names its files after what is in them, so two builds are compared by
+  the names without that mark (`assets/index-*.js`), and the files that
+  differ most are listed: what the task added, what it removed, what grew.
+- **Benchmarks.** The `bench…` scripts of a `package.json`, `cargo bench`,
+  `go test -bench`, or a command the project names itself. What a run prints
+  is read for its numbers, in the lines of Go, cargo bench, Criterion,
+  benchmark.js, Vitest and hyperfine, and the two sides stand in one table.
+  A benchmark is called faster or slower only when the time of a run differs
+  by a tenth or more: it is one run of each, on a computer that does other
+  things as well.
+
+The copy of the base is lent the packages of the task when both ask for the
+same ones (their lock files are alike). When they do not, it installs its
+own first, so a package the task added is seen in the size. The copy is
+removed when the task is finished for good. **Show it to the agent** puts a
+table before the agent with your next message.
+
 ## Infrastructure in Preview
 
 A change to a Terraform file or a manifest does nothing a page or a request
