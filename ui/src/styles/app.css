@@ -7422,6 +7422,90 @@ button.picked-source:hover {
   margin: 0 -16px -16px;
 }
 
+/* ---------- Preview of a build's size and a benchmark's speed ---------- */
+
+.perf-says {
+  max-width: 90ch;
+}
+/* One thing that is measured: its command, its two buttons, its table, what it printed. */
+.perf-one {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+.perf-table th[scope='row'] {
+  font-weight: 400;
+  color: var(--text-2);
+}
+.perf-table td,
+.perf-table thead th:not(:first-child) {
+  text-align: right;
+  white-space: nowrap;
+}
+.perf-table tr.perf-all th,
+.perf-table tr.perf-all td {
+  border-top: 1px solid var(--line-soft);
+  color: var(--text);
+  font-weight: 600;
+}
+/* Growth and more time are what one looks for; less of either is good news. */
+.perf [data-tone='grew'],
+.perf [data-tone='bad'] {
+  color: var(--red);
+}
+.perf [data-tone='shrank'],
+.perf [data-tone='good'] {
+  color: var(--green);
+}
+.perf-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.perf-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+.perf-changes li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+.perf-name {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.perf-run summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.perf-run[open] summary {
+  margin-bottom: 6px;
+}
+.perf-set {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.perf-set .field {
+  flex: 0 1 280px;
+  min-width: 0;
+}
+
 /* ---------- An agent that runs in a terminal ---------- */
 
 /* Its terminal stands where the conversation would; what the editor itself knows of the task stays above it. */
