@@ -359,6 +359,8 @@ impl Manager {
         self.empty_old_trash();
         // A team that was in the middle of a step is not any more.
         self.settle_teams();
+        // Containers that were limited for the load when the last run ended get back what they had.
+        self.load_restore_left_over();
         Ok(())
     }
 

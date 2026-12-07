@@ -604,3 +604,132 @@ async fn turning_the_limit_off_lets_everything_go_and_a_hundred_only_shows_the_l
     );
     state.manager.stop_checks(None);
 }
+
+// ----- the containers of a task's services -----
+
+/// A stand-in for Docker: it lists and measures what two files say, calls a container free of
+/// any limit unless a file says otherwise, and writes down every call.
+#[cfg(unix)]
+fn docker_stand_in(sandbox: &Sandbox) -> (ae_core::hosts::Hosts, std::path::PathBuf) {
+    let tools = sandbox.0.join("tools");
+    let script = r#"here="$(cd "$(dirname "$0")" && pwd)"
+echo "$*" >> "$here/calls.log"
+case "$1" in
+  ps) cat "$here/ps.txt" 2>/dev/null ;;
+  stats) cat "$here/stats.txt" 2>/dev/null ;;
+  inspect) cat "$here/inspect.txt" 2>/dev/null || echo "0 0 0" ;;
+esac
+exit 0
+"#;
+    let docker = fake_tool(&tools, "docker", script);
+    let missing = |name: &str| std::path::PathBuf::from(format!("/nonexistent/ae-test/{name}"));
+    let hosts =
+        ae_core::hosts::Hosts::with(missing("gh"), missing("glab"), docker, "http://127.0.0.1:9/graphql".into());
+    (hosts, tools)
+}
+
+/// What the stand-in for Docker was called with, the calls of one kind.
+#[cfg(unix)]
+fn docker_calls(tools: &std::path::Path, kind: &str) -> Vec<String> {
+    let log = std::fs::read_to_string(tools.join("calls.log")).unwrap_or_default();
+    log.lines().filter(|line| line.split(' ').next() == Some(kind)).map(str::to_string).collect()
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn the_containers_of_a_task_count_as_its_own_and_get_less_of_the_processor_and_back() {
+    let sandbox = Sandbox::new("load-containers");
+    let (hosts, tools) = docker_stand_in(&sandbox);
+    let state = AppState::new(sandbox.manager_with(hosts));
+    let manager = &state.manager;
+    let machine = machine(manager);
+    let project = manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let with_services = idle_task(manager, &project.id, "What does the limiter do?").await;
+    let plain = idle_task(manager, &project.id, "And who calls it?").await;
+    // The Run tab started services for the first task: it wrote down their compose project.
+    let noted = sandbox.data().join("run").join(&with_services);
+    std::fs::create_dir_all(&noted).unwrap();
+    std::fs::write(noted.join("project"), "ae-shop-1a2b\n").unwrap();
+    // Docker runs the task's database, which takes four tenths of the whole machine, and a
+    // container of somebody else's that is busier still.
+    let processors = std::thread::available_parallelism().unwrap().get() as f64;
+    std::fs::write(tools.join("ps.txt"), "aaa111bbb222\tae-shop-1a2b\tdb\nccc333ddd444\tsomebody-elses\tbackend\n")
+        .unwrap();
+    let percent = 40.0 * processors;
+    std::fs::write(
+        tools.join("stats.txt"),
+        format!("aaa111bbb222\t{percent:.2}%\t120MiB / 7.6GiB\nccc333ddd444\t790.00%\t2GiB / 7.6GiB\n"),
+    )
+    .unwrap();
+
+    // Without a limit Docker is not asked anything.
+    manager.load_round_at(0).await;
+    assert_eq!(docker_calls(&tools, "ps"), Vec::<String>::new());
+
+    set(&state, json!({ "cpuLimit": 70 })).await;
+    machine.lock().unwrap().busy = 90.0;
+    let mut events = manager.subscribe();
+    seconds(manager, 0, 3).await;
+    // The task's share is what its containers take; nobody else's container was asked about.
+    let shown = manager.load_state();
+    assert_eq!(
+        shown["tasks"],
+        json!([{ "taskId": with_services, "title": "What does the limiter do?", "share": 40.0 }])
+    );
+    assert_eq!(shown["other"], 50.0);
+    let asked = docker_calls(&tools, "stats");
+    assert!(asked[0].ends_with(" aaa111bbb222") && !asked[0].contains("ccc333"), "{asked:?}");
+    assert_eq!(asked.len(), 1, "Docker is asked every few looks, not at each: {asked:?}");
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "machine_load" } });
+    let report = manager.mcp_answer(&with_services, &call).unwrap()["result"]["content"][0]["text"].to_string();
+    assert!(report.contains("What this task has started takes 40%: the container “db” 40%."), "{report}");
+
+    // Over the limit: the agent is asked first, and ten seconds later the container is left half
+    // of what it was taking. What it had is written down before it is changed.
+    seconds(manager, 3, 8).await;
+    until(&mut events, &with_services, |e| state_is(e, "idle")).await;
+    seconds(manager, 8, 30).await;
+    assert_eq!(steps(manager, &with_services), ["told", "slowed"]);
+    let line = &said(manager, &with_services)[1].1;
+    assert!(line.contains("Its containers keep running, with half the processor they were taking"), "{line}");
+    let quota = (0.2 * processors * 100_000.0).round() as i64;
+    assert_eq!(
+        docker_calls(&tools, "update"),
+        [format!("update --cpu-period 100000 --cpu-quota {quota} aaa111bbb222")]
+    );
+    let kept = sandbox.store().setting("load.limited").unwrap().unwrap();
+    assert!(kept.contains("aaa111bbb222") && kept.contains(&with_services), "{kept}");
+    assert_eq!(manager.load_state()["held"][0]["slowed"], true);
+    assert_eq!(steps(manager, &plain), Vec::<String>::new());
+
+    // The load falls: the container gets back what it had, which was no limit at all.
+    machine.lock().unwrap().busy = 30.0;
+    seconds(manager, 30, 70).await;
+    assert_eq!(steps(manager, &with_services), ["told", "slowed", "released"]);
+    assert_eq!(docker_calls(&tools, "update")[1], "update --cpu-quota -1 aaa111bbb222");
+    assert_eq!(sandbox.store().setting("load.limited").unwrap(), None);
+    assert_eq!(docker_calls(&tools, "update").len(), 2, "nothing of somebody else's was ever changed");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn a_container_left_limited_by_a_run_that_ended_without_warning_gets_back_what_it_had() {
+    let sandbox = Sandbox::new("load-left-over");
+    let (hosts, tools) = docker_stand_in(&sandbox);
+    // The last run limited two containers and never let them go: one had a limit of its own, one had none.
+    let noted = json!([
+        { "taskId": "t1", "id": "aaa111bbb222", "had": { "nano": 1_500_000_000i64, "quota": 0, "period": 0 } },
+        { "taskId": "t2", "id": "ccc333ddd444", "had": { "nano": 0, "quota": 0, "period": 0 } }
+    ]);
+    sandbox.store().set_setting("load.limited", Some(&noted.to_string())).unwrap();
+    let manager = sandbox.manager_with(hosts);
+    manager.recover().unwrap();
+    assert_eq!(
+        docker_calls(&tools, "update"),
+        ["update --cpus 1.5 aaa111bbb222", "update --cpu-quota -1 ccc333ddd444"]
+    );
+    assert_eq!(sandbox.store().setting("load.limited").unwrap(), None);
+    // And once is enough.
+    manager.recover().unwrap();
+    assert_eq!(docker_calls(&tools, "update").len(), 2);
+}
