@@ -438,6 +438,49 @@ anything. A plan is asked not to lock or refresh the state, but a provider
 may still want the credentials of its cloud: they are the ones of the task's
 environment, as for anything else the task runs.
 
+## Emails in Preview
+
+An email is a page nobody opens in a browser: it is read in a mail client, in
+a narrow column, often in the dark, and often with its pictures held back
+until the reader allows them. For a project that keeps its emails in its
+repository, Preview has one more thing to look at, **Emails**. It is offered
+when the project has a template of one: an HTML file, or a file of the usual
+template languages (Handlebars, Liquid, Nunjucks, EJS, ERB, Blade, Jinja,
+Twig, EEx), in a place whose name says mail (`emails/`,
+`app/views/user_mailer/`, `password_reset_email.html`), or any MJML file.
+
+The templates are listed, the ones the task touched first. The one you pick
+is shown as it is written, at the widths mail is read at (a phone, the 600
+pixels mail is written for, a wide window), side by side, in **Light** or in
+**Dark**, and with its **pictures shown or held back**. A picture that lies
+in the project is put into the page, so it is drawn; one at an address is
+fetched as a mail client would fetch it. A frame is given the page as text
+and runs nothing in it, as a mail client runs nothing, and a link in it
+leads nowhere.
+
+What a template language fills in when the message is sent stays as it
+stands (`{{ user.name }}`, `<%= @url %>`) and is listed under the frames. A
+view that a layout is put around is said to be a part of a message. MJML is
+not HTML yet: it is made into HTML by the project's own `mjml`
+(`node_modules/.bin/mjml`), and without it the view says what to install. A
+project whose emails have a preview server of their own (React Email,
+Maizzle) is looked at as any running app, under Web.
+
+Beside the frames stands what mail clients are known to do to a message
+like this one, by rules that need no mail client: it weighs more than the
+102 KB Gmail shows before it hides the rest; it has a script, or keeps its
+styles in a file of their own, and both are taken out; pictures without an
+alt, where nothing stands once pictures are held back; pictures named by a
+path of this computer; nothing said of the dark, so every client decides by
+itself. The first three break a message for a reader and are marked.
+**Show it to the agent** puts all of that before the agent with your next
+message.
+
+Dark here is the message's own dark, what its styles say for a reader whose
+system is dark. A mail client that darkens messages by itself is not
+imitated, and neither is the way one client or another draws a table:
+nothing is sent, and no mail client is asked.
+
 ## A limit on the processor
 
 Several tasks at work are several agents, and each starts things of its own:

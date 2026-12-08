@@ -1,0 +1,197 @@
+/**
+ * The emails of a project in the Preview: the types the core answers in, the
+ * page a frame is given, and the words for what is said about a message.
+ */
+
+/** A template as the core lists it. */
+export type EmailTemplate = {
+  path: string;
+  /** "mjml" for a file that has to be made into HTML first. */
+  kind: 'html' | 'mjml';
+  /** What the task did to it, when it touched it. */
+  change: 'added' | 'modified' | null;
+};
+
+export type EmailList = {
+  templates: EmailTemplate[];
+  /** How many were left out of a very long list. */
+  more: number;
+  note: string | null;
+};
+
+/** Something a mail client is known to do to a message. */
+export type EmailNote = { kind: string; text: string; danger: boolean };
+
+/** One template, read to be shown. */
+export type Email = {
+  path: string;
+  kind: 'html' | 'mjml';
+  /** The page. `null` when the template could not be made into one. */
+  html: string | null;
+  /** What stands in place of the page then. */
+  needs: string | null;
+  /** How the page was made: "as it is written", "by the project's mjml". */
+  made: string;
+  /** How much the HTML of the message weighs. */
+  bytes: number;
+  notes: EmailNote[];
+  /** The places that are filled in when the message is sent, as they are written. */
+  places: string[];
+  /** Whether it is a part of a message that a layout is put around. */
+  part: boolean;
+};
+
+const text = (value: unknown) => (typeof value === 'string' ? value : '');
+
+export function readEmailList(raw: unknown): EmailList {
+  const data = (raw ?? {}) as Record<string, unknown>;
+  const templates = (Array.isArray(data.templates) ? data.templates : []).flatMap((one: unknown) => {
+    const template = (one ?? {}) as Record<string, unknown>;
+    const path = text(template.path);
+    if (!path) return [];
+    const change = template.change === 'added' || template.change === 'modified' ? template.change : null;
+    return [{ path, kind: template.kind === 'mjml' ? 'mjml' : 'html', change } satisfies EmailTemplate];
+  });
+  const more = typeof data.more === 'number' && data.more > 0 ? Math.floor(data.more) : 0;
+  return { templates, more, note: text(data.note) || null };
+}
+
+export function readEmail(raw: unknown): Email {
+  const data = (raw ?? {}) as Record<string, unknown>;
+  const notes = (Array.isArray(data.notes) ? data.notes : []).flatMap((one: unknown) => {
+    const note = (one ?? {}) as Record<string, unknown>;
+    return text(note.text) ? [{ kind: text(note.kind), text: text(note.text), danger: note.danger === true }] : [];
+  });
+  const html = typeof data.html === 'string' ? data.html : null;
+  return {
+    path: text(data.path),
+    kind: data.kind === 'mjml' ? 'mjml' : 'html',
+    html,
+    needs: text(data.needs) || (html === null ? 'This template could not be shown.' : null),
+    made: text(data.made) || 'as it is written',
+    bytes: typeof data.bytes === 'number' && data.bytes > 0 ? data.bytes : 0,
+    notes,
+    places: (Array.isArray(data.places) ? data.places : []).filter((one): one is string => typeof one === 'string'),
+    part: data.part === true,
+  };
+}
+
+/** The widths a message is looked at: a phone, the column mail is written for, and a wide window. */
+export const EMAIL_WIDTHS: { width: number; name: string }[] = [
+  { width: 320, name: 'Phone' },
+  { width: 600, name: 'Mail column' },
+  { width: 800, name: 'Wide window' },
+];
+
+/** The file of a template without its folders, and the folders without the file. */
+export function emailName(path: string): string {
+  return path.split('/').pop() || path;
+}
+
+export function emailFolder(path: string): string {
+  const at = path.lastIndexOf('/');
+  return at < 0 ? '' : path.slice(0, at);
+}
+
+/** The template that is on show: the one that was picked while it is still listed, otherwise the first. */
+export function emailOnShow(list: EmailList | null, picked: string | null): string | null {
+  const templates = list?.templates ?? [];
+  return templates.find((one) => one.path === picked)?.path ?? templates[0]?.path ?? null;
+}
+
+/** "3 KB": the weight of a message, rounded up as mail clients count it. */
+export function weightWords(bytes: number): string {
+  return `${Math.max(1, Math.ceil(bytes / 1024))} KB`;
+}
+
+const SCHEME_QUERY = /\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)/gi;
+/** A question of a style sheet that is always answered yes, and one that never is. */
+const ALWAYS = '(min-width: 0px)';
+const NEVER = '(max-width: 0px)';
+
+/** Whether a `color-scheme` leaves the choice to the reader's system: it names both light and dark. */
+const choosesScheme = (value: string) => /\blight\b/i.test(value) && /\bdark\b/i.test(value);
+
+/**
+ * The page as a reader whose system is light, or dark, gets it. A browser does
+ * not pass a theme on to a page inside a frame in every engine, and nothing
+ * runs in these frames that could ask, so the text of the page is changed to
+ * the same effect: what its styles ask about the system's theme is answered
+ * for the theme on show, and a `color-scheme` that leaves the choice to the
+ * system is told which. A message that says nothing of the dark is left as it
+ * is, and so looks the same in both.
+ */
+export function emailInTheme(html: string, theme: 'light' | 'dark'): string {
+  return (
+    html
+      .replace(SCHEME_QUERY, (_, scheme: string) => (scheme.toLowerCase() === theme ? ALWAYS : NEVER))
+      // In a style sheet or a style attribute.
+      .replace(
+        /(color-scheme\s*:\s*)([a-z\s]+?)(\s*(?:!\s*important)?\s*(?:[;}"']|$))/gi,
+        (whole, before, value, after) => (choosesScheme(value) ? `${before}${theme}${after}` : whole),
+      )
+      // In the head: <meta name="color-scheme" content="light dark">, whichever of the two comes first.
+      .replace(/<meta\b[^>]*>/gi, (tag) =>
+        /\bname\s*=\s*["']?(?:supported-)?color-schemes?\b/i.test(tag)
+          ? tag.replace(/(\bcontent\s*=\s*)(["'])([^"']*)\2/i, (whole, before, quote, value) =>
+              choosesScheme(value) ? `${before}${quote}${theme}${quote}` : whole,
+            )
+          : tag,
+      )
+  );
+}
+
+/**
+ * The page a frame is given, for a theme. Two things are put into it, right
+ * after the place a page says such things: a link never opens inside the
+ * frame, and, with pictures held back, no picture is fetched or drawn, as in a
+ * mail client that holds them back until the reader says otherwise. They go
+ * after the doctype, never before it: a page that begins with anything else is
+ * drawn the old way.
+ */
+export function emailPage(html: string, pictures: boolean, theme: 'light' | 'dark' = 'light'): string {
+  const page = emailInTheme(html, theme);
+  const added =
+    '<base target="_blank">' +
+    (pictures ? '' : '<meta http-equiv="Content-Security-Policy" content="img-src \'none\'">');
+  for (const after of [/<head(\s[^>]*)?>/i, /<html(\s[^>]*)?>/i, /<!doctype[^>]*>/i]) {
+    const found = after.exec(page);
+    if (found) {
+      const at = found.index + found[0].length;
+      return page.slice(0, at) + added + page.slice(at);
+    }
+  }
+  return added + page;
+}
+
+/** How high a frame stands for a page of that height: never a sliver, and never taller than a long scroll. */
+export function frameHeightFor(pageHeight: number): number {
+  if (!Number.isFinite(pageHeight) || pageHeight <= 0) return 480;
+  return Math.min(4000, Math.max(160, Math.ceil(pageHeight)));
+}
+
+/** How many of the notes deserve a second look. */
+export function emailDangers(email: Email): number {
+  return email.notes.filter((note) => note.danger).length;
+}
+
+/** What is said about a message as text for the agent. */
+export function emailForAgent(email: Email): { title: string; text: string } {
+  const lines = [
+    `About the email template ${email.path}, read from the file. Nothing was sent, and no mail client was asked.`,
+  ];
+  if (email.html === null) lines.push('', `It could not be shown: ${email.needs ?? 'no page came of it.'}`);
+  else lines.push('', `It is shown ${email.made} and weighs ${weightWords(email.bytes)}.`);
+  if (email.part) lines.push('It is a part of a message: the layout that is put around it was not looked at.');
+  if (email.notes.length > 0) {
+    lines.push('', 'What mail clients are known to do to it:');
+    for (const note of email.notes)
+      lines.push(`- ${note.danger ? 'Look twice: ' : ''}${note.text.replaceAll('`', '')}`);
+  } else if (email.html !== null) {
+    lines.push('', 'By rule, nothing was found that mail clients are known to break.');
+  }
+  if (email.places.length > 0) {
+    lines.push('', `Filled in when it is sent, and shown as written: ${email.places.join(', ')}`);
+  }
+  return { title: `the email ${email.path}`, text: lines.join('\n') };
+}
