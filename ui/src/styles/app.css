@@ -4227,6 +4227,63 @@ a.deploy-name:hover {
   display: none;
 }
 
+/* ---------- Preview of a package: what it hands out, and the examples of its README ---------- */
+
+.package-part {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.package-part + .package-part {
+  margin-top: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+.package-says {
+  max-width: 90ch;
+}
+.package-changes,
+.package-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.package-changes li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.package-name {
+  color: var(--text);
+  font-weight: 600;
+}
+/* A signature, on one line that breaks where it must; the one that is no more is struck through. */
+.package-sign {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.package-sign.old {
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+.package-example {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.package-script {
+  max-height: 200px;
+}
+.btn.danger {
+  border-color: var(--red);
+  color: var(--red);
+}
+
 /* ---------- Preview of a service: its API ---------- */
 
 .api {
@@ -4880,6 +4937,73 @@ button.api-change-op:hover {
 }
 .api-trace-help > * + * {
   margin-top: 8px;
+}
+
+/* ---------- Preview of the numbers and the tables a task changes ---------- */
+
+.metrics-says {
+  max-width: 90ch;
+}
+.metrics-part {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.metrics-part + .metrics-part {
+  margin-top: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+.metrics-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.metrics-one {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.metrics-path {
+  color: var(--text);
+  font-weight: 600;
+}
+.metrics-table th[scope='row'],
+.metrics-columns th[scope='row'] {
+  font-weight: 400;
+  color: var(--text-2);
+}
+.metrics-table td,
+.metrics-table thead th:not(:first-child) {
+  text-align: right;
+  white-space: nowrap;
+}
+/* Which way a number went, where its name says which way is good. */
+.metrics [data-tone='better'] {
+  color: var(--green);
+}
+.metrics [data-tone='worse'] {
+  color: var(--red);
+}
+/* A column that holds what it held is told more quietly than one that differs. */
+.metrics-columns tbody tr:not([data-change]) td {
+  color: var(--text-3);
+}
+.metrics-rows summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.metrics-rows[open] summary {
+  margin-bottom: 6px;
+}
+.metrics-head td {
+  max-width: 320px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
 }
 
 /* ---------- Preview of a service: its database ---------- */
@@ -7466,6 +7590,90 @@ button.picked-source:hover {
 }
 .device-status {
   margin: 0 -16px -16px;
+}
+
+/* ---------- Preview of a build's size and a benchmark's speed ---------- */
+
+.perf-says {
+  max-width: 90ch;
+}
+/* One thing that is measured: its command, its two buttons, its table, what it printed. */
+.perf-one {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+.perf-table th[scope='row'] {
+  font-weight: 400;
+  color: var(--text-2);
+}
+.perf-table td,
+.perf-table thead th:not(:first-child) {
+  text-align: right;
+  white-space: nowrap;
+}
+.perf-table tr.perf-all th,
+.perf-table tr.perf-all td {
+  border-top: 1px solid var(--line-soft);
+  color: var(--text);
+  font-weight: 600;
+}
+/* Growth and more time are what one looks for; less of either is good news. */
+.perf [data-tone='grew'],
+.perf [data-tone='bad'] {
+  color: var(--red);
+}
+.perf [data-tone='shrank'],
+.perf [data-tone='good'] {
+  color: var(--green);
+}
+.perf-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.perf-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+.perf-changes li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+.perf-name {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.perf-run summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.perf-run[open] summary {
+  margin-bottom: 6px;
+}
+.perf-set {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.perf-set .field {
+  flex: 0 1 280px;
+  min-width: 0;
 }
 
 /* ---------- An agent that runs in a terminal ---------- */

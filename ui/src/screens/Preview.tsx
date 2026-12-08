@@ -17,11 +17,14 @@ import { createKept } from '../core/kept';
 import { Icon, clock } from '../components/bits';
 import { addPictures, pictureCount } from '../components/Pictures';
 import { ApiView } from '../components/PreviewApi';
+import { MetricsView } from '../components/PreviewMetrics';
 import { DatabaseView } from '../components/PreviewDatabase';
 import { DeviceView } from '../components/PreviewDevice';
 import { EmailsView } from '../components/PreviewEmails';
 import { InfraView } from '../components/PreviewInfra';
+import { PackageView } from '../components/PreviewPackage';
 import { JobsView } from '../components/PreviewJobs';
+import { PerfView } from '../components/PreviewPerf';
 import { ScreenRequests } from '../components/ScreenRequests';
 import { core } from '../core/client';
 import { MAX_PICTURES } from '../core/pictures';
@@ -75,7 +78,7 @@ type Tool = 'none' | 'pick' | 'draw';
 type Screen = 'web' | 'ios' | 'android';
 /** The order they stand in, left to right. */
 const SCREENS: readonly Screen[] = ['web', 'ios', 'android'];
-type Kind = 'app' | 'api' | 'db' | 'jobs' | 'infra' | 'emails';
+type Kind = 'app' | 'api' | 'db' | 'jobs' | 'infra' | 'emails' | 'perf' | 'package' | 'metrics';
 
 /** What is known about the page in one frame. */
 type FrameState = {
@@ -250,6 +253,22 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     } else setScreens(SCREENS.filter((one) => one === which || now.includes(one)));
   };
   /**
+   * Whether the project builds something or has a benchmark: Perf is offered only then. It is asked
+   * when the view opens and when the core is reached anew: a build script does not come and go.
+   */
+  const [hasPerf, setHasPerf] = createKept<boolean>(`task:${taskId}:preview.perf`, false);
+  onMount(() => {
+    const loadPerf = () => {
+      core
+        .request<{ has: boolean }>('perf.has', { taskId })
+        .then((answer) => setHasPerf(answer.has))
+        // An older core that measures nothing: the kind is not offered.
+        .catch(() => {});
+    };
+    loadPerf();
+    onCleanup(core.onEvent((event) => event.event === 'link.open' && loadPerf()));
+  });
+  /**
    * Whether the project has infrastructure files: Infra is offered only then. What was true at the
    * last look is there at once; it is asked anew behind that.
    */
@@ -272,8 +291,64 @@ export function PreviewView(props: { task: Task }): JSX.Element {
   };
   const [tool, setTool] = createSignal<Tool>('none');
   const [adding, setAdding] = createSignal(false);
+  /**
+   * Whether there is a package to look at: the README has examples to run, or the task changed what
+   * the code hands out. Asked when the view opens, and again a moment after the task's files change.
+   */
+  const [hasPackage, setHasPackage] = createKept<boolean>(`task:${taskId}:preview.package`, false);
+  onMount(() => {
+    const loadPackage = () => {
+      core
+        .request<{ has: boolean }>('package.has', { taskId })
+        .then((answer) => setHasPackage(answer.has))
+        // An older core that reads no package: the kind is not offered.
+        .catch(() => {});
+    };
+    loadPackage();
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const stop = core.onEvent((event) => {
+      if (event.event === 'link.open') loadPackage();
+      if (event.data?.taskId !== taskId) return;
+      if (event.event === 'files.changed' || event.event === 'git.changed') {
+        clearTimeout(soon);
+        soon = setTimeout(loadPackage, 1500);
+      }
+    });
+    onCleanup(() => {
+      stop();
+      clearTimeout(soon);
+    });
+  });
   const [widthProblem, setWidthProblem] = createSignal<string | null>(null);
   const [starting, setStarting] = createSignal<string | null>(null);
+  /**
+   * Whether there are numbers to look at: the project keeps a file of metrics, or the task touched a
+   * table. Asked when the view opens, and again a moment after the task's files change.
+   */
+  const [hasMetrics, setHasMetrics] = createKept<boolean>(`task:${taskId}:preview.metrics`, false);
+  onMount(() => {
+    const loadMetrics = () => {
+      core
+        .request<{ has: boolean }>('metrics.has', { taskId })
+        .then((answer) => setHasMetrics(answer.has))
+        // An older core that reads no metrics: the kind is not offered.
+        .catch(() => {});
+    };
+    loadMetrics();
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const stop = core.onEvent((event) => {
+      if (event.event === 'link.open') loadMetrics();
+      if (event.data?.taskId !== taskId) return;
+      if (event.event === 'files.changed' || event.event === 'git.changed') {
+        clearTimeout(soon);
+        soon = setTimeout(loadMetrics, 1500);
+      }
+    });
+    onCleanup(() => {
+      stop();
+      clearTimeout(soon);
+    });
+  });
   const [reloadedAt, setReloadedAt] = createSignal<number | null>(null);
   /** What the core said about the browser screenshots are taken with. `null` until it has. */
   const [shotTool, setShotTool] = createSignal<{ browser: string | null; needs: string | null } | null>(null);
@@ -948,12 +1023,27 @@ export function PreviewView(props: { task: Task }): JSX.Element {
           <button type="button" aria-pressed={kind() === 'api'} onClick={() => setKind('api')}>
             API
           </button>
+          <Show when={hasMetrics() || kind() === 'metrics'}>
+            <button type="button" aria-pressed={kind() === 'metrics'} onClick={() => setKind('metrics')}>
+              Metrics
+            </button>
+          </Show>
           <button type="button" aria-pressed={kind() === 'db'} onClick={() => setKind('db')}>
             Database
           </button>
+          <Show when={hasPackage() || kind() === 'package'}>
+            <button type="button" aria-pressed={kind() === 'package'} onClick={() => setKind('package')}>
+              Package
+            </button>
+          </Show>
           <button type="button" aria-pressed={kind() === 'jobs'} onClick={() => setKind('jobs')}>
             Jobs
           </button>
+          <Show when={hasPerf() || kind() === 'perf'}>
+            <button type="button" aria-pressed={kind() === 'perf'} onClick={() => setKind('perf')}>
+              Perf
+            </button>
+          </Show>
           <Show when={hasInfra() || kind() === 'infra'}>
             <button type="button" aria-pressed={kind() === 'infra'} onClick={() => setKind('infra')}>
               Infra
@@ -1217,11 +1307,20 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       <Show when={kind() === 'api'}>
         <ApiView taskId={taskId} guess={serving()} />
       </Show>
+      <Show when={kind() === 'metrics'}>
+        <MetricsView taskId={taskId} />
+      </Show>
       <Show when={kind() === 'db'}>
         <DatabaseView taskId={taskId} />
       </Show>
+      <Show when={kind() === 'package'}>
+        <PackageView taskId={taskId} />
+      </Show>
       <Show when={kind() === 'jobs'}>
         <JobsView taskId={taskId} services={run()?.services ?? []} />
+      </Show>
+      <Show when={kind() === 'perf'}>
+        <PerfView taskId={taskId} />
       </Show>
       <Show when={kind() === 'infra'}>
         <InfraView taskId={taskId} />

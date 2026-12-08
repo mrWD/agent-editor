@@ -188,6 +188,37 @@ it reads where things stand, adds your repositories as projects and picks each
 project's Linear team. Signing in to `gh`, `glab` and Linear stays with you;
 the agent names the exact command or screen. It changes no code.
 
+## Numbers and tables in Preview
+
+Work on data and on models is judged by numbers, and the numbers lie in
+files. For a project that keeps such files, Preview has **Metrics**: what
+the files held where the task's branch left its base, and what they hold
+now. It is offered when the project has a file of metrics, or when the task
+wrote or changed a table.
+
+- **Metrics.** JSON and YAML files whose name or place says they hold
+  results (`metrics.json`, `scores.yaml`, anything under `results/`, `eval/`
+  or `reports/`), and the files a `dvc.yaml` lists as metrics. Every number
+  in one is a metric, named by where it stands (`eval.accuracy`,
+  `runs[0].loss`). The files the task touched come first, each with the
+  numbers that differ: before, now, and by how much. A number is called
+  **better** or **worse** only when its name says which way is good
+  (accuracy, F1 and AUC up; loss, error and latency down); a name that does
+  not say, like a count of rows, is only said to have changed. Numbers that
+  are the same are counted, not listed.
+- **Tables.** The CSV, TSV and JSON Lines files the task wrote or changed:
+  how many rows and columns each has on both sides, and what each column
+  holds. A column of numbers is told by its smallest, its largest and its
+  mean; any other by how many different values it has; both by how many
+  rows have nothing in it. A column the task added or dropped is marked.
+  The first rows of the table, as the task left it, are a press away.
+
+Nothing is run, so a number is as fresh as the run that wrote it, and a file
+that is not kept in git has no base to stand beside: its numbers are shown
+for the task alone. **Show it to the agent** puts the numbers of a file, or
+a table with the columns that differ, before the agent with your next
+message.
+
 ## A service in Preview
 
 Preview shows a page at several widths and an app on a simulator. A service
@@ -373,6 +404,40 @@ put first on `PYTHONPATH`. With both boxes checked the sampler starts
 OpenTelemetry's instrumentation itself, because both get into a service the
 same way and only one can be first. A service in a container gets the
 sampler too: its folder is mounted into the container, read only.
+
+## Size and speed in Preview
+
+"It got bigger" and "it got slower" are said of two things: what the task
+made, and what there was before. For a project that builds something or has a
+benchmark, Preview has one more thing to look at, **Perf**, which puts the
+two side by side. The second is the commit the task's branch left its base
+at: the core keeps a copy of the project as it was then, outside the project
+and taken out of git (no second working copy is registered), and runs the
+very same command there. Nothing is measured by looking. Each side is built
+or run when its button is pressed, in a terminal of the task, and what it
+printed stays on show.
+
+- **The size of the build.** The `build` script of a `package.json`, at the
+  top of the project or in a folder right under it. The folder it writes
+  (`dist`, `build`, `out`, `.next/static` and the like, or one the project
+  names) is weighed as a server sends it, packed with gzip, kind by kind:
+  scripts, styles, pages, pictures, fonts. Source maps are not counted. A
+  build names its files after what is in them, so two builds are compared by
+  the names without that mark (`assets/index-*.js`), and the files that
+  differ most are listed: what the task added, what it removed, what grew.
+- **Benchmarks.** The `bench…` scripts of a `package.json`, `cargo bench`,
+  `go test -bench`, or a command the project names itself. What a run prints
+  is read for its numbers, in the lines of Go, cargo bench, Criterion,
+  benchmark.js, Vitest and hyperfine, and the two sides stand in one table.
+  A benchmark is called faster or slower only when the time of a run differs
+  by a tenth or more: it is one run of each, on a computer that does other
+  things as well.
+
+The copy of the base is lent the packages of the task when both ask for the
+same ones (their lock files are alike). When they do not, it installs its
+own first, so a package the task added is seen in the size. The copy is
+removed when the task is finished for good. **Show it to the agent** puts a
+table before the agent with your next message.
 
 ## Infrastructure in Preview
 
@@ -571,6 +636,43 @@ services never stopped for the load, which for memory are the steps that
 would free the most; an agent that runs in a terminal is not asked. Measuring works on macOS and Linux and is not there on Windows;
 slowing a process down and putting it back is macOS only, because a lowered
 priority cannot be raised again by an ordinary user.
+
+## A package in Preview
+
+A library and a command-line tool have users of another kind: other people's
+code, and other people's shells. For them Preview has **Package**, with two
+things to look at. It is offered when the README has commands to run, or
+when the task changed something the code hands out.
+
+**What the code hands out.** The files the task touched are read as they
+were where its branch left the base and as they are, and what each hands
+out to the code that uses it is compared. "Hands out" is read by the rules
+of the language: `export` in JavaScript and TypeScript, `pub` in Rust, a
+name without a leading underscore (or one listed in `__all__`) in Python, a
+capital first letter in Go. A function is kept by its head, up to its body;
+a constant up to its value; a type, an interface, a struct, an enum and a
+trait whole, because what is inside them is what their users lean on. The
+differences are told by what they do to those users: what was taken away
+**breaks** them; what takes or gives something else, and what moved to
+another file, is **worth a look**; what was added is **new**. Another body
+of a function and another value of a constant are no difference. Tests,
+benchmarks and examples are left out. It is read by eye, with the scanners
+of the Map, not compiled: what a package hands on to its users through
+other files is not followed, and neither are types.
+
+**The examples of the README.** The blocks of commands a reader would paste
+into a shell: a block written for one (`sh`, `bash`, `console`), or one whose
+commands stand behind a `$`. Where a block shows what a command prints, only
+the lines behind a `$` are commands. Each example runs when you press it, in
+a terminal of the task, at the top of the project, on the files as the task
+left them, and what it prints is shown. An example the task wrote is marked.
+One that reaches outside the project (it installs something on this
+computer, publishes or pushes, removes files, asks to be an administrator,
+or runs a script fetched from the net) says so, and runs only when it is
+asked for twice.
+
+**Show it to the agent** puts the list of differences, or an example with
+how it ended and what it printed, before the agent with your next message.
 
 ## Where it stands
 

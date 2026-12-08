@@ -164,6 +164,8 @@ impl AppState {
         self.manager.stop_checks(Some(task_id));
         self.lsp.stop_task(task_id).await;
         self.previews.close(task_id).await;
+        // The copy of the base that was kept to measure the task against goes with it.
+        crate::perf::forget(self.manager.data_dir(), task_id);
         if let Ok((project, root)) = self.run_place(task_id) {
             let runner = self.runner.clone();
             let id = task_id.to_string();
@@ -1378,6 +1380,7 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         "preview.state" | "preview.open" | "preview.close" | "preview.remember" => {
             crate::preview::command(&state.previews, manager, method, params).await
         }
+        "metrics.has" | "metrics.get" => crate::metrics::command(state, method, params).await,
         "api.get" | "api.set" | "api.send" | "api.keepSet" | "api.dropSet" | "api.run" | "api.stop" | "api.trace"
         | "api.profile" => crate::api::command(state, method, params).await,
         "jobs.get" | "jobs.set" | "jobs.run" | "jobs.state" | "jobs.stop" => {
@@ -1389,10 +1392,16 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         "emails.has" | "emails.list" | "emails.get" => crate::emails::command(state, method, params).await,
         "db.get" | "db.set" | "db.schema" | "db.query" | "db.try" | "db.catalogue" | "db.explain"
         | "db.keepSnapshot" | "db.restore" => crate::database::command(state, method, params).await,
+        "package.has" | "package.get" | "package.run" | "package.state" | "package.stop" => {
+            crate::package::command(state, method, params).await
+        }
         "shots.state" | "shots.take" => crate::shots::command(&state.previews, manager, method, params).await,
         "devices.list" | "devices.open" | "devices.builds" | "devices.install" | "devices.screen" | "devices.input"
         | "devices.scheme" | "devices.front" | "devices.close" => {
             crate::devices::command(&state.previews, manager, method, params).await
+        }
+        "perf.has" | "perf.get" | "perf.set" | "perf.run" | "perf.state" | "perf.stop" => {
+            crate::perf::command(state, method, params).await
         }
 
         "search.files" | "search.text" => {

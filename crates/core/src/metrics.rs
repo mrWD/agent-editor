@@ -1,0 +1,517 @@
+//! The numbers and the tables a task changes: what a model scored, what a
+//! query gave, where the branch left its base and now.
+//!
+//! Work on data and on models is judged by numbers, and the numbers lie in
+//! files: `metrics.json`, `results/eval.yaml`, a table of predictions. This
+//! reads them at the commit the task's branch left its base at and as they
+//! stand in the folder of the task, and puts the two next to each other.
+//!
+//! - **Metrics**: JSON and YAML files whose name or place says they hold
+//!   results (`metrics`, `scores`, `eval`, `results`, `reports`), and the files
+//!   a `dvc.yaml` lists under `metrics`. Every number in one is a metric, named
+//!   by where it stands (`eval.accuracy`). Whether more of it is better is told
+//!   by its name where the name says (`accuracy`, `loss`), and left open
+//!   where it does not.
+//! - **Tables**: the CSV, TSV and JSON Lines files the task wrote or changed,
+//!   each with how many rows and which columns it has on both sides, what each
+//!   column holds, and its first rows (see [`table`]).
+//!
+//! Nothing is run. A file that is not kept in git has no "before" here: its
+//! numbers are shown for the task alone.
+
+pub mod table;
+
+use crate::gitops;
+use crate::runner;
+use crate::server::AppState;
+use crate::tasks::Manager;
+use anyhow::{Result, anyhow, bail};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+use table::Table;
+
+/// How many files of a project are looked at, and how many of each kind are read.
+const MOST_FILES: usize = 6000;
+const MOST_METRIC_FILES: usize = 60;
+const MOST_TABLES: usize = 30;
+/// The largest file of metrics, and the largest table, that is read.
+const MAX_METRICS: u64 = 2 * 1024 * 1024;
+const MAX_TABLE: u64 = 30 * 1024 * 1024;
+/// How many numbers of one file are metrics. A file with more is a table of numbers, not a report.
+const MOST_NUMBERS: usize = 400;
+
+/// The words in the name or the place of a file that say it holds results.
+const SAYS_RESULTS: [&str; 9] =
+    ["metric", "score", "eval", "result", "report", "benchmark", "summary", "stats", "accuracy"];
+
+/// Whether a file holds metrics, by its name and place: JSON or YAML that says it holds results.
+pub fn is_metrics(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    let known = [".json", ".yaml", ".yml"].iter().any(|ending| lower.ends_with(ending));
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    // What a tool keeps for itself is no report, whatever it is called.
+    let own = ["package.json", "package-lock.json", "tsconfig.json", "dvc.yaml", "dvc.lock"].contains(&name)
+        || name.starts_with('.')
+        || lower.split('/').any(|part| matches!(part, "node_modules" | "vendor" | ".github"));
+    known && !own && lower.split('/').any(|part| SAYS_RESULTS.iter().any(|word| part.contains(word)))
+}
+
+/// Whether a file is a table: rows of values, by its ending.
+pub fn is_table(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    [".csv", ".tsv", ".jsonl", ".ndjson"].iter().any(|ending| lower.ends_with(ending))
+        && !lower.split('/').any(|part| matches!(part, "node_modules" | "vendor"))
+}
+
+/// The files a `dvc.yaml` lists as metrics, from the folder the file lies in.
+fn dvc_metrics(text: &str) -> Vec<String> {
+    let Ok(whole) = serde_yaml_ng::from_str::<Value>(text) else { return Vec::new() };
+    let mut found = Vec::new();
+    let mut take = |list: Option<&Value>| {
+        for one in list.and_then(Value::as_array).into_iter().flatten() {
+            // An entry is a path, or a path with what DVC is told about it.
+            let path = one.as_str().map(str::to_string).or_else(|| one.as_object()?.keys().next().cloned());
+            found.extend(path);
+        }
+    };
+    take(whole.get("metrics"));
+    for stage in whole.get("stages").and_then(Value::as_object).into_iter().flatten().map(|(_, stage)| stage) {
+        take(stage.get("metrics"));
+    }
+    found
+}
+
+/// The files of a project that hold metrics, by name and by what its `dvc.yaml` says; and, apart,
+/// every file a `dvc.yaml` lists, there or not: one the task removed is still a file of metrics.
+fn metric_files(root: &Path) -> (Vec<String>, Vec<String>) {
+    let walk = ignore::WalkBuilder::new(root).hidden(true).max_depth(Some(10)).build();
+    let all: Vec<String> = walk
+        .flatten()
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .take(MOST_FILES)
+        .filter_map(|entry| Some(entry.path().strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/")))
+        .collect();
+    let mut found: Vec<String> = all.iter().filter(|path| is_metrics(path)).cloned().collect();
+    let mut listed = Vec::new();
+    for dvc in all.iter().filter(|path| path.rsplit('/').next() == Some("dvc.yaml")) {
+        let folder = dvc.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let text = std::fs::read_to_string(root.join(dvc)).unwrap_or_default();
+        for named in dvc_metrics(&text) {
+            let inside = Path::new(&named).components().all(|part| matches!(part, std::path::Component::Normal(_)));
+            let path = if folder.is_empty() { named } else { format!("{folder}/{named}") };
+            if !inside {
+                continue;
+            }
+            if !found.contains(&path) && root.join(&path).is_file() {
+                found.push(path.clone());
+            }
+            listed.push(path);
+        }
+    }
+    found.sort();
+    found.truncate(MOST_METRIC_FILES);
+    (found, listed)
+}
+
+/// Every number of a file of metrics, named by where it stands: `eval.accuracy`, `runs[0].loss`.
+/// `None` when the text is neither JSON nor YAML.
+pub fn numbers(path: &str, text: &str) -> Option<Vec<(String, f64)>> {
+    let whole: Value = if path.to_lowercase().ends_with(".json") {
+        serde_json::from_str(text).ok()?
+    } else {
+        serde_yaml_ng::from_str(text).ok()?
+    };
+    let mut found = Vec::new();
+    fn walk(value: &Value, name: String, found: &mut Vec<(String, f64)>) {
+        if found.len() > MOST_NUMBERS {
+            return;
+        }
+        match value {
+            Value::Number(number) => {
+                if let Some(number) = number.as_f64().filter(|number| number.is_finite()) {
+                    found.push((if name.is_empty() { "value".into() } else { name }, number));
+                }
+            }
+            Value::Object(object) => {
+                for (key, inside) in object {
+                    walk(inside, if name.is_empty() { key.clone() } else { format!("{name}.{key}") }, found);
+                }
+            }
+            Value::Array(list) => {
+                for (at, inside) in list.iter().enumerate() {
+                    walk(inside, format!("{name}[{at}]"), found);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(&whole, String::new(), &mut found);
+    Some(found)
+}
+
+/// Whether more of a metric is better, by what it is called: `Some(true)` for more, `Some(false)` for
+/// less, `None` when its name does not say.
+pub fn more_is_better(name: &str) -> Option<bool> {
+    let lower = name.to_lowercase();
+    // The last word of the name is what it measures: "val.loss", "test_accuracy", "f1".
+    let words: Vec<&str> =
+        lower.split(|letter: char| !letter.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    let less = [
+        "loss",
+        "error",
+        "errors",
+        "err",
+        "mae",
+        "mse",
+        "rmse",
+        "mape",
+        "wer",
+        "cer",
+        "perplexity",
+        "latency",
+        "time",
+        "duration",
+        "seconds",
+        "ms",
+        "failures",
+        "failed",
+        "regret",
+    ];
+    let more = [
+        "accuracy",
+        "acc",
+        "f1",
+        "precision",
+        "recall",
+        "auc",
+        "roc",
+        "bleu",
+        "rouge",
+        "score",
+        "r2",
+        "map",
+        "ndcg",
+        "iou",
+        "dice",
+        "passed",
+        "correct",
+        "throughput",
+        "top1",
+        "top5",
+        "em",
+    ];
+    words.iter().rev().find_map(|word| {
+        if less.contains(word) {
+            Some(false)
+        } else if more.contains(word) {
+            Some(true)
+        } else {
+            None
+        }
+    })
+}
+
+/// One metric on both sides.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Row {
+    pub name: String,
+    pub base: Option<f64>,
+    pub task: Option<f64>,
+    /// "better", "worse" or "changed" (when its name does not say which way is good); `None` when it is the same.
+    pub verdict: Option<&'static str>,
+}
+
+/// The metrics of a file on both sides: the ones that differ, by name as the file is read, and the
+/// count of the ones that are the same.
+pub fn compare(base: Option<&[(String, f64)]>, task: Option<&[(String, f64)]>) -> (Vec<Row>, usize) {
+    let was: BTreeMap<&str, f64> = base.into_iter().flatten().map(|(name, value)| (name.as_str(), *value)).collect();
+    let now: BTreeMap<&str, f64> = task.into_iter().flatten().map(|(name, value)| (name.as_str(), *value)).collect();
+    let mut rows = Vec::new();
+    let mut same = 0;
+    for (name, value) in task.into_iter().flatten() {
+        match was.get(name.as_str()) {
+            Some(before) if before == value => same += 1,
+            Some(before) => {
+                let verdict = match more_is_better(name) {
+                    Some(more) if (value > before) == more => "better",
+                    Some(_) => "worse",
+                    None => "changed",
+                };
+                rows.push(Row { name: name.clone(), base: Some(*before), task: Some(*value), verdict: Some(verdict) });
+            }
+            // With nothing to compare with, a number is only itself.
+            None => rows.push(Row { name: name.clone(), base: None, task: Some(*value), verdict: None }),
+        }
+    }
+    for (name, value) in base.into_iter().flatten().filter(|(name, _)| !now.contains_key(name.as_str())) {
+        rows.push(Row { name: name.clone(), base: Some(*value), task: None, verdict: None });
+    }
+    (rows, same)
+}
+
+fn text_at(root: &Path, start: Option<&str>, path: &str, most: u64) -> Option<String> {
+    let bytes = gitops::bytes_at(root, start?, path).ok().flatten()?;
+    (bytes.len() as u64 <= most).then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn text_now(root: &Path, path: &str, most: u64) -> Option<String> {
+    let file = root.join(path);
+    let short = std::fs::metadata(&file).is_ok_and(|meta| meta.is_file() && meta.len() <= most);
+    short.then(|| std::fs::read(&file).ok()).flatten().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// What a column of a table holds on both sides, for the columns that differ in anything.
+fn column_rows(base: Option<&Table>, task: Option<&Table>) -> Vec<Value> {
+    let names: Vec<&str> = task
+        .into_iter()
+        .chain(base)
+        .flat_map(|table| table.columns.iter().map(|column| column.name.as_str()))
+        .fold(Vec::new(), |mut names, name| {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+            names
+        });
+    fn of<'a>(table: Option<&'a Table>, name: &str) -> Option<&'a table::Column> {
+        table.and_then(|table| table.columns.iter().find(|column| column.name == name))
+    }
+    names
+        .into_iter()
+        .map(|name| {
+            let (was, now) = (of(base, name), of(task, name));
+            let change = match (was, now) {
+                (None, Some(_)) if base.is_some() => Some("added"),
+                (Some(_), None) if task.is_some() => Some("removed"),
+                (Some(was), Some(now)) if was != now => Some("changed"),
+                _ => None,
+            };
+            json!({ "name": name, "base": was, "task": now, "change": change })
+        })
+        .collect()
+}
+
+/// What the task did to the metrics and the tables of a project. `start` is where its branch left
+/// the base, when that is known.
+pub fn look(root: &Path, start: Option<&str>) -> Result<Value> {
+    let touched = match start {
+        Some(start) => gitops::changed_since(root, start)?,
+        None => Vec::new(),
+    };
+    let change_of = |path: &str| touched.iter().find(|(one, _)| one == path).map(|(_, change)| *change);
+
+    // The files of metrics: the ones in the folder, and the ones the task removed.
+    let (mut paths, listed) = metric_files(root);
+    let gone =
+        touched.iter().filter(|(path, change)| *change == "deleted" && (is_metrics(path) || listed.contains(path)));
+    paths.extend(gone.map(|(path, _)| path.clone()));
+    let mut metrics = Vec::new();
+    for path in paths {
+        let change = change_of(&path);
+        let now = text_now(root, &path, MAX_METRICS).and_then(|text| numbers(&path, &text));
+        // A file the task did not touch is the same on both sides: it is not read twice.
+        let was = match change {
+            None => now.clone().filter(|_| start.is_some()),
+            Some("added") => None,
+            Some(_) => text_at(root, start, &path, MAX_METRICS).and_then(|text| numbers(&path, &text)),
+        };
+        let none = now.as_ref().is_none_or(Vec::is_empty) && was.as_ref().is_none_or(Vec::is_empty);
+        if none {
+            continue;
+        }
+        let (rows, same) = compare(was.as_deref(), now.as_deref());
+        metrics.push(json!({ "path": path, "change": change, "rows": rows, "same": same }));
+    }
+    // The ones the task touched come first.
+    metrics.sort_by_key(|file| (file["change"].is_null(), file["path"].as_str().map(str::to_string)));
+
+    // The tables: only the ones the task wrote, changed or removed.
+    let mut tables = Vec::new();
+    for (path, change) in touched.iter().filter(|(path, _)| is_table(path)).take(MOST_TABLES) {
+        let now = match *change {
+            "deleted" => None,
+            _ => text_now(root, path, MAX_TABLE).and_then(|text| table::read(path, &text)),
+        };
+        let was = match *change {
+            "added" => None,
+            _ => text_at(root, start, path, MAX_TABLE).and_then(|text| table::read(path, &text)),
+        };
+        if now.is_none() && was.is_none() {
+            continue;
+        }
+        let shape = |table: &Table| json!({ "rows": table.rows, "columns": table.columns.len(), "cut": table.cut });
+        tables.push(json!({
+            "path": path, "change": change,
+            "base": was.as_ref().map(shape), "task": now.as_ref().map(shape),
+            "columns": column_rows(was.as_ref(), now.as_ref()),
+            "names": now.as_ref().map(|table| table.columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>()),
+            "head": now.as_ref().map(|table| table.head.clone()),
+        }));
+    }
+    let note = start.is_none().then_some(
+        "This task has no base branch: the numbers are shown as they stand, with nothing to compare them with.",
+    );
+    Ok(json!({ "metrics": metrics, "tables": tables, "note": note }))
+}
+
+/// Whether there is anything to show: the project keeps a file of metrics, or the task touched a table.
+pub fn has_any(root: &Path, start: Option<&str>) -> Result<bool> {
+    if !metric_files(root).0.is_empty() {
+        return Ok(true);
+    }
+    let Some(start) = start else { return Ok(false) };
+    Ok(gitops::changed_since(root, start)?.iter().any(|(path, _)| is_table(path) || is_metrics(path)))
+}
+
+fn handle(manager: &Manager, method: &str, params: &Value) -> Result<Value> {
+    let task_id = params.get("taskId").and_then(Value::as_str).ok_or_else(|| anyhow!("Missing parameter: taskId"))?;
+    let (place, _) = runner::place_of(manager, task_id)?;
+    let root = place.root.as_path();
+    let start = crate::infra::start_of(manager, task_id, root)?;
+    match method {
+        "metrics.has" => Ok(json!({ "has": has_any(root, start.as_deref())? })),
+        "metrics.get" => look(root, start.as_deref()),
+        other => bail!("Unknown method: {other}"),
+    }
+}
+
+/// The commands of the Metrics view.
+///
+/// - `metrics.has { taskId }` says whether there is anything to show.
+/// - `metrics.get { taskId }` gives `{ metrics, tables, note }`. A file of metrics is
+///   `{ path, change, rows: [{ name, base, task, verdict }], same }`: `rows` are the numbers that
+///   differ or stand on one side only, `same` how many are the same on both. A table is
+///   `{ path, change, base, task, columns, names, head }`: `base` and `task` say how many rows and
+///   columns it has on each side, `columns` what each column holds on both, `names` and `head` are
+///   the first rows of the task's.
+///
+/// They read many files, so they run off the event loop.
+pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<Value> {
+    let manager = state.manager.clone();
+    let (method, params) = (method.to_string(), params.clone());
+    tokio::task::spawn_blocking(move || handle(&manager, &method, &params)).await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_of_metrics_is_told_by_a_name_or_a_place_that_says_results() {
+        for path in [
+            "metrics.json",
+            "results/run-12.json",
+            "eval/summary.yaml",
+            "reports/quality.yml",
+            "models/bert/eval_results.json",
+            "scores.JSON",
+            "experiments/a/metrics/test.json",
+        ] {
+            assert!(is_metrics(path), "{path}");
+        }
+        for path in [
+            "package.json",
+            "config/settings.yaml",
+            "results/notes.md",
+            "eval/run.py",
+            "node_modules/x/metrics.json",
+            ".github/workflows/eval.yml",
+            "results/.cache.json",
+            "dvc.yaml",
+        ] {
+            assert!(!is_metrics(path), "{path}");
+        }
+        assert!(is_table("data/predictions.csv") && is_table("out/rows.JSONL") && is_table("a.tsv"));
+        assert!(!is_table("data/predictions.parquet") && !is_table("node_modules/x/a.csv"));
+    }
+
+    #[test]
+    fn every_number_of_a_file_is_a_metric_named_by_where_it_stands() {
+        let json = r#"{ "eval": { "accuracy": 0.91, "loss": 0.3, "labels": ["cat", "dog"] }, "runs": [{ "f1": 0.8 }, { "f1": 0.7 }], "model": "small", "ok": true, "epochs": 3 }"#;
+        assert_eq!(
+            numbers("metrics.json", json).unwrap(),
+            vec![
+                ("epochs".to_string(), 3.0),
+                ("eval.accuracy".to_string(), 0.91),
+                ("eval.loss".to_string(), 0.3),
+                ("runs[0].f1".to_string(), 0.8),
+                ("runs[1].f1".to_string(), 0.7),
+            ],
+            "by name within each part, a list in its own order"
+        );
+        let yaml = "eval:\n  accuracy: 0.91\n  loss: 3.0e-1\nname: small\n";
+        assert_eq!(
+            numbers("eval/summary.yaml", yaml).unwrap(),
+            vec![("eval.accuracy".to_string(), 0.91), ("eval.loss".to_string(), 0.3)]
+        );
+        assert_eq!(numbers("score.json", "0.5").unwrap(), vec![("value".to_string(), 0.5)]);
+        assert_eq!(numbers("metrics.json", "not json"), None);
+        assert_eq!(numbers("metrics.json", "{}").unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn whether_more_is_better_is_told_by_the_name_and_left_open_where_it_does_not_say() {
+        for name in ["eval.accuracy", "test_acc", "runs[0].f1", "val.AUC", "rouge.score", "top1"] {
+            assert_eq!(more_is_better(name), Some(true), "{name}");
+        }
+        for name in ["eval.loss", "val_loss", "word.error", "rmse", "p95.latency", "train.time"] {
+            assert_eq!(more_is_better(name), Some(false), "{name}");
+        }
+        for name in ["epochs", "rows", "threshold", "model.size", "macro"] {
+            assert_eq!(more_is_better(name), None, "{name}");
+        }
+        // What it measures is the last word that says so: the error of a score is an error.
+        assert_eq!(more_is_better("score.error"), Some(false));
+    }
+
+    #[test]
+    fn the_metrics_that_differ_are_told_better_or_worse_and_the_same_ones_are_counted() {
+        let list =
+            |pairs: &[(&str, f64)]| pairs.iter().map(|(name, value)| (name.to_string(), *value)).collect::<Vec<_>>();
+        let base = list(&[
+            ("eval.accuracy", 0.9),
+            ("eval.loss", 0.3),
+            ("epochs", 3.0),
+            ("rows", 100.0),
+            ("gone", 1.0),
+            ("val.f1", 0.5),
+        ]);
+        let task = list(&[
+            ("eval.accuracy", 0.93),
+            ("eval.loss", 0.35),
+            ("epochs", 3.0),
+            ("rows", 120.0),
+            ("val.f1", 0.4),
+            ("new.auc", 0.7),
+        ]);
+        let (rows, same) = compare(Some(&base), Some(&task));
+        let told: Vec<_> = rows.iter().map(|row| (row.name.as_str(), row.base, row.task, row.verdict)).collect();
+        assert_eq!(
+            told,
+            vec![
+                ("eval.accuracy", Some(0.9), Some(0.93), Some("better")),
+                ("eval.loss", Some(0.3), Some(0.35), Some("worse")),
+                ("rows", Some(100.0), Some(120.0), Some("changed")),
+                ("val.f1", Some(0.5), Some(0.4), Some("worse")),
+                ("new.auc", None, Some(0.7), None),
+                ("gone", Some(1.0), None, None),
+            ]
+        );
+        assert_eq!(same, 1);
+        // A file with no "before": its numbers are only themselves.
+        let (rows, same) = compare(None, Some(&task));
+        assert!(rows.iter().all(|row| row.base.is_none() && row.verdict.is_none()));
+        assert_eq!((rows.len(), same), (6, 0));
+    }
+
+    #[test]
+    fn the_metrics_a_dvc_file_lists_are_read_wherever_they_are_listed() {
+        let dvc = "stages:\n  train:\n    cmd: python train.py\n    metrics:\n      - out/numbers.json:\n          cache: false\n  evaluate:\n    cmd: python eval.py\n    metrics:\n      - out/final.json\nmetrics:\n  - top.json\n";
+        let mut listed = dvc_metrics(dvc);
+        listed.sort();
+        assert_eq!(listed, vec!["out/final.json", "out/numbers.json", "top.json"]);
+        assert!(dvc_metrics("not: [yaml").is_empty());
+        assert!(dvc_metrics("stages: {}").is_empty());
+    }
+}

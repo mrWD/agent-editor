@@ -38,7 +38,7 @@ const COMPOSE_FILES: [&str; 4] = ["compose.yaml", "compose.yml", "docker-compose
 /// Scripts worth offering as things to run. Others are still reachable from the terminal.
 const SCRIPT_NAMES: [&str; 6] = ["dev", "start", "serve", "api", "worker", "preview"];
 /// Lock files, each with the program that writes it. The order is the one a project with two of them is judged by.
-const LOCK_FILES: [(&str, &str); 6] = [
+pub(crate) const LOCK_FILES: [(&str, &str); 6] = [
     ("pnpm-lock.yaml", "pnpm"),
     ("yarn.lock", "yarn"),
     ("bun.lockb", "bun"),
@@ -434,7 +434,7 @@ pub fn install_command(root: &Path) -> String {
 }
 
 /// Whether a `package.json` names anything to install.
-fn wants_packages(package: &Value) -> bool {
+pub(crate) fn wants_packages(package: &Value) -> bool {
     let named = |list: &str| package.get(list).and_then(Value::as_object).is_some_and(|names| !names.is_empty());
     // A workspace root may name nothing itself: its packages do.
     named("dependencies")
