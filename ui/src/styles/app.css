@@ -4227,6 +4227,63 @@ a.deploy-name:hover {
   display: none;
 }
 
+/* ---------- Preview of a package: what it hands out, and the examples of its README ---------- */
+
+.package-part {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.package-part + .package-part {
+  margin-top: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+.package-says {
+  max-width: 90ch;
+}
+.package-changes,
+.package-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.package-changes li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.package-name {
+  color: var(--text);
+  font-weight: 600;
+}
+/* A signature, on one line that breaks where it must; the one that is no more is struck through. */
+.package-sign {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.package-sign.old {
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+.package-example {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.package-script {
+  max-height: 200px;
+}
+.btn.danger {
+  border-color: var(--red);
+  color: var(--red);
+}
+
 /* ---------- Preview of a service: its API ---------- */
 
 .api {
