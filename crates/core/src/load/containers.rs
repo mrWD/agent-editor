@@ -85,24 +85,46 @@ fn docker(program: &Path, args: &[&str]) -> Option<String> {
 }
 
 /// The running containers of the compose projects named, with what each takes. Containers of
-/// any other project are not asked about at all.
-pub fn running(program: &Path, projects: &[String]) -> Vec<Running> {
+/// any other project are not asked about at all, unless `whole` says that Docker's memory as a
+/// whole is wanted too: then every running container is asked what it holds, in the same breath,
+/// and the second answer is what all of them hold together. The pool is one, and it is full when
+/// all of them together fill it. Only numbers are read; nothing is changed.
+pub fn running(program: &Path, projects: &[String], whole: bool) -> (Vec<Running>, Option<u64>) {
     if projects.is_empty() {
-        return vec![];
+        return (vec![], None);
     }
     let format = format!("{{{{.ID}}}}\t{{{{.Label \"{PROJECT}\"}}}}\t{{{{.Label \"{SERVICE}\"}}}}");
     let filter = format!("label={PROJECT}");
-    let Some(listed) = docker(program, &["ps", "--filter", &filter, "--format", &format]) else { return vec![] };
+    let Some(listed) = docker(program, &["ps", "--filter", &filter, "--format", &format]) else {
+        return (vec![], None);
+    };
     let mut found = listed_of(&listed, projects);
     if found.is_empty() {
-        return found;
+        return (found, None);
     }
     let mut args = vec!["stats", "--no-stream", "--format", "{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}"];
-    args.extend(found.iter().map(|one| one.id.as_str()));
+    if !whole {
+        args.extend(found.iter().map(|one| one.id.as_str()));
+    }
     // Without the second answer the containers are still known to run; only their numbers are missing.
-    let used = docker(program, &args).unwrap_or_default();
-    take_stats(&mut found, &used);
-    found
+    let used = docker(program, &args);
+    take_stats(&mut found, used.as_deref().unwrap_or_default());
+    let held = used.filter(|_| whole).map(|used| held_in_all(&used));
+    (found, held)
+}
+
+/// How much memory Docker has for all its containers together, in bytes.
+pub fn memory_there_is(program: &Path) -> Option<u64> {
+    docker(program, &["info", "--format", "{{.MemTotal}}"])?.trim().parse().ok().filter(|total| *total > 0)
+}
+
+/// What `docker stats` printed for every container, added up: the third piece of each line is
+/// "used / of".
+fn held_in_all(used: &str) -> u64 {
+    used.lines()
+        .filter_map(|line| line.split('\t').nth(2)?.split('/').next())
+        .filter_map(crate::runner::resources::bytes)
+        .sum()
 }
 
 /// What `docker ps` listed, as the containers of the projects asked for.
@@ -231,6 +253,14 @@ mod tests {
     }
 
     #[test]
+    fn the_memory_of_every_container_is_added_up() {
+        let used = "aaa111\t1.00%\t120MiB / 7.651GiB\nccc333\t250.00%\t1GiB / 7.651GiB\nddd444\t--\t-- / --\n\n";
+        assert_eq!(held_in_all(used), (120 << 20) + (1 << 30));
+        assert_eq!(held_in_all(""), 0);
+        assert_eq!(memory_there_is(Path::new("/nonexistent/ae-test/docker")), None);
+    }
+
+    #[test]
     fn each_kind_of_limit_has_its_way_down_and_its_way_back() {
         let args = |list: Option<Vec<String>>| list.map(|list| list.join(" "));
         // No limit: a quota is set, and minus one takes it away again.
@@ -259,7 +289,7 @@ mod tests {
     #[test]
     fn a_docker_that_is_not_there_has_no_containers() {
         let missing = Path::new("/nonexistent/ae-test/docker");
-        assert!(running(missing, &["ae-shop-1a2b".to_string()]).is_empty());
+        assert_eq!(running(missing, &["ae-shop-1a2b".to_string()], true), (vec![], None));
         assert_eq!(before(missing, "aaa111"), None);
         assert_eq!(limit(missing, "aaa111", 0.5), None);
         assert!(!restore(missing, "aaa111", &Before { nano: 0, quota: 0, period: 0 }));

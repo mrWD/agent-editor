@@ -557,6 +557,7 @@ impl Manager {
             "notifications": self.notifications_as_set(),
             "keepAwake": self.keep_awake(),
             "cpuLimit": self.cpu_limit_as_set(),
+            "memoryLimit": self.memory_limit_as_set(),
             "formatOnSave": self.new_projects_format(),
             "ruleOffers": self.rule_offers_wanted()
         })
@@ -578,14 +579,17 @@ impl Manager {
                 }
                 "notifications" => self.set_notifications(value)?,
                 "keepAwake" => self.set_keep_awake(switch(name, value)?)?,
-                "cpuLimit" => match value {
-                    Value::Null => self.set_cpu_limit(None)?,
-                    limit => self.set_cpu_limit(Some(
-                        limit
-                            .as_u64()
-                            .ok_or_else(|| anyhow!("{name} is a number of percent, or nothing for no limit"))?,
-                    ))?,
-                },
+                "cpuLimit" | "memoryLimit" => {
+                    let limit = match value {
+                        Value::Null => None,
+                        limit => Some(
+                            limit
+                                .as_u64()
+                                .ok_or_else(|| anyhow!("{name} is a number of percent, or nothing for no limit"))?,
+                        ),
+                    };
+                    if name == "cpuLimit" { self.set_cpu_limit(limit)? } else { self.set_memory_limit(limit)? }
+                }
                 "formatOnSave" => {
                     self.store().set_setting(FORMAT_ON_SAVE, (!switch(name, value)?).then_some("off"))?;
                 }

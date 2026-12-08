@@ -14,6 +14,11 @@
 //! process groups: a server that was sent to the background keeps its group
 //! when it loses its parent.
 //!
+//! Memory is asked about in the same breath: how much of the computer's memory
+//! is taken (what is neither free nor given up at once when asked for: on
+//! macOS the free and the inactive pages count as there to have, on Linux
+//! what the system calls available), and how much each process holds.
+//!
 //! The time of children that have ended is counted with their parent. Without
 //! it a build made of a thousand short compiler runs would look idle: each run
 //! is gone before the next look.
@@ -35,6 +40,8 @@ pub struct Proc {
     pub own: Option<f64>,
     /// Processor seconds of the children it has seen end, and of theirs.
     pub ended: Option<f64>,
+    /// What it holds in memory, in bytes, when the system says.
+    pub memory: Option<u64>,
 }
 
 /// Something the editor started for a task: the process at the head of a tree, and what it is called.
@@ -57,6 +64,19 @@ pub struct TaskUse {
     pub hot: Vec<u32>,
     /// Every process of the task but the agent's own, for putting back to full speed.
     pub all: Vec<u32>,
+    /// What its processes hold in memory, in bytes.
+    pub memory: u64,
+    /// The same by what the editor started for it.
+    pub memory_parts: Vec<(String, u64)>,
+    /// What its containers hold of the memory Docker has, where Docker keeps memory of its own.
+    pub docker_memory: u64,
+}
+
+/// How much memory there is and how much of it is taken, in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Memory {
+    pub used: u64,
+    pub total: u64,
 }
 
 /// One look at the machine.
@@ -65,6 +85,11 @@ pub struct Measured {
     /// How much of the whole machine was busy since the last look, 0 to 1.
     pub busy: f64,
     pub tasks: HashMap<String, TaskUse>,
+    /// The memory of the computer, when the system says.
+    pub memory: Option<Memory>,
+    /// The memory Docker has for all its containers, where that is a pool of its own: a virtual
+    /// machine of a set size, in which containers run out of memory long before the computer does.
+    pub docker: Option<Memory>,
 }
 
 /// Busy and idle ticks of all processors together, counted since the system started.
@@ -106,7 +131,7 @@ fn ticks_of(stat: &str) -> Option<Ticks> {
 /// One `/proc/<pid>/stat`. The name of the program stands in brackets and may hold spaces and
 /// brackets of its own, so the numbers are counted from the last closing bracket.
 #[cfg(any(target_os = "linux", test))]
-fn stat_line(text: &str, ticks_a_second: f64) -> Option<Proc> {
+fn stat_line(text: &str, ticks_a_second: f64, page: u64) -> Option<Proc> {
     let pid = text.split_whitespace().next()?.parse().ok()?;
     let rest: Vec<&str> = text.get(text.rfind(')')? + 1..)?.split_whitespace().collect();
     let number = |at: usize| rest.get(at)?.parse::<u64>().ok();
@@ -117,12 +142,26 @@ fn stat_line(text: &str, ticks_a_second: f64) -> Option<Proc> {
         group: rest.get(2)?.parse().ok()?,
         own: seconds(11, 12),
         ended: seconds(13, 14),
+        // The pages it has in memory right now.
+        memory: number(21).map(|pages| pages * page),
     })
+}
+
+/// `/proc/meminfo`: what there is, and what the system says could be had without swapping.
+#[cfg(any(target_os = "linux", test))]
+fn meminfo(text: &str) -> Option<Memory> {
+    let kilobytes = |name: &str| {
+        let line = text.lines().find(|line| line.starts_with(name))?;
+        line[name.len()..].split_whitespace().next()?.parse::<u64>().ok()
+    };
+    let total = kilobytes("MemTotal:")? * 1024;
+    let available = kilobytes("MemAvailable:")? * 1024;
+    (total > 0).then(|| Memory { used: total.saturating_sub(available), total })
 }
 
 #[cfg(target_os = "macos")]
 mod system {
-    use super::{Proc, Ticks};
+    use super::{Memory, Proc, Ticks};
     use std::sync::OnceLock;
 
     // Declared here: the `libc` crate marks its own declarations of these two as on their way out.
@@ -131,10 +170,42 @@ mod system {
         fn mach_timebase_info(info: *mut [u32; 2]) -> libc::c_int;
     }
 
-    pub fn ticks() -> Option<Ticks> {
+    /// The name this process has for the computer it runs on.
+    fn host() -> libc::mach_port_t {
         static HOST: OnceLock<libc::mach_port_t> = OnceLock::new();
         // SAFETY: takes nothing and returns a name for this computer, good for as long as the process lives.
-        let host = *HOST.get_or_init(|| unsafe { mach_host_self() });
+        *HOST.get_or_init(|| unsafe { mach_host_self() })
+    }
+
+    pub fn memory() -> Option<Memory> {
+        // SAFETY: a structure of plain numbers, for which all zeroes is a value.
+        let mut info: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+        let mut count = libc::HOST_VM_INFO64_COUNT;
+        // SAFETY: the buffer is the structure this flavour fills, and `count` says how long it is.
+        let answer =
+            unsafe { libc::host_statistics64(host(), libc::HOST_VM_INFO64, (&raw mut info).cast(), &raw mut count) };
+        if answer != 0 {
+            return None;
+        }
+        let mut total: u64 = 0;
+        let mut size = size_of::<u64>();
+        // SAFETY: the name ends with a zero, and the buffer is the eight bytes `size` says it is.
+        let read = unsafe {
+            libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut total).cast(), &raw mut size, std::ptr::null_mut(), 0)
+        };
+        // SAFETY: asks for one number of the system and touches no memory.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if read != 0 || total == 0 || page <= 0 {
+            return None;
+        }
+        // Free pages, and the ones the system hands over the moment they are asked for.
+        let (free, inactive) = (info.free_count, info.inactive_count);
+        let there_to_have = (u64::from(free) + u64::from(inactive)) * page as u64;
+        Some(Memory { used: total.saturating_sub(there_to_have), total })
+    }
+
+    pub fn ticks() -> Option<Ticks> {
+        let host = host();
         let mut info = libc::host_cpu_load_info { cpu_ticks: [0; libc::CPU_STATE_MAX as usize] };
         let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
         // SAFETY: the buffer is the structure this flavour fills, and `count` says how long it is.
@@ -197,22 +268,30 @@ mod system {
             group: info.pbi_pgid,
             own: seconds(used.ri_user_time, used.ri_system_time),
             ended: seconds(used.ri_child_user_time, used.ri_child_system_time),
+            memory: known.then_some(used.ri_phys_footprint),
         })
     }
 }
 
 #[cfg(target_os = "linux")]
 mod system {
-    use super::{Proc, Ticks};
+    use super::{Memory, Proc, Ticks};
 
     pub fn ticks() -> Option<Ticks> {
         super::ticks_of(&std::fs::read_to_string("/proc/stat").ok()?)
+    }
+
+    pub fn memory() -> Option<Memory> {
+        super::meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
     }
 
     pub fn processes() -> Vec<Proc> {
         // SAFETY: asks for one number of the system and touches no memory.
         let asked = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
         let ticks_a_second = if asked > 0 { asked as f64 } else { 100.0 };
+        // SAFETY: as above.
+        let asked = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let page = if asked > 0 { asked as u64 } else { 4096 };
         let Ok(listed) = std::fs::read_dir("/proc") else { return vec![] };
         listed
             .filter_map(|entry| {
@@ -222,7 +301,7 @@ mod system {
                     return None;
                 }
                 // A process that ended since it was listed has no file any more.
-                super::stat_line(&std::fs::read_to_string(format!("/proc/{name}/stat")).ok()?, ticks_a_second)
+                super::stat_line(&std::fs::read_to_string(format!("/proc/{name}/stat")).ok()?, ticks_a_second, page)
             })
             .collect()
     }
@@ -230,9 +309,13 @@ mod system {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod system {
-    use super::{Proc, Ticks};
+    use super::{Memory, Proc, Ticks};
 
     pub fn ticks() -> Option<Ticks> {
+        None
+    }
+
+    pub fn memory() -> Option<Memory> {
         None
     }
 
@@ -312,7 +395,7 @@ impl Probe {
         let busy = self.ticks.replace(ticks).and_then(|earlier| ticks.busy_since(&earlier));
         let seconds = self.at.replace(now).map(|earlier| now.duration_since(earlier).as_secs_f64());
         let tasks = self.shares(&table, roots, seconds.map(|seconds| seconds * processors()));
-        Some(Measured { busy: busy?, tasks })
+        Some(Measured { busy: busy?, tasks, memory: system::memory(), docker: None })
     }
 
     /// What each task's trees used since the last look, as shares of `capacity`: the processor
@@ -341,6 +424,9 @@ impl Probe {
                 if members.is_empty() {
                     continue;
                 }
+                let held: u64 = members.iter().filter_map(|process| process.memory).sum();
+                used.memory += held;
+                used.memory_parts.push((root.name.clone(), held));
                 let total: f64 =
                     members.iter().map(|process| process.own.unwrap_or(0.0) + process.ended.unwrap_or(0.0)).sum();
                 let key = (task_id.clone(), root.pid);
@@ -398,7 +484,8 @@ mod tests {
     use super::*;
 
     fn process(pid: u32, parent: u32, group: u32, own: f64, ended: f64) -> Proc {
-        Proc { pid, parent, group, own: Some(own), ended: Some(ended) }
+        // Every process of these tables holds a megabyte for each of its number.
+        Proc { pid, parent, group, own: Some(own), ended: Some(ended), memory: Some(u64::from(pid) << 20) }
     }
 
     fn pids(table: &[Proc], root: u32) -> Vec<u32> {
@@ -468,6 +555,9 @@ mod tests {
         // The tests took 3.8 of 40 seconds and are worth slowing; the agent's own process never is.
         assert_eq!(used["a"].hot, vec![12]);
         assert_eq!(used["a"].all, vec![11, 12, 30]);
+        // What a task holds in memory is what its processes hold, by what the editor started for it.
+        assert_eq!(used["a"].memory, (10 + 11 + 12 + 30) << 20);
+        assert_eq!(used["a"].memory_parts, [("agent".to_string(), 33 << 20), ("Terminal 1".to_string(), 30 << 20)]);
         assert!(used["b"].hot.is_empty(), "the agent itself is all task b has");
 
         // A child that has ended and is not yet with its parent: the tree's total dips. Nothing is negative,
@@ -506,10 +596,22 @@ mod tests {
         // A program whose name holds a space and a bracket.
         let line = "4242 (tmux: server (1)) S 1 4242 4242 0 -1 4194560 100 0 0 0 250 50 1200 300 20 0 1 0 100 1000 10";
         assert_eq!(
-            stat_line(line, 100.0),
-            Some(Proc { pid: 4242, parent: 1, group: 4242, own: Some(3.0), ended: Some(15.0) })
+            stat_line(line, 100.0, 4096),
+            Some(Proc {
+                pid: 4242,
+                parent: 1,
+                group: 4242,
+                own: Some(3.0),
+                ended: Some(15.0),
+                memory: Some(10 * 4096)
+            })
         );
-        assert_eq!(stat_line("rubbish", 100.0), None);
+        assert_eq!(stat_line("rubbish", 100.0, 4096), None);
+
+        let memory =
+            "MemTotal:       16000000 kB\nMemFree:          500000 kB\nMemAvailable:    4000000 kB\nBuffers: 1 kB\n";
+        assert_eq!(meminfo(memory), Some(Memory { used: 12_000_000 * 1024, total: 16_000_000 * 1024 }));
+        assert_eq!(meminfo("MemTotal: 16000000 kB\n"), None, "an old system that does not say what is available");
     }
 
     /// The one test here that asks the real system, and uses a real processor for a moment: a
@@ -541,5 +643,9 @@ mod tests {
         let ended = seen.ended.unwrap();
         assert!((0.005..20.0).contains(&ended), "a short loop takes a moment of processor time, not {ended} s");
         assert!(system::ticks().is_some());
+        // Memory: the shell holds some, and the computer has more than is taken.
+        assert!(seen.memory.is_some_and(|held| held > 0), "{seen:?}");
+        let memory = system::memory().expect("this system says how much memory is taken");
+        assert!(memory.used > 0 && memory.used <= memory.total, "{memory:?}");
     }
 }

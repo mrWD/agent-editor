@@ -11,11 +11,16 @@ test.use({ freshCore: true });
  * Says what the load of the computer is. No processor is heated: the core of a test reads the
  * load from this file, five times a second, and averages it over two seconds.
  */
-const setLoad = (core: Core, busy: number, tasks: Record<string, number> = {}) =>
-  writeFileSync(path.join(core.root, 'load.json'), JSON.stringify({ busy, tasks }));
+const setLoad = (
+  core: Core,
+  busy: number,
+  tasks: Record<string, number> = {},
+  memory?: { used: number; tasks: Record<string, number> },
+) => writeFileSync(path.join(core.root, 'load.json'), JSON.stringify({ busy, tasks, memory }));
 
 /** The load in the header, by the sentence it is named with. */
-const chip = (app: App): Locator => app.page.getByRole('button', { name: /^Processor: \d+% busy/ });
+const chip = (app: App): Locator =>
+  app.page.getByRole('button', { name: /^(Processor: \d+% busy|Memory: \d+% taken)/ });
 const panel = (app: App): Locator => app.page.getByRole('region', { name: 'The load of this computer' });
 
 const openSettings = async (app: App) => {
@@ -121,6 +126,59 @@ test.describe('A limit on the processor', () => {
     await expect(panel(app)).not.toContainText('starts nothing new');
     const history = await core.request<{ events: { load?: { step: string } }[] }>('tasks.history', { taskId });
     expect(history.events.filter((event) => event.load?.step === 'told')).toHaveLength(1);
+  });
+});
+
+test.describe('A limit on memory', () => {
+  test('LD-04 memory has a limit of its own: the header shows it beside the processor, and over it the agent is asked to free memory', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const title = unique('Describe the limiter');
+    const taskId = await app.createTask({ text: title, folder: shop.dir });
+    setLoad(core, 30, { [taskId]: 5 }, { used: 60, tasks: { [taskId]: 20 } });
+
+    // A setting of its own. With it alone, the header shows memory alone.
+    await openSettings(app);
+    const computer = app.page.getByRole('region', { name: 'The computer' });
+    const limit = computer.getByLabel('Limit on memory', { exact: true });
+    await expect(limit).toHaveValue('off');
+    await limit.selectOption('70');
+    await expect(chip(app)).toHaveAccessibleName('Memory: 60% taken, your limit is 70%.');
+    await expect(chip(app)).toContainText('mem 60% / 70%');
+
+    // With a limit on the processor too, both stand in the header, each with what holds it.
+    await computer.getByLabel('Limit on the processor', { exact: true }).selectOption('90');
+    await expect(chip(app)).toContainText('30% / 90% · mem 60% / 70%');
+    await chip(app).click();
+    await expect(panel(app)).toContainText('60% of the memory of this computer is taken. Your limit is 70%.');
+    await expect(
+      panel(app).getByRole('list', { name: 'What holds the memory of this computer' }).getByRole('listitem'),
+    ).toHaveText([`${title}20%`, 'Everything else on this computer40%']);
+    await app.page.keyboard.press('Escape');
+
+    // Memory fills up while the processor idles: that is over the limit all the same, and the
+    // agent of the task that holds most is asked to free some.
+    setLoad(core, 30, { [taskId]: 5 }, { used: 85, tasks: { [taskId]: 40 } });
+    await expect(chip(app)).toHaveAccessibleName(
+      'Processor: 30% busy, your limit is 90%. Memory: 85% taken, your limit is 70%. Over the limit.',
+    );
+    await expect
+      .poll(async () => {
+        const history = await core.request<{ events: { load?: { step: string; of: string } }[] }>('tasks.history', {
+          taskId,
+        });
+        return history.events.filter((event) => event.load?.step === 'told').map((event) => event.load?.of);
+      })
+      .toEqual(['memory']);
+    await app.openTask(taskId);
+    await expect(app.conversation.getByText(/^The editor asked Practice agent to free memory: /).first()).toHaveText(
+      /the memory of this computer has been above your limit of 70% for \d+ s \(\d+% now\), and what this task runs held \d+% of it\. It is asked once\./,
+    );
+    await app.turnEnds();
   });
 });
 

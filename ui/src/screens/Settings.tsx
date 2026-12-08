@@ -51,6 +51,84 @@ const THEMES: { value: ThemeChoice; name: string }[] = [
   { value: 'system', name: 'As the computer' },
 ];
 
+/**
+ * A limit in percent: none, one of the offered numbers, or a number of one's own. "Another number"
+ * changes nothing by itself: the number that is typed does.
+ */
+function LimitRow(props: {
+  id: string;
+  name: string;
+  about: string;
+  limit: number | null;
+  lowest: number;
+  disabled: boolean;
+  onSet: (limit: number | null) => Promise<void>;
+}): JSX.Element {
+  /** True while "Another number" is picked and no number is set yet. */
+  const [own, setOwn] = createSignal(false);
+  /** What is wrong with the number that was typed. */
+  const [problem, setProblem] = createSignal<string | null>(null);
+  const choice = (): LimitChoice => (own() ? 'own' : choiceOf(props.limit));
+  const choose = (picked: LimitChoice) => {
+    setProblem(null);
+    setOwn(picked === 'own');
+    if (picked !== 'own') void props.onSet(picked === 'off' ? null : Number(picked));
+  };
+  const type = (text: string) => {
+    const limit = readLimit(text, props.lowest);
+    if (typeof limit === 'string') return setProblem(limit);
+    setProblem(null);
+    void props.onSet(limit).then(() => setOwn(choiceOf(limit) === 'own'));
+  };
+  return (
+    <div class="stage-row setting-row">
+      <div class="setting-what">
+        <label class="name" for={props.id}>
+          {props.name}
+        </label>
+        <span class="soft">{props.about}</span>
+        <Show when={problem()}>
+          <span class="fine bad" role="alert">
+            {problem()}
+          </span>
+        </Show>
+      </div>
+      <div class="limit-choice">
+        <select
+          id={props.id}
+          class="select-button"
+          disabled={props.disabled}
+          onChange={(event) => choose(event.currentTarget.value as LimitChoice)}
+        >
+          <option value="off" selected={choice() === 'off'}>
+            No limit
+          </option>
+          <For each={LIMITS}>
+            {(limit) => (
+              <option value={String(limit)} selected={choice() === String(limit)}>
+                {limit}%
+              </option>
+            )}
+          </For>
+          <option value="own" selected={choice() === 'own'}>
+            Another number…
+          </option>
+        </select>
+        <Show when={choice() === 'own'}>
+          <input
+            class="field limit-own mono"
+            inputmode="numeric"
+            aria-label={`${props.name}, in percent`}
+            placeholder="80"
+            value={props.limit ?? ''}
+            onChange={(event) => type(event.currentTarget.value)}
+          />
+        </Show>
+      </div>
+    </div>
+  );
+}
+
 /** The value of `editing` that means "the form for a new agent is open". */
 const NEW = '__new__';
 
@@ -118,24 +196,6 @@ export function Settings(): JSX.Element {
   const [allowed, setAllowed] = createSignal<Permission>(permission());
   /** Why the browser did not let notifications be turned on, when it did not. */
   const [refused, setRefused] = createSignal<string | null>(null);
-
-  /** True while "Another number" is picked for the limit on the processor and no number is set yet. */
-  const [ownLimit, setOwnLimit] = createSignal(false);
-  /** What is wrong with the number that was typed for it. */
-  const [limitProblem, setLimitProblem] = createSignal<string | null>(null);
-  const limitChoice = (): LimitChoice => (ownLimit() ? 'own' : choiceOf(settings()?.cpuLimit.limit ?? null));
-  const chooseLimit = (choice: LimitChoice) => {
-    setLimitProblem(null);
-    // "Another number" changes nothing by itself: the number that is typed does.
-    setOwnLimit(choice === 'own');
-    if (choice !== 'own') void act(() => setSettings({ cpuLimit: choice === 'off' ? null : Number(choice) }));
-  };
-  const typeLimit = (text: string) => {
-    const limit = readLimit(text, settings()?.cpuLimit.lowest ?? 10);
-    if (typeof limit === 'string') return setLimitProblem(limit);
-    setLimitProblem(null);
-    void act(() => setSettings({ cpuLimit: limit })).then(() => setOwnLimit(choiceOf(limit) === 'own'));
-  };
 
   const load = async () => {
     try {
@@ -553,55 +613,32 @@ export function Settings(): JSX.Element {
                     onChange={(on) => act(() => setSettings({ keepAwake: on }))}
                   />
                 </div>
-                <div class="stage-row setting-row">
-                  <div class="setting-what">
-                    <label class="name" for="cpu-limit">
-                      Limit on the processor
-                    </label>
-                    <span class="soft">
-                      {known().cpuLimit.available
-                        ? `How busy the whole computer may get, all processors together, averaged over ${known().cpuLimit.window} s. Over the limit the editor starts nothing new by itself and holds tasks back one at a time: it asks the agent of the heaviest task to lighten the load, ${known().cpuLimit.canSlow ? 'slows that task’s commands down, ' : ''}gives the containers of its services less of the processor, and holds its next turn. The task on screen and the last task at work are never held back. The header shows the load and what is held; 100% limits nothing and only shows the load.`
-                        : known().cpuLimit.note}
-                    </span>
-                    <Show when={limitProblem()}>
-                      <span class="fine bad" role="alert">
-                        {limitProblem()}
-                      </span>
-                    </Show>
-                  </div>
-                  <div class="limit-choice">
-                    <select
-                      id="cpu-limit"
-                      class="select-button"
-                      disabled={busy() || !known().cpuLimit.available}
-                      onChange={(event) => chooseLimit(event.currentTarget.value as LimitChoice)}
-                    >
-                      <option value="off" selected={limitChoice() === 'off'}>
-                        No limit
-                      </option>
-                      <For each={LIMITS}>
-                        {(limit) => (
-                          <option value={String(limit)} selected={limitChoice() === String(limit)}>
-                            {limit}%
-                          </option>
-                        )}
-                      </For>
-                      <option value="own" selected={limitChoice() === 'own'}>
-                        Another number…
-                      </option>
-                    </select>
-                    <Show when={limitChoice() === 'own'}>
-                      <input
-                        class="field limit-own mono"
-                        inputmode="numeric"
-                        aria-label="Limit on the processor, in percent"
-                        placeholder="80"
-                        value={known().cpuLimit.limit ?? ''}
-                        onChange={(event) => typeLimit(event.currentTarget.value)}
-                      />
-                    </Show>
-                  </div>
-                </div>
+                <LimitRow
+                  id="cpu-limit"
+                  name="Limit on the processor"
+                  about={
+                    known().cpuLimit.available
+                      ? `How busy the whole computer may get, all processors together, averaged over ${known().cpuLimit.window} s. Over the limit the editor starts nothing new by itself and holds tasks back one at a time: it asks the agent of the heaviest task to lighten the load, ${known().cpuLimit.canSlow ? 'slows that task’s commands down, ' : ''}gives the containers of its services less of the processor, and holds its next turn. The task on screen and the last task at work are never held back. The header shows the load and what is held; 100% limits nothing and only shows the load.`
+                      : (known().cpuLimit.note ?? '')
+                  }
+                  limit={known().cpuLimit.limit}
+                  lowest={known().cpuLimit.lowest}
+                  disabled={busy() || !known().cpuLimit.available}
+                  onSet={(limit) => act(() => setSettings({ cpuLimit: limit }))}
+                />
+                <LimitRow
+                  id="memory-limit"
+                  name="Limit on memory"
+                  about={
+                    known().memoryLimit.available
+                      ? 'How full memory may get: the computer’s, and Docker’s own where Docker keeps a virtual machine of a set size, each by itself. Over the limit the editor starts nothing new by itself, asks the agent of the task that holds most to stop what it does not need, and holds that task’s next turn. Slowing things down frees no memory, so nothing is slowed for it. A computer keeps its memory well filled on purpose: watch the number in the header for a while before choosing a limit.'
+                      : (known().memoryLimit.note ?? '')
+                  }
+                  limit={known().memoryLimit.limit}
+                  lowest={known().memoryLimit.lowest}
+                  disabled={busy() || !known().memoryLimit.available}
+                  onSet={(limit) => act(() => setSettings({ memoryLimit: limit }))}
+                />
               </section>
 
               <section class="stage" aria-label="The editor">

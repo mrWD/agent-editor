@@ -1,15 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
+  anyOver,
   chipLabel,
   chipText,
   choiceOf,
+  fullest,
   heldHow,
   heldOf,
   heldWord,
   lasting,
+  memoryText,
+  processorText,
   readLimit,
   standing,
   type Load,
+  type MemoryPool,
 } from './load';
 
 const quiet: Load = {
@@ -27,6 +32,8 @@ const quiet: Load = {
   held: [],
   asked: [],
   stuck: null,
+  memory: { limit: null, over: false, pools: [] },
+  driving: null,
 };
 
 const held = {
@@ -37,6 +44,7 @@ const held = {
   since: 1,
   share: 35,
   why: 'the processor was above 70% for 40 s (82%), and this task took 35%',
+  of: 'processor' as const,
 };
 const busy: Load = { ...quiet, busy: 82, over: true, overFor: 40, holdingNew: true, held: [held], asked: ['a'] };
 
@@ -85,6 +93,49 @@ describe('the load in the header', () => {
     expect(lasting(40)).toBe('40 s');
     expect(lasting(119)).toBe('119 s');
     expect(lasting(600)).toBe('10 min');
+  });
+});
+
+describe('memory in the header', () => {
+  const computer: MemoryPool = { of: 'memory', used: 62, over: false, tasks: [], other: 62 };
+  const docker: MemoryPool = {
+    of: 'docker',
+    used: 91,
+    over: true,
+    tasks: [{ taskId: 'a', title: 'Take the limit from config', share: 25 }],
+    other: 66,
+  };
+  const full: Load = { ...quiet, memory: { limit: 80, over: true, pools: [computer, docker] }, driving: 'docker' };
+
+  it('stands beside the processor, by its fullest pool', () => {
+    expect(fullest(full)).toBe(docker);
+    expect(fullest(quiet)).toBeNull();
+    expect(fullest({ ...full, memory: { limit: 80, over: false, pools: [] } })).toBeNull();
+    expect(memoryText(full)).toBe('mem 91% / 80%');
+    expect(chipText(full)).toBe('45% / 70% · mem 91% / 80%');
+    expect(processorText(full)).toBe('45% / 70%');
+  });
+
+  it('is shown alone where the processor has no limit', () => {
+    const alone: Load = { ...full, limit: null, busy: null, tasks: [], other: null };
+    expect(chipText(alone)).toBe('mem 91% / 80%');
+    expect(chipLabel(alone)).toBe('Memory: 91% taken, your limit is 80%. Over the limit.');
+    expect(standing(alone)).toMatch(/^Over your limit\. /);
+    expect(standing({ ...alone, memory: { limit: 100, over: false, pools: [computer] } })).toBe(
+      'A limit of 100% limits nothing: the load is only shown.',
+    );
+  });
+
+  it('counts as over the limit as much as the processor does', () => {
+    expect(anyOver(quiet)).toBe(false);
+    expect(anyOver(full)).toBe(true);
+    expect(chipLabel(full)).toBe(
+      'Processor: 45% busy, your limit is 70%. Memory: 91% taken, your limit is 80%. Over the limit.',
+    );
+    // A limit of 100 on the processor beside a real one on memory: the real one counts.
+    expect(standing({ ...full, limit: 100, memory: { limit: 80, over: false, pools: [computer] } })).toBe(
+      'Under your limit.',
+    );
   });
 });
 

@@ -1,6 +1,18 @@
 import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { taskHref } from '../app/router';
-import { chipLabel, chipText, heldHow, heldWord, load, releaseTask, standing } from '../core/load';
+import {
+  anyOver,
+  chipLabel,
+  chipText,
+  fullest,
+  heldHow,
+  heldWord,
+  load,
+  POOL_NAMES,
+  processorText,
+  releaseTask,
+  standing,
+} from '../core/load';
 import { state } from '../core/store';
 
 /**
@@ -39,31 +51,68 @@ export function LoadChip(): JSX.Element {
 
   // Read anew wherever it is shown: the core says the load again every few seconds.
   const now = () => load()!;
+  // The small bar is the processor's where it has a limit, and memory's where only memory has one.
+  const bar = () =>
+    processorText(now())
+      ? { used: now().busy ?? 0, limit: now().limit ?? 100 }
+      : { used: fullest(now())?.used ?? 0, limit: now().memory.limit ?? 100 };
   const panel = () => (
     <section class="load-panel" id="load-panel" aria-label="The load of this computer">
-      <p class="load-now">
-        <strong class="mono">{now().busy}%</strong> of all processors are busy, averaged over {now().window} s. Your
-        limit is <span class="mono">{now().limit}%</span>.
-      </p>
+      <Show when={processorText(now())}>
+        <p class="load-now">
+          <strong class="mono">{now().busy}%</strong> of all processors are busy, averaged over {now().window} s. Your
+          limit is <span class="mono">{now().limit}%</span>.
+        </p>
+      </Show>
       <p class="soft" role="status">
         {standing(now())}
       </p>
-      <ul class="load-shares" aria-label="What takes it">
-        <For each={now().tasks}>
-          {(task) => (
-            <li>
-              <a href={taskHref(task.taskId)} onClick={() => setOpen(false)}>
-                {task.title}
-              </a>
-              <span class="mono">{task.share}%</span>
-            </li>
+      <Show when={processorText(now())}>
+        <ul class="load-shares" aria-label="What takes it">
+          <For each={now().tasks}>
+            {(task) => (
+              <li>
+                <a href={taskHref(task.taskId)} onClick={() => setOpen(false)}>
+                  {task.title}
+                </a>
+                <span class="mono">{task.share}%</span>
+              </li>
+            )}
+          </For>
+          <li class="other">
+            <span>Everything else on this computer</span>
+            <span class="mono">{now().other}%</span>
+          </li>
+        </ul>
+      </Show>
+      <Show when={now().memory.limit !== null}>
+        <For each={now().memory.pools}>
+          {(pool) => (
+            <>
+              <p class="load-now">
+                <strong class="mono">{pool.used}%</strong> of {POOL_NAMES[pool.of]} is taken. Your limit is{' '}
+                <span class="mono">{now().memory.limit}%</span>.
+              </p>
+              <ul class="load-shares" aria-label={`What holds ${POOL_NAMES[pool.of]}`}>
+                <For each={pool.tasks}>
+                  {(task) => (
+                    <li>
+                      <a href={taskHref(task.taskId)} onClick={() => setOpen(false)}>
+                        {task.title}
+                      </a>
+                      <span class="mono">{task.share}%</span>
+                    </li>
+                  )}
+                </For>
+                <li class="other">
+                  <span>{pool.of === 'docker' ? 'Everything else in Docker' : 'Everything else on this computer'}</span>
+                  <span class="mono">{pool.other}%</span>
+                </li>
+              </ul>
+            </>
           )}
         </For>
-        <li class="other">
-          <span>Everything else on this computer</span>
-          <span class="mono">{now().other}%</span>
-        </li>
-      </ul>
+      </Show>
       <Show when={now().held.length > 0}>
         <h3 class="load-head">Held back by the editor</h3>
         <ul class="load-held-list" aria-label="Held back by the editor">
@@ -126,7 +175,7 @@ export function LoadChip(): JSX.Element {
           <button
             type="button"
             class="load-chip"
-            classList={{ over: now().over, holding: now().held.length > 0 }}
+            classList={{ over: anyOver(now()), holding: now().held.length > 0 }}
             aria-expanded={open()}
             aria-controls="load-panel"
             aria-label={chipLabel(now())}
@@ -134,8 +183,8 @@ export function LoadChip(): JSX.Element {
             onClick={() => setOpen(!open())}
           >
             <span class="load-bar" aria-hidden="true">
-              <span class="load-fill" style={{ width: `${Math.min(100, now().busy ?? 0)}%` }} />
-              <span class="load-mark" style={{ left: `${now().limit}%` }} />
+              <span class="load-fill" style={{ width: `${Math.min(100, bar().used)}%` }} />
+              <span class="load-mark" style={{ left: `${bar().limit}%` }} />
             </span>
             <span class="mono">{text()}</span>
             <Show when={heldWord(now())}>{(word) => <span class="load-held">{word()}</span>}</Show>

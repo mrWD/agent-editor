@@ -21,6 +21,19 @@ export type HeldTask = {
   share: number;
   /** The numbers behind the step, in words. */
   why: string;
+  /** What it is held back for: the processor, the computer's memory, or Docker's. */
+  of: 'processor' | 'memory' | 'docker';
+};
+
+/** One pool of memory: the computer's, or the one Docker has for its containers. */
+export type MemoryPool = {
+  of: 'memory' | 'docker';
+  /** How much of it is taken, in percent. */
+  used: number;
+  over: boolean;
+  /** What each task holds of it, the heaviest first. */
+  tasks: { taskId: string; title: string; share: number }[];
+  other: number;
 };
 
 export type Load = {
@@ -49,7 +62,14 @@ export type Load = {
   asked: string[];
   /** Why the editor takes no further step although the load is over the limit. */
   stuck: string | null;
+  /** Memory: the limit on it, and how full each pool is. No pools until it was measured. */
+  memory: { limit: number | null; over: boolean; pools: MemoryPool[] };
+  /** What the editor goes by right now: of what has a limit, what is furthest over it. */
+  driving: 'processor' | 'memory' | 'docker' | null;
 };
+
+/** The limit on memory as Settings shows it. */
+export type MemoryLimit = { limit: number | null; available: boolean; note: string | null; lowest: number };
 
 /** The limit as Settings shows it. */
 export type CpuLimit = {
@@ -115,10 +135,42 @@ export function readLimit(text: string, lowest: number): number | string {
 
 // ----- the words -----
 
-/** What the header shows: the load and the limit, as "72% / 70%". `null` when there is nothing to show yet. */
-export function chipText(state: Load | null): string | null {
+/** What a pool of memory is called. */
+export const POOL_NAMES: Record<MemoryPool['of'], string> = {
+  memory: 'the memory of this computer',
+  docker: 'the memory Docker has for its containers',
+};
+
+/** The processor's load and limit, as "72% / 70%". `null` when it has no limit or was not measured yet. */
+export function processorText(state: Load | null): string | null {
   if (!state || state.limit === null || state.busy === null) return null;
   return `${state.busy}% / ${state.limit}%`;
+}
+
+/** The fullest pool of memory: the one the limit is felt in first. `null` without a limit or a measurement. */
+export function fullest(state: Load | null): MemoryPool | null {
+  if (!state || state.memory.limit === null) return null;
+  return state.memory.pools.reduce<MemoryPool | null>(
+    (most, pool) => (most && most.used >= pool.used ? most : pool),
+    null,
+  );
+}
+
+/** Memory in the header, as "mem 90% / 80%". */
+export function memoryText(state: Load | null): string | null {
+  const pool = fullest(state);
+  return pool ? `mem ${pool.used}% / ${state!.memory.limit}%` : null;
+}
+
+/** What the header shows: each load with its limit. `null` when there is nothing to show yet. */
+export function chipText(state: Load | null): string | null {
+  const parts = [processorText(state), memoryText(state)].filter((part) => part !== null);
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** Whether anything that has a limit is over it. */
+export function anyOver(state: Load): boolean {
+  return state.over || state.memory.over;
 }
 
 const tasksWord = (count: number) => (count === 1 ? '1 task' : `${count} tasks`);
@@ -130,8 +182,11 @@ export function heldWord(state: Load): string | null {
 
 /** The same in a full sentence, for whoever cannot see the colours. */
 export function chipLabel(state: Load): string {
-  const parts = [`Processor: ${state.busy}% busy, your limit is ${state.limit}%.`];
-  if (state.over) parts.push('Over the limit.');
+  const parts: string[] = [];
+  if (processorText(state)) parts.push(`Processor: ${state.busy}% busy, your limit is ${state.limit}%.`);
+  const pool = fullest(state);
+  if (pool) parts.push(`Memory: ${pool.used}% taken, your limit is ${state.memory.limit}%.`);
+  if (anyOver(state)) parts.push('Over the limit.');
   if (state.held.length > 0) parts.push(`${tasksWord(state.held.length)} held back by the editor.`);
   return parts.join(' ');
 }
@@ -145,9 +200,12 @@ export function heldHow(held: Pick<HeldTask, 'slowed' | 'held'>): string {
 
 /** One line under the numbers: where things stand. */
 export function standing(state: Load): string {
-  if (state.limit === null || state.busy === null) return '';
-  if (state.limit >= 100) return 'A limit of 100% limits nothing: the load is only shown.';
-  if (state.over) {
+  if (chipText(state) === null) return '';
+  const limits = [processorText(state) ? state.limit : null, fullest(state) ? state.memory.limit : null];
+  if (limits.every((limit) => limit === null || limit >= 100)) {
+    return 'A limit of 100% limits nothing: the load is only shown.';
+  }
+  if (anyOver(state)) {
     const how = state.overFor !== null && state.overFor > 0 ? ` for ${lasting(state.overFor)}` : '';
     return `Over your limit${how}. A short burst is no reason to act; a lasting one is answered one step at a time.`;
   }
