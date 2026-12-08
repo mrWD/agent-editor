@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checksWord, countWord, failedNote, filesWord, raceTime } from './race';
+import { checksWord, countWord, failedNote, filesWord, raceTime, waitingNote } from './race';
 import { applyEvent, type StartedRace, type Task, type TaskInfo } from './store';
 
 const info = (id: string, agentId: string): TaskInfo => ({
@@ -59,6 +59,19 @@ describe('agents that did not start with a race', () => {
     const note = failedNote({ race: null, tasks: [info('t1', 'mock')], failed });
     expect(note).toContain('so there is no race. Its task is kept as an ordinary task.');
     expect(note).toContain('Codex did not start');
+  });
+});
+
+describe('agents that wait for the computer to be less busy', () => {
+  it('are named, one or several, and nobody is named when nobody waits', () => {
+    expect(waitingNote([{ agentName: 'Codex' }])).toBe(
+      'Codex starts when the computer is less busy. It is over the limit you set, so the race began with one agent.',
+    );
+    expect(waitingNote([{ agentName: 'Codex' }, { agentName: 'Gemini' }, { agentName: 'Claude' }])).toMatch(
+      /^Codex, Gemini and Claude start when the computer is less busy\./,
+    );
+    expect(waitingNote([])).toBeNull();
+    expect(waitingNote(undefined)).toBeNull();
   });
 });
 

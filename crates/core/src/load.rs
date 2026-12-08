@@ -147,6 +147,8 @@ pub struct Load {
     limited: Mutex<HashMap<String, Vec<(String, containers::Before)>>>,
     /// What each task that is held back is held back for: the processor, or memory.
     held_of: Mutex<HashMap<String, Of>>,
+    /// True while the entrants of races that waited are being started, so they are started once.
+    races_starting: std::sync::atomic::AtomicBool,
     /// Checks an automation wanted to start while nothing new was started: (task, which).
     checks: Mutex<Vec<(String, Option<String>)>>,
     /// What else waits for the load to fall, by name: automations.
@@ -170,6 +172,7 @@ impl Default for Load {
             containers: Default::default(),
             limited: Default::default(),
             held_of: Default::default(),
+            races_starting: Default::default(),
             checks: Default::default(),
             waiting: Default::default(),
             said: Mutex::new(Value::Null),
@@ -630,6 +633,16 @@ impl Manager {
     /// The same at a moment that is given. Tests pass their own clock.
     pub async fn load_round_at(self: &Arc<Self>, at: u64) {
         let pace = self.load_pace();
+        // The entrants of races that waited for the load to fall start as soon as nothing is held
+        // back any more: after an overload, and after a restart of the editor in the middle of
+        // one. They start by themselves: an agent may take a while, and the looks must go on.
+        if !self.load_holds_starts() && self.races_wait() && !self.load.races_starting.swap(true, Ordering::SeqCst) {
+            let manager = self.clone();
+            tokio::spawn(async move {
+                manager.race_start_waiting().await;
+                manager.load.races_starting.store(false, Ordering::SeqCst);
+            });
+        }
         let nothing = |at: u64| Now { at, busy: 0.0, limit: None, shares: HashMap::new(), of: Of::Processor };
         if self.cpu_limit().is_none() && self.memory_limit().is_none() {
             // No limit: nothing is measured, and whatever was held is let go.
@@ -949,6 +962,11 @@ impl Manager {
         };
         self.load_let_go(&held, why, &now);
         self.load_say(at);
+    }
+
+    /// Whether the editor holds back what would start now, without noting anyone as waiting.
+    pub(crate) fn load_holds_starts(&self) -> bool {
+        self.load.ladder.lock().unwrap().episode
     }
 
     /// Whether the editor starts nothing new by itself right now. `who` is noted as waiting.

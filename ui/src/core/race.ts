@@ -38,7 +38,9 @@ export type Race = {
   tasks: string[];
   startedAt: number;
   entrants: Entrant[];
-  /** Nobody is working or waiting for an answer. */
+  /** The agents whose entrant starts when the computer is less busy: the race began over the user's limit. */
+  waiting: { agentId: string; agentName: string }[];
+  /** Nobody is working or waiting for an answer, and nobody is still to start. */
   over: boolean;
   finishedAt: number | null;
   picked: string | null;
@@ -219,6 +221,17 @@ export function failedNote(started: StartedRace): string | null {
   if (started.race) return `Not every agent started, so the race goes on without them. ${why}`;
   const only = state.agents.find((agent) => agent.id === started.tasks[0]?.agentId)?.name ?? 'one agent';
   return `Only ${only} started, so there is no race. Its task is kept as an ordinary task. ${why}`;
+}
+
+/**
+ * Who of a race is still to start because the computer is too busy, in a sentence. `null` when
+ * nobody is.
+ */
+export function waitingNote(waiting: { agentName: string }[] | undefined): string | null {
+  if (!waiting || waiting.length === 0) return null;
+  const names = waiting.map((one) => one.agentName);
+  const listed = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  return `${listed} ${names.length === 1 ? 'starts' : 'start'} when the computer is less busy. It is over the limit you set, so the race began with one agent.`;
 }
 
 const numbers = ['no', 'one', 'two', 'three', 'four'];

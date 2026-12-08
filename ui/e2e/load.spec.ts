@@ -286,3 +286,51 @@ test.describe('A task the editor holds back', () => {
     await core.request('team.stop', { taskId: teamTask });
   });
 });
+
+test.describe('A race while the computer is too busy', () => {
+  test.use({ twoAgents: true });
+
+  test('LD-06 over the limit a race begins with one agent, and the other joins when the load falls', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await core.request('settings.set', { cpuLimit: 70 });
+    setLoad(core, 95);
+    // Over the limit for a moment: from then on the editor starts nothing new by itself.
+    await chip(app).click();
+    await expect(panel(app)).toContainText('The editor starts nothing new by itself until the load falls');
+    await app.page.keyboard.press('Escape');
+
+    // The user starts a race of both practice agents.
+    const title = unique('Describe the limiter');
+    await app.page.getByRole('textbox', { name: 'New task' }).fill(title);
+    await app.page.getByLabel('Project', { exact: true }).selectOption({ label: 'Another folder' });
+    await app.page.getByLabel('Folder of the new project').fill(shop.dir);
+    await app.page.getByRole('button', { name: 'Race', exact: true }).click();
+    await app.page
+      .getByRole('group', { name: 'Agents in the race' })
+      .getByRole('checkbox', { name: 'Second practice agent' })
+      .check();
+    await app.page.getByRole('button', { name: 'Start the race' }).click();
+    await app.page.waitForURL(/#\/task\/[^/]+\/compare$/);
+
+    // One agent runs, because the user started the race; the other is named as waiting, and why.
+    const result = (agent: string) => app.page.getByRole('article', { name: `${agent}'s result`, exact: true });
+    const waits = app.page.getByText(/^Second practice agent starts when the computer is less busy\./);
+    await expect(waits).toHaveText(
+      'Second practice agent starts when the computer is less busy. It is over the limit you set, so the race began with one agent.',
+    );
+    await expect(result('Practice agent')).toBeVisible();
+    await expect(result('Second practice agent')).toHaveCount(0);
+    const listed = await core.request<{ title: string }[]>('tasks.list');
+    expect(listed.filter((task) => task.title === title)).toHaveLength(1);
+
+    // The load falls: the second agent joins the same race by itself.
+    setLoad(core, 20);
+    await expect(result('Second practice agent')).toBeVisible({ timeout: 30_000 });
+    await expect(waits).toHaveCount(0);
+  });
+});
