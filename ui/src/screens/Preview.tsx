@@ -22,6 +22,7 @@ import { DeviceView } from '../components/PreviewDevice';
 import { EmailsView } from '../components/PreviewEmails';
 import { InfraView } from '../components/PreviewInfra';
 import { JobsView } from '../components/PreviewJobs';
+import { PerfView } from '../components/PreviewPerf';
 import { ScreenRequests } from '../components/ScreenRequests';
 import { core } from '../core/client';
 import { MAX_PICTURES } from '../core/pictures';
@@ -75,7 +76,7 @@ type Tool = 'none' | 'pick' | 'draw';
 type Screen = 'web' | 'ios' | 'android';
 /** The order they stand in, left to right. */
 const SCREENS: readonly Screen[] = ['web', 'ios', 'android'];
-type Kind = 'app' | 'api' | 'db' | 'jobs' | 'infra' | 'emails';
+type Kind = 'app' | 'api' | 'db' | 'jobs' | 'infra' | 'emails' | 'perf';
 
 /** What is known about the page in one frame. */
 type FrameState = {
@@ -249,6 +250,22 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       if (now.length > 1) setScreens(now.filter((one) => one !== which));
     } else setScreens(SCREENS.filter((one) => one === which || now.includes(one)));
   };
+  /**
+   * Whether the project builds something or has a benchmark: Perf is offered only then. It is asked
+   * when the view opens and when the core is reached anew: a build script does not come and go.
+   */
+  const [hasPerf, setHasPerf] = createKept<boolean>(`task:${taskId}:preview.perf`, false);
+  onMount(() => {
+    const loadPerf = () => {
+      core
+        .request<{ has: boolean }>('perf.has', { taskId })
+        .then((answer) => setHasPerf(answer.has))
+        // An older core that measures nothing: the kind is not offered.
+        .catch(() => {});
+    };
+    loadPerf();
+    onCleanup(core.onEvent((event) => event.event === 'link.open' && loadPerf()));
+  });
   /**
    * Whether the project has infrastructure files: Infra is offered only then. What was true at the
    * last look is there at once; it is asked anew behind that.
@@ -954,6 +971,11 @@ export function PreviewView(props: { task: Task }): JSX.Element {
           <button type="button" aria-pressed={kind() === 'jobs'} onClick={() => setKind('jobs')}>
             Jobs
           </button>
+          <Show when={hasPerf() || kind() === 'perf'}>
+            <button type="button" aria-pressed={kind() === 'perf'} onClick={() => setKind('perf')}>
+              Perf
+            </button>
+          </Show>
           <Show when={hasInfra() || kind() === 'infra'}>
             <button type="button" aria-pressed={kind() === 'infra'} onClick={() => setKind('infra')}>
               Infra
@@ -1222,6 +1244,9 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       </Show>
       <Show when={kind() === 'jobs'}>
         <JobsView taskId={taskId} services={run()?.services ?? []} />
+      </Show>
+      <Show when={kind() === 'perf'}>
+        <PerfView taskId={taskId} />
       </Show>
       <Show when={kind() === 'infra'}>
         <InfraView taskId={taskId} />
