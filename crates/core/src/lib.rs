@@ -32,6 +32,7 @@ pub mod lsp;
 pub mod map;
 pub mod marks;
 pub mod mcp;
+pub mod metrics;
 pub mod notify;
 pub mod onboarding;
 pub mod overlaps;
