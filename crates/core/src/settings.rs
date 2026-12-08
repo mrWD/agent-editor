@@ -590,6 +590,7 @@ impl Manager {
                     };
                     if name == "cpuLimit" { self.set_cpu_limit(limit)? } else { self.set_memory_limit(limit)? }
                 }
+                "cpuLimitOnBattery" => self.set_battery_lowers(switch(name, value)?)?,
                 "formatOnSave" => {
                     self.store().set_setting(FORMAT_ON_SAVE, (!switch(name, value)?).then_some("off"))?;
                 }

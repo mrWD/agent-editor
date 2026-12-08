@@ -731,7 +731,7 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         | "agents.try"
         | "notifications.attention" => crate::settings::command(manager, method, params).await,
 
-        "load.get" | "load.release" => crate::load::command(manager, method, params),
+        "load.get" | "load.release" | "load.important" => crate::load::command(manager, method, params),
         "ci.get" | "ci.act" => crate::ci::command(manager, method, params).await,
         "deploys.get" => crate::deploys::command(manager, method, params).await,
         "sonar.status" | "sonar.connect" | "sonar.key" => crate::sonar::command(manager, method, params).await,

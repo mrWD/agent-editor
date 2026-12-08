@@ -8338,6 +8338,18 @@ button.issue-open:hover {
   white-space: nowrap;
   color: var(--text);
 }
+.load-shares a {
+  flex: 1 1 auto;
+}
+/* The mark of a task that matters: quiet until it is set. */
+.load-important {
+  flex: none;
+  color: var(--text-3);
+}
+.load-important[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
 .load-shares .other {
   color: var(--text-2);
 }

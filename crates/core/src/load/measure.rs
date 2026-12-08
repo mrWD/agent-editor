@@ -90,6 +90,9 @@ pub struct Measured {
     /// The memory Docker has for all its containers, where that is a pool of its own: a virtual
     /// machine of a set size, in which containers run out of memory long before the computer does.
     pub docker: Option<Memory>,
+    /// Whether the computer runs on its battery right now. `None` when the system does not say,
+    /// or it has none.
+    pub on_battery: Option<bool>,
 }
 
 /// Busy and idle ticks of all processors together, counted since the system started.
@@ -324,6 +327,63 @@ mod system {
     }
 }
 
+/// What the computer draws its power from is asked every this many looks.
+const POWER_EVERY: u32 = 10;
+
+/// What `pmset -g batt` says first: "Now drawing from 'Battery Power'", or "'AC Power'".
+#[cfg(any(target_os = "macos", test))]
+fn battery_of_pmset(said: &str) -> Option<bool> {
+    let first = said.lines().next()?;
+    if first.contains("'Battery Power'") {
+        Some(true)
+    } else if first.contains("'AC Power'") || first.contains("'UPS Power'") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// What Linux says of its power supplies, each as (type, online, status): on the battery when
+/// one is being emptied, on the mains when a supply that is not a battery is online.
+#[cfg(any(target_os = "linux", test))]
+fn battery_of_supplies(supplies: &[(String, Option<bool>, String)]) -> Option<bool> {
+    let battery = |kind: &str| kind.eq_ignore_ascii_case("battery");
+    if supplies.iter().any(|(kind, online, _)| !battery(kind) && *online == Some(true)) {
+        return Some(false);
+    }
+    if supplies.iter().any(|(kind, _, status)| battery(kind) && status.eq_ignore_ascii_case("discharging")) {
+        return Some(true);
+    }
+    // A battery that is there and is not being emptied is being fed.
+    supplies.iter().any(|(kind, _, _)| battery(kind)).then_some(false)
+}
+
+/// Whether the computer runs on its battery. `None` when it has none, or does not say.
+#[cfg(target_os = "macos")]
+fn on_battery() -> Option<bool> {
+    let said = std::process::Command::new("pmset").args(["-g", "batt"]).stdin(std::process::Stdio::null()).output();
+    battery_of_pmset(&String::from_utf8_lossy(&said.ok()?.stdout))
+}
+
+#[cfg(target_os = "linux")]
+fn on_battery() -> Option<bool> {
+    let read = |file: std::path::PathBuf| std::fs::read_to_string(file).map(|text| text.trim().to_string()).ok();
+    let supplies: Vec<(String, Option<bool>, String)> = std::fs::read_dir("/sys/class/power_supply")
+        .ok()?
+        .filter_map(|entry| {
+            let folder = entry.ok()?.path();
+            let online = read(folder.join("online")).map(|text| text == "1");
+            Some((read(folder.join("type"))?, online, read(folder.join("status")).unwrap_or_default()))
+        })
+        .collect();
+    battery_of_supplies(&supplies)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn on_battery() -> Option<bool> {
+    None
+}
+
 /// Why this system cannot be measured, when it cannot.
 pub fn unavailable() -> Option<&'static str> {
     if cfg!(any(target_os = "macos", target_os = "linux")) {
@@ -383,6 +443,9 @@ pub struct Probe {
     trees: HashMap<(String, u32), f64>,
     /// What each process had used itself at the last look.
     own: HashMap<u32, f64>,
+    /// How many looks there were, and what the last question about the power said.
+    looks: u32,
+    on_battery: Option<bool>,
 }
 
 impl Probe {
@@ -395,7 +458,12 @@ impl Probe {
         let busy = self.ticks.replace(ticks).and_then(|earlier| ticks.busy_since(&earlier));
         let seconds = self.at.replace(now).map(|earlier| now.duration_since(earlier).as_secs_f64());
         let tasks = self.shares(&table, roots, seconds.map(|seconds| seconds * processors()));
-        Some(Measured { busy: busy?, tasks, memory: system::memory(), docker: None })
+        // What it draws its power from is asked now and then: it changes when a plug is pulled.
+        if self.looks.is_multiple_of(POWER_EVERY) {
+            self.on_battery = on_battery();
+        }
+        self.looks = self.looks.wrapping_add(1);
+        Some(Measured { busy: busy?, tasks, memory: system::memory(), docker: None, on_battery: self.on_battery })
     }
 
     /// What each task's trees used since the last look, as shares of `capacity`: the processor
@@ -585,6 +653,34 @@ mod tests {
         // 31 busy ticks (the counter went round) and 94 idle ones.
         assert!((later.busy_since(&earlier).unwrap() - 31.0 / 125.0).abs() < 1e-9);
         assert_eq!(later.busy_since(&later), None, "no time passed");
+    }
+
+    #[test]
+    fn what_the_computer_draws_its_power_from_is_read() {
+        let on_battery = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t81%; discharging; 4:10 remaining present: true\n";
+        let plugged =
+            "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t17%; AC attached; not charging present: true\n";
+        assert_eq!(battery_of_pmset(on_battery), Some(true));
+        assert_eq!(battery_of_pmset(plugged), Some(false));
+        assert_eq!(battery_of_pmset(""), None);
+        assert_eq!(battery_of_pmset("something new\n"), None);
+
+        let supply = |kind: &str, online: Option<bool>, status: &str| (kind.to_string(), online, status.to_string());
+        assert_eq!(
+            battery_of_supplies(&[supply("Mains", Some(false), ""), supply("Battery", None, "Discharging")]),
+            Some(true)
+        );
+        assert_eq!(
+            battery_of_supplies(&[supply("Mains", Some(true), ""), supply("Battery", None, "Charging")]),
+            Some(false)
+        );
+        assert_eq!(battery_of_supplies(&[supply("Battery", None, "Full")]), Some(false));
+        assert_eq!(
+            battery_of_supplies(&[supply("USB", Some(true), ""), supply("Battery", None, "Discharging")]),
+            Some(false)
+        );
+        assert_eq!(battery_of_supplies(&[supply("Mains", Some(true), "")]), Some(false), "a desktop computer");
+        assert_eq!(battery_of_supplies(&[]), None);
     }
 
     #[test]

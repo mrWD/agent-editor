@@ -16,7 +16,8 @@ const setLoad = (
   busy: number,
   tasks: Record<string, number> = {},
   memory?: { used: number; tasks: Record<string, number> },
-) => writeFileSync(path.join(core.root, 'load.json'), JSON.stringify({ busy, tasks, memory }));
+  battery?: boolean,
+) => writeFileSync(path.join(core.root, 'load.json'), JSON.stringify({ busy, tasks, memory, battery }));
 
 /** The load in the header, by the sentence it is named with. */
 const chip = (app: App): Locator =>
@@ -58,7 +59,7 @@ test.describe('A limit on the processor', () => {
     await expect(panel(app)).toContainText('45% of all processors are busy, averaged over 2 s. Your limit is 70%.');
     await expect(panel(app).getByRole('status')).toHaveText('Under your limit.');
     await expect(panel(app).getByRole('list', { name: 'What takes it' }).getByRole('listitem')).toHaveText([
-      `${title}20%`,
+      `${title}Important20%`,
       'Everything else on this computer25%',
     ]);
     await app.page.keyboard.press('Escape');
@@ -179,6 +180,50 @@ test.describe('A limit on memory', () => {
       /the memory of this computer has been above your limit of 70% for \d+ s \(\d+% now\), and what this task runs held \d+% of it\. It is asked once\./,
     );
     await app.turnEnds();
+  });
+});
+
+test.describe('What matters, and the battery', () => {
+  test('LD-05 a task is marked as important in the panel, and on battery the limit is lower when that is asked for', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const title = unique('Describe the limiter');
+    const taskId = await app.createTask({ text: title, folder: shop.dir });
+    await app.goHome();
+    await core.request('settings.set', { cpuLimit: 70 });
+    setLoad(core, 45, { [taskId]: 20 }, undefined, true);
+    await expect(chip(app)).toContainText('45% / 70%');
+
+    // The mark is set on the task's row, and the core keeps it.
+    await chip(app).click();
+    const mark = () => panel(app).getByRole('button', { name: 'Important' });
+    await expect(mark()).toHaveAttribute('aria-pressed', 'false');
+    await mark().click();
+    await expect(mark()).toHaveAttribute('aria-pressed', 'true');
+    await app.page.reload();
+    await chip(app).click();
+    await expect(mark()).toHaveAttribute('aria-pressed', 'true');
+    await app.page.keyboard.press('Escape');
+
+    // The computer runs on its battery. That changes nothing until the user asks for a lower limit there.
+    await openSettings(app);
+    const lower = app.page.getByRole('button', { name: /^A lower limit on battery: o(n|ff)$/ });
+    await expect(lower).toHaveAttribute('aria-pressed', 'false');
+    await expect(chip(app)).toContainText('45% / 70%');
+    await lower.click();
+    await expect(lower).toHaveAttribute('aria-pressed', 'true');
+    await expect(chip(app)).toContainText('45% / 50%');
+    await chip(app).click();
+    await expect(panel(app)).toContainText('On battery: your limit of 70% is 50% for now.');
+    await app.page.keyboard.press('Escape');
+
+    // Plugged in: the limit is the one that was set.
+    setLoad(core, 45, { [taskId]: 20 }, undefined, false);
+    await expect(chip(app)).toContainText('45% / 70%');
   });
 });
 

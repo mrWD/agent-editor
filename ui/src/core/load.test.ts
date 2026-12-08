@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   anyOver,
+  batteryNote,
   chipLabel,
   chipText,
   choiceOf,
@@ -34,6 +35,8 @@ const quiet: Load = {
   stuck: null,
   memory: { limit: null, over: false, pools: [] },
   driving: null,
+  battery: { on: null, lowers: false, by: 20, set: 70 },
+  important: [],
 };
 
 const held = {
@@ -136,6 +139,19 @@ describe('memory in the header', () => {
     expect(standing({ ...full, limit: 100, memory: { limit: 80, over: false, pools: [computer] } })).toBe(
       'Under your limit.',
     );
+  });
+});
+
+describe('the battery', () => {
+  it('is spoken of only while it lowers the limit', () => {
+    expect(batteryNote(quiet)).toBeNull();
+    const lowered: Load = { ...quiet, limit: 50, battery: { on: true, lowers: true, by: 20, set: 70 } };
+    expect(batteryNote(lowered)).toBe('On battery: your limit of 70% is 50% for now.');
+    expect(chipText(lowered)).toBe('45% / 50%');
+    // On the battery without the wish for a lower limit, plugged in, and a limit that limits nothing.
+    expect(batteryNote({ ...quiet, battery: { on: true, lowers: false, by: 20, set: 70 } })).toBeNull();
+    expect(batteryNote({ ...lowered, limit: 70, battery: { on: false, lowers: true, by: 20, set: 70 } })).toBeNull();
+    expect(batteryNote({ ...quiet, limit: 100, battery: { on: true, lowers: true, by: 20, set: 100 } })).toBeNull();
   });
 });
 

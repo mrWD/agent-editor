@@ -95,6 +95,8 @@ export function setSettings(change: {
   cpuLimit?: number | null;
   /** Percent of the memory there is; `null` takes the limit away. */
   memoryLimit?: number | null;
+  /** Whether the limit on the processor is lower while the computer runs on its battery. */
+  cpuLimitOnBattery?: boolean;
   formatOnSave?: boolean;
   ruleOffers?: boolean;
 }) {

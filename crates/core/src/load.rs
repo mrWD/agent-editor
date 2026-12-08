@@ -45,6 +45,10 @@ const SETTING: &str = "cpuLimit";
 const EVERY_MS: u64 = 3000;
 /// Where the limit on memory is kept: percent of the memory there is, or nothing for "no limit".
 const MEMORY_SETTING: &str = "memoryLimit";
+/// "on" when the limit on the processor is lower while the computer runs on its battery.
+const BATTERY_SETTING: &str = "cpuLimitOnBattery";
+/// By how many points it is lower then.
+const LOWER_ON_BATTERY: u8 = 20;
 /// The lowest limit that can be set: under it the editor would hold everything all the time.
 const LOWEST: u64 = 10;
 /// Docker is asked about the containers every this many looks: it takes a second or two to answer.
@@ -174,8 +178,8 @@ impl Default for Load {
 }
 
 /// A stand-in that reads the load from a file each time it is asked: `{ "busy": 85, "tasks":
-/// { "<task id>": 40 }, "memory": { "used": 60, "tasks": { "<task id>": 20 } } }`, all in percent;
-/// the part about memory may be left out. For the tests that drive a whole core from outside.
+/// { "<task id>": 40 }, "memory": { "used": 60, "tasks": { "<task id>": 20 } }, "battery": true }`,
+/// all in percent; the parts about memory and the battery may be left out. For the tests that drive a whole core from outside.
 fn from_file(file: std::path::PathBuf) -> StandIn {
     /// The computer of these tests has 16 GB.
     const TOTAL: u64 = 16 << 30;
@@ -204,7 +208,8 @@ fn from_file(file: std::path::PathBuf) -> StandIn {
         let memory = said["memory"]["used"]
             .as_f64()
             .map(|used| measure::Memory { used: (used / 100.0 * TOTAL as f64) as u64, total: TOTAL });
-        Some(Measured { busy: said.get("busy")?.as_f64()? / 100.0, tasks, memory, docker: None })
+        let on_battery = said.get("battery").and_then(Value::as_bool);
+        Some(Measured { busy: said.get("busy")?.as_f64()? / 100.0, tasks, memory, docker: None, on_battery })
     })
 }
 
@@ -287,10 +292,50 @@ impl Manager {
         })
     }
 
+    /// Whether the limit on the processor is lower while the computer runs on its battery.
+    pub fn battery_lowers(&self) -> bool {
+        self.store().setting(BATTERY_SETTING).ok().flatten().as_deref() == Some("on")
+    }
+
+    pub fn set_battery_lowers(&self, on: bool) -> Result<()> {
+        self.store().set_setting(BATTERY_SETTING, on.then_some("on"))?;
+        self.load_say(crate::tasks::now_ms());
+        Ok(())
+    }
+
+    /// Whether the computer ran on its battery at the last look. `None` when that is not known.
+    fn load_on_battery(&self) -> Option<bool> {
+        self.load.looks.lock().unwrap().back().and_then(|(_, look)| look.on_battery)
+    }
+
+    /// The limit on the processor as it counts right now: the one the user set, and lower by a
+    /// fixed number of points while the computer runs on its battery, when the user wants that.
+    /// A limit of 100 limits nothing, on the battery or off it.
+    fn load_processor_limit(&self) -> Option<u8> {
+        let set = self.cpu_limit()?;
+        let lowered = set < 100 && self.battery_lowers() && self.load_on_battery() == Some(true);
+        Some(if lowered { set.saturating_sub(LOWER_ON_BATTERY).max(LOWEST as u8) } else { set })
+    }
+
+    /// Marks a task as one that matters, or takes the mark away: when the computer is too busy,
+    /// its turn to be held back comes after every task without the mark.
+    pub fn load_set_important(&self, task_id: &str, on: bool) -> Result<()> {
+        self.store().task(task_id)?;
+        self.store().set_setting(&important_key(task_id), on.then_some("on"))?;
+        self.load_say(crate::tasks::now_ms());
+        Ok(())
+    }
+
+    fn load_important(&self, task_id: &str) -> bool {
+        self.store().setting(&important_key(task_id)).ok().flatten().is_some()
+    }
+
     /// The limit as Settings shows it: what it is, whether this system can be measured (`note`
     /// says why not), and whether it can slow a process down.
     pub(crate) fn cpu_limit_as_set(&self) -> Value {
         json!({
+            "onBattery": self.battery_lowers(),
+            "lowerBy": LOWER_ON_BATTERY,
             "limit": self.cpu_limit(),
             "available": measure::unavailable().is_none(),
             "note": measure::unavailable(),
@@ -527,7 +572,7 @@ impl Manager {
     /// furthest over its limit, or nearest to it. `None` when nothing is limited or measured.
     fn load_driving(&self) -> Option<Driving> {
         let mut all = Vec::new();
-        if let (Some(limit), Some((busy, shares))) = (self.cpu_limit(), self.load_average()) {
+        if let (Some(limit), Some((busy, shares))) = (self.load_processor_limit(), self.load_average()) {
             all.push(Driving { of: Of::Processor, busy, limit, shares });
         }
         if let Some(limit) = self.memory_limit() {
@@ -563,6 +608,7 @@ impl Manager {
                     },
                     on_screen: on_screen.contains(&task.id),
                     background: by_itself || self.race_ref(&task.id).is_some(),
+                    important: self.load_important(&task.id),
                     // A team writes to its agents itself; a note of the editor's in between would cross it.
                     can_be_told: !team && self.agent_can_be_told(&task.id),
                     // Commands, where this system can slow a process and put it back; containers anywhere.
@@ -978,7 +1024,7 @@ impl Manager {
 
     /// The load in words, for the agent of a task that asks through the editor's tools.
     pub(crate) fn load_report(&self, task_id: &str) -> String {
-        let (processor, memory) = (self.cpu_limit(), self.memory_limit());
+        let (processor, memory) = (self.load_processor_limit(), self.memory_limit());
         if processor.is_none() && memory.is_none() {
             return "The user has set no limit for the processor or for memory, so the editor does not measure the load. Be considerate all the same: the computer is shared with the user’s own work.".into();
         }
@@ -1066,7 +1112,8 @@ impl Manager {
     }
 
     fn load_state_at(&self, at: u64) -> Value {
-        let (limit, memory_limit) = (self.cpu_limit(), self.memory_limit());
+        // The limit that counts right now: lower than the one that was set while on the battery.
+        let (limit, memory_limit) = (self.load_processor_limit(), self.memory_limit());
         let pace = self.load_pace();
         let mut state = json!({
             "limit": limit,
@@ -1077,12 +1124,19 @@ impl Manager {
             "over": false, "overFor": null, "holdingNew": false, "waiting": [],
             "held": [], "asked": [], "stuck": null,
             "memory": { "limit": memory_limit, "over": false, "pools": [] },
-            "driving": null
+            "driving": null,
+            "battery": {
+                "on": self.load_on_battery(), "lowers": self.battery_lowers(),
+                "by": LOWER_ON_BATTERY, "set": self.cpu_limit()
+            },
+            "important": []
         });
         if limit.is_none() && memory_limit.is_none() {
             return state;
         }
         let tasks = self.store().tasks().unwrap_or_default();
+        state["important"] =
+            tasks.iter().filter(|task| self.load_important(&task.id)).map(|task| json!(task.id)).collect();
         let title = |task_id: &str| tasks.iter().find(|task| task.id == task_id).map(|task| task.title.clone());
         // The tasks that take a whole percent or more, the heaviest first, and what all tasks take together.
         let rows = |shares: &HashMap<String, f64>| -> (Vec<Value>, f64) {
@@ -1189,6 +1243,11 @@ impl Manager {
     }
 }
 
+/// Where it is kept that the user marked a task as one that matters.
+fn important_key(task_id: &str) -> String {
+    format!("task.{task_id}.important")
+}
+
 /// Where it is kept that a task was started by the editor itself, not by the user.
 pub(crate) fn started_by_key(task_id: &str) -> String {
     format!("task.{task_id}.startedBy")
@@ -1203,6 +1262,12 @@ pub fn command(manager: &Arc<Manager>, method: &str, params: &Value) -> Result<V
                 bail!("Missing parameter: taskId")
             };
             manager.load_release(task_id)?;
+        }
+        "load.important" => {
+            let Some(task_id) = params.get("taskId").and_then(Value::as_str) else {
+                bail!("Missing parameter: taskId")
+            };
+            manager.load_set_important(task_id, params.get("on").and_then(Value::as_bool).unwrap_or(true))?;
         }
         other => bail!("Unknown method: {other}"),
     }
