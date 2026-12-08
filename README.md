@@ -451,8 +451,10 @@ the system how busy all processors are, and how much processor time the
 processes of each task used: the agent with every command it started, the
 task's terminals, the checks of "Done when". The time of children that have
 ended is counted with their parent, so a build made of a thousand short
-compiler runs is not mistaken for an idle one. Everything else on the
-computer is one number. The load is the average over half a minute, so a
+compiler runs is not mistaken for an idle one. The containers of a task's
+services count as the task's too: Docker is asked what they take, every few
+looks, and only about the compose project the Run tab started for a task.
+Everything else on the computer is one number. The load is the average over half a minute, so a
 short burst is no reason to act.
 
 - **In the header** stand the load and the limit, "72% / 70%", and how many
@@ -470,7 +472,12 @@ short burst is no reason to act.
      What goes is the agent's decision.
   3. The task's busy commands are slowed down: on macOS they are put in the
      system's background class, which keeps them running on the cores the
-     system keeps for work that can wait, and can be undone. Nothing stops.
+     system keeps for work that can wait, and can be undone. The busy
+     containers of its services are left half of the processor they were
+     taking (`docker update`), and get back what they had when the task is
+     let go; what each had is written down first, so a container never
+     stays limited because the editor was closed or fell over. Nothing
+     stops, and no container but a task's own is ever changed.
   4. The task's next turn is held: the turn under way finishes, and the next
      step of a team begins when the load falls.
 - **Never held back:** the task a window shows, the last task that is
@@ -487,10 +494,8 @@ short burst is no reason to act.
   rules, and the editor's tool `machine_load` tells an agent the load, the
   limit and its own share whenever it asks, without interrupting anybody.
 
-What is not there yet: containers are not counted to their task or slowed
-(with Docker Desktop they run in a virtual machine, which is part of
-"everything else"); processes are never frozen and services never stopped
-for the load; there is no limit on memory; an agent that runs in a terminal
+What is not there yet: processes and containers are never frozen and
+services never stopped for the load; there is no limit on memory; an agent that runs in a terminal
 is not asked. Measuring works on macOS and Linux and is not there on Windows;
 slowing a process down and putting it back is macOS only, because a lowered
 priority cannot be raised again by an ordinary user.

@@ -13,8 +13,9 @@
 //! - it decides (`ladder`): over the limit for a while, it takes one step and
 //!   waits to see what the step did. First nothing new is started by the
 //!   editor itself. Then, for one task at a time: its agent is asked to
-//!   lighten the load, its busy commands are slowed down (`slow`), its next
-//!   turn is held. When the load falls the tasks are let go one by one, the
+//!   lighten the load, its busy commands are slowed down (`slow`) and the
+//!   containers of its services get less of the processor (`containers`), its
+//!   next turn is held. When the load falls the tasks are let go one by one, the
 //!   last one held first;
 //! - it says so: every step is a line in the task's conversation, with the
 //!   numbers, and the header of the editor shows the load, the limit and who
@@ -23,6 +24,7 @@
 //! The limit is for the whole machine, because that is what the user feels.
 //! The editor can act only on what it started.
 
+pub mod containers;
 pub mod ladder;
 pub mod measure;
 pub mod slow;
@@ -43,10 +45,25 @@ const SETTING: &str = "cpuLimit";
 const EVERY_MS: u64 = 3000;
 /// The lowest limit that can be set: under it the editor would hold everything all the time.
 const LOWEST: u64 = 10;
+/// Docker is asked about the containers every this many looks: it takes a second or two to answer.
+const CONTAINERS_EVERY: u64 = 3;
+/// A container is worth holding back when it takes at least this much of one processor.
+const BUSY_CONTAINER: f64 = 0.05;
+/// Where the containers the editor has limited are written down, each with what it was allowed
+/// before: a container outlives the editor, and must not stay limited because the editor went away.
+const LIMITED: &str = "load.limited";
 
 /// Something that says what the load is, in place of the system. Tests give one: they must not
 /// heat the machine they run on to see what the editor does about a hot machine.
 pub type StandIn = Arc<dyn Fn(&HashMap<String, Vec<Root>>) -> Option<Measured> + Send + Sync>;
+
+/// What Docker last said about the containers of the tasks' services.
+#[derive(Default)]
+struct Listed {
+    /// When it was asked.
+    at: Option<u64>,
+    by_task: HashMap<String, Vec<containers::Running>>,
+}
 
 /// What the editor knows about the load and what it is doing about it.
 pub struct Load {
@@ -62,6 +79,10 @@ pub struct Load {
     to_tell: Mutex<HashSet<String>>,
     /// The processes the editor has slowed down, by task.
     slowed: Mutex<HashMap<String, HashSet<u32>>>,
+    /// When Docker was last asked about the containers of the tasks' services, and what it said, by task.
+    containers: Mutex<Listed>,
+    /// The containers the editor has limited, by task, each with what it was allowed before.
+    limited: Mutex<HashMap<String, Vec<(String, containers::Before)>>>,
     /// Checks an automation wanted to start while nothing new was started: (task, which).
     checks: Mutex<Vec<(String, Option<String>)>>,
     /// What else waits for the load to fall, by name: automations.
@@ -82,6 +103,8 @@ impl Default for Load {
             shown: Default::default(),
             to_tell: Default::default(),
             slowed: Default::default(),
+            containers: Default::default(),
+            limited: Default::default(),
             checks: Default::default(),
             waiting: Default::default(),
             said: Mutex::new(Value::Null),
@@ -231,6 +254,84 @@ impl Manager {
         roots
     }
 
+    /// The compose project the Run tab started for a task, as it was written down at that start.
+    /// A task whose services were never started here has none, and no container is its own.
+    fn load_compose_project(&self, task_id: &str) -> Option<String> {
+        let noted = std::fs::read_to_string(self.data_dir().join("run").join(task_id).join("project")).ok()?;
+        Some(noted.trim().to_string()).filter(|name| !name.is_empty())
+    }
+
+    /// Asks Docker what the containers of the open tasks take, every few looks. With no task
+    /// that has services of its own Docker is not asked at all.
+    fn load_containers(&self, task_ids: &[String], at: u64) {
+        let every = CONTAINERS_EVERY * self.load.every_ms.load(Ordering::SeqCst);
+        if self.load.containers.lock().unwrap().at.is_some_and(|last| at.saturating_sub(last) < every) {
+            return;
+        }
+        let projects: Vec<(String, String)> = task_ids
+            .iter()
+            .filter_map(|task_id| Some((task_id.clone(), self.load_compose_project(task_id)?)))
+            .collect();
+        let names: Vec<String> = projects.iter().map(|(_, project)| project.clone()).collect();
+        let mut by_task: HashMap<String, Vec<containers::Running>> = HashMap::new();
+        for one in containers::running(&self.docker_path(), &names) {
+            if let Some((task_id, _)) = projects.iter().find(|(_, project)| *project == one.project) {
+                by_task.entry(task_id.clone()).or_default().push(one);
+            }
+        }
+        *self.load.containers.lock().unwrap() = Listed { at: Some(at), by_task };
+    }
+
+    /// The containers of a task that are busy enough to be worth holding back.
+    fn load_busy_containers(&self, task_id: &str) -> Vec<containers::Running> {
+        let known = self.load.containers.lock().unwrap();
+        known.by_task.get(task_id).into_iter().flatten().filter(|one| one.cores >= BUSY_CONTAINER).cloned().collect()
+    }
+
+    /// Adds what the containers of each task take to a look at the machine. Their work is done
+    /// inside Docker, where the look at the task's own processes does not reach.
+    fn load_add_containers(&self, look: &mut Measured) {
+        let processors = measure::processors();
+        for (task_id, running) in self.load.containers.lock().unwrap().by_task.iter() {
+            let used = look.tasks.entry(task_id.clone()).or_default();
+            for one in running {
+                let share = (one.cores / processors).min(1.0);
+                used.share = (used.share + share).min(1.0);
+                used.parts.push((format!("the container “{}”", one.service), share));
+            }
+        }
+    }
+
+    /// Writes down which containers are limited and what each had, or that none is.
+    fn load_note_limited(&self) {
+        let limited = self.load.limited.lock().unwrap();
+        let all: Vec<Value> = limited
+            .iter()
+            .flat_map(|(task_id, list)| {
+                list.iter().map(move |(id, had)| json!({ "taskId": task_id, "id": id, "had": had }))
+            })
+            .collect();
+        let text = (!all.is_empty()).then(|| Value::Array(all).to_string());
+        if let Err(error) = self.store().set_setting(LIMITED, text.as_deref()) {
+            tracing::warn!("Could not write down which containers are limited: {error:#}");
+        }
+    }
+
+    /// Gives back what they had to the containers a run of the editor that ended without warning
+    /// left limited. Called once at start.
+    pub(crate) fn load_restore_left_over(&self) {
+        let Some(noted) = self.store().setting(LIMITED).ok().flatten() else { return };
+        let docker = self.docker_path();
+        for one in serde_json::from_str::<Vec<Value>>(&noted).unwrap_or_default() {
+            let had = serde_json::from_value::<containers::Before>(one["had"].clone());
+            if let (Some(id), Ok(had)) = (one["id"].as_str(), had) {
+                // One that is gone needs nothing; Docker says so, and that is fine.
+                containers::restore(&docker, id, &had);
+            }
+        }
+        let _ = self.store().set_setting(LIMITED, None);
+    }
+
     /// One look at the machine, by the stand-in when there is one.
     fn load_look(&self, roots: &HashMap<String, Vec<Root>>) -> Option<Measured> {
         let stand_in = self.load.stand_in.lock().unwrap().clone();
@@ -284,7 +385,9 @@ impl Manager {
                     background: by_itself || self.race_ref(&task.id).is_some(),
                     // A team writes to its agents itself; a note of the editor's in between would cross it.
                     can_be_told: !team && self.agent_can_be_told(&task.id),
-                    can_be_slowed: slow::available() && !self.load_last(&task.id).hot.is_empty(),
+                    // Commands, where this system can slow a process and put it back; containers anywhere.
+                    can_be_slowed: (slow::available() && !self.load_last(&task.id).hot.is_empty())
+                        || !self.load_busy_containers(&task.id).is_empty(),
                     has_next_turn: team,
                 }
             })
@@ -315,11 +418,17 @@ impl Manager {
         let tasks = self.store().tasks().unwrap_or_default();
         let roots = self.load_roots(&tasks);
         let manager = self.clone();
-        let Ok(Some(look)) = tokio::task::spawn_blocking(move || manager.load_look(&roots)).await else {
+        let ids: Vec<String> = tasks.iter().map(|task| task.id.clone()).collect();
+        let looked = tokio::task::spawn_blocking(move || {
+            manager.load_containers(&ids, at);
+            manager.load_look(&roots)
+        });
+        let Ok(Some(mut look)) = looked.await else {
             // The first look has nothing to compare with yet.
             self.load_say(at);
             return;
         };
+        self.load_add_containers(&mut look);
         {
             let mut looks = self.load.looks.lock().unwrap();
             looks.push_back((at, look));
@@ -374,15 +483,37 @@ impl Manager {
             Step::Slow { task_id } => {
                 let hot = self.load_last(&task_id).hot;
                 let done: HashSet<u32> = hot.into_iter().filter(|pid| slow::slow(*pid)).collect();
+                let commands = !done.is_empty();
                 self.load.slowed.lock().unwrap().entry(task_id.clone()).or_default().extend(done);
+                // A container is left half of what it was taking, and what it had is written down first.
+                let docker = self.docker_path();
+                let limited: Vec<(String, containers::Before)> = self
+                    .load_busy_containers(&task_id)
+                    .into_iter()
+                    .filter_map(|one| Some((one.id.clone(), containers::limit(&docker, &one.id, one.cores / 2.0)?)))
+                    .collect();
+                let in_docker = !limited.is_empty();
+                if in_docker {
+                    self.load.limited.lock().unwrap().entry(task_id.clone()).or_default().extend(limited);
+                    self.load_note_limited();
+                }
+                let how = match (commands, in_docker) {
+                    (true, true) => {
+                        "Its commands keep running, in the system’s background class, and its containers with half the processor they were taking: nothing is stopped and nothing is lost. All of it is back at full speed when the load falls."
+                    }
+                    (true, false) => {
+                        "Its commands keep running, in the system’s background class: nothing is stopped and nothing is lost. They are back at full speed when the load falls."
+                    }
+                    (false, true) => {
+                        "Its containers keep running, with half the processor they were taking: nothing is stopped and nothing is lost. They get back what they had when the load falls."
+                    }
+                    (false, false) => "What it runs could not be slowed down this time; nothing was changed.",
+                };
                 self.emit(
                     &task_id,
                     json!({
                         "type": "tracker",
-                        "text": format!(
-                            "Slowed down by the editor: {}. Its commands keep running, in the system’s background class: nothing is stopped and nothing is lost. They are back at full speed when the load falls.",
-                            numbers(&task_id)
-                        ),
+                        "text": format!("Slowed down by the editor: {}. {how}", numbers(&task_id)),
                         "load": facts("slowed", &task_id)
                     }),
                 );
@@ -414,6 +545,15 @@ impl Manager {
         }
         for pid in pids {
             slow::restore(pid);
+        }
+        // The containers get back what they had.
+        let limited = self.load.limited.lock().unwrap().remove(task_id);
+        if let Some(limited) = limited {
+            let docker = self.docker_path();
+            for (id, had) in &limited {
+                containers::restore(&docker, id, had);
+            }
+            self.load_note_limited();
         }
         self.load.to_tell.lock().unwrap().remove(task_id);
         let limit = percent(f64::from(now.limit.unwrap_or(held.limit)));
@@ -730,11 +870,22 @@ impl Manager {
         }
     }
 
-    /// Puts every process the editor slowed down back to full speed. Called when the core stops.
+    /// Puts every process the editor slowed down back to full speed, and gives every container it
+    /// limited what it had. Called when the core stops.
     pub(crate) fn load_stop(&self) {
         let slowed: Vec<u32> = self.load.slowed.lock().unwrap().drain().flat_map(|(_, pids)| pids).collect();
         for pid in slowed {
             slow::restore(pid);
+        }
+        // Containers go on running after the editor: they must not stay limited behind its back.
+        let limited: Vec<(String, containers::Before)> =
+            self.load.limited.lock().unwrap().drain().flat_map(|(_, list)| list).collect();
+        if !limited.is_empty() {
+            let docker = self.docker_path();
+            for (id, had) in &limited {
+                containers::restore(&docker, id, had);
+            }
+            self.load_note_limited();
         }
     }
 }

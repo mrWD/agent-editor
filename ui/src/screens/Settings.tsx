@@ -560,7 +560,7 @@ export function Settings(): JSX.Element {
                     </label>
                     <span class="soft">
                       {known().cpuLimit.available
-                        ? `How busy the whole computer may get, all processors together, averaged over ${known().cpuLimit.window} s. Over the limit the editor starts nothing new by itself and holds tasks back one at a time: it asks the agent of the heaviest task to lighten the load, ${known().cpuLimit.canSlow ? 'slows that task’s commands down, ' : ''}and holds its next turn. The task on screen and the last task at work are never held back. The header shows the load and what is held; 100% limits nothing and only shows the load.`
+                        ? `How busy the whole computer may get, all processors together, averaged over ${known().cpuLimit.window} s. Over the limit the editor starts nothing new by itself and holds tasks back one at a time: it asks the agent of the heaviest task to lighten the load, ${known().cpuLimit.canSlow ? 'slows that task’s commands down, ' : ''}gives the containers of its services less of the processor, and holds its next turn. The task on screen and the last task at work are never held back. The header shows the load and what is held; 100% limits nothing and only shows the load.`
                         : known().cpuLimit.note}
                     </span>
                     <Show when={limitProblem()}>
