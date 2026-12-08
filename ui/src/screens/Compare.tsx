@@ -10,6 +10,7 @@ import {
   filesWord,
   loadDiffs,
   raceNotice,
+  waitingNote,
   raceProblem,
   raceTime,
   setRaceNotice,
@@ -218,6 +219,11 @@ export function CompareView(props: { task: Task }): JSX.Element {
           <button type="button" class="btn tiny" onClick={() => setRaceNotice(raceId()!, null)}>
             Dismiss
           </button>
+        </p>
+      </Show>
+      <Show when={waitingNote(race()?.waiting)}>
+        <p class="banner warn flush" role="status">
+          {waitingNote(race()?.waiting)}
         </p>
       </Show>
       <Show when={raceProblem(raceId())}>

@@ -672,3 +672,125 @@ async fn a_program_in_a_terminal_races_like_any_agent_and_goes_with_its_copy_whe
     track.until_running(1).await;
     track.manager.stop_all().await;
 }
+
+// ----- a race while the computer is too busy -----
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn over_the_limit_a_race_starts_with_one_entrant_and_the_others_join_when_the_load_falls() {
+    use ae_core::load::measure::Measured;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let track = Track::new("load");
+    let manager = &track.manager;
+    // The load is what the test says, looked at "every second" of the test's own clock.
+    let busy = Arc::new(AtomicU64::new(95));
+    let said = busy.clone();
+    manager.load_measured_by(Arc::new(move |_| {
+        Some(Measured { busy: said.load(Ordering::SeqCst) as f64 / 100.0, ..Default::default() })
+    }));
+    manager.load_looked_at_every(1000);
+    manager.set_cpu_limit(Some(70)).unwrap();
+    for second in 0..8 {
+        manager.load_round_at(second * 1000).await;
+    }
+    assert_eq!(manager.load_state()["holdingNew"], true);
+
+    // The user starts a race of three. One entrant starts, because the user started it, and says
+    // what the load is; the other two wait.
+    let started = track.start(&["red", "green", "blue"], ASK).await;
+    let race_id = started["race"]["id"].as_str().unwrap().to_string();
+    let first = ids(&started["race"]["tasks"]);
+    assert_eq!(first.len(), 1);
+    assert_eq!(started["tasks"][0]["agentId"], "red");
+    assert_eq!(
+        started["waiting"],
+        json!([{ "agentId": "green", "agentName": "Green agent" }, { "agentId": "blue", "agentName": "Blue agent" }])
+    );
+    assert_eq!(started["failed"], json!([]));
+    assert_eq!(manager.list().unwrap().len(), 1);
+    let warned = manager.history(&first[0]).unwrap().into_iter().find(|event| event["load"]["step"] == "warned");
+    assert!(
+        warned.is_some_and(|event| event["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("The processor is above your limit of 70%"))
+    );
+    assert_eq!(manager.load_state()["waiting"], json!(["a race: Green agent, Blue agent"]));
+    // The race is one already, and it is not over while entrants are still to start.
+    track.until_state(&first[0], TaskState::Idle).await;
+    let race = track.get(&race_id).await;
+    assert_eq!((race["entrants"].as_array().unwrap().len(), race["over"].as_bool()), (1, Some(false)));
+    assert_eq!(race["waiting"], started["waiting"]);
+    assert_eq!(race["agentIds"], json!(["red", "green", "blue"]));
+
+    // The load falls. When nothing is held back any more, the two that waited start, in their order.
+    busy.store(30, Ordering::SeqCst);
+    for second in 8..40 {
+        manager.load_round_at(second * 1000).await;
+    }
+    assert_eq!(manager.load_state()["holdingNew"], false);
+    for _ in 0..2000 {
+        if manager.list().unwrap().len() == 3 && track.get(&race_id).await["waiting"] == json!([]) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let race = track.get(&race_id).await;
+    assert_eq!(race["waiting"], json!([]));
+    let names: Vec<&str> =
+        race["entrants"].as_array().unwrap().iter().map(|one| one["agentName"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Red agent", "Green agent", "Blue agent"]);
+    let tasks = ids(&race["tasks"]);
+    for task in manager.list().unwrap() {
+        assert_eq!(task.race.as_ref().map(|race| race.tasks.clone()), Some(tasks.clone()), "each knows its race");
+        assert_eq!(manager.history(&task.row.id).unwrap()[1]["text"], ASK, "the same first message");
+    }
+    assert_eq!((track.copies().len(), track.branches().len()), (3, 3));
+    // Started once: more looks start nobody else.
+    for second in 40..45 {
+        manager.load_round_at(second * 1000).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(manager.list().unwrap().len(), 3);
+
+    // Under the limit a race starts whole, as ever.
+    let whole = track.start(&["red", "green"], ASK).await;
+    assert_eq!((ids(&whole["race"]["tasks"]).len(), whole["waiting"].clone()), (2, json!([])));
+    manager.stop_all().await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn a_race_that_is_decided_while_entrants_wait_gets_no_more_of_them() {
+    use ae_core::load::measure::Measured;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let track = Track::new("load-decided");
+    let manager = &track.manager;
+    let busy = Arc::new(AtomicU64::new(95));
+    let said = busy.clone();
+    manager.load_measured_by(Arc::new(move |_| {
+        Some(Measured { busy: said.load(Ordering::SeqCst) as f64 / 100.0, ..Default::default() })
+    }));
+    manager.load_looked_at_every(1000);
+    manager.set_cpu_limit(Some(70)).unwrap();
+    for second in 0..8 {
+        manager.load_round_at(second * 1000).await;
+    }
+    let started = track.start(&["red", "green"], ASK).await;
+    let race_id = started["race"]["id"].as_str().unwrap().to_string();
+    let first = ids(&started["race"]["tasks"]);
+    track.until_state(&first[0], TaskState::Idle).await;
+    // The user takes the one result there is, without waiting for the other agent.
+    track.ask("race.pick", json!({ "raceId": race_id, "taskId": first[0] })).await.unwrap();
+    assert_eq!(track.get(&race_id).await["waiting"], json!([]), "a decided race waits for nobody");
+
+    busy.store(30, Ordering::SeqCst);
+    for second in 8..45 {
+        manager.load_round_at(second * 1000).await;
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(manager.list().unwrap().len(), 1, "nobody joined a race that is over");
+    manager.stop_all().await;
+}

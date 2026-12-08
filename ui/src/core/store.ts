@@ -786,6 +786,8 @@ export type StartedRace = {
   tasks: TaskInfo[];
   /** The agents that did not start, each with the reason. */
   failed: { agentId: string; agentName: string; message: string }[];
+  /** The agents that start when the computer is less busy. Left out by a core that knows no limit. */
+  waiting?: { agentId: string; agentName: string }[];
 };
 
 /** Takes in the tasks of a race the core has just started, as `createTask` does for one task. */

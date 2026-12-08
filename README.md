@@ -465,7 +465,10 @@ short burst is no reason to act.
   waits half a minute to see what the step did before it takes the next:
   1. Nothing new is started by the editor itself. An automation that is due
      waits, checks an automation wanted start when the load is down. A task
-     you start yourself starts all the same and says what the load is.
+     you start yourself starts all the same and says what the load is. A
+     race you start begins with one agent; the others are named as waiting
+     in the race's view and join the same race by themselves when the load
+     is down, also after a restart of the editor.
   2. For one task at a time, those an automation or a race started first,
      then the heaviest: its agent is asked, once per overload and after its
      turn, to stop servers it does not need and to run fewer tests at once.

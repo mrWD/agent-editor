@@ -8,6 +8,11 @@
 //! the id of a race is `<project id>:<n>` for that reason. Each entrant points
 //! back at its race under `task.<task id>.race`.
 //!
+//! While the computer is over the limit its user set for it (see `load`), a
+//! race starts with one entrant, because the user started it, and the others
+//! wait: the record names the agents that are still to start, and they are
+//! started when the load is down.
+//!
 //! Nothing here asks a model for anything: what a race says about an entrant
 //! is read from that task's events, its branch and its checks.
 
@@ -24,6 +29,9 @@ use std::sync::{Arc, Mutex};
 /// One agent alone is no race, and more than four results are too many to compare.
 const MIN_AGENTS: usize = 2;
 const MAX_AGENTS: usize = 4;
+
+/// Where the races are listed whose entrants wait for the computer to be less busy.
+const WAITING: &str = "races.waiting";
 
 /// How much of a change travels to the reviewer, in characters. A longer one is cut and says so.
 const REVIEW_LIMIT: usize = 24_000;
@@ -81,6 +89,9 @@ struct Record {
     /// True when the user threw every result away.
     discarded: bool,
     decided_at: Option<u64>,
+    /// The agents whose entrant is still to start: the computer was too busy when the race began.
+    #[serde(default)]
+    waiting: Vec<String>,
 }
 
 impl Record {
@@ -229,9 +240,18 @@ impl Manager {
         // working copies to one repository at the same moment: the second reads the notes
         // of the first while they are half written and gives up. Each entrant's time is
         // counted from its own first message, so the later ones lose nothing by it.
+        //
+        // Over the user's limit on the processor or on memory, one entrant starts, because the
+        // user started the race, and the others wait for the load to fall.
+        let holds = self.load_holds_starts();
         let mut started: Vec<TaskInfo> = Vec::new();
         let mut failed = Vec::new();
+        let mut waiting: Vec<String> = Vec::new();
         for agent_id in agent_ids {
+            if holds && !started.is_empty() {
+                waiting.push(agent_id.clone());
+                continue;
+            }
             match self.create(project_id, agent_id, text).await {
                 Ok(task) => started.push(task),
                 Err(error) => failed.push(json!({
@@ -245,10 +265,17 @@ impl Manager {
             let reasons: Vec<&str> = failed.iter().filter_map(|one| one["message"].as_str()).collect();
             bail!("No agent started. {}", reasons.join(" "));
         }
-        if started.len() < MIN_AGENTS {
-            // One agent alone is no race: its task stays as the ordinary task it is.
-            return Ok(json!({ "race": null, "tasks": started, "failed": failed }));
+        if holds {
+            // It starts all the same, and says what the load is.
+            self.load_warns_new(&started[0].row.id);
         }
+        if started.len() + waiting.len() < MIN_AGENTS {
+            // One agent alone is no race: its task stays as the ordinary task it is.
+            return Ok(json!({ "race": null, "tasks": started, "failed": failed, "waiting": [] }));
+        }
+        let named = |agent_ids: &[String]| -> Vec<Value> {
+            agent_ids.iter().map(|id| json!({ "agentId": id, "agentName": self.agent_name(id) })).collect()
+        };
 
         let record = Record {
             id: format!("{}:{}", project.id, uuid::Uuid::new_v4().simple()),
@@ -268,15 +295,83 @@ impl Manager {
             picked: None,
             discarded: false,
             decided_at: None,
+            waiting,
         };
         self.save_race(&record)?;
         for entrant in &record.entrants {
             self.store().set_setting(&pointer_key(&entrant.task_id), Some(&record.id))?;
         }
+        if !record.waiting.is_empty() {
+            let names: Vec<String> = record.waiting.iter().map(|id| self.agent_name(id)).collect();
+            self.load_holds_new(&format!("a race: {}", names.join(", ")));
+            let mut races = self.races_waiting();
+            races.push(record.id.clone());
+            self.store().set_setting(WAITING, Some(&json!(races).to_string()))?;
+        }
         self.race_announce(&record);
         // The tasks as they are now: each knows its race.
         let tasks: Vec<TaskInfo> = started.iter().filter_map(|task| self.task(&task.row.id).ok()).collect();
-        Ok(json!({ "race": RaceRef { tasks: record.task_ids(), id: record.id }, "tasks": tasks, "failed": failed }))
+        Ok(json!({
+            "race": RaceRef { tasks: record.task_ids(), id: record.id.clone() },
+            "tasks": tasks, "failed": failed, "waiting": named(&record.waiting)
+        }))
+    }
+
+    /// The races whose entrants wait for the computer to be less busy.
+    fn races_waiting(&self) -> Vec<String> {
+        let kept = self.store().setting(WAITING).ok().flatten();
+        kept.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    /// Whether any race has entrants that are still to start.
+    pub(crate) fn races_wait(&self) -> bool {
+        !self.races_waiting().is_empty()
+    }
+
+    /// Starts the entrants that waited for the load to fall, one after another, and puts each
+    /// into its race. A race that was decided meanwhile gets none: there is nothing to compare
+    /// with any more. An agent that does not start is named in the conversation of the race's
+    /// first entrant.
+    pub(crate) async fn race_start_waiting(self: &Arc<Self>) {
+        let races = self.races_waiting();
+        if races.is_empty() {
+            return;
+        }
+        // Taken off the list first: a second call that comes meanwhile finds nothing to start.
+        let _ = self.store().set_setting(WAITING, None);
+        for race_id in races {
+            let Ok(record) = self.race_record(&race_id) else { continue };
+            let mut joined = Vec::new();
+            for agent_id in record.waiting.iter().filter(|_| !record.decided()) {
+                match self.create(&record.project_id, agent_id, &record.text).await {
+                    Ok(task) => {
+                        let _ = self.store().set_setting(&pointer_key(&task.row.id), Some(&record.id));
+                        joined.push(Entrant {
+                            task_id: task.row.id.clone(),
+                            agent_id: task.row.agent_id.clone(),
+                            cwd: task.row.cwd.clone(),
+                            branch: task.row.branch.clone(),
+                        });
+                    }
+                    Err(error) => {
+                        if let Some(first) = record.entrants.first() {
+                            let text = format!(
+                                "{} did not join the race when the computer was less busy: {error:#}",
+                                self.agent_name(agent_id)
+                            );
+                            self.emit(&first.task_id, json!({ "type": "tracker", "text": text, "failed": true }));
+                        }
+                    }
+                }
+            }
+            // Read again: the user may have picked a result while the entrants were starting.
+            let Ok(mut now) = self.race_record(&race_id) else { continue };
+            now.waiting.clear();
+            now.entrants.extend(joined);
+            if self.save_race(&now).is_ok() {
+                self.race_announce(&now);
+            }
+        }
     }
 
     /// Starts a new race with the text and the agents of an earlier one. The earlier one stays as it is.
@@ -347,7 +442,12 @@ impl Manager {
             "tasks": record.task_ids(),
             "startedAt": record.started_at,
             "entrants": entrants,
-            "over": over,
+            // The agents whose entrant starts when the computer is less busy. A race that is
+            // decided waits for nobody.
+            "waiting": record.waiting.iter().filter(|_| !record.decided()).map(|id| {
+                json!({ "agentId": id, "agentName": self.agent_name(id) })
+            }).collect::<Vec<_>>(),
+            "over": over && (record.waiting.is_empty() || record.decided()),
             "finishedAt": finished_at,
             "picked": record.picked,
             "discarded": record.discarded,
