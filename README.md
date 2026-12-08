@@ -606,6 +606,43 @@ would free the most; an agent that runs in a terminal is not asked. Measuring wo
 slowing a process down and putting it back is macOS only, because a lowered
 priority cannot be raised again by an ordinary user.
 
+## A package in Preview
+
+A library and a command-line tool have users of another kind: other people's
+code, and other people's shells. For them Preview has **Package**, with two
+things to look at. It is offered when the README has commands to run, or
+when the task changed something the code hands out.
+
+**What the code hands out.** The files the task touched are read as they
+were where its branch left the base and as they are, and what each hands
+out to the code that uses it is compared. "Hands out" is read by the rules
+of the language: `export` in JavaScript and TypeScript, `pub` in Rust, a
+name without a leading underscore (or one listed in `__all__`) in Python, a
+capital first letter in Go. A function is kept by its head, up to its body;
+a constant up to its value; a type, an interface, a struct, an enum and a
+trait whole, because what is inside them is what their users lean on. The
+differences are told by what they do to those users: what was taken away
+**breaks** them; what takes or gives something else, and what moved to
+another file, is **worth a look**; what was added is **new**. Another body
+of a function and another value of a constant are no difference. Tests,
+benchmarks and examples are left out. It is read by eye, with the scanners
+of the Map, not compiled: what a package hands on to its users through
+other files is not followed, and neither are types.
+
+**The examples of the README.** The blocks of commands a reader would paste
+into a shell: a block written for one (`sh`, `bash`, `console`), or one whose
+commands stand behind a `$`. Where a block shows what a command prints, only
+the lines behind a `$` are commands. Each example runs when you press it, in
+a terminal of the task, at the top of the project, on the files as the task
+left them, and what it prints is shown. An example the task wrote is marked.
+One that reaches outside the project (it installs something on this
+computer, publishes or pushes, removes files, asks to be an administrator,
+or runs a script fetched from the net) says so, and runs only when it is
+asked for twice.
+
+**Show it to the agent** puts the list of differences, or an example with
+how it ended and what it printed, before the agent with your next message.
+
 ## Where it stands
 
 Milestones are listed in PLAN.md under "План разработки по вехам"; the state

@@ -21,6 +21,7 @@ import { DatabaseView } from '../components/PreviewDatabase';
 import { DeviceView } from '../components/PreviewDevice';
 import { EmailsView } from '../components/PreviewEmails';
 import { InfraView } from '../components/PreviewInfra';
+import { PackageView } from '../components/PreviewPackage';
 import { JobsView } from '../components/PreviewJobs';
 import { PerfView } from '../components/PreviewPerf';
 import { ScreenRequests } from '../components/ScreenRequests';
@@ -76,7 +77,7 @@ type Tool = 'none' | 'pick' | 'draw';
 type Screen = 'web' | 'ios' | 'android';
 /** The order they stand in, left to right. */
 const SCREENS: readonly Screen[] = ['web', 'ios', 'android'];
-type Kind = 'app' | 'api' | 'db' | 'jobs' | 'infra' | 'emails' | 'perf';
+type Kind = 'app' | 'api' | 'db' | 'jobs' | 'infra' | 'emails' | 'perf' | 'package';
 
 /** What is known about the page in one frame. */
 type FrameState = {
@@ -289,6 +290,34 @@ export function PreviewView(props: { task: Task }): JSX.Element {
   };
   const [tool, setTool] = createSignal<Tool>('none');
   const [adding, setAdding] = createSignal(false);
+  /**
+   * Whether there is a package to look at: the README has examples to run, or the task changed what
+   * the code hands out. Asked when the view opens, and again a moment after the task's files change.
+   */
+  const [hasPackage, setHasPackage] = createKept<boolean>(`task:${taskId}:preview.package`, false);
+  onMount(() => {
+    const loadPackage = () => {
+      core
+        .request<{ has: boolean }>('package.has', { taskId })
+        .then((answer) => setHasPackage(answer.has))
+        // An older core that reads no package: the kind is not offered.
+        .catch(() => {});
+    };
+    loadPackage();
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const stop = core.onEvent((event) => {
+      if (event.event === 'link.open') loadPackage();
+      if (event.data?.taskId !== taskId) return;
+      if (event.event === 'files.changed' || event.event === 'git.changed') {
+        clearTimeout(soon);
+        soon = setTimeout(loadPackage, 1500);
+      }
+    });
+    onCleanup(() => {
+      stop();
+      clearTimeout(soon);
+    });
+  });
   const [widthProblem, setWidthProblem] = createSignal<string | null>(null);
   const [starting, setStarting] = createSignal<string | null>(null);
   const [reloadedAt, setReloadedAt] = createSignal<number | null>(null);
@@ -968,6 +997,11 @@ export function PreviewView(props: { task: Task }): JSX.Element {
           <button type="button" aria-pressed={kind() === 'db'} onClick={() => setKind('db')}>
             Database
           </button>
+          <Show when={hasPackage() || kind() === 'package'}>
+            <button type="button" aria-pressed={kind() === 'package'} onClick={() => setKind('package')}>
+              Package
+            </button>
+          </Show>
           <button type="button" aria-pressed={kind() === 'jobs'} onClick={() => setKind('jobs')}>
             Jobs
           </button>
@@ -1241,6 +1275,9 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       </Show>
       <Show when={kind() === 'db'}>
         <DatabaseView taskId={taskId} />
+      </Show>
+      <Show when={kind() === 'package'}>
+        <PackageView taskId={taskId} />
       </Show>
       <Show when={kind() === 'jobs'}>
         <JobsView taskId={taskId} services={run()?.services ?? []} />
