@@ -188,6 +188,37 @@ it reads where things stand, adds your repositories as projects and picks each
 project's Linear team. Signing in to `gh`, `glab` and Linear stays with you;
 the agent names the exact command or screen. It changes no code.
 
+## Numbers and tables in Preview
+
+Work on data and on models is judged by numbers, and the numbers lie in
+files. For a project that keeps such files, Preview has **Metrics**: what
+the files held where the task's branch left its base, and what they hold
+now. It is offered when the project has a file of metrics, or when the task
+wrote or changed a table.
+
+- **Metrics.** JSON and YAML files whose name or place says they hold
+  results (`metrics.json`, `scores.yaml`, anything under `results/`, `eval/`
+  or `reports/`), and the files a `dvc.yaml` lists as metrics. Every number
+  in one is a metric, named by where it stands (`eval.accuracy`,
+  `runs[0].loss`). The files the task touched come first, each with the
+  numbers that differ: before, now, and by how much. A number is called
+  **better** or **worse** only when its name says which way is good
+  (accuracy, F1 and AUC up; loss, error and latency down); a name that does
+  not say, like a count of rows, is only said to have changed. Numbers that
+  are the same are counted, not listed.
+- **Tables.** The CSV, TSV and JSON Lines files the task wrote or changed:
+  how many rows and columns each has on both sides, and what each column
+  holds. A column of numbers is told by its smallest, its largest and its
+  mean; any other by how many different values it has; both by how many
+  rows have nothing in it. A column the task added or dropped is marked.
+  The first rows of the table, as the task left it, are a press away.
+
+Nothing is run, so a number is as fresh as the run that wrote it, and a file
+that is not kept in git has no base to stand beside: its numbers are shown
+for the task alone. **Show it to the agent** puts the numbers of a file, or
+a table with the columns that differ, before the agent with your next
+message.
+
 ## A service in Preview
 
 Preview shows a page at several widths and an app on a simulator. A service

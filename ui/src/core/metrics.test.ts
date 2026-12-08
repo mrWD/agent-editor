@@ -1,0 +1,173 @@
+import { describe, expect, it } from 'vitest';
+import {
+  deltaWords,
+  metricsForAgent,
+  numberWords,
+  readMetrics,
+  sameWords,
+  shapeWords,
+  statsWords,
+  tableForAgent,
+  type ColumnStats,
+} from './metrics';
+
+const stats = (over: Partial<ColumnStats>): ColumnStats => ({
+  empty: 0,
+  numbers: false,
+  min: null,
+  max: null,
+  mean: null,
+  distinct: null,
+  ...over,
+});
+
+const answer = {
+  metrics: [
+    {
+      path: 'metrics.json',
+      change: 'modified',
+      rows: [
+        { name: 'eval.accuracy', base: 0.9, task: 0.93, verdict: 'better' },
+        { name: 'eval.loss', base: 0.3, task: 0.35, verdict: 'worse' },
+        { name: 'rows', base: 100, task: 120, verdict: 'changed' },
+        { name: 'val.f1', base: null, task: 0.6, verdict: null },
+        { base: 1 },
+      ],
+      same: 1,
+    },
+    { path: 'results/baseline.yaml', change: null, rows: [], same: 2 },
+    { rows: [] },
+  ],
+  tables: [
+    {
+      path: 'data/predictions.csv',
+      change: 'modified',
+      base: { rows: 3, columns: 3, cut: false },
+      task: { rows: 4, columns: 4, cut: false },
+      columns: [
+        {
+          name: 'id',
+          base: stats({ numbers: true, min: 1, max: 3, mean: 2 }),
+          task: stats({ numbers: true, min: 1, max: 4, mean: 2.5 }),
+          change: 'changed',
+        },
+        { name: 'label', base: stats({ distinct: 2 }), task: stats({ distinct: 2 }), change: null },
+        {
+          name: 'score',
+          base: stats({ numbers: true, min: 0.4, max: 0.9, mean: 0.65, empty: 1 }),
+          task: stats({ numbers: true, min: 0.6, max: 0.9, mean: 0.75 }),
+          change: 'changed',
+        },
+        { name: 'model', base: null, task: stats({ distinct: 1 }), change: 'added' },
+      ],
+      names: ['id', 'label', 'score', 'model'],
+      head: [
+        ['1', 'cat', '0.9', 'small'],
+        ['2', 'dog', 0.6, null],
+      ],
+    },
+  ],
+  note: null,
+};
+
+describe('the numbers and the tables of a task', () => {
+  it('reads what the core found, and nothing it did not say', () => {
+    const state = readMetrics(answer);
+    expect(state.metrics.map((file) => [file.path, file.rows.length, file.same])).toEqual([
+      ['metrics.json', 4, 1],
+      ['results/baseline.yaml', 0, 2],
+    ]);
+    expect(state.tables[0]!.head[1]).toEqual(['2', 'dog', '0.6', '']);
+    expect(state.tables[0]!.columns[3]).toEqual({
+      name: 'model',
+      base: null,
+      task: stats({ distinct: 1 }),
+      change: 'added',
+    });
+    expect(readMetrics(null)).toEqual({ metrics: [], tables: [], note: null });
+  });
+
+  it('says a number the way it is read', () => {
+    expect(numberWords(3)).toBe('3');
+    expect(numberWords(120000)).toBe('120,000');
+    expect(numberWords(0.93)).toBe('0.93');
+    expect(numberWords(0.123456)).toBe('0.1235');
+    expect(numberWords(1234.5678)).toBe('1235');
+    expect(numberWords(0.00001234)).toBe('1.234e-5');
+    expect(numberWords(-0.5)).toBe('-0.5');
+  });
+
+  it('says by how much a number changed, and nothing when it did not', () => {
+    expect(deltaWords(0.9, 0.93)).toBe('+0.03 (+3.3%)');
+    expect(deltaWords(100, 120)).toBe('+20 (+20%)');
+    expect(deltaWords(0.3, 0.25)).toBe('−0.05 (−17%)');
+    expect(deltaWords(0, 5)).toBe('+5');
+    expect(deltaWords(5, 5)).toBe('');
+    expect(deltaWords(null, 5)).toBe('');
+    expect(deltaWords(5, null)).toBe('');
+  });
+
+  it('says what is the same, the shape of a table and what a column holds', () => {
+    const state = readMetrics(answer);
+    expect(sameWords(state.metrics[0]!)).toBe('1 more number is the same.');
+    expect(sameWords(state.metrics[1]!)).toBe('Its 2 numbers are the same as in the base.');
+    expect(sameWords({ ...state.metrics[1]!, same: 1 })).toBe('Its one number is the same as in the base.');
+    expect(sameWords({ ...state.metrics[0]!, same: 0 })).toBe('');
+    expect(shapeWords({ rows: 1, columns: 1, cut: false })).toBe('1 row, 1 column');
+    expect(shapeWords({ rows: 200000, columns: 12, cut: true })).toBe('200,000 rows and more, 12 columns');
+    expect(statsWords(stats({ numbers: true, min: 0.4, max: 0.9, mean: 0.65, empty: 1 }))).toBe(
+      '0.4 to 0.9, mean 0.65, 1 empty',
+    );
+    expect(statsWords(stats({ numbers: true, min: 3, max: 3, mean: 3 }))).toBe('always 3');
+    expect(statsWords(stats({ distinct: 2 }))).toBe('2 different values');
+    expect(statsWords(stats({ distinct: 1, empty: 4 }))).toBe('1 value, 4 empty');
+    expect(statsWords(stats({ distinct: null }))).toBe('many different values');
+    expect(statsWords(stats({ distinct: 0, empty: 3 }))).toBe('nothing in it');
+    expect(statsWords(null)).toBe('');
+  });
+
+  it('says the numbers of a file to the agent, with which way each went', () => {
+    const state = readMetrics(answer);
+    expect(metricsForAgent(state.metrics[0]!)).toEqual({
+      title: 'the numbers in metrics.json',
+      text: [
+        'The numbers in metrics.json (changed by this task), where this branch left its base and now. Read from the file; nothing was run.',
+        '',
+        '- eval.accuracy: 0.9 before, 0.93 now (+0.03 (+3.3%), better)',
+        '- eval.loss: 0.3 before, 0.35 now (+0.05 (+17%), worse)',
+        '- rows: 100 before, 120 now (+20 (+20%))',
+        '- val.f1: 0.6 now',
+        '- 1 more number is the same.',
+        '',
+        '"Better" and "worse" are judged by the name of a number alone (accuracy up, loss down).',
+      ].join('\n'),
+    });
+    expect(metricsForAgent(state.metrics[1]!).text).toContain('Its 2 numbers are the same as in the base.');
+  });
+
+  it('says a table to the agent by its shape and the columns that differ', () => {
+    const state = readMetrics(answer);
+    expect(tableForAgent(state.tables[0]!)).toEqual({
+      title: 'the table data/predictions.csv',
+      text: [
+        'The table data/predictions.csv (changed by this task), read from the file.',
+        '',
+        'Before: 3 rows, 3 columns.',
+        'Now: 4 rows, 4 columns.',
+        '',
+        'Its columns that differ:',
+        '- id: 1 to 3, mean 2 before; 1 to 4, mean 2.5 now',
+        '- score: 0.4 to 0.9, mean 0.65, 1 empty before; 0.6 to 0.9, mean 0.75 now',
+        '- model is new: 1 value',
+      ].join('\n'),
+    });
+    const written = tableForAgent({
+      ...state.tables[0]!,
+      change: 'added',
+      base: null,
+      columns: state.tables[0]!.columns.map((column) => ({ ...column, base: null, change: null })),
+    });
+    expect(written.text).toContain('Its columns:\n- id: 1 to 4, mean 2.5');
+    expect(written.text).not.toContain('Before:');
+  });
+});

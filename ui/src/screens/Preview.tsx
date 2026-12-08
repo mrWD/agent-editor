@@ -17,6 +17,7 @@ import { createKept } from '../core/kept';
 import { Icon, clock } from '../components/bits';
 import { addPictures, pictureCount } from '../components/Pictures';
 import { ApiView } from '../components/PreviewApi';
+import { MetricsView } from '../components/PreviewMetrics';
 import { DatabaseView } from '../components/PreviewDatabase';
 import { DeviceView } from '../components/PreviewDevice';
 import { EmailsView } from '../components/PreviewEmails';
@@ -77,7 +78,7 @@ type Tool = 'none' | 'pick' | 'draw';
 type Screen = 'web' | 'ios' | 'android';
 /** The order they stand in, left to right. */
 const SCREENS: readonly Screen[] = ['web', 'ios', 'android'];
-type Kind = 'app' | 'api' | 'db' | 'jobs' | 'infra' | 'emails' | 'perf' | 'package';
+type Kind = 'app' | 'api' | 'db' | 'jobs' | 'infra' | 'emails' | 'perf' | 'package' | 'metrics';
 
 /** What is known about the page in one frame. */
 type FrameState = {
@@ -320,6 +321,34 @@ export function PreviewView(props: { task: Task }): JSX.Element {
   });
   const [widthProblem, setWidthProblem] = createSignal<string | null>(null);
   const [starting, setStarting] = createSignal<string | null>(null);
+  /**
+   * Whether there are numbers to look at: the project keeps a file of metrics, or the task touched a
+   * table. Asked when the view opens, and again a moment after the task's files change.
+   */
+  const [hasMetrics, setHasMetrics] = createKept<boolean>(`task:${taskId}:preview.metrics`, false);
+  onMount(() => {
+    const loadMetrics = () => {
+      core
+        .request<{ has: boolean }>('metrics.has', { taskId })
+        .then((answer) => setHasMetrics(answer.has))
+        // An older core that reads no metrics: the kind is not offered.
+        .catch(() => {});
+    };
+    loadMetrics();
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const stop = core.onEvent((event) => {
+      if (event.event === 'link.open') loadMetrics();
+      if (event.data?.taskId !== taskId) return;
+      if (event.event === 'files.changed' || event.event === 'git.changed') {
+        clearTimeout(soon);
+        soon = setTimeout(loadMetrics, 1500);
+      }
+    });
+    onCleanup(() => {
+      stop();
+      clearTimeout(soon);
+    });
+  });
   const [reloadedAt, setReloadedAt] = createSignal<number | null>(null);
   /** What the core said about the browser screenshots are taken with. `null` until it has. */
   const [shotTool, setShotTool] = createSignal<{ browser: string | null; needs: string | null } | null>(null);
@@ -994,6 +1023,11 @@ export function PreviewView(props: { task: Task }): JSX.Element {
           <button type="button" aria-pressed={kind() === 'api'} onClick={() => setKind('api')}>
             API
           </button>
+          <Show when={hasMetrics() || kind() === 'metrics'}>
+            <button type="button" aria-pressed={kind() === 'metrics'} onClick={() => setKind('metrics')}>
+              Metrics
+            </button>
+          </Show>
           <button type="button" aria-pressed={kind() === 'db'} onClick={() => setKind('db')}>
             Database
           </button>
@@ -1272,6 +1306,9 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       </Show>
       <Show when={kind() === 'api'}>
         <ApiView taskId={taskId} guess={serving()} />
+      </Show>
+      <Show when={kind() === 'metrics'}>
+        <MetricsView taskId={taskId} />
       </Show>
       <Show when={kind() === 'db'}>
         <DatabaseView taskId={taskId} />
