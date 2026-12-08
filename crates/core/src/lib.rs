@@ -35,6 +35,7 @@ pub mod mcp;
 pub mod notify;
 pub mod onboarding;
 pub mod overlaps;
+pub mod package;
 pub mod paths;
 pub mod pictures;
 pub mod plan;

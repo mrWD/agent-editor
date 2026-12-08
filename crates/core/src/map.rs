@@ -1320,6 +1320,13 @@ pub fn build(root: &Path, changed: &Changed, wanted: Option<(&str, Option<&str>)
     CodeMap { center, centers, tree, deps, calls, notes }
 }
 
+/// What a source file defines, for a reader other than the map: each definition with its name, its
+/// kind, and its first and last line. `None` for a language the map does not read.
+pub(crate) fn definitions(path: &str, text: &str) -> Option<Vec<(String, &'static str, u32, u32)>> {
+    let facts = scan::scan(path, text)?;
+    Some(facts.defs.into_iter().map(|def| (def.name, def.kind, def.line, def.end)).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::scan::testing::Tree;

@@ -421,7 +421,7 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
 }
 
 /// Where the task's branch left its base, when both are known.
-fn start_of(state_manager: &crate::tasks::Manager, task_id: &str, root: &Path) -> Result<Option<String>> {
+pub(crate) fn start_of(state_manager: &crate::tasks::Manager, task_id: &str, root: &Path) -> Result<Option<String>> {
     let task = state_manager.store().task(task_id)?;
     Ok(task
         .branch
