@@ -1432,7 +1432,9 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         "infra.has" | "infra.get" | "infra.all" | "infra.run" | "infra.state" | "infra.stop" => {
             crate::infra::command(state, method, params).await
         }
-        "emails.has" | "emails.list" | "emails.get" => crate::emails::command(state, method, params).await,
+        "emails.has" | "emails.list" | "emails.get" | "emails.value" | "emails.forget" => {
+            crate::emails::command(state, method, params).await
+        }
         "db.get" | "db.set" | "db.schema" | "db.query" | "db.try" | "db.catalogue" | "db.explain"
         | "db.keepSnapshot" | "db.restore" => crate::database::command(state, method, params).await,
         "package.has" | "package.get" | "package.run" | "package.state" | "package.stop" => {

@@ -22,6 +22,28 @@ export type EmailList = {
 /** Something a mail client is known to do to a message. */
 export type EmailNote = { kind: string; text: string; danger: boolean };
 
+/** Something of a message the user can give a value for. */
+export type EmailAsk = {
+  /** The name a template has for it; the value is kept under it. */
+  key: string;
+  /** A place for a value, a condition, a part that is repeated, or an empty block of a layout. */
+  kind: 'text' | 'yes' | 'times' | 'block';
+  /** The mark as the template has it. */
+  written: string;
+  value: string | null;
+};
+
+/** A message with the values of the user put in. */
+export type EmailFilled = {
+  html: string;
+  asks: EmailAsk[];
+  /** The layout the template is put into, when it names one that was found. */
+  layout: string | null;
+  /** What was not understood. It is not in the page. */
+  left: string[];
+  part: boolean;
+};
+
 /** One template, read to be shown. */
 export type Email = {
   path: string;
@@ -39,6 +61,8 @@ export type Email = {
   places: string[];
   /** Whether it is a part of a message that a layout is put around. */
   part: boolean;
+  /** The same message with values put in. `null` for a template that fills nothing in. */
+  filled: EmailFilled | null;
 };
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
@@ -56,6 +80,30 @@ export function readEmailList(raw: unknown): EmailList {
   return { templates, more, note: text(data.note) || null };
 }
 
+const ASK_KINDS = ['text', 'yes', 'times', 'block'] as const;
+const strings = (value: unknown) =>
+  (Array.isArray(value) ? value : []).filter((one): one is string => typeof one === 'string');
+
+function readFilled(raw: unknown): EmailFilled | null {
+  const data = (raw ?? {}) as Record<string, unknown>;
+  if (typeof data.html !== 'string') return null;
+  const asks = (Array.isArray(data.asks) ? data.asks : []).flatMap((one: unknown) => {
+    const ask = (one ?? {}) as Record<string, unknown>;
+    const key = text(ask.key);
+    if (!key) return [];
+    const kind = ASK_KINDS.find((known) => known === ask.kind) ?? 'text';
+    const value = typeof ask.value === 'string' ? ask.value : null;
+    return [{ key, kind, written: text(ask.written) || key, value } satisfies EmailAsk];
+  });
+  return {
+    html: data.html,
+    asks,
+    layout: text(data.layout) || null,
+    left: strings(data.left),
+    part: data.part === true,
+  };
+}
+
 export function readEmail(raw: unknown): Email {
   const data = (raw ?? {}) as Record<string, unknown>;
   const notes = (Array.isArray(data.notes) ? data.notes : []).flatMap((one: unknown) => {
@@ -71,9 +119,38 @@ export function readEmail(raw: unknown): Email {
     made: text(data.made) || 'as it is written',
     bytes: typeof data.bytes === 'number' && data.bytes > 0 ? data.bytes : 0,
     notes,
-    places: (Array.isArray(data.places) ? data.places : []).filter((one): one is string => typeof one === 'string'),
+    places: strings(data.places),
     part: data.part === true,
+    filled: html === null ? null : readFilled(data.filled),
   };
+}
+
+/** How a message is shown: with the values put in, or as its template is written. */
+export type EmailHow = 'filled' | 'written';
+
+/** The page that is on show. A template that fills nothing in is the same either way. */
+export function emailShown(email: Email, how: EmailHow): { html: string | null; part: boolean; filled: boolean } {
+  if (how === 'filled' && email.filled) return { html: email.filled.html, part: email.filled.part, filled: true };
+  return { html: email.html, part: email.part, filled: false };
+}
+
+/** "5 places, 2 with a value": how much of a message the user has filled in. */
+export function givenWords(asks: EmailAsk[]): string {
+  const given = asks.filter((ask) => ask.value !== null).length;
+  const places = `${asks.length} ${asks.length === 1 ? 'place' : 'places'}`;
+  return given === 0 ? `${places}, none with a value` : `${places}, ${given} with a value`;
+}
+
+/** Whether a condition holds as the user has it. One nothing was said about does. */
+export function askHolds(ask: EmailAsk): boolean {
+  if (ask.value === null) return true;
+  return !['', 'no', 'false', '0', 'off', 'none'].includes(ask.value.trim().toLowerCase());
+}
+
+/** How many times a part that is repeated is shown: once, unless the user said otherwise. */
+export function askTimes(ask: EmailAsk): number {
+  const times = Number.parseInt(ask.value ?? '', 10);
+  return Number.isFinite(times) && times >= 0 ? Math.min(times, 20) : 1;
 }
 
 /** The widths a message is looked at: a phone, the column mail is written for, and a wide window. */
