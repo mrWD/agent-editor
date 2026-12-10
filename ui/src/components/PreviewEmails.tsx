@@ -1,6 +1,8 @@
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { createEffect, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from 'solid-js';
 import { core } from '../core/client';
 import {
+  askHolds,
+  askTimes,
   EMAIL_WIDTHS,
   emailDangers,
   emailFolder,
@@ -8,11 +10,14 @@ import {
   emailName,
   emailOnShow,
   emailPage,
+  emailShown,
   frameHeightFor,
+  givenWords,
   readEmail,
   readEmailList,
   weightWords,
   type Email,
+  type EmailHow,
   type EmailList,
 } from '../core/emails';
 import { createKept } from '../core/kept';
@@ -31,6 +36,12 @@ const said = (error: unknown) => (error instanceof Error ? error.message : Strin
  * without its pictures, and beside it stands what mail clients are known to
  * do to a message like it.
  *
+ * A template says where something is filled in when the message is sent.
+ * The user gives values for those places, and the message is shown with them
+ * put in, inside its layout, the way a reader gets it; the template as it is
+ * written stays one press away. The values are kept by the core, for the
+ * project.
+ *
  * A frame is given the page as text and runs nothing in it, as a mail client
  * runs nothing: a script in a template does not run here either. The theme is
  * therefore not asked of the page but written into its text (see
@@ -44,6 +55,7 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
   const [email, setEmail] = createKept<Email | null>(`task:${taskId}:emails.one`, null);
   const [theme, setTheme] = createKept<'light' | 'dark'>(`task:${taskId}:emails.theme`, 'light');
   const [pictures, setPictures] = createKept(`task:${taskId}:emails.pictures`, true);
+  const [how, setHow] = createKept<EmailHow>(`task:${taskId}:emails.how`, 'filled');
   const [widths, setWidths] = createKept<number[]>(`task:${taskId}:emails.widths`, [320, 600]);
   const [problem, setProblem] = createSignal<string | null>(null);
   const [handed, setHanded] = createSignal<string | null>(null);
@@ -150,6 +162,27 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
     setHeights((before) => ({ ...before, [width]: frameHeightFor(height) }));
   };
 
+  /** Keeps a value for a place of the templates, and reads the message again with it put in. */
+  const give = async (key: string, value: string) => {
+    try {
+      await core.request('emails.value', { taskId, key, value });
+      await read();
+    } catch (error) {
+      if (!gone) setProblem(said(error));
+    }
+  };
+  const forget = async () => {
+    try {
+      await core.request('emails.forget', { taskId });
+      await read();
+    } catch (error) {
+      if (!gone) setProblem(said(error));
+    }
+  };
+  /** The places the user can give a value for, by name: a row stays where it is while its value changes. */
+  const askKeys = () => email()?.filled?.asks.map((ask) => ask.key) ?? [];
+  const askOf = (key: string) => email()?.filled?.asks.find((ask) => ask.key === key);
+
   const show = (one: Email) => {
     const made = emailForAgent(one);
     addShown(taskId, made.title, made.text);
@@ -225,12 +258,13 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
                       <span class="mono">{one().path}</span>
                       <Show when={one().html !== null}>
                         <span class="fine">
-                          shown {one().made} · {weightWords(one().bytes)}
+                          shown {emailShown(one(), how()).filled ? 'with its values put in' : one().made} ·{' '}
+                          {weightWords(one().bytes)}
                         </span>
                       </Show>
                     </h2>
                     <Show
-                      when={one().html}
+                      when={emailShown(one(), how()).html}
                       fallback={
                         <p class="notice" role="status">
                           {one().needs}
@@ -240,6 +274,26 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
                       {(html) => (
                         <>
                           <div class="emails-look">
+                            <Show when={one().filled}>
+                              <div class="switcher" role="group" aria-label="What the email is shown with">
+                                <button
+                                  type="button"
+                                  aria-pressed={how() === 'filled'}
+                                  title="The message as a reader gets it: your values where the template fills something in"
+                                  onClick={() => setHow('filled')}
+                                >
+                                  Values put in
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-pressed={how() === 'written'}
+                                  title="The template as its file has it"
+                                  onClick={() => setHow('written')}
+                                >
+                                  As it is written
+                                </button>
+                              </div>
+                            </Show>
                             <div class="switcher" role="group" aria-label="Widths of the email">
                               <For each={EMAIL_WIDTHS}>
                                 {(width) => (
@@ -275,11 +329,132 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
                               </button>
                             </div>
                           </div>
-                          <Show when={one().part}>
+                          <Show when={one().filled}>
+                            {(filled) => (
+                              <section class="emails-values" aria-label="Values of the message">
+                                <details open>
+                                  <summary>
+                                    <h3 class="api-level">Values</h3>
+                                    <span class="fine">{givenWords(filled().asks)}</span>
+                                  </summary>
+                                  <Show
+                                    when={filled().asks.length > 0}
+                                    fallback={
+                                      <p class="fine">This template has no place a value could be given for.</p>
+                                    }
+                                  >
+                                    <p class="fine emails-says">
+                                      What the template fills in when the message is sent. Give a value and the message
+                                      is shown with it; a place with none stays as it is written. A condition is not
+                                      worked out: you say which way it goes. The values are kept for this project and
+                                      are put in here only: nothing of the project is run, and nothing is sent.
+                                    </p>
+                                    <ul class="emails-asks">
+                                      <For each={askKeys()}>
+                                        {(key) => (
+                                          <Show when={askOf(key)}>
+                                            {(ask) => (
+                                              <li>
+                                                <code class="mono api-name">{ask().written}</code>
+                                                <Switch>
+                                                  <Match when={ask().kind === 'yes'}>
+                                                    <span
+                                                      class="switcher"
+                                                      role="group"
+                                                      aria-label={`Whether ${key} holds`}
+                                                    >
+                                                      <button
+                                                        type="button"
+                                                        aria-pressed={askHolds(ask())}
+                                                        onClick={() => void give(key, 'yes')}
+                                                      >
+                                                        Yes
+                                                      </button>
+                                                      <button
+                                                        type="button"
+                                                        aria-pressed={!askHolds(ask())}
+                                                        onClick={() => void give(key, 'no')}
+                                                      >
+                                                        No
+                                                      </button>
+                                                    </span>
+                                                  </Match>
+                                                  <Match when={ask().kind === 'times'}>
+                                                    <input
+                                                      class="field narrow emails-times"
+                                                      type="number"
+                                                      min="0"
+                                                      max="20"
+                                                      value={askTimes(ask())}
+                                                      aria-label={`How many times ${key} is gone through`}
+                                                      onChange={(event) => void give(key, event.currentTarget.value)}
+                                                    />
+                                                  </Match>
+                                                  <Match when={ask().kind === 'block'}>
+                                                    <textarea
+                                                      class="emails-block mono"
+                                                      rows="3"
+                                                      placeholder="HTML that stands in this block"
+                                                      value={ask().value ?? ''}
+                                                      aria-label={`What stands in the ${key}`}
+                                                      onChange={(event) => void give(key, event.currentTarget.value)}
+                                                    />
+                                                  </Match>
+                                                  <Match when={ask().kind === 'text'}>
+                                                    <input
+                                                      class="field narrow"
+                                                      type="text"
+                                                      placeholder="No value"
+                                                      value={ask().value ?? ''}
+                                                      aria-label={`Value of ${key}`}
+                                                      onChange={(event) => void give(key, event.currentTarget.value)}
+                                                    />
+                                                  </Match>
+                                                </Switch>
+                                              </li>
+                                            )}
+                                          </Show>
+                                        )}
+                                      </For>
+                                    </ul>
+                                    <Show when={filled().asks.some((ask) => ask.value !== null)}>
+                                      <div>
+                                        <button type="button" class="btn tiny" onClick={() => void forget()}>
+                                          Take all values away
+                                        </button>
+                                      </div>
+                                    </Show>
+                                  </Show>
+                                  <Show when={filled().left.length > 0}>
+                                    <p class="fine">
+                                      Not understood, and left out of the message with the values put in:
+                                    </p>
+                                    <ul class="emails-left">
+                                      <For each={filled().left}>
+                                        {(left) => (
+                                          <li>
+                                            <code class="mono api-name">{left}</code>
+                                          </li>
+                                        )}
+                                      </For>
+                                    </ul>
+                                  </Show>
+                                </details>
+                              </section>
+                            )}
+                          </Show>
+                          <Show when={emailShown(one(), how()).part}>
                             <p class="fine">
                               This is a part of a message: the layout that is put around it when it is sent is not
                               shown.
                             </p>
+                          </Show>
+                          <Show when={emailShown(one(), how()).filled && one().filled?.layout}>
+                            {(layout) => (
+                              <p class="fine">
+                                Shown inside its layout, <code class="mono">{layout()}</code>.
+                              </p>
+                            )}
                           </Show>
                           <div class="emails-frames" role="group" aria-label="The email at its widths" tabindex="0">
                             <For each={shownWidths()}>
@@ -312,7 +487,7 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
                         </>
                       )}
                     </Show>
-                    <Show when={one().places.length > 0}>
+                    <Show when={!one().filled && one().places.length > 0}>
                       <section class="emails-places" aria-label="Filled in when it is sent">
                         <h3 class="api-level">Filled in when it is sent</h3>
                         <p class="fine">Shown here as it is written:</p>

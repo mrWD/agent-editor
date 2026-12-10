@@ -5302,13 +5302,86 @@ button.api-change-op:hover {
 .emails-says {
   max-width: 80ch;
 }
-.emails-places ul {
+.emails-places ul,
+.emails-left {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 8px;
   margin: 4px 0 0;
   padding: 0;
   list-style: none;
+}
+/* The values of a message: the mark as the template has it, and beside it what the user gives. */
+.emails-values {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.emails-values details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.emails-values details[open] > summary {
+  margin-bottom: 6px;
+}
+.emails-values summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.emails-values summary::-webkit-details-marker {
+  display: none;
+}
+.emails-values summary::before {
+  content: '▸';
+  color: var(--text-3);
+}
+.emails-values details[open] > summary::before {
+  content: '▾';
+}
+.emails-values summary h3 {
+  margin: 0;
+}
+.emails-values details > * + * {
+  margin-top: 8px;
+}
+.emails-asks {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) minmax(190px, 420px);
+  align-items: center;
+  gap: 6px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* A row is a mark and its value; the two stand in the columns of the list. */
+.emails-asks li {
+  display: contents;
+}
+.emails-asks code {
+  overflow-wrap: anywhere;
+}
+.emails-asks .field.narrow {
+  width: 100%;
+}
+.emails-asks .field.emails-times {
+  width: 72px;
+}
+.emails-asks .switcher {
+  justify-self: start;
+}
+.emails-block {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ground);
+  color: var(--text);
+  font-size: 12px;
+  resize: vertical;
 }
 
 /* ---------- Preview of a project's infrastructure ---------- */
