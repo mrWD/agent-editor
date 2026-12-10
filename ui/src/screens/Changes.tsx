@@ -524,6 +524,7 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
           ticked: changeTicked(path, hunk.index),
           busy: Boolean(busy()),
           agentName: agentName(),
+          byHand: isByHand(props.task),
           line: line ? { text: line.text, deleted: line.kind === 'remove' } : null,
           opens: file.kind !== 'deleted',
         },

@@ -48,6 +48,12 @@ describe('the menu of the code', () => {
     expect(items.map((item) => item.label)).not.toContain('Ask Claude about this line');
   });
 
+  it('offers no question to an agent in a task nobody but the user works on', () => {
+    const labels = (about: CodeAbout) => codeItems(about, does).map((item) => item.label);
+    expect(labels({ ...plain, byHand: true }).some((label) => label.startsWith('Ask '))).toBe(false);
+    expect(labels({ ...plain, byHand: true, selection: true }).some((label) => label.startsWith('Ask '))).toBe(false);
+  });
+
   it('goes to the definition only where a language server answers that', () => {
     expect(shape(codeItems({ ...plain, definition: true }, does))).toMatch(/^Go to definition \| Cut/);
     expect(byName(codeItems({ ...plain, definition: true }, does), 'Go to definition').keys).toBe('F12');

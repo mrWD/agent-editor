@@ -56,6 +56,10 @@ describe('the menus of Changes', () => {
       'Open in the editor at this line | Leave this change out of the commit | Copy the line | ' +
         'Ask Claude about this line | Revert this change…',
     );
+    // In a task nobody but the user works on there is no agent to ask.
+    expect(shape(changeItems({ ...about, byHand: true, line: { text: '  limit: 5,', deleted: false } }, does))).toBe(
+      'Open in the editor at this line | Leave this change out of the commit | Copy the line | Revert this change…',
+    );
     // A line that was taken out is at no line of the file now.
     expect(shape(changeItems({ ...about, line: { text: 'x', deleted: true } }, does))).toMatch(
       /^Open in the editor \|/,

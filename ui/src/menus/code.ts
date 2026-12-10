@@ -30,6 +30,8 @@ export type CodeAbout = {
   /** "Paste" can be offered here (see `clipboard`). */
   paste: boolean;
   agentName: string;
+  /** Nobody but the user works on the task: there is no agent to ask. */
+  byHand?: boolean;
 };
 
 /** What the items do. */
@@ -68,11 +70,13 @@ export function codeItems(about: CodeAbout, does: CodeDoes): MenuItem[] {
   items.push({ group: 'clipboard', label: 'Copy', keys: 'Mod+C', disabled: needsSelection, run: does.copy });
   if (about.paste) items.push({ group: 'clipboard', label: 'Paste', keys: 'Mod+V', run: does.paste });
   items.push({ group: 'clipboard', label: 'Select all', keys: 'Mod+A', run: does.selectAll });
-  items.push(
-    about.selection
-      ? { group: 'agent', label: `Ask ${about.agentName} about the selection`, keys: 'Mod+K', run: does.ask }
-      : { group: 'agent', label: `Ask ${about.agentName} about this line`, run: does.ask },
-  );
+  if (!about.byHand) {
+    items.push(
+      about.selection
+        ? { group: 'agent', label: `Ask ${about.agentName} about the selection`, keys: 'Mod+K', run: does.ask }
+        : { group: 'agent', label: `Ask ${about.agentName} about this line`, run: does.ask },
+    );
+  }
   items.push({ group: 'view', label: 'Find…', keys: 'Mod+F', run: does.find });
   return items;
 }
@@ -92,6 +96,8 @@ export type CodeContext = {
   dirty: boolean;
   agentLines: number;
   agentName: string;
+  /** Nobody but the user works on the task: the menu offers no question to an agent. */
+  byHand?: boolean;
   /** Asks the agent about lines of the file: they go along with the next message. */
   ask: (path: string, fromLine: number, toLine: number, text: string) => void;
   save: (path: string) => void;
@@ -146,6 +152,7 @@ export function codeMenu(
       definition: definition !== undefined,
       paste: canPaste(),
       agentName: context.agentName,
+      byHand: context.byHand,
     },
     {
       definition: () => {

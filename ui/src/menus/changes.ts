@@ -62,6 +62,8 @@ export function changeItems(
     ticked: boolean;
     busy: boolean;
     agentName: string;
+    /** Nobody but the user works on the task: there is no agent to ask. */
+    byHand?: boolean;
     /** The line that was clicked; `null` on the bar over the change. */
     line: { text: string; deleted: boolean } | null;
     /** The file is still there to open. */
@@ -93,7 +95,9 @@ export function changeItems(
   if (about.line) {
     const { text } = about.line;
     items.push({ group: 'clipboard', label: 'Copy the line', run: () => copy(text) });
-    items.push({ group: 'agent', label: `Ask ${about.agentName} about this line`, run: does.ask });
+    if (!about.byHand) {
+      items.push({ group: 'agent', label: `Ask ${about.agentName} about this line`, run: does.ask });
+    }
   }
   items.push({ group: 'danger', label: 'Revert this change…', disabled: busyWith(about.busy), run: does.askRevert });
   return items;

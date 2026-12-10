@@ -1318,6 +1318,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         dirty: file.dirty,
         agentLines: file.agentLines,
         agentName: agentName(),
+        byHand: isByHand(props.task),
         ask,
         save: (path) => void save(path),
         keep,
