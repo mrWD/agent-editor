@@ -4,7 +4,10 @@ import '@xterm/xterm/css/xterm.css';
 import { createEffect, createSignal, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { core } from '../core/client';
 import { listTerminals, type TermInfo } from '../core/store';
+import type { MenuItem } from '../core/menu';
 import { colourOf, currentTheme } from '../core/theme';
+import { showMenu } from '../menus/show';
+import { terminalMenu } from '../menus/terminal';
 
 /** Kinds of raw-byte messages; they match the core's. */
 const OUTPUT = 1;
@@ -65,6 +68,8 @@ export function TerminalView(props: {
    * message box: appearing while the user types there must not take their keys.
    */
   quiet?: boolean;
+  /** What a right click here offers besides the clipboard: a new terminal, closing this one. */
+  menu?: () => MenuItem[];
 }): JSX.Element {
   let host: HTMLDivElement | undefined;
   let term: Xterm | undefined;
@@ -236,7 +241,16 @@ export function TerminalView(props: {
 
   return (
     <div class="terminal">
-      <div class="terminal-host" ref={host} />
+      <div
+        class="terminal-host"
+        ref={host}
+        onContextMenu={(event) =>
+          term &&
+          showMenu(event, [...terminalMenu(term, termId !== null), ...(props.menu?.() ?? [])], 'Terminal', {
+            plain: true,
+          })
+        }
+      />
       <Show when={ended()}>
         <div class="terminal-note">
           <span>{props.attach === undefined ? 'The shell ended.' : 'This program has ended.'}</span>
