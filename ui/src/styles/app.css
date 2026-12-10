@@ -2036,6 +2036,99 @@ button.what.cut:hover {
   align-items: center;
   gap: 4px;
 }
+
+/* ---------- The context menu ---------- */
+
+/* What a right click opens. It stands over everything, the search and the side panels too. */
+.menu {
+  position: fixed;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  max-width: min(380px, calc(100vw - 16px));
+  padding: 5px;
+  overflow-y: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.menu-item {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  column-gap: 24px;
+  min-height: 28px;
+  width: 100%;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+}
+/* One item is marked at a time: the one that has the keyboard, which the pointer moves too. */
+.menu-item:focus,
+.menu-item:focus-visible {
+  background: var(--pressed);
+  outline: none;
+}
+.menu-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.menu-keys {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.menu-item.danger {
+  color: var(--red);
+}
+.menu-item[aria-disabled='true'] {
+  cursor: default;
+}
+.menu-item[aria-disabled='true'] .menu-label {
+  color: var(--text-3);
+}
+/* Why an item cannot be chosen now, under its name. */
+.menu-why {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.menu-line {
+  flex: none;
+  height: 1px;
+  margin: 5px 10px;
+  background: var(--line-strong);
+}
+/* What a menu's item could not do, said at the foot of the window for a few seconds. */
+.menu-note {
+  position: fixed;
+  left: 50%;
+  bottom: 56px;
+  z-index: 80;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
 button.search-link {
   background: transparent;
   color: var(--text-2);
