@@ -26,6 +26,9 @@ export type JobsState = {
   templates: Record<string, string>;
   /** The project's own command line of each kind. Empty when it has none. */
   settings: Record<string, string>;
+  /** The same two for a job of a queue that is run here, past its queue. Only queues have them. */
+  hereTemplates?: Record<string, string>;
+  hereSettings?: Record<string, string>;
 };
 
 /** How the last run of a job stands. */
@@ -124,7 +127,14 @@ export function matchingJobs(jobs: Job[], filter: string): Job[] {
 }
 
 /** A run as text for the agent: what was started, how it ended, what it printed. */
-export function runForAgent(job: Job, command: string, run: JobRun): { title: string; text: string } {
+/**
+ * What running a job here, past its queue, means: said beside the button, so nobody takes a run
+ * that went well here for a job that went well on the queue.
+ */
+export const HERE_WORDS =
+  'Run here calls the job itself in this terminal, past its queue: no worker and no broker are needed, and what it prints is below. What the queue would do for it, such as retries and delays, does not happen.';
+
+export function runForAgent(job: Job, command: string, run: JobRun, here = false): { title: string; text: string } {
   const ended = run.running
     ? 'It is still running.'
     : run.stopped
@@ -139,6 +149,7 @@ export function runForAgent(job: Job, command: string, run: JobRun): { title: st
     title,
     text: [
       `${kindWord[job.kind]} ${job.name} (${job.file}:${job.line})`,
+      ...(here ? ['Run here, past its queue: the job itself was called, with no worker.'] : []),
       `$ ${command}`,
       '',
       run.output?.trim() || '(it printed nothing)',
