@@ -239,8 +239,9 @@ things to look at, next to Web and the two devices.
   that prints the description (the one named under Set up; for a FastAPI app
   the one that asks the app for it) in a copy of the project as it was where
   the branch left its base, the copy Perf builds in, and reads what it
-  prints. No service is started. Each difference is weighed by what it does to a client written
-  against the base: it breaks clients, it is worth a look, or it is safe. Once
+  prints. No service is started. Each difference is weighed by what it does
+  to a client written against the base: it breaks clients, it is worth a
+  look, or it is safe. Once
   there is something to compare with, the list holds only the operations the
   task added or changed; "All" above it brings the whole API back, with what
   the task touched first.
