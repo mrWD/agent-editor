@@ -771,7 +771,20 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   by who wrote them since the last review, the agent or you; "Keep" accepts
   the agent's lines, "Undo" takes them back and leaves yours. The agent is told what you changed by hand, and its turn stops
   when you start typing in the code. Files and folders are made, renamed and
-  deleted from the tree; a deleted one can be put back. A real terminal runs in
+  deleted from the tree; a deleted one can be put back. The tree follows the
+  disk: what a command in the terminal, an agent or another program makes,
+  renames or removes in the task's folder shows within about a second, in the
+  top folder and in every folder that is open, and nothing that was open
+  folds; "Changed" counts it, and an open file that was written elsewhere is
+  read again. The core watches the folder of a task while a window shows it
+  (one watch for the whole tree on macOS and Windows; on Linux one for each
+  folder, leaving out `node_modules`, a Python environment, a cache marked
+  `CACHEDIR.TAG` and what `.gitignore` names, unless such a folder is open in
+  the tree). An install that writes thousands of files is told in a few
+  batches a second at most, and what git ignores never sets off a look at who
+  wrote what. In a folder without git a file made outside the editor shows
+  in the tree but is not counted as changed: there is nothing to tell a
+  source file from a dependency by. A real terminal runs in
   the task's folder. Programs in it are told it shows colour (`TERM`,
   `COLORTERM`, and `CLICOLOR`, which is what makes `ls` on macOS colour its
   output; `NO_COLOR` or a `CLICOLOR` of your own is left as it is), and on
