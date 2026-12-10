@@ -745,6 +745,14 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   lists of the Preview and the panels of an issue and a request. An arrow key
   moves an edge the way it points, a double click puts the part back as it
   was, and the sizes are kept in the browser.
+  The files and the conversation fold away to leave their room to the code:
+  a button in the head of each hides it, and two buttons at the end of the
+  bar over the workbench bring them back (they hide too). Cmd+B folds the
+  files and Option+Cmd+B the conversation (Ctrl+B and Ctrl+Alt+B on Windows
+  and Linux; in a terminal there, Ctrl+B stays the terminal's). A side that
+  is folded away loses nothing: the agent goes on working, the tree keeps
+  its open folders, a message half typed is still in its box. Which sides
+  are folded is kept in the browser with the sizes.
   The conversation is folded the way it is read. A turn that was answered
   since shows what was asked and the agent's last word, with all the work
   between as one line ("Worked for 1h 6m · 100 steps, 28 messages") that
