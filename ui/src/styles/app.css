@@ -8241,6 +8241,11 @@ button.picked-source:hover {
 .practice-note p {
   margin: 0;
 }
+/* The same note for a task nobody but the user works on: it is no warning, so it has no colour of one. */
+.practice-note.by-hand {
+  border-color: var(--line-strong);
+  background: var(--raised);
+}
 
 /* ---------- Hints on the interface: a tour ---------- */
 

@@ -31,6 +31,8 @@ export function WhereStopped(props: { task: Task; since: Since; onHide: () => vo
         return 'The checks of the merge request are still running.';
       case 'merged':
         return 'The request is merged. What is left is to clean up.';
+      case 'hand':
+        return 'Nobody but you works on this task.';
       case 'turn':
         return hasRequest()
           ? `${name()} is paused. It is your turn.`

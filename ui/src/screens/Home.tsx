@@ -11,6 +11,10 @@ import {
   addProject,
   agentOf,
   agentOffers,
+  BY_HAND,
+  openByHand,
+  placesOf,
+  type Places,
   answerPermission,
   archiveTask,
   cancelTurn,
@@ -111,6 +115,28 @@ function NewTask(): JSX.Element {
 
   const chosen = () => state.agents.find((agent) => agent.id === agentId());
 
+  // "No agent": the task is opened to be worked on by hand. Nothing is started and nothing is
+  // spent; what is asked instead is where to work.
+  const byHand = () => agentId() === BY_HAND;
+  /** Where the project's work can be done: its folder, and for a git project a new branch or a working copy it has. */
+  const [places, setPlaces] = createSignal<Places | null>(null);
+  /** The place picked: "folder", "branch", or the folder of a working copy. */
+  const [place, setPlace] = createSignal('folder');
+  const [branchName, setBranchName] = createSignal('');
+  createEffect(
+    on([byHand, projectId], ([wanted, id]) => {
+      setPlaces(null);
+      setPlace('folder');
+      if (!wanted || !id || id === NEW_FOLDER) return;
+      placesOf(id)
+        // Only if the answer is still about the project on show.
+        .then((found) => projectId() === id && setPlaces(found))
+        .catch(() => {
+          // Without it the folder itself can still be opened.
+        });
+    }),
+  );
+
   // What each agent offered to set in its last session: its model, how hard it thinks. A task can
   // be given these before its agent starts. What was read last is shown at once and read again.
   const [offers, setOffers] = createKept<Record<string, ConfigOption[]>>('home.offers', {});
@@ -118,7 +144,8 @@ function NewTask(): JSX.Element {
   const [picked, setPicked] = createSignal<Record<string, Record<string, string>>>({});
   createEffect(
     on(agentId, (id) => {
-      if (!id) return;
+      // "No agent" offers nothing to set.
+      if (!id || id === BY_HAND) return;
       agentOffers(id)
         .then((found) => setOffers({ ...offers(), [id]: found }))
         .catch(() => {
@@ -126,7 +153,7 @@ function NewTask(): JSX.Element {
         });
     }),
   );
-  const offered = () => (racing() ? [] : (offers()[agentId()] ?? []));
+  const offered = () => (racing() || byHand() ? [] : (offers()[agentId()] ?? []));
   const valueOf = (option: ConfigOption) => picked()[agentId()]?.[option.id] ?? option.currentValue;
   /** Every setting on show with the value it shows: the task gets what is seen. */
   const choices = () => Object.fromEntries(offered().map((option) => [option.id, valueOf(option)]));
@@ -177,12 +204,40 @@ function NewTask(): JSX.Element {
   const submit = async (event: Event) => {
     event.preventDefault();
     if (busy()) return;
-    if (what().trim() === '') {
+    if (what().trim() === '' && !byHand()) {
       setProblem('Describe the task first.');
       return;
     }
     if (addingFolder() && folder().trim() === '') {
       setProblem('Give the folder of the project, for example /Users/you/code/app.');
+      return;
+    }
+    if (byHand()) {
+      // No agent, no model, no budget to ask about: the place is opened and that is all.
+      setProblem(null);
+      setBusy(true);
+      try {
+        let target = projectId();
+        if (addingFolder()) {
+          target = (await addProject(folder().trim())).id;
+          setProjectId(target);
+          setFolder('');
+        }
+        const where =
+          place() === 'folder'
+            ? ({ place: 'folder' } as const)
+            : place() === 'branch'
+              ? ({ place: 'branch', branch: branchName().trim() || undefined } as const)
+              : ({ place: 'worktree', path: place() } as const);
+        const id = await openByHand(target, what().trim(), where);
+        setWhat('');
+        setBranchName('');
+        go(taskHref(id));
+      } catch (error) {
+        setProblem(error instanceof Error ? error.message : String(error));
+      } finally {
+        setBusy(false);
+      }
       return;
     }
     if (!racing() && !chosen()?.available) {
@@ -260,7 +315,7 @@ function NewTask(): JSX.Element {
         id="task-what"
         class="field what"
         type="text"
-        placeholder="Describe what the agent should do"
+        placeholder={byHand() ? 'What you are going to do (it can be left empty)' : 'Describe what the agent should do'}
         value={what()}
         onInput={(event) => setWhat(event.currentTarget.value)}
       />
@@ -304,7 +359,38 @@ function NewTask(): JSX.Element {
             </option>
           )}
         </For>
+        <option value={BY_HAND}>No agent: I work by hand</option>
       </select>
+      {/* By hand in a git project there is a choice of where: the folder as it is, a branch of its own, a working copy it has. */}
+      <Show when={byHand() && places()?.git}>
+        <select
+          class="select-button"
+          aria-label="Where to work"
+          value={place()}
+          onChange={(event) => setPlace(event.currentTarget.value)}
+        >
+          <option value="folder">In the project's folder{places()!.branch ? `, on ${places()!.branch}` : ''}</option>
+          <option value="branch">On a new branch, in a working copy of its own</option>
+          <For each={places()!.worktrees}>
+            {(copy) => (
+              <option value={copy.path}>
+                In {copy.path}
+                {copy.branch ? `, on ${copy.branch}` : ''}
+              </option>
+            )}
+          </For>
+        </select>
+        <Show when={place() === 'branch'}>
+          <input
+            class="field where"
+            type="text"
+            aria-label="Name of the new branch"
+            placeholder="Name of the branch (or it is named after the task)"
+            value={branchName()}
+            onInput={(event) => setBranchName(event.currentTarget.value)}
+          />
+        </Show>
+      </Show>
       <For each={offered()}>
         {(option) => (
           <select
@@ -329,7 +415,7 @@ function NewTask(): JSX.Element {
           </select>
         )}
       </For>
-      <Show when={available().length > 1}>
+      <Show when={available().length > 1 && !byHand()}>
         <button
           type="button"
           class="btn tall race-toggle"
@@ -358,7 +444,17 @@ function NewTask(): JSX.Element {
         </Show>
       </Show>
       <button type="submit" class="btn primary tall" disabled={busy()}>
-        {busy() ? 'Starting' : overBudget() ? 'Start anyway' : racing() ? 'Start the race' : 'Start'}
+        {byHand()
+          ? busy()
+            ? 'Opening'
+            : 'Open'
+          : busy()
+            ? 'Starting'
+            : overBudget()
+              ? 'Start anyway'
+              : racing()
+                ? 'Start the race'
+                : 'Start'}
       </button>
       <Show when={overBudget()}>
         <p class="form-note" role="status">
@@ -381,6 +477,18 @@ function NewTask(): JSX.Element {
               .join(', ')}{' '}
             {racers().filter((agent) => agent.spendsTokens).length === 1 ? 'spends' : 'spend'} tokens on your account.
           </Show>
+        </p>
+      </Show>
+      <Show when={!problem() && byHand()}>
+        <p class="form-note">
+          No agent is started and nothing is sent to a model. You get the files, the editor, the terminal and the
+          changes of{' '}
+          {place() === 'folder'
+            ? 'the folder as it is'
+            : place() === 'branch'
+              ? 'a new working copy on a branch of its own'
+              : 'that working copy'}
+          , and can hand the task to an agent later.
         </p>
       </Show>
       <Show when={!problem() && !racing() && chosen()?.spendsTokens}>
@@ -504,6 +612,7 @@ export function Home(): JSX.Element {
   const checking = createMemo(() => inStage('checks'));
   const merged = createMemo(() => inStage('merged'));
   const yourTurn = createMemo(() => inStage('turn'));
+  const byHand = createMemo(() => inStage('hand'));
   const working = createMemo(() => inStage('running'));
 
   const [bulk, setBulk] = createSignal<string | null>(null);
@@ -684,6 +793,19 @@ export function Home(): JSX.Element {
           title="Your turn"
           note="The agent finished and waits for your next word."
           tasks={yourTurn()}
+          action={(task) => (
+            <button type="button" class="btn small ghost" onClick={() => archiveTask(task.info.id)}>
+              Archive
+            </button>
+          )}
+        />
+        <Stage
+          title="By hand"
+          note="Nobody but you works on these. No agent was started for them; each can be handed to one from its conversation pane."
+          tasks={byHand()}
+          where={(task) =>
+            `${task.info.branch ? `On ${task.info.branch}, in` : 'In'} ${task.info.cwd}. Last change ${ago(task.lastAt)}.`
+          }
           action={(task) => (
             <button type="button" class="btn small ghost" onClick={() => archiveTask(task.info.id)}>
               Archive

@@ -2,7 +2,7 @@ import { createSignal } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import { core } from './client';
 import { stageOf, type Stage } from './stages';
-import { requestsOverview, type MergeRequest, type Task } from './store';
+import { isByHand, requestsOverview, type MergeRequest, type Task } from './store';
 
 /** What is known about each task's merge request: the request and whether it can merge now. */
 export type Known = { request: MergeRequest; ready: boolean };
@@ -68,5 +68,6 @@ export function stageOfTask(task: Task): Stage {
   return stageOf(
     task.info.state,
     known ? { state: known.request.state, ready: known.ready, checks: known.request.checks.state } : null,
+    isByHand(task),
   );
 }

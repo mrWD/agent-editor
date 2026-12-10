@@ -40,6 +40,7 @@ import { arrive, leave } from '../core/visits';
 import {
   agentOf,
   cancelTurn,
+  isByHand,
   keepFile,
   listFiles,
   markSeen,
@@ -1491,10 +1492,15 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
           <Match when={files.length === 0}>
             <div class="center-note">
               <h2>Pick a file on the left</h2>
-              <p>
-                It opens here, next to the conversation. Edit it like in any editor; {modKey}S saves, and {agentName()}{' '}
-                is told what you changed.
-              </p>
+              <Show
+                when={!isByHand(props.task)}
+                fallback={<p>It opens here. Edit it like in any editor; {modKey}S saves.</p>}
+              >
+                <p>
+                  It opens here, next to the conversation. Edit it like in any editor; {modKey}S saves, and{' '}
+                  {agentName()} is told what you changed.
+                </p>
+              </Show>
               {/* With the files folded away there is nothing on the left to pick from. */}
               <Show when={!sideOpen('files')}>
                 <button type="button" class="btn small" onClick={() => setSideOpen('files', true)}>
@@ -1529,9 +1535,12 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
               </span>
               <LspStatus lsp={lsp} path={file().path} />
               <span class="grow" />
-              <span>
-                Select code and press <span class="mono soft">{modKey}K</span> to ask {agentName()} about it
-              </span>
+              {/* Worked on by hand, the task has nobody to ask. */}
+              <Show when={!isByHand(props.task)}>
+                <span>
+                  Select code and press <span class="mono soft">{modKey}K</span> to ask {agentName()} about it
+                </span>
+              </Show>
             </div>
           )}
         </Show>

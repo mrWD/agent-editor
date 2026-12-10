@@ -13,6 +13,7 @@ import { core } from '../core/client';
 import type { GitWatch } from '../core/gitstate';
 import {
   agentOf,
+  isByHand,
   createRequest,
   getRequest,
   gitCommit,
@@ -667,15 +668,18 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                           ? ''
                           : "Taken from the task's title. Edit it freely."}
                     </span>
-                    <button
-                      type="button"
-                      class="btn tiny ghost"
-                      disabled={Boolean(busy()) || !canAsk() || awaited() !== null}
-                      title={`${agentName()} reads the changes and writes the message. It is a turn of the conversation.`}
-                      onClick={() => void askForMessage()}
-                    >
-                      Ask {agentName()} to write it
-                    </button>
+                    {/* Worked on by hand, the task has nobody to ask. */}
+                    <Show when={!isByHand(props.task)}>
+                      <button
+                        type="button"
+                        class="btn tiny ghost"
+                        disabled={Boolean(busy()) || !canAsk() || awaited() !== null}
+                        title={`${agentName()} reads the changes and writes the message. It is a turn of the conversation.`}
+                        onClick={() => void askForMessage()}
+                      >
+                        Ask {agentName()} to write it
+                      </button>
+                    </Show>
                   </div>
 
                   <fieldset class="git-after">
@@ -1017,9 +1021,11 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                         </For>
                       </div>
 
-                      <div class="statusline">
-                        <span>Click a line number to ask {agentName()} about that line</span>
-                      </div>
+                      <Show when={!isByHand(props.task)}>
+                        <div class="statusline">
+                          <span>Click a line number to ask {agentName()} about that line</span>
+                        </div>
+                      </Show>
                     </>
                   );
                 }}
