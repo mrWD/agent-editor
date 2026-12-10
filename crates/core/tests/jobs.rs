@@ -156,3 +156,71 @@ async fn a_job_is_started_with_its_arguments_and_what_it_printed_is_kept_after_i
     state_until(&state, &task_id, id, |now| now["running"] == false).await;
     state.terminals.close_all();
 }
+
+#[tokio::test]
+async fn a_job_of_a_queue_is_run_here_past_its_queue_and_a_command_has_no_queue_to_pass() {
+    let sandbox = Sandbox::new("jobs-here");
+    let project = sandbox.project();
+    std::fs::write(project.join("tasks.py"), TASKS).unwrap();
+    std::fs::create_dir_all(project.join("shop/management/commands")).unwrap();
+    std::fs::write(
+        project.join("shop/management/commands/expire_carts.py"),
+        "from django.core.management.base import BaseCommand\n\nclass Command(BaseCommand):\n    pass\n",
+    )
+    .unwrap();
+    let state = AppState::new(sandbox.manager());
+    let added = state.manager.add_project(&project.to_string_lossy(), None).unwrap();
+    let task_id = idle_task(&state, &added.id).await;
+    let id = "celery:tasks.send_receipt";
+
+    // The lines that run a job here are told apart from the ones for the queue, and only queues have them.
+    let found = asked(&state, "jobs.get", json!({ "taskId": task_id })).await.unwrap();
+    let here = found["hereTemplates"].as_object().unwrap();
+    assert_eq!(here.keys().map(String::as_str).collect::<Vec<_>>(), vec!["activejob", "celery", "dramatiq", "sidekiq"]);
+    assert!(here["celery"].as_str().unwrap().contains("job.apply(args="), "{}", here["celery"]);
+    assert_eq!(found["hereSettings"]["celery"], "");
+
+    // Each has a line of the project's own, kept apart from the other.
+    let queue = "echo \"put on the queue: $AE_ARGS\"";
+    let own = "echo \"done here: {name} $AE_ARGS $AE_KWARGS\"";
+    asked(&state, "jobs.set", json!({ "taskId": task_id, "kind": "celery", "template": queue })).await.unwrap();
+    asked(&state, "jobs.set", json!({ "taskId": task_id, "kind": "celery", "template": own, "here": true }))
+        .await
+        .unwrap();
+    let found = asked(&state, "jobs.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(
+        (found["settings"]["celery"].as_str(), found["hereSettings"]["celery"].as_str()),
+        (Some(queue), Some(own))
+    );
+
+    // Run here: the line for here, with the same arguments, and the answer says which way it went.
+    let run = |here: bool| json!({ "taskId": task_id, "id": id, "args": "[42]", "kwargs": "{\"copy_to\": \"a@b.c\"}", "here": here });
+    let started = asked(&state, "jobs.run", run(true)).await.unwrap();
+    assert_eq!(started["here"], true);
+    let ended = state_until(&state, &task_id, id, |now| now["running"] == false && now["exit"].is_u64()).await;
+    assert_eq!(
+        ended["output"].as_str().map(str::trim),
+        Some("done here: tasks.send_receipt [42] {\"copy_to\":\"a@b.c\"}")
+    );
+    // And the queue is still where "Run" sends it.
+    let started = asked(&state, "jobs.run", run(false)).await.unwrap();
+    assert_eq!(started["here"], false);
+    let ended = state_until(&state, &task_id, id, |now| {
+        now["running"] == false && now["output"].as_str().is_some_and(|text| text.contains("queue"))
+    })
+    .await;
+    assert_eq!(ended["output"].as_str().map(str::trim), Some("put on the queue: [42]"));
+
+    // A command runs here already: it has no queue to pass, and no line for it.
+    let command = found["jobs"].as_array().unwrap().iter().find(|job| job["kind"] == "django").unwrap()["id"].clone();
+    let refused =
+        asked(&state, "jobs.run", json!({ "taskId": task_id, "id": command, "here": true })).await.unwrap_err();
+    assert_eq!(refused.to_string(), "Only a job of a queue can be run past its queue: this one runs here already.");
+    let refused =
+        asked(&state, "jobs.set", json!({ "taskId": task_id, "kind": "django", "template": "x", "here": true })).await;
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "Only a job of a queue can be run past its queue: this one runs here already."
+    );
+    state.terminals.close_all();
+}

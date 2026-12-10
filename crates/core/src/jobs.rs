@@ -22,6 +22,12 @@
 //! The run happens in a terminal of the task, with the task's environment.
 //! A job put on a queue is done by the project's worker: its output is in the
 //! Run tab, where the worker runs.
+//!
+//! A job of a queue can also be run **here, past its queue**: the function
+//! itself is called in the terminal (`task.apply()`, `actor.fn()`,
+//! `Worker.new.perform`, `perform_now`), so no worker and no broker are needed
+//! and what it prints is right there. What the queue would have done for it
+//! (retries, delays, the order of jobs) does not happen then.
 
 use crate::gitops;
 use crate::runner::{self, python_prefix, quote};
@@ -459,6 +465,29 @@ pub fn default_templates(root: &Path, folder: &str, app: Option<&str>) -> BTreeM
     ])
 }
 
+/// The command line of each kind of queued job when it is run here, past its queue: the function
+/// itself is called, in this terminal, with no worker and no broker. The same placeholders as in
+/// [`default_templates`]; the arguments reach it through the environment the same way.
+pub fn here_templates(root: &Path, folder: &str) -> BTreeMap<&'static str, String> {
+    let python = python_prefix(&root.join(folder), "python");
+    let arguments = "*json.loads(os.environ['AE_ARGS']), **json.loads(os.environ['AE_KWARGS'])";
+    // `apply` does a task of Celery in this very process and keeps what it gave, or raised.
+    let celery = "import json, os; from {module} import {function} as job; print(job.apply(args=json.loads(os.environ['AE_ARGS']), kwargs=json.loads(os.environ['AE_KWARGS'])).get())";
+    // An actor of Dramatiq keeps the function it was made of as `fn`.
+    let dramatiq = format!("import json, os; from {{module}} import {{function}} as job; print(job.fn({arguments}))");
+    BTreeMap::from([
+        ("celery", format!("{python} -c {}", quote(celery))),
+        ("dramatiq", format!("{python} -c {}", quote(&dramatiq))),
+        ("sidekiq", format!("bin/rails runner {}", quote("p {name}.new.perform(*JSON.parse(ENV.fetch('AE_ARGS')))"))),
+        ("activejob", format!("bin/rails runner {}", quote("p {name}.perform_now(*JSON.parse(ENV.fetch('AE_ARGS')))"))),
+    ])
+}
+
+/// What the line of a kind is kept under: the one for the queue, or the one that runs a job here.
+fn kind_key(kind: &str, here: bool) -> String {
+    if here { format!("{kind}.here") } else { kind.to_string() }
+}
+
 /// The arguments of a queued job as the user gave them: a JSON list and a JSON object, each on one line.
 fn json_arguments(args: &str, kwargs: &str) -> Result<(String, String)> {
     let args = if args.trim().is_empty() { "[]" } else { args.trim() };
@@ -500,6 +529,8 @@ pub fn command_line(job: &Job, template: &str, args: &str, kwargs: &str) -> Resu
 fn purpose(id: &str) -> String {
     format!("job:{id}")
 }
+
+const NOT_QUEUED: &str = "Only a job of a queue can be run past its queue: this one runs here already.";
 
 fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
     params.get(name).and_then(Value::as_str).ok_or_else(|| anyhow!("Missing parameter: {name}"))
@@ -568,18 +599,30 @@ fn handle(
             let folder = jobs.first().map(|job| job.folder.clone()).unwrap_or_default();
             let defaults = default_templates(root, &folder, app.as_deref());
             let settings: BTreeMap<&str, String> = defaults.keys().map(|kind| (*kind, kept(kind))).collect();
-            Ok(json!({ "jobs": jobs, "celeryApp": app, "templates": defaults, "settings": settings }))
+            // The same for a job of a queue that is run here, past its queue.
+            let here = here_templates(root, &folder);
+            let here_settings: BTreeMap<&str, String> =
+                here.keys().map(|kind| (*kind, kept(&kind_key(kind, true)))).collect();
+            Ok(json!({
+                "jobs": jobs, "celeryApp": app, "templates": defaults, "settings": settings,
+                "hereTemplates": here, "hereSettings": here_settings
+            }))
         }
         "jobs.set" => {
             let kind = text(params, "kind")?;
             if !default_templates(root, "", None).contains_key(kind) {
                 bail!("There are no jobs of the kind {kind}");
             }
+            let here = params.get("here").and_then(Value::as_bool).unwrap_or(false);
+            if here && !QUEUED.contains(&kind) {
+                bail!("{NOT_QUEUED}");
+            }
             let line = text(params, "template")?.trim();
             if line.len() > 2000 || line.contains('\n') {
                 bail!("A command is one line");
             }
-            state_manager.store().set_setting(&template_key(&project_id, kind), (!line.is_empty()).then_some(line))?;
+            let key = template_key(&project_id, &kind_key(kind, here));
+            state_manager.store().set_setting(&key, (!line.is_empty()).then_some(line))?;
             Ok(json!({}))
         }
         "jobs.run" => {
@@ -591,13 +634,19 @@ fn handle(
             if terminals.find(task_id, &purpose(id)).is_some() {
                 bail!("{} is running already. Stop it first, or wait for it to end.", job.name);
             }
-            let set = kept(job.kind);
-            let template = match set.is_empty() {
-                true => {
+            // Past the queue: the function itself is called here. Only a job of a queue has a queue to pass.
+            let here = params.get("here").and_then(Value::as_bool).unwrap_or(false);
+            if here && !QUEUED.contains(&job.kind) {
+                bail!("{NOT_QUEUED}");
+            }
+            let set = kept(&kind_key(job.kind, here));
+            let template = match (set.is_empty(), here) {
+                (false, _) => set,
+                (true, true) => here_templates(root, &job.folder).remove(job.kind).unwrap_or_default(),
+                (true, false) => {
                     let app = (job.kind == "celery").then(|| find_celery_app(root)).flatten().map(|(_, app)| app);
                     default_templates(root, &job.folder, app.as_deref()).remove(job.kind).unwrap_or_default()
                 }
-                false => set,
             };
             let args = params.get("args").and_then(Value::as_str).unwrap_or_default();
             let kwargs = params.get("kwargs").and_then(Value::as_str).unwrap_or_default();
@@ -605,7 +654,7 @@ fn handle(
             env.extend(place.env.iter().cloned());
             let cwd: PathBuf = root.join(&job.folder);
             let info = terminals.run(task_id, &cwd, &line, &purpose(id), &env)?;
-            Ok(json!({ "termId": info.term_id, "command": line }))
+            Ok(json!({ "termId": info.term_id, "command": line, "here": here }))
         }
         "jobs.state" => Ok(run_state(terminals, task_id, &purpose(text(params, "id")?), &place.secrets)),
         "jobs.stop" => {
@@ -622,8 +671,10 @@ fn handle(
 ///
 /// - `jobs.get { taskId }` gives the jobs of the project, the ones the task touched first, and the
 ///   command line of each kind.
-/// - `jobs.set { taskId, kind, template }` keeps the project's own command line for a kind.
-/// - `jobs.run { taskId, id, args?, kwargs? }` starts a job in a terminal of the task.
+/// - `jobs.set { taskId, kind, template, here? }` keeps the project's own command line for a kind;
+///   with `here`, the line that runs a job of that kind here, past its queue.
+/// - `jobs.run { taskId, id, args?, kwargs?, here? }` starts a job in a terminal of the task. With
+///   `here`, a job of a queue is not put on its queue: the function itself is called in the terminal.
 /// - `jobs.state { taskId, id }` says whether it still runs, how it ended and what it printed.
 /// - `jobs.stop { taskId, id }` stops it.
 ///
@@ -826,6 +877,47 @@ def not_a_task():
         let own = "docker compose exec worker celery call {name} --args {args}";
         let (line, _) = command_line(&job("celery", "t"), own, "", "").unwrap();
         assert_eq!(line, "docker compose exec worker celery call t --args '[]'");
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "the lines are spelled for a POSIX shell")]
+    fn a_job_of_a_queue_is_run_here_by_calling_the_function_itself() {
+        let project = Folder::new("here");
+        project.write("uv.lock", "");
+        let here = here_templates(&project.0, "");
+        assert_eq!(here.keys().copied().collect::<Vec<_>>(), vec!["activejob", "celery", "dramatiq", "sidekiq"]);
+
+        // Celery does the task in this very process; the arguments still come through the environment.
+        let (line, env) = command_line(
+            &job("celery", "shop.tasks.send_receipt"),
+            &here["celery"],
+            "[42]",
+            "{\"copy_to\": \"a@b.c\"}",
+        )
+        .unwrap();
+        assert_eq!(
+            line,
+            "uv run python -c 'import json, os; from shop.actors import resize as job; \
+             print(job.apply(args=json.loads(os.environ['\\''AE_ARGS'\\'']), kwargs=json.loads(os.environ['\\''AE_KWARGS'\\''])).get())'"
+        );
+        assert_eq!(env[0], ("AE_ARGS".to_string(), "[42]".to_string()));
+        assert!(!line.contains("celery -A") && !line.contains("call "), "nothing is put on a queue: {line}");
+
+        let (line, _) = command_line(&job("dramatiq", "resize"), &here["dramatiq"], "[7]", "").unwrap();
+        assert!(line.contains("from shop.actors import resize as job; print(job.fn(*json.loads("), "{line}");
+        assert!(!line.contains("job.send("), "{line}");
+        let (line, _) = command_line(&job("sidekiq", "Shop::ReceiptJob"), &here["sidekiq"], "[1]", "").unwrap();
+        assert_eq!(
+            line,
+            "bin/rails runner 'p Shop::ReceiptJob.new.perform(*JSON.parse(ENV.fetch('\\''AE_ARGS'\\'')))'"
+        );
+        let (line, _) = command_line(&job("activejob", "CleanupJob"), &here["activejob"], "", "").unwrap();
+        assert_eq!(line, "bin/rails runner 'p CleanupJob.perform_now(*JSON.parse(ENV.fetch('\\''AE_ARGS'\\'')))'");
+        // A line for the queue and a line for here are kept apart.
+        assert_eq!(
+            (kind_key("celery", false), kind_key("celery", true)),
+            ("celery".to_string(), "celery.here".to_string())
+        );
     }
 
     #[test]
