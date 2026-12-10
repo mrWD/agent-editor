@@ -1717,6 +1717,10 @@ button.what.cut:hover {
 .statusline .unsaved {
   color: var(--accent);
 }
+/* The indentation in use: its explanation is shown to whoever rests the pointer on it. */
+.statusline .indent-state {
+  cursor: help;
+}
 .switcher .count {
   margin-left: 6px;
   color: var(--accent);
