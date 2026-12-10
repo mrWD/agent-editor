@@ -450,3 +450,227 @@ test.describe('Making a file or a folder where it was asked for', () => {
     });
   }
 });
+
+test.describe('Moving files and folders in the tree', () => {
+  /** The middle of a row of the tree, to press and to aim at. */
+  const middleOf = async (row: ReturnType<App['files']['getByRole']>) => {
+    const box = (await row.boundingBox())!;
+    return { x: box.x + box.width / 3, y: box.y + box.height / 2 };
+  };
+
+  test('FL-14 a file is dragged into a folder and onto the empty ground; the folder under it is marked and opens when held over', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const here = (file: string) => existsSync(path.join(folder, file));
+    const row = (name: string) =>
+      app.files.getByRole('button', { name: new RegExp(`^${name.replaceAll('.', '\\.')}( Changed by you)?$`) });
+    const { mouse } = app.page;
+    const label = app.files.locator('.tree-drag');
+    const marked = app.files.locator('.tree-line.drop');
+
+    // A file that is open, with a line typed in it and not saved: it goes along.
+    await app.openFile('README.md');
+    await app.typeAtEndOf('# Shop', ' moved');
+    await row('src').click();
+    await expect(row('middleware')).toBeVisible();
+
+    // Dragged onto a folder: its name follows the pointer, the folder is marked, nothing else is.
+    const from = await middleOf(row('README.md'));
+    await mouse.move(from.x, from.y);
+    await mouse.down();
+    const onSrc = await middleOf(row('src'));
+    await mouse.move(onSrc.x, onSrc.y, { steps: 6 });
+    await expect(label).toHaveText('README.md');
+    await expect(marked).toHaveCount(1);
+    await expect(marked.getByRole('button', { name: 'src', exact: true })).toBeVisible();
+    if (process.env.SHOT) await app.page.screenshot({ path: process.env.SHOT });
+    await mouse.up();
+    await expect(label).toHaveCount(0);
+    await expect(app.files.locator('[data-folder="src"]').getByRole('button', { name: /^README\.md/ })).toBeVisible();
+    expect(here('src/README.md')).toBe(true);
+    expect(here('README.md')).toBe(false);
+    // Its tab followed it, with what was typed; the conversation says what happened, as for a rename.
+    await expect(app.tab('README.md')).toHaveAttribute('title', /^src\/README\.md/);
+    expect(readIn(folder, 'src/README.md')).toContain('# Shop moved');
+    await expect(app.activities.filter({ hasText: 'renamed' })).toContainText('src/README.md');
+    // The drop was not a click: the folder it landed on is still open.
+    await expect(row('src')).toHaveAttribute('aria-expanded', 'true');
+
+    // Held over a closed folder, the folder opens; dropped on a file in it, it lands in that folder.
+    await expect(row('middleware')).toHaveAttribute('aria-expanded', 'false');
+    const pack = await middleOf(row('package.json'));
+    await mouse.move(pack.x, pack.y);
+    await mouse.down();
+    const onMiddle = await middleOf(row('middleware'));
+    await mouse.move(onMiddle.x, onMiddle.y, { steps: 6 });
+    await expect(row('middleware')).toHaveAttribute('aria-expanded', 'true');
+    const onFile = await middleOf(row('rateLimit.ts'));
+    await mouse.move(onFile.x, onFile.y, { steps: 4 });
+    await expect(marked.getByRole('button', { name: 'middleware', exact: true })).toBeVisible();
+    await mouse.up();
+    await expect(
+      app.files.locator('[data-folder="src/middleware"]').getByRole('button', { name: /^package\.json/ }),
+    ).toBeVisible();
+    expect(here('src/middleware/package.json')).toBe(true);
+
+    // Dropped on the empty ground of the tree, it goes to the top folder; the whole tree is marked.
+    const back = await middleOf(row('package.json'));
+    await mouse.move(back.x, back.y);
+    await mouse.down();
+    const tree = (await app.files.locator('.tree').boundingBox())!;
+    await mouse.move(tree.x + tree.width / 2, tree.y + tree.height - 10, { steps: 8 });
+    await expect(app.files.locator('.tree.drop')).toHaveCount(1);
+    await expect(marked).toHaveCount(0);
+    await mouse.up();
+    await expect(app.files.locator('.tree > .tree-line').getByRole('button', { name: /^package\.json/ })).toBeVisible();
+    expect(here('package.json')).toBe(true);
+    expect(here('src/middleware/package.json')).toBe(false);
+
+    // A folder moves with everything in it.
+    const middle = await middleOf(row('middleware'));
+    await mouse.move(middle.x, middle.y);
+    await mouse.down();
+    await mouse.move(tree.x + tree.width / 2, tree.y + tree.height - 10, { steps: 8 });
+    await mouse.up();
+    await expect(
+      app.files.locator('.tree > .tree-line').getByRole('button', { name: 'middleware', exact: true }),
+    ).toBeVisible();
+    expect(here('middleware/rateLimit.ts')).toBe(true);
+    expect(here('src/middleware')).toBe(false);
+  });
+
+  test('FL-15 what cannot be is refused without a word; a taken name says so; Escape gives the drag up; a press is still a press', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const here = (file: string) => existsSync(path.join(folder, file));
+    const row = (name: string) =>
+      app.files.getByRole('button', { name: new RegExp(`^${name.replaceAll('.', '\\.')}( Changed by you)?$`) });
+    const { mouse } = app.page;
+    const marks = app.files.locator('.drop');
+    const drag = async (from: string, to: string) => {
+      const start = await middleOf(row(from).last());
+      await mouse.move(start.x, start.y);
+      await mouse.down();
+      const end = await middleOf(row(to));
+      await mouse.move(end.x, end.y, { steps: 6 });
+      await expect(app.files.locator('.tree-drag')).toBeVisible();
+    };
+    await row('src').click();
+    await expect(row('middleware')).toBeVisible();
+    writeFileSync(path.join(folder, 'src/README.md'), 'another\n');
+    await expect(row('README.md')).toHaveCount(2);
+
+    // A folder into a folder of its own, and a file onto the folder it is in: no mark, no move, no complaint.
+    await drag('src', 'middleware');
+    await expect(marks).toHaveCount(0);
+    await mouse.up();
+    await drag('app.ts', 'src');
+    await expect(marks).toHaveCount(0);
+    await mouse.up();
+    expect(here('src/middleware/rateLimit.ts') && here('src/app.ts')).toBe(true);
+    await expect(app.files.getByRole('alert')).toHaveCount(0);
+
+    // A name that is taken where it would land: said as a rename says it, and nothing is overwritten.
+    await drag('package.json', 'src');
+    await mouse.up();
+    await expect(
+      app.files.locator('[data-folder="src"]').getByRole('button', { name: /^package\.json/ }),
+    ).toBeVisible();
+    writeFileSync(path.join(folder, 'package.json'), '{}\n');
+    await expect(row('package.json')).toHaveCount(2);
+    const top = app.files.locator('.tree > .tree-line').getByRole('button', { name: /^package\.json/ });
+    const start = await middleOf(top);
+    await mouse.move(start.x, start.y);
+    await mouse.down();
+    const onSrc = await middleOf(row('src'));
+    await mouse.move(onSrc.x, onSrc.y, { steps: 6 });
+    await mouse.up();
+    await expect(app.files.getByRole('alert')).toContainText('There is already something called src/package.json');
+    expect(readIn(folder, 'package.json')).toBe('{}\n');
+    await app.files.getByRole('alert').getByRole('button', { name: 'Dismiss' }).click();
+
+    // Escape gives a drag up, wherever it was; letting go afterwards neither moves nor presses anything.
+    await drag('app.ts', 'middleware');
+    await expect(marks).not.toHaveCount(0);
+    await app.page.keyboard.press('Escape');
+    await expect(app.files.locator('.tree-drag')).toHaveCount(0);
+    await expect(marks).toHaveCount(0);
+    await mouse.up();
+    expect(here('src/app.ts')).toBe(true);
+    await expect(row('middleware')).toHaveAttribute('aria-expanded', 'false');
+
+    // A press without a drag is a press: a folder opens, a file opens, a name is changed in place.
+    await row('middleware').click();
+    await expect(row('middleware')).toHaveAttribute('aria-expanded', 'true');
+    await row('app.ts').click();
+    await expect(app.tab('app.ts')).toHaveAttribute('aria-selected', 'true');
+    await app.files.getByRole('button', { name: 'Rename src/app.ts' }).click();
+    const box = app.files.getByRole('textbox', { name: 'New name of src/app.ts' });
+    await box.fill('main.ts');
+    await box.press('Enter');
+    await expect(app.tab('main.ts')).toHaveAttribute('aria-selected', 'true');
+    expect(here('src/main.ts')).toBe(true);
+  });
+
+  test('FL-16 a row is cut and pasted with the keyboard, onto a folder or to the top', async ({ app, project }) => {
+    const plain = await project({ git: false });
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: plain.dir });
+    const folder = await app.folderOf(taskId);
+    const here = (file: string) => existsSync(path.join(folder, file));
+    const row = (name: string) => app.files.getByRole('button', { name, exact: true });
+    const cut = app.files.getByRole('status');
+
+    await row('README.md').focus();
+    await app.page.keyboard.press('ControlOrMeta+x');
+    await expect(cut).toContainText('README.md is cut.');
+    // Pasted on a folder, it goes into it, and the folder opens to show it.
+    await row('src').focus();
+    await app.page.keyboard.press('ControlOrMeta+v');
+    await expect(cut).toHaveCount(0);
+    await expect.poll(() => here('src/README.md')).toBe(true);
+    await expect(row('src')).toHaveAttribute('aria-expanded', 'true');
+    await expect(row('README.md')).toBeVisible();
+
+    // Pasted on a file, it lands beside the file. Escape, or "Leave it", lets a cut row be.
+    await row('package.json').focus();
+    await app.page.keyboard.press('ControlOrMeta+x');
+    await app.page.keyboard.press('Escape');
+    await expect(cut).toHaveCount(0);
+    await app.page.keyboard.press('ControlOrMeta+x');
+    await row('README.md').focus();
+    await app.page.keyboard.press('ControlOrMeta+v');
+    await expect(
+      app.files.locator('[data-folder="src"]').getByRole('button', { name: 'package.json', exact: true }),
+    ).toBeVisible();
+    expect(here('src/package.json')).toBe(true);
+
+    // And back to the top folder, which has no row to paste on.
+    await row('package.json').focus();
+    await app.page.keyboard.press('ControlOrMeta+x');
+    await cut.getByRole('button', { name: 'To the top folder' }).click();
+    await expect.poll(() => here('package.json')).toBe(true);
+    expect(here('src/package.json')).toBe(false);
+
+    // In the box a name is typed in, the same keys cut and paste text, as everywhere.
+    await app.files.getByRole('button', { name: 'Rename package.json' }).click();
+    const box = app.files.getByRole('textbox', { name: 'New name of package.json' });
+    await expect(box).toBeFocused();
+    // The name without its ending is selected as the box opens: that is what the key cuts.
+    await expect.poll(() => box.evaluate((el: HTMLInputElement) => el.selectionEnd)).toBe('package'.length);
+    await box.press('ControlOrMeta+x');
+    await expect(box).toHaveValue('.json');
+    await expect(cut).toHaveCount(0);
+    await box.press('Escape');
+  });
+});

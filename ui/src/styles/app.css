@@ -3125,6 +3125,63 @@ button.issue-chip[aria-expanded='true'] {
 .tree-row.picked {
   box-shadow: inset 0 0 0 1px var(--line-strong);
 }
+/* Where a drop would land: the row of the folder and what is open under it, or the whole tree for the top folder. */
+.tree-line.drop > .tree-row {
+  background: var(--selection);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.tree-inside.drop {
+  background: var(--selection);
+}
+.tree.drop {
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+/* The row that is being dragged, or was cut, stays where it is, dimmed, until it lands. */
+.tree-row.lifted,
+.tree-row.cut {
+  opacity: 0.5;
+}
+/* The name of what is dragged, next to the pointer. It takes no part in what is under the pointer. */
+.tree-drag {
+  position: fixed;
+  z-index: 50;
+  max-width: 260px;
+  padding: 2px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  pointer-events: none;
+}
+/* While something is dragged the pointer shows it everywhere, and no text is selected on the way. */
+body.tree-dragging,
+body.tree-dragging * {
+  cursor: grabbing !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* The buttons of the rows passed on the way stay out of sight: they are not what is being aimed at. */
+body.tree-dragging .tree-actions {
+  opacity: 0;
+}
+.tree-cut {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text-2);
+  font-size: 12px;
+}
 .tree-name {
   flex: 1 1 0;
   min-width: 0;

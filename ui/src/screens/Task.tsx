@@ -59,7 +59,7 @@ import {
   watchFiles,
 } from '../core/store';
 import { filesToRead, foldersToRead, oneAtATime, type DiskBatch } from '../core/disk';
-import { foldersTo, landsIn, type TreeEntry } from '../core/treeMove';
+import { canMoveInto, foldersTo, inFolder, landsIn, nameOf, type TreeEntry } from '../core/treeMove';
 import {
   bottomHeight,
   bottomOpen,
@@ -188,6 +188,8 @@ function FileTree(props: {
   // The row that was pressed last, or the file that is open: what "New file" and "New folder" at
   // the head of the tree make their entry next to. Nothing picked: they make it in the top folder.
   const [picked, setPicked] = createSignal<TreeEntry | null>(null);
+  /** The row that was cut with the keyboard and waits to be pasted somewhere. */
+  const [cut, setCut] = createSignal<TreeEntry | null>(null);
   createEffect(() => {
     const open = props.current;
     if (open) setPicked({ path: open, isDir: false });
@@ -220,6 +222,11 @@ function FileTree(props: {
       const listed = new Set(result.entries.filter((entry) => entry.isDir).map((entry) => entry.path));
       for (const known of Object.keys(folders)) {
         if (known !== '' && parentOf(known) === path && !listed.has(known)) forget(known);
+      }
+      // A row that was cut and is no longer there has nothing left to paste.
+      const waiting = cut();
+      if (waiting && parentOf(waiting.path) === path && !result.entries.some((entry) => entry.path === waiting.path)) {
+        setCut(null);
       }
     } catch (error) {
       if (!quiet) setFolders(path, { entries: [], open: true, loading: false, problem: message(error) });
@@ -360,6 +367,153 @@ function FileTree(props: {
     }
   };
 
+  /**
+   * Moves a file or folder into another folder, under the name it has. It is a rename as far as the
+   * core goes: open tabs, the marks of who wrote what and the note to the agent follow as they do there.
+   */
+  const moveInto = async (from: TreeEntry, folder: string) => {
+    if (!canMoveInto(from.path, folder) || busy()) return;
+    const to = inFolder(folder, nameOf(from.path));
+    setBusy(true);
+    setProblem(null);
+    try {
+      // What was typed in the file goes with it to its new place.
+      await saveAll(taskId);
+      props.onMoved((await renameFile(taskId, from.path, to)).moved);
+      openTo(folder);
+      setPicked({ path: to, isDir: from.isDir });
+      reloadAll();
+    } catch (error) {
+      // A name that is taken there, say: told the way a rename tells it.
+      setProblem(message(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ----- moving by dragging -----
+
+  /** What is being dragged, and where the pointer is. */
+  const [dragged, setDragged] = createSignal<{ entry: TreeEntry; x: number; y: number } | null>(null);
+  /** The folder the drop would land in; `null` where it cannot be dropped. */
+  const [dropAt, setDropAt] = createSignal<string | null>(null);
+  /** How far the pointer moves with the button down before a press becomes a drag. */
+  const DRAG_AFTER = 5;
+  /** How long something is held over a closed folder before the folder opens. */
+  const OPENS_AFTER = 700;
+  let stopDrag: (() => void) | undefined;
+  onCleanup(() => stopDrag?.());
+
+  /** The folder a drop at this point of the screen lands in, if it is in the tree at all. */
+  const folderUnder = (x: number, y: number): string | null => {
+    const under = document.elementFromPoint(x, y);
+    if (!under || !treeEl?.contains(under)) return null;
+    // The buttons at the end of a row lie over it: the whole line counts as its row.
+    const line = under.closest<HTMLElement>('.tree-line');
+    const row = line?.querySelector<HTMLElement>(':scope > [data-path]') ?? under.closest<HTMLElement>('[data-path]');
+    if (row) return landsIn({ path: row.dataset.path!, isDir: row.dataset.dir === 'true' });
+    // Between the rows of an open folder, or on its "Empty": that folder. Anywhere else: the top folder.
+    return under.closest<HTMLElement>('[data-folder]')?.dataset.folder ?? '';
+  };
+
+  /** A row was pressed: if the pointer goes on with the button down, the row is dragged. */
+  const press = (event: PointerEvent, entry: TreeEntry) => {
+    // A finger scrolls the tree; only a mouse or a pen drags.
+    if (event.button !== 0 || event.pointerType === 'touch' || naming() || busy()) return;
+    const from = { x: event.clientX, y: event.clientY };
+    let opens: ReturnType<typeof setTimeout> | undefined;
+    let waitsOn: string | null = null;
+
+    const move = (moved: PointerEvent) => {
+      if (!dragged() && Math.hypot(moved.clientX - from.x, moved.clientY - from.y) < DRAG_AFTER) return;
+      if (!dragged()) {
+        document.body.classList.add('tree-dragging');
+        window.getSelection()?.removeAllRanges();
+      }
+      setDragged({ entry, x: moved.clientX, y: moved.clientY });
+      const folder = folderUnder(moved.clientX, moved.clientY);
+      const lands = folder !== null && canMoveInto(entry.path, folder) ? folder : null;
+      setDropAt(lands);
+      // Held over a closed folder for a moment, the folder opens, so the drop can go deeper.
+      if (lands !== waitsOn) {
+        clearTimeout(opens);
+        waitsOn = lands;
+        if (lands !== null && lands !== '' && !folders[lands]?.open) {
+          opens = setTimeout(() => dropAt() === lands && openTo(lands), OPENS_AFTER);
+        }
+      }
+      // Near the upper or lower edge of the pane the tree scrolls under the pointer.
+      const pane = treeEl?.closest<HTMLElement>('.files');
+      const box = pane?.getBoundingClientRect();
+      if (pane && box) {
+        if (moved.clientY < box.top + 24) pane.scrollTop -= 12;
+        else if (moved.clientY > box.bottom - 24) pane.scrollTop += 12;
+      }
+    };
+    const end = () => {
+      clearTimeout(opens);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', drop);
+      window.removeEventListener('pointercancel', end);
+      window.removeEventListener('blur', end);
+      window.removeEventListener('keydown', key, true);
+      document.body.classList.remove('tree-dragging');
+      setDragged(null);
+      setDropAt(null);
+      stopDrag = undefined;
+    };
+    const drop = () => {
+      const [was, lands] = [dragged(), dropAt()];
+      end();
+      if (!was) return;
+      // The press that ends a drag is not a click on the row it started from.
+      const swallow = (click: MouseEvent) => {
+        click.stopPropagation();
+        click.preventDefault();
+      };
+      window.addEventListener('click', swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', swallow, true), 0);
+      if (lands !== null) void moveInto(was.entry, lands);
+    };
+    const key = (pressed: KeyboardEvent) => {
+      if (pressed.key !== 'Escape' || !dragged()) return;
+      pressed.preventDefault();
+      pressed.stopPropagation();
+      end();
+    };
+    stopDrag?.();
+    stopDrag = end;
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', drop);
+    window.addEventListener('pointercancel', end);
+    window.addEventListener('blur', end);
+    window.addEventListener('keydown', key, true);
+  };
+
+  // ----- moving with the keyboard: cut a row, paste it on another -----
+
+  const onTreeKey = (event: KeyboardEvent) => {
+    const row = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('.tree-row[data-path]') : null;
+    if (!row) return;
+    if (event.key === 'Escape' && cut()) {
+      setCut(null);
+      return;
+    }
+    if (!(onMac ? event.metaKey : event.ctrlKey) || event.altKey || event.shiftKey) return;
+    const entry = { path: row.dataset.path!, isDir: row.dataset.dir === 'true' };
+    const letter = event.key.toLowerCase();
+    if (letter === 'x' || event.code === 'KeyX') {
+      event.preventDefault();
+      setProblem(null);
+      setCut(entry);
+    } else if ((letter === 'v' || event.code === 'KeyV') && cut()) {
+      event.preventDefault();
+      const moving = cut()!;
+      setCut(null);
+      void moveInto(moving, landsIn(entry));
+    }
+  };
+
   /** The box a name is typed in. Enter applies, Escape gives up, leaving the box applies too. */
   const nameBox = (label: string, depth: number): JSX.Element => (
     <div class="tree-line" style={{ 'padding-left': indent(depth) }}>
@@ -415,14 +569,21 @@ function FileTree(props: {
                 <Show
                   when={naming()?.kind === 'rename' && naming()!.at === entry.path}
                   fallback={
-                    <div class="tree-line">
+                    <div class="tree-line" classList={{ drop: entry.isDir && dropAt() === entry.path }}>
                       <button
                         type="button"
                         class="tree-row"
-                        classList={{ picked: entry.isDir && picked()?.path === entry.path }}
+                        classList={{
+                          picked: entry.isDir && picked()?.path === entry.path,
+                          cut: cut()?.path === entry.path,
+                          lifted: dragged()?.entry.path === entry.path,
+                        }}
                         style={{ 'padding-left': indent(depth) }}
+                        data-path={entry.path}
+                        data-dir={entry.isDir}
                         aria-current={entry.path === props.current ? 'true' : undefined}
                         aria-expanded={entry.isDir ? Boolean(folders[entry.path]?.open) : undefined}
+                        onPointerDown={(event) => press(event, entry)}
                         onClick={() => {
                           setPicked({ path: entry.path, isDir: entry.isDir });
                           if (entry.isDir) toggle(entry.path);
@@ -490,6 +651,7 @@ function FileTree(props: {
                   {/* The line down the side shows how far the folder reaches. */}
                   <div
                     class="tree-inside"
+                    classList={{ drop: dropAt() === entry.path }}
                     data-folder={entry.path}
                     style={{ '--guide': `${TREE_EDGE + depth * TREE_STEP + 7}px` }}
                   >
@@ -507,7 +669,9 @@ function FileTree(props: {
   return (
     <div
       class="tree"
+      classList={{ drop: dropAt() === '' }}
       ref={treeEl}
+      onKeyDown={onTreeKey}
       onClick={(event) => {
         // A press on the empty ground of the tree picks nothing: what is made next goes to the top folder.
         if (event.target === event.currentTarget) setPicked(null);
@@ -551,7 +715,41 @@ function FileTree(props: {
           </button>
         </p>
       </Show>
+      {/* A row that was cut waits here to be pasted: said in words, for those who do not see it dimmed. */}
+      <Show when={cut()}>
+        {(moving) => (
+          <p class="tree-cut" role="status">
+            <span class="grow">
+              <span class="mono">{moving().path}</span> is cut. Press {modKey}V on a folder to move it there.
+            </span>
+            <Show when={canMoveInto(moving().path, '')}>
+              <button
+                type="button"
+                class="btn tiny"
+                onClick={() => {
+                  const entry = moving();
+                  setCut(null);
+                  void moveInto(entry, '');
+                }}
+              >
+                To the top folder
+              </button>
+            </Show>
+            <button type="button" class="btn tiny" onClick={() => setCut(null)}>
+              Leave it
+            </button>
+          </p>
+        )}
+      </Show>
       {level('', 0)}
+      {/* What is being dragged, by its name, next to the pointer. */}
+      <Show when={dragged()}>
+        {(drag) => (
+          <div class="tree-drag" style={{ left: `${drag().x + 12}px`, top: `${drag().y + 8}px` }} aria-hidden="true">
+            {nameOf(drag().entry.path)}
+          </div>
+        )}
+      </Show>
     </div>
   );
 }
