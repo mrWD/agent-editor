@@ -143,13 +143,10 @@ impl AppState {
         Self { manager, terminals, search: Arc::new(Search::new()), runner, lsp, previews, desktop: None }
     }
 
-    /// The desktop app, when the one who asks is the app's own window.
-    fn desktop_for(&self, params: &Value) -> Result<&Desktop> {
+    /// The desktop app, when the one who asks is the app's own window. `otherwise` is what anyone else is told.
+    fn desktop_for(&self, params: &Value, otherwise: &str) -> Result<&Desktop> {
         let key = params.get("key").and_then(Value::as_str);
-        self.desktop
-            .as_ref()
-            .filter(|desktop| key == Some(desktop.key.as_str()))
-            .ok_or_else(|| anyhow!("Only the desktop app can show a folder dialog. Type the path instead."))
+        self.desktop.as_ref().filter(|desktop| key == Some(desktop.key.as_str())).ok_or_else(|| anyhow!("{otherwise}"))
     }
 
     /// The task's project name and folder, which is what running it needs.
@@ -1425,10 +1422,23 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             Ok(json!({ "hits": hits }))
         }
         "dialogs.pickFolder" => {
-            let pick = state.desktop_for(params)?.pick_folder.clone();
+            let pick = state
+                .desktop_for(params, "Only the desktop app can show a folder dialog. Type the path instead.")?
+                .pick_folder
+                .clone();
             // The dialog stays open for as long as the user likes; that must not hold a worker of the event loop.
             let picked = tokio::task::spawn_blocking(move || pick()).await?;
             Ok(json!({ "path": picked.map(|path| path.to_string_lossy().into_owned()) }))
+        }
+        // "Paste" in a menu of the interface. Only the app's own window may ask: any page on this
+        // computer can reach the core, and what the user copied is none of its business.
+        "clipboard.read" => {
+            let read = state
+                .desktop_for(params, "Only the desktop app can read the clipboard. Paste with the keyboard instead.")?
+                .read_clipboard
+                .clone();
+            let text = tokio::task::spawn_blocking(move || read()).await?;
+            Ok(json!({ "text": text }))
         }
 
         "search.chats" => {

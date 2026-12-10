@@ -42,6 +42,10 @@ pub struct Desktop {
     /// the editor was in front. The core decides when; this only shows it, and
     /// must come back at once. It is called with the app's window closed too.
     pub notify: Arc<dyn Fn(&crate::notify::Notice) + Send + Sync>,
+    /// Reads the text on the system's clipboard, for "Paste" in a menu of the interface: the
+    /// window's own way to read it asks the user each time, or is refused. `None` when the
+    /// clipboard holds no text or cannot be read. Called off the main thread.
+    pub read_clipboard: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
 
 /// How to start the core.
