@@ -772,7 +772,18 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   the agent's lines, "Undo" takes them back and leaves yours. The agent is told what you changed by hand, and its turn stops
   when you start typing in the code. Files and folders are made, renamed and
   deleted from the tree; a deleted one can be put back. A real terminal runs in
-  the task's folder. Cmd/Ctrl+K searches tasks, files, conversations, commands
+  the task's folder. Programs in it are told it shows colour (`TERM`,
+  `COLORTERM`, and `CLICOLOR`, which is what makes `ls` on macOS colour its
+  output; `NO_COLOR` or a `CLICOLOR` of your own is left as it is), and on
+  macOS, where an app opened from the Dock has no language set, they get
+  `LANG=C.UTF-8` so names in any script are shown as written. No text is
+  left unreadable on its ground: a colour that falls short of a contrast of
+  4.5 against what is behind it (black on the dark theme, white on a
+  coloured banner) is shifted until it reaches it. A line that was typed
+  and entered at the shell's prompt is marked with a bar and a faint band,
+  so a session reads as commands and what each printed; lines typed into a
+  program that runs in the shell are not marked, and Windows, where the
+  editor cannot tell the two apart, has no marks. Cmd/Ctrl+K searches tasks, files, conversations, commands
   and the text of the code; with code selected it attaches that code to your
   next message.
 - **M4, git.** The Changes view, in three parts along the path of a change,
