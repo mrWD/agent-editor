@@ -362,6 +362,18 @@ mod tests {
     }
 
     #[test]
+    fn a_request_of_graphql_is_named_by_what_it_asks() {
+        let rows = json!([
+            { "method": "POST", "path": "/graphql", "name": "query orders", "base": side(&[5.0, 5.0, 5.0], None),
+              "task": side(&[5.0, 5.0, 5.0], None), "answers": "same" }
+        ]);
+        let (held, text) = judge(&budget(true, false, None), &went(rows));
+        assert!(held, "{text}");
+        assert!(text.contains("\nquery orders: base 5.0 ms, task 5.0 ms; answers the same"), "{text}");
+        assert!(!text.contains("POST /graphql"), "{text}");
+    }
+
+    #[test]
     fn what_does_not_hold_fails_and_names_the_requests() {
         let rows = json!([
             { "method": "GET", "path": "/report", "base": side(&[13.0, 13.0, 13.0], Some(3)), "task": side(&[40.0, 41.0, 42.0], Some(9)),
