@@ -280,6 +280,17 @@ function FileTree(props: {
   const projectName = () =>
     state.projects.find((project) => project.id === props.task.info.projectId)?.name ?? 'Project';
 
+  // The folder is watched from the first moment, and what is on show is read once more when the
+  // watch stands. Nobody hears what is made between the first reading and that moment, and
+  // where every folder has a watch of its own nothing later would tell of it either.
+  const watchThenRead = () =>
+    void watchFiles(taskId, openOnes())
+      .catch(() => {})
+      .then(() => {
+        // A folder whose first reading is still on its way is read again as well: that reading may be the older one.
+        for (const path of Object.keys(folders)) void reload(path);
+      });
+
   onMount(() => {
     void load('');
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
@@ -293,12 +304,10 @@ function FileTree(props: {
       }
       // The connection was gone for a while: the core has to be told again what is on show here,
       // and what happened meanwhile was not heard.
-      if (event.event === 'link.open') {
-        void watchFiles(taskId, openOnes()).catch(() => {});
-        reloadAll();
-      }
+      if (event.event === 'link.open') watchThenRead();
     });
     onCleanup(stop);
+    watchThenRead();
     // The core watches the task's folder for as long as its files are on show in some window.
     onCleanup(() => void unwatchFiles(taskId).catch(() => {}));
   });
@@ -311,6 +320,8 @@ function FileTree(props: {
         const told = setTimeout(() => void watchFiles(taskId, openOnes()).catch(() => {}), 150);
         onCleanup(() => clearTimeout(told));
       },
+      // The first telling is not held back: it is what starts the watch.
+      { defer: true },
     ),
   );
 
