@@ -1,11 +1,19 @@
 import { createSignal, type JSX } from 'solid-js';
 import { stageOf, stageWord, type Stage } from '../core/stages';
+import type { Side } from '../core/layout';
 import type { TaskState } from '../core/store';
 
 export { stageOf, type Stage };
 
+/** Whether this machine is an Apple one: its shortcuts go with ⌘, everybody else's with Ctrl. */
+export const onMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 /** The key that goes with S, K and friends on this machine. */
-export const modKey = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+export const modKey = onMac ? '⌘' : 'Ctrl+';
+/** The keys that fold a side of a task away and bring it back, as they are written on this machine. */
+export const sideKeys: Record<Side, string> = {
+  files: `${modKey}B`,
+  agent: onMac ? '⌥⌘B' : 'Ctrl+Alt+B',
+};
 
 /** A clock that moves twice a minute, so "4 min ago" stays true without a timer per row. */
 const [now, setNow] = createSignal(Date.now());
@@ -230,6 +238,20 @@ export const Icon = {
   ChevronUp: () => (
     <svg width="14" height="14" viewBox="0 0 16 16" {...stroke} stroke-width="1.5" aria-hidden="true">
       <path d="M4 10l4-4 4 4" />
+    </svg>
+  ),
+  /** A window with its left side marked off: the files of a task. */
+  SideLeft: () => (
+    <svg width="16" height="16" viewBox="0 0 16 16" {...stroke} stroke-width="1.4" aria-hidden="true">
+      <rect x="2" y="3" width="12" height="10" rx="2" />
+      <path d="M6 3v10" />
+    </svg>
+  ),
+  /** A window with its right side marked off: the conversation of a task. */
+  SideRight: () => (
+    <svg width="16" height="16" viewBox="0 0 16 16" {...stroke} stroke-width="1.4" aria-hidden="true">
+      <rect x="2" y="3" width="12" height="10" rx="2" />
+      <path d="M10 3v10" />
     </svg>
   ),
 };

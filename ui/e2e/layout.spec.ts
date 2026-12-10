@@ -117,6 +117,91 @@ test.describe('The panes at the sides of a task', () => {
     expect(await height('box')).toBe(56);
   });
 
+  test('LY-06 a side is folded away and brought back, by its buttons and from the keyboard, and stays so after a reload', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const page = app.page;
+    const files = page.getByRole('region', { name: 'Files of this task' });
+    const middle = page.locator('section.center');
+    const sides = page.getByRole('group', { name: 'Sides of this task' });
+    const showFiles = sides.getByRole('button', { name: 'Show the files' });
+    const showTalk = sides.getByRole('button', { name: 'Show the conversation' });
+    const filesEdge = page.getByRole('separator', { name: 'Drag to make the files wider or narrower' });
+    const talkEdge = page.getByRole('separator', { name: 'Drag to make the conversation wider or narrower' });
+    const widthOf = async (what: typeof middle) => Math.round((await what.boundingBox())!.width);
+    const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+
+    // Something to lose: a folder opened in the tree, and words typed to the agent.
+    await app.files.getByRole('button', { name: 'src', exact: true }).click();
+    await expect(app.files.getByRole('button', { name: 'middleware', exact: true })).toBeVisible();
+    await app.messageBox.fill('half a thought');
+    const before = await widthOf(middle);
+    await expect(showFiles).toHaveAttribute('aria-pressed', 'true');
+    await expect(showTalk).toHaveAttribute('aria-pressed', 'true');
+
+    // The files fold away from their own head; the middle takes their room, and the keyboard is not left behind.
+    await files.getByRole('button', { name: 'Hide the files' }).click();
+    await expect(files).toBeHidden();
+    await expect(filesEdge).toBeHidden();
+    await expect(showFiles).toHaveAttribute('aria-pressed', 'false');
+    await expect(showFiles).toBeFocused();
+    expect(await widthOf(middle)).toBe(before + 230 + 1);
+
+    // The conversation too. The task's agent is not stopped by it: a turn sent before still ends.
+    await app.conversation.getByRole('button', { name: 'Hide the conversation' }).click();
+    await expect(app.conversation).toBeHidden();
+    await expect(talkEdge).toBeHidden();
+    await expect(showTalk).toBeFocused();
+    expect(await widthOf(middle)).toBe(1440);
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+
+    // Kept between visits, like the widths.
+    await page.reload();
+    await expect(middle).toBeVisible();
+    await expect(files).toBeHidden();
+    await expect(app.conversation).toBeHidden();
+    await expect(showFiles).toHaveAttribute('aria-pressed', 'false');
+
+    // Brought back by the buttons over the workbench, which never leave the screen.
+    await showFiles.click();
+    await expect(files).toBeVisible();
+    expect(await widthOf(files)).toBe(230);
+    await showTalk.press('Enter');
+    await expect(app.conversation).toBeVisible();
+    expect(await widthOf(middle)).toBe(before);
+
+    // Folded and unfolded from the keyboard, the tree and the box are as they were left.
+    await app.files.getByRole('button', { name: 'src', exact: true }).click();
+    await app.messageBox.fill('half a thought');
+    await page.keyboard.press(`${mod}+b`);
+    await expect(files).toBeHidden();
+    await page.keyboard.press(`${mod}+Alt+b`);
+    await expect(app.conversation).toBeHidden();
+    await page.keyboard.press(`${mod}+b`);
+    await page.keyboard.press(`${mod}+Alt+b`);
+    await expect(app.files.getByRole('button', { name: 'middleware', exact: true })).toBeVisible();
+    await expect(app.messageBox).toHaveValue('half a thought');
+
+    // A turn goes on while the conversation is folded away: its answer is there when the pane comes back.
+    const answered = await app.answers.count();
+    await app.messageBox.fill('What does the limiter allow?');
+    await app.sendButton.click();
+    await page.keyboard.press(`${mod}+Alt+b`);
+    await expect(app.conversation).toBeHidden();
+    await expect.poll(async () => (await app.core.task(app.taskId())).state).toBe('idle');
+    await showTalk.click();
+    await expect(app.answers).toHaveCount(answered + 1);
+
+    // The files stand beside the code only: in another view there is nothing of theirs to fold.
+    await app.showView('Changes');
+    await expect(showFiles).toHaveCount(0);
+    await expect(showTalk).toBeVisible();
+  });
+
   test('LY-04 the column of Changes and the list of the Preview are as wide as they were dragged', async ({
     app,
     project,

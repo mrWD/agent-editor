@@ -19,12 +19,13 @@ import { RACE_VIEW, taskHref, VIEWS, type View } from '../app/router';
 import { AgentPane } from '../components/AgentPane';
 import { FileIcon } from '../components/FileIcon';
 import { SideGrip } from '../components/SideGrip';
-import { sideWidth } from '../core/layout';
+import { foldSide, setSideOpen, sideOfKey, sideOpen, sideToggleId, sideWidth } from '../core/layout';
+import { onboardingOpen } from '../core/onboarding';
 import { LspBadge, LspStatus } from '../components/LspStatus';
 import { ProblemsTab } from '../components/ProblemsTab';
 import { RunTab } from '../components/RunTab';
 import { runCount } from '../core/run';
-import { Chip, Icon, modKey } from '../components/bits';
+import { Chip, Icon, modKey, onMac, sideKeys } from '../components/bits';
 import { stageOfTask } from '../core/requests';
 import { stageWord } from '../core/stages';
 import { core } from '../core/client';
@@ -1023,7 +1024,11 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
       <section
         class="files"
         aria-label="Files of this task"
-        style={{ display: props.shown ? undefined : 'none', 'flex-basis': `${sideWidth('files')}px` }}
+        style={{
+          // Folded away it is only not drawn: the tree keeps what was opened in it.
+          display: props.shown && sideOpen('files') ? undefined : 'none',
+          'flex-basis': `${sideWidth('files')}px`,
+        }}
       >
         <div class="files-head">
           <h2 class="pane-title grow">Files</h2>
@@ -1037,6 +1042,15 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
             onClick={() => setListing('changed')}
           >
             Changed{props.task.changed.length > 0 ? ` ${props.task.changed.length}` : ''}
+          </button>
+          <button
+            type="button"
+            class="side-fold"
+            aria-label="Hide the files"
+            title={`Hide the files (${sideKeys.files})`}
+            onClick={() => foldSide('files')}
+          >
+            <Icon.SideLeft />
           </button>
         </div>
         <div style={{ display: listing() === 'all' ? undefined : 'none' }}>
@@ -1057,7 +1071,11 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
           />
         </Show>
       </section>
-      <SideGrip side="files" label="Drag to make the files wider or narrower" hidden={!props.shown} />
+      <SideGrip
+        side="files"
+        label="Drag to make the files wider or narrower"
+        hidden={!props.shown || !sideOpen('files')}
+      />
 
       <section
         class={`center ${toneOf(props.task.info.agentId)}`}
@@ -1183,6 +1201,12 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
                 It opens here, next to the conversation. Edit it like in any editor; {modKey}S saves, and {agentName()}{' '}
                 is told what you changed.
               </p>
+              {/* With the files folded away there is nothing on the left to pick from. */}
+              <Show when={!sideOpen('files')}>
+                <button type="button" class="btn small" onClick={() => setSideOpen('files', true)}>
+                  Show the files
+                </button>
+              </Show>
             </div>
           </Match>
           <Match when={shown()?.problem}>
@@ -1351,6 +1375,25 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
     onCleanup(() => clearTimeout(timer));
   });
 
+  // The files stand beside the code only: the other views have a column of their own there, or none.
+  const filesShown = () => props.view === 'code' && workOf(props.id).lookBack === null;
+  // A side is folded away and brought back from the keyboard too, wherever the keys are being typed:
+  // the key is taken on its way down, before the code or a terminal makes something else of it.
+  onMount(() => {
+    const onKey = (event: KeyboardEvent) => {
+      // The first run covers the page: nothing behind it is to move unseen.
+      if (!task() || onboardingOpen()) return;
+      const typedInto = event.target instanceof Element ? event.target.closest('.terminal') : null;
+      const side = sideOfKey(event, onMac, typedInto !== null);
+      if (!side || (side === 'files' && !filesShown())) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setSideOpen(side, !sideOpen(side));
+    };
+    window.addEventListener('keydown', onKey, true);
+    onCleanup(() => window.removeEventListener('keydown', onKey, true));
+  });
+
   // The issue the task works on, whole, at the side of the editor: its description, what was written
   // under it and its pictures are read here, without leaving for the tracker in a browser.
   const issueDetails = createDetails();
@@ -1460,6 +1503,33 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
           <span class="state" classList={{ needs: stageOfTask(current()) === 'needs' }}>
             {stageWord(stageOfTask(current()))}
           </span>
+          {/* The sides of the task are folded away and brought back here: these two never leave the screen. */}
+          <span class="side-toggles" role="group" aria-label="Sides of this task">
+            <Show when={filesShown()}>
+              <button
+                type="button"
+                id={sideToggleId('files')}
+                class="side-toggle"
+                aria-label="Show the files"
+                aria-pressed={sideOpen('files')}
+                title={`${sideOpen('files') ? 'Hide the files' : 'Show the files'} (${sideKeys.files})`}
+                onClick={() => setSideOpen('files', !sideOpen('files'))}
+              >
+                <Icon.SideLeft />
+              </button>
+            </Show>
+            <button
+              type="button"
+              id={sideToggleId('agent')}
+              class="side-toggle"
+              aria-label="Show the conversation"
+              aria-pressed={sideOpen('agent')}
+              title={`${sideOpen('agent') ? 'Hide the conversation' : 'Show the conversation'} (${sideKeys.agent})`}
+              onClick={() => setSideOpen('agent', !sideOpen('agent'))}
+            >
+              <Icon.SideRight />
+            </button>
+          </span>
         </div>
 
         <div class="workbench">
@@ -1472,7 +1542,7 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
               </Show>
             )}
           </Show>
-          <SideGrip side="agent" label="Drag to make the conversation wider or narrower" />
+          <SideGrip side="agent" label="Drag to make the conversation wider or narrower" hidden={!sideOpen('agent')} />
           <AgentPane task={current()} />
         </div>
         <DetailDock>

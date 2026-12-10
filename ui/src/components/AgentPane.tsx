@@ -12,7 +12,7 @@ import {
   Switch,
   type JSX,
 } from 'solid-js';
-import { sideWidth } from '../core/layout';
+import { foldSide, sideOpen, sideWidth } from '../core/layout';
 import { go, route, taskHref } from '../app/router';
 import {
   agentOf,
@@ -40,7 +40,7 @@ import { clearPointed, pointedText, sendsShot, setSendsShot, shooterOf } from '.
 import { hideSince, sinceOf } from '../core/visits';
 import { Timeline } from '../screens/LookBack';
 import { PlanAbout, planAboutText, PlanProposals, showBlock } from '../screens/Plan';
-import { ago, Check, Chip, clock, money, Ring, RingDot } from './bits';
+import { ago, Check, Chip, clock, Icon, money, Ring, RingDot, sideKeys } from './bits';
 import { Markdown } from './Markdown';
 import {
   AttachPictures,
@@ -269,8 +269,12 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   const [starting, setStarting] = ofTask(false);
   let feedEl: HTMLDivElement | undefined;
 
+  /** How far down the conversation was read, for when the pane comes back from being folded away. */
+  let readAt = 0;
   const onScroll = () => {
-    if (!feedEl) return;
+    // Folded away, the pane has no height: what it would say about itself then is not where it was read.
+    if (!feedEl || !sideOpen('agent')) return;
+    readAt = feedEl.scrollTop;
     pinnedToEnd = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 40;
   };
   createEffect(
@@ -279,6 +283,18 @@ export function AgentPane(props: { task: Task }): JSX.Element {
       () => {
         if (feedEl && pinnedToEnd) feedEl.scrollTop = feedEl.scrollHeight;
       },
+    ),
+  );
+
+  // A pane that is folded away is not drawn and has nowhere to scroll to. Back on screen it is
+  // where it was read, or at the newest line if that is where it was.
+  createEffect(
+    on(
+      () => sideOpen('agent'),
+      (open) => {
+        if (open && feedEl) feedEl.scrollTop = pinnedToEnd ? feedEl.scrollHeight : readAt;
+      },
+      { defer: true },
     ),
   );
 
@@ -668,7 +684,11 @@ export function AgentPane(props: { task: Task }): JSX.Element {
     <aside
       class="agent-pane"
       classList={{ racing: Boolean(props.task.info.race) }}
-      style={{ 'flex-basis': `${sideWidth('agent')}px` }}
+      style={{
+        // Folded away it is only not drawn: the conversation goes on, and is here when the pane comes back.
+        display: sideOpen('agent') ? undefined : 'none',
+        'flex-basis': `${sideWidth('agent')}px`,
+      }}
       aria-label={`Conversation with ${name()}`}
     >
       <Show when={props.task.info.race}>
@@ -762,6 +782,15 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             <Match when={sessionState() === 'asleep'}>Asleep</Match>
           </Switch>
         </span>
+        <button
+          type="button"
+          class="side-fold"
+          aria-label="Hide the conversation"
+          title={`Hide the conversation (${sideKeys.agent})`}
+          onClick={() => foldSide('agent')}
+        >
+          <Icon.SideRight />
+        </button>
       </div>
       <Show when={moreOpen() && otherOptions().length > 0}>
         <section class="agent-more" id={`more-${taskId()}`} aria-label={`More settings of ${name()}`}>

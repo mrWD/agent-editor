@@ -783,6 +783,36 @@ textarea::placeholder {
 .side-grip:hover::after {
   transition-delay: 0.15s;
 }
+/* Folding a side away, from inside it; and the two buttons over the workbench that bring the sides back. */
+.side-fold,
+.side-toggle {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+}
+.side-fold:hover,
+.side-toggle:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.side-toggles {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+/* A side that is on screen has its button lit; one that is folded away has it dim. */
+.side-toggle[aria-pressed='true'] {
+  background: var(--pressed);
+  color: var(--text);
+}
 .files-head {
   display: flex;
   align-items: center;
