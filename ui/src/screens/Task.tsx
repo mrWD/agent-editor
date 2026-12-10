@@ -20,6 +20,7 @@ import { AgentPane } from '../components/AgentPane';
 import { FileIcon } from '../components/FileIcon';
 import { SideGrip } from '../components/SideGrip';
 import { sideWidth } from '../core/layout';
+import { IndentStatus } from '../components/IndentStatus';
 import { LspBadge, LspStatus } from '../components/LspStatus';
 import { ProblemsTab } from '../components/ProblemsTab';
 import { RunTab } from '../components/RunTab';
@@ -1209,6 +1210,7 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
               <span classList={{ unsaved: file().dirty }}>
                 {file().saving ? 'Saving' : file().dirty ? `Not saved · ${modKey}S saves` : 'Saved'}
               </span>
+              <IndentStatus indent={host?.indentInUse(file().path)} />
               <LspStatus lsp={lsp} path={file().path} />
               <span class="grow" />
               <span>

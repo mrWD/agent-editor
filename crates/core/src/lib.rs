@@ -17,6 +17,7 @@ pub mod database;
 pub mod deploys;
 pub mod details;
 pub mod devices;
+pub mod editing;
 pub mod emails;
 pub mod fileops;
 pub mod files;

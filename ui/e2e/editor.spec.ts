@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import {
@@ -11,6 +12,7 @@ import {
   unique,
   writeIn,
   type App,
+  type Project,
 } from './support/fixtures';
 
 const YOUR_BADGE = 'Lines you wrote start here';
@@ -237,6 +239,439 @@ test.describe('Files and the editor', () => {
     await expect(app.editor.locator('.cm-searchMatch')).toHaveText('limit:');
     await find.press('Escape');
     await expect(find).toBeHidden();
+  });
+});
+
+// ----- what the tests below look at -----
+
+type Colour = [number, number, number];
+
+/** The colour of one point of the page as it is drawn on screen, read off a picture of it. */
+async function colourAt(page: Page, x: number, y: number): Promise<Colour> {
+  const shot = await page.screenshot({ clip: { x: Math.round(x), y: Math.round(y), width: 2, height: 2 } });
+  return page.evaluate(async (data) => {
+    const bytes = Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0));
+    const picture = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    const canvas = document.createElement('canvas');
+    canvas.width = picture.width;
+    canvas.height = picture.height;
+    const context = canvas.getContext('2d')!;
+    context.drawImage(picture, 0, 0);
+    const [red, green, blue] = context.getImageData(0, 0, 1, 1).data;
+    return [red, green, blue] as [number, number, number];
+  }, shot.toString('base64'));
+}
+
+/** How far apart two colours are for the eye: the contrast ratio of the accessibility guidelines, 1 for the same colour. */
+function contrast(one: Colour, other: Colour): number {
+  const light = (colour: Colour) => {
+    const [red, green, blue] = colour.map((part) => {
+      const share = part / 255;
+      return share <= 0.03928 ? share / 12.92 : ((share + 0.055) / 1.055) ** 2.4;
+    }) as Colour;
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  };
+  const [dark, bright] = [light(one), light(other)].sort((a, b) => a - b) as [number, number];
+  return (bright + 0.05) / (dark + 0.05);
+}
+
+/** A line of the code, by its number from 1. */
+const codeLine = (app: App, number: number) => app.editor.locator('.cm-line').nth(number - 1);
+/** What a line of the code holds, with every space of it. */
+const textOf = (app: App, number: number) => codeLine(app, number).evaluate((line) => line.textContent);
+const completions = (app: App) => app.page.locator('.cm-tooltip-autocomplete').getByRole('option');
+const folded = (app: App) => app.editor.getByRole('button', { name: /lines? folded/ });
+/** The arrows next to lines that fold. One more is always there and never seen: the editor measures the column with it. */
+const foldArrows = (app: App, kind = '') => app.page.locator(`.editor .cm-fold-mark${kind}`).filter({ visible: true });
+/** What the status line says about the indentation of the file on screen. */
+const indentation = (app: App) => app.page.locator('.statusline .indent-state');
+
+/** A point in the empty part of a line, far to the right of its text. */
+async function emptyPartOf(app: App, number: number): Promise<{ x: number; y: number }> {
+  const box = (await codeLine(app, number).boundingBox())!;
+  return { x: box.x + box.width - 80, y: box.y + box.height / 2 };
+}
+
+/** Presses the arrow that folds the line with this number, in the column next to the code. */
+async function pressFoldArrow(app: App, number: number) {
+  const line = (await codeLine(app, number).boundingBox())!;
+  const column = (await app.page.locator('.editor .cm-foldGutter').boundingBox())!;
+  await app.page.mouse.click(column.x + column.width / 2, line.y + line.height / 2);
+}
+
+/** Adds files to a project and commits them, so every task of it has them. */
+function withFiles(shop: Project, files: Record<string, string>): Project {
+  for (const [file, text] of Object.entries(files)) shop.write(file, text);
+  shop.git(['add', '.']);
+  shop.git(['commit', '-q', '-m', 'More files']);
+  return shop;
+}
+
+/** Whether a popup of the editor is on screen whole: inside the window, and with nothing drawn over its corners. */
+const shownWhole = (page: Page, selector: string) =>
+  page.evaluate((selector) => {
+    const popup = document.querySelector(selector);
+    if (!popup) return { inWindow: false, onTop: false, top: 0, bottom: 0, above: false };
+    const box = popup.getBoundingClientRect();
+    const own = (x: number, y: number) => popup.contains(document.elementFromPoint(x, y));
+    return {
+      inWindow: box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth,
+      onTop: own(box.left + 6, box.top + 6) && own(box.right - 6, box.bottom - 6) && own(box.left + 6, box.bottom - 6),
+      top: box.top,
+      bottom: box.bottom,
+      above: popup.classList.contains('cm-tooltip-above'),
+    };
+  }, selector);
+
+test.describe('Reading and getting around in the editor', () => {
+  for (const theme of ['dark', 'light'] as const) {
+    test(`G-15 selected code shows on every kind of line, with the keyboard in the editor and without: ${theme} theme`, async ({
+      app,
+      project,
+    }) => {
+      const shop = await project();
+      await app.page.addInitScript((choice) => localStorage.setItem('ae.theme', choice), theme);
+      await app.openHome();
+      await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+      // Line 3 becomes the agent's, line 2 yours; lines 1 and 4 stay as they were.
+      await app.letAgentEdit('Change the limit');
+      await app.openFile(DEMO_FILE);
+      await app.typeAtEndOf('windowMs', ' // mine');
+      await expect(app.editor.locator('.cm-line-you')).toHaveCount(1);
+      await expect(app.editor.locator('.cm-line-agent')).toHaveCount(1);
+
+      // Nothing selected, and the caret under the code, on the empty last line.
+      await app.editor.getByText('});').click();
+      await app.page.keyboard.press('End');
+      await app.page.keyboard.press('ArrowRight');
+      await expect(app.page.getByText('Line 5, column 1', { exact: true })).toBeVisible();
+      const places: { x: number; y: number }[] = [];
+      for (const number of [1, 2, 3, 4]) places.push(await emptyPartOf(app, number));
+      const colours = async () => {
+        const found: Colour[] = [];
+        for (const place of places) found.push(await colourAt(app.page, place.x, place.y));
+        return found;
+      };
+      const plain = await colours();
+
+      // All four lines selected, from the end up: line 1 is then the one the caret is on.
+      for (let step = 0; step < 4; step++) await app.page.keyboard.press('Shift+ArrowUp');
+      await expect(app.page.getByText('Line 1, column 1', { exact: true })).toBeVisible();
+      const selected = await colours();
+
+      // The same selection with the keyboard somewhere else.
+      await app.messageBox.focus();
+      await expect(app.page.locator('.editor .cm-editor')).not.toHaveClass(/cm-focused/);
+      const idle = await colours();
+
+      // Nothing selected again, the caret still on line 1: what that line looks like by itself.
+      await app.editor.getByText('loginLimiter').click();
+      await expect(app.page.locator('.editor .cm-editor')).toHaveClass(/cm-focused/);
+      const withCaret = (await colours())[0]!;
+
+      // Each kind of line against itself unselected.
+      const unselected = [withCaret, plain[1]!, plain[2]!, plain[3]!];
+      const kinds = ['the line the caret is on', 'your line', 'the agent’s line', 'a plain line'];
+      for (const [at, kind] of kinds.entries()) {
+        const focused = contrast(selected[at]!, unselected[at]!);
+        const away = contrast(idle[at]!, unselected[at]!);
+        expect(focused, `${kind}, selected, against itself unselected`).toBeGreaterThan(1.3);
+        expect(away, `${kind}, selected while the keyboard is elsewhere`).toBeGreaterThan(1.2);
+      }
+    });
+  }
+
+  test('G-16 the ground of a line runs on under its number, so no line reads as if it began with a space', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile(DEMO_FILE);
+    await app.typeAtEndOf('windowMs', ' // mine');
+    await expect(app.editor.locator('.cm-line-you')).toHaveCount(1);
+
+    const found = await app.page.evaluate(() => {
+      const line = document.querySelector('.editor .cm-line-you')!;
+      const box = line.getBoundingClientRect();
+      const columns = [...document.querySelectorAll('.editor .cm-gutter-you')].map((part) => ({
+        ground: getComputedStyle(part).backgroundColor,
+        box: part.getBoundingClientRect(),
+      }));
+      return {
+        ground: getComputedStyle(line).backgroundColor,
+        left: box.left,
+        top: box.top,
+        textAt: box.left + parseFloat(getComputedStyle(line).paddingLeft),
+        columns: columns.map((column) => ({
+          ground: column.ground,
+          left: column.box.left,
+          right: column.box.right,
+          top: column.box.top,
+        })),
+      };
+    });
+    // The columns left of the line (the badge, the number, the arrow that folds) have the line's own ground…
+    expect(found.columns.length).toBeGreaterThanOrEqual(3);
+    for (const column of found.columns) {
+      expect(column.ground).toBe(found.ground);
+      expect(Math.abs(column.top - found.top)).toBeLessThan(1);
+    }
+    // …and reach it without a gap, so the ground is one band that begins far from the first letter.
+    const bandFrom = Math.min(...found.columns.map((column) => column.left));
+    const bandTo = Math.max(...found.columns.map((column) => column.right));
+    expect(Math.abs(bandTo - found.left)).toBeLessThan(1);
+    expect(found.textAt - bandFrom).toBeGreaterThan(50);
+    // A ground that is see-through: what is selected behind it shows.
+    expect(found.ground).toMatch(/^rgba\(.*, 0\.\d+\)$/);
+  });
+
+  test('G-17 the list of suggestions is never cut off by the frame of the editor: it lies over what is under the code, or opens upwards', async ({
+    app,
+    project,
+  }) => {
+    const many = Array.from({ length: 80 }, (_, at) =>
+      at % 8 === 0 ? `def handler_${at}(request):` : `  value_${at} = compute(request, ${at})`,
+    ).join('\n');
+    const shop = withFiles(await project(), { 'main.py': `${many}\n` });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile('main.py');
+    await expect(codeLine(app, 1)).toHaveText('def handler_0(request):');
+
+    // The last line that is on screen whole.
+    const last = await app.page.evaluate(() => {
+      const frame = document.querySelector('.editor')!.getBoundingClientRect();
+      const lines = [...document.querySelectorAll('.editor .cm-line')];
+      const whole = lines.filter((line) => line.getBoundingClientRect().bottom <= frame.bottom - 1);
+      return { number: lines.indexOf(whole[whole.length - 1]!) + 1, frameBottom: frame.bottom };
+    });
+    expect(last.number).toBeGreaterThan(10);
+    await codeLine(app, last.number).click();
+    await app.page.keyboard.press('End');
+    await app.page.keyboard.type(' + val');
+    await expect(completions(app).first()).toBeVisible();
+    // More suggestions than fit between that line and the frame.
+    expect(await completions(app).count()).toBeGreaterThan(4);
+
+    await expect.poll(async () => (await shownWhole(app.page, '.cm-tooltip-autocomplete')).onTop).toBe(true);
+    const list = await shownWhole(app.page, '.cm-tooltip-autocomplete');
+    expect(list.inWindow).toBe(true);
+    const line = (await codeLine(app, last.number).boundingBox())!;
+    if (list.above) {
+      // No room under the line in the whole window: the list stands over it and leaves the line readable.
+      expect(list.bottom).toBeLessThan(line.y + line.height / 2);
+    } else {
+      // Room in the window, though not in the editor: the list goes on past the editor's frame.
+      expect(list.top).toBeGreaterThan(line.y + line.height / 2);
+      expect(list.bottom).toBeGreaterThan(last.frameBottom);
+    }
+  });
+
+  test('G-18 a function is folded and unfolded by its arrow, by the keyboard and by the folded lines themselves; each file keeps its folds', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile(APP_FILE);
+    await expect(codeLine(app, 8)).toHaveText('export function addOrder(total: number): Order {');
+    // Wait for the language: it says what folds.
+    await expect(app.editor.locator('span', { hasText: /^export$/ }).first()).toBeVisible();
+    await expect(foldArrows(app).first()).toBeVisible();
+
+    // The arrow next to the line folds the body of the function into the line.
+    await pressFoldArrow(app, 8);
+    await expect(folded(app)).toHaveText('⋯ 4 lines');
+    await expect(folded(app)).toHaveAccessibleName('4 lines folded. Press to unfold.');
+    await expect(app.editor).not.toContainText('orders.push(order);');
+    await expect(codeLine(app, 8)).toContainText('export function addOrder(total: number): Order {');
+    await expect(foldArrows(app, '-closed')).toHaveCount(1);
+
+    // The keyboard folds the function whose first line the caret is on, and unfolds it again.
+    const mac = process.platform === 'darwin';
+    await app.editor.getByText('listOrders').first().click();
+    await app.page.keyboard.press(mac ? 'Meta+Alt+BracketLeft' : 'Control+Shift+BracketLeft');
+    await expect(folded(app)).toHaveCount(2);
+    await expect(app.editor).not.toContainText('return [...orders];');
+    await app.page.keyboard.press(mac ? 'Meta+Alt+BracketRight' : 'Control+Shift+BracketRight');
+    await expect(folded(app)).toHaveCount(1);
+    await expect(app.editor).toContainText('return [...orders];');
+
+    // Another file has folds of its own; coming back, this one is folded as it was left.
+    await app.openFile('README.md');
+    await expect(folded(app)).toHaveCount(0);
+    await app.tab('app.ts').click();
+    await expect(folded(app)).toHaveText('⋯ 4 lines');
+    await expect(app.editor).not.toContainText('orders.push(order);');
+
+    // A press on the folded lines opens them.
+    await folded(app).click();
+    await expect(folded(app)).toHaveCount(0);
+    await expect(codeLine(app, 10)).toHaveText('  orders.push(order);');
+    await expect(foldArrows(app, '-closed')).toHaveCount(0);
+  });
+
+  test('G-19 a file whose language is only coloured folds by its indentation; folded lines keep the marks of who wrote them', async ({
+    app,
+    project,
+  }) => {
+    const script = 'if true; then\n  echo one\n  echo two\nfi\necho three\n';
+    const shop = withFiles(await project(), { 'run.sh': script });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile('run.sh');
+    await expect(codeLine(app, 2)).toHaveText('  echo one');
+    // One line has lines under it that stand further in: only that one has an arrow.
+    await expect(foldArrows(app)).toHaveCount(1);
+
+    // A line of your own inside what is folded next.
+    await app.typeAtEndOf('echo two', ' # mine');
+    await expect(app.editor.locator('.cm-line-you')).toHaveText('  echo two # mine');
+    await app.editor.getByText('echo three').click();
+
+    await pressFoldArrow(app, 1);
+    await expect(folded(app)).toHaveText('⋯ 2 lines');
+    await expect(app.editor).not.toContainText('echo one');
+    await expect(app.editor.locator('.cm-line-you')).toHaveCount(0);
+    // What comes after the folded lines is still there, right under them.
+    await expect(codeLine(app, 2)).toHaveText('fi');
+
+    await folded(app).click();
+    await expect(codeLine(app, 3)).toHaveText('  echo two # mine');
+    await expect(app.editor.locator('.cm-line-you')).toHaveText('  echo two # mine');
+    await expect(yourBadge(app)).toHaveText('You');
+  });
+});
+
+test.describe('Typing: the key that takes a suggestion, and indentation', () => {
+  // Both are settings of the whole core: these tests have a core of their own, so no other test feels them.
+  test.use({ freshCore: true });
+
+  /** Types a new line that begins a word of the file and waits for the list. The editor ignores a key in the instant the list appears. */
+  async function suggest(app: App) {
+    await app.page.keyboard.type('\norde');
+    await expect(completions(app).filter({ hasText: /^orders$/ })).toBeVisible();
+    await app.page.waitForTimeout(200);
+  }
+
+  test('G-20 Tab takes a suggestion and Enter starts a new line, until Settings say otherwise; a change holds at once in an open file', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile(APP_FILE);
+    await app.editor.getByText('const orders: Order[] = [];').click();
+    await app.page.keyboard.press('End');
+
+    // As the editor comes: Tab takes the suggestion.
+    await suggest(app);
+    await app.page.keyboard.press('Tab');
+    await expect(codeLine(app, 7)).toHaveText('orders');
+    await expect(completions(app)).toHaveCount(0);
+    // Enter starts a new line even while the list is open, and what was typed stays as typed.
+    await app.page.keyboard.type(';');
+    await suggest(app);
+    await app.page.keyboard.press('Enter');
+    await expect(codeLine(app, 8)).toHaveText('orde');
+    await expect(completions(app)).toHaveCount(0);
+    expect(await textOf(app, 9)).toBe('');
+    // With no list open Tab indents, as it always did.
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('x;');
+    expect(await textOf(app, 9)).toBe('  x;');
+
+    // Enter chosen in Settings: it takes the suggestion, and Tab only indents.
+    await core.request('settings.set', { acceptWith: 'enter' });
+    await suggest(app);
+    await app.page.keyboard.press('Tab');
+    await expect.poll(() => textOf(app, 10)).toBe('  orde');
+    await app.page.keyboard.press('Escape');
+    await app.page.keyboard.type(';');
+    await suggest(app);
+    await app.page.keyboard.press('Enter');
+    await expect.poll(() => textOf(app, 11)).toBe('orders');
+
+    // Either key.
+    await core.request('settings.set', { acceptWith: 'either' });
+    await app.page.keyboard.type(';');
+    await suggest(app);
+    await app.page.keyboard.press('Tab');
+    await expect.poll(() => textOf(app, 12)).toBe('orders');
+    await app.page.keyboard.type(';');
+    await suggest(app);
+    await app.page.keyboard.press('Enter');
+    await expect.poll(() => textOf(app, 13)).toBe('orders');
+  });
+
+  test('G-21 a new file is indented as Settings say for its ending; a file that is indented already keeps its own; a change of Settings reaches open files', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = withFiles(await project(), {
+      'fresh.py': '# nothing yet\n',
+      'old.py': 'def a():\n  return 1\n',
+      'fresh.ts': '// nothing yet\n',
+      'main.go': 'package main\n',
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+
+    // No rule names Python: four spaces, as for all files.
+    await app.openFile('fresh.py');
+    await expect(indentation(app)).toHaveText('Indentation: 4 spaces');
+    await expect(indentation(app)).toHaveAttribute('title', /^From the indentation for all files in Settings\./);
+    await app.typeAtEndOf('# nothing yet', '\n');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('x = 1');
+    expect(await textOf(app, 2)).toBe('    x = 1');
+
+    // A file that is written with two spaces keeps them, and the status line says why.
+    await app.openFile('old.py');
+    await expect(indentation(app)).toHaveText('Indentation: 2 spaces, as the file is written');
+    await expect(indentation(app)).toHaveAttribute('title', /Settings say 4 spaces for a file like this/);
+    // Wait for the language: it knows that the line under `if` goes one step deeper.
+    await expect(app.editor.locator('span', { hasText: /^def$/ })).toBeVisible();
+    await app.typeAtEndOf('return 1', '\n');
+    await app.page.keyboard.type('if a:\nb = 2');
+    // The new line stands as deep as the one before it, and the line under `if` one step of two spaces deeper.
+    expect(await textOf(app, 3)).toBe('  if a:');
+    expect(await textOf(app, 4)).toBe('    b = 2');
+
+    // The rules the editor comes with: two spaces for TypeScript, tabs for Go.
+    await app.openFile('fresh.ts');
+    await expect(indentation(app)).toHaveText('Indentation: 2 spaces');
+    await expect(indentation(app)).toHaveAttribute('title', /^From the rule for js, jsx, ts, .* in Settings\./);
+    await app.openFile('main.go');
+    await expect(indentation(app)).toHaveText('Indentation: tabs');
+    await app.typeAtEndOf('package main', '\n');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('x');
+    expect(await textOf(app, 2)).toBe('\tx');
+
+    // Settings change while the files are open: three spaces for all files, eight for TypeScript, no rule for Go.
+    await core.request('settings.set', {
+      indent: { size: 3, tabs: false, rules: [{ extensions: ['ts'], size: 8, tabs: false }] },
+    });
+    // The Go file has a line that starts with a tab by now: it keeps its tabs.
+    await expect(indentation(app)).toHaveText('Indentation: tabs, as the file is written');
+    await app.tab('fresh.ts').click();
+    await expect(indentation(app)).toHaveText('Indentation: 8 spaces');
+    await app.typeAtEndOf('// nothing yet', '\n');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('y');
+    expect(await textOf(app, 2)).toBe('        y');
+    // The Python file was given four spaces a moment ago, by hand: that is how it is written now.
+    await app.tab('fresh.py').click();
+    await expect(indentation(app)).toHaveText('Indentation: 4 spaces, as the file is written');
+    await app.tab('old.py').click();
+    await expect(indentation(app)).toHaveText('Indentation: 2 spaces, as the file is written');
   });
 });
 

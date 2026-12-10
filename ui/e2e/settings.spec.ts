@@ -415,6 +415,118 @@ test.describe('Settings: the section', () => {
     await expect(switchOf(app, 'Offer a rule after a correction')).toHaveAttribute('aria-pressed', 'true');
     expect(await core.request('rules.offers', { projectId: olderId })).toEqual({ on: true });
   });
+
+  test('ST-09 the key that takes a suggestion is chosen in Settings and kept by the core', async ({ app, core }) => {
+    type Kept = { editor: { acceptWith: string } };
+    await openSettings(app);
+    const key = app.page.getByLabel('Accept a suggestion with');
+    // As the editor comes: Tab.
+    await expect(key).toHaveValue('tab');
+    await expect(key.locator('option')).toHaveText(['Tab', 'Enter', 'Tab or Enter']);
+
+    await key.selectOption({ label: 'Enter' });
+    await expect.poll(async () => (await core.request<Kept>('settings.get')).editor.acceptWith).toBe('enter');
+    await app.page.reload();
+    await expect(app.page.getByLabel('Accept a suggestion with')).toHaveValue('enter');
+
+    await app.page.getByLabel('Accept a suggestion with').selectOption({ label: 'Tab or Enter' });
+    await expect.poll(async () => (await core.request<Kept>('settings.get')).editor.acceptWith).toBe('either');
+  });
+
+  test('ST-10 indentation is set for all files and by rules for file endings: a rule is added, changed and removed, and an open file follows', async ({
+    app,
+    core,
+    project,
+  }) => {
+    type Rule = { extensions: string[]; size: number; tabs: boolean };
+    type Kept = { editor: { indent: { size: number; tabs: boolean; rules: Rule[] } } };
+    const kept = async () => (await core.request<Kept>('settings.get')).editor.indent;
+    const editor = () => app.page.getByRole('region', { name: 'The editor' });
+    const group = (name: string | RegExp) => editor().getByRole('group', { name });
+    const widthOf = (row: Locator) => row.getByRole('textbox', { name: /^Width of the indentation of / });
+    const kindOf = (row: Locator) => row.getByRole('combobox', { name: /^Indent .* with$/ });
+
+    // A file of a language the editor comes with no rule for.
+    const shop = await project();
+    shop.write('Main.java', '// nothing yet\n');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'A Java file']);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile('Main.java');
+    const inUse = app.page.locator('.statusline .indent-state');
+    await expect(inUse).toHaveText('Indentation: 4 spaces');
+
+    // What the editor comes with: four spaces, a rule of two spaces for the web, a rule of tabs for Go.
+    await openSettings(app);
+    const all = group('Indentation for all files');
+    await expect(widthOf(all)).toHaveValue('4');
+    await expect(kindOf(all)).toHaveValue('spaces');
+    const web = group(/^Indentation for js, jsx, ts, /);
+    await expect(widthOf(web)).toHaveValue('2');
+    await expect(kindOf(group('Indentation for go, Makefile'))).toHaveValue('tabs');
+
+    // All files: another width holds at once; a width that is none is refused next to its row, and nothing changes.
+    await widthOf(all).fill('3');
+    await widthOf(all).press('Enter');
+    await expect.poll(async () => (await kept()).size).toBe(3);
+    await widthOf(all).fill('12');
+    await widthOf(all).press('Enter');
+    await expect(all.getByRole('alert')).toHaveText('The width of an indentation is a whole number from 1 to 8.');
+    expect((await kept()).size).toBe(3);
+
+    // A rule for Java and Kotlin: tabs.
+    await editor().getByRole('button', { name: 'Add a rule' }).click();
+    const form = editor().getByRole('form', { name: 'A new rule of indentation' });
+    await form.getByLabel('File endings, parted by commas').fill('java, .kt');
+    await kindOf(form).selectOption({ label: 'Tabs' });
+    await widthOf(form).fill('4');
+    await form.getByRole('button', { name: 'Add the rule' }).click();
+    const java = group('Indentation for java, kt');
+    await expect(java).toBeVisible();
+    await expect(form).toBeHidden();
+    await expect(kindOf(java)).toHaveValue('tabs');
+    expect((await kept()).rules.at(-1)).toEqual({ extensions: ['java', 'kt'], size: 4, tabs: true });
+
+    // An ending can be in one rule only: the core says so, and the form stays open with what was typed.
+    await editor().getByRole('button', { name: 'Add a rule' }).click();
+    await form.getByLabel('File endings, parted by commas').fill('ts');
+    await form.getByRole('button', { name: 'Add the rule' }).click();
+    await expect(form.getByRole('alert')).toHaveText(
+      '"ts" is in two rules. A file ending can have one indentation only',
+    );
+    await expect(form.getByLabel('File endings, parted by commas')).toHaveValue('ts');
+    await form.getByRole('button', { name: 'Cancel' }).click();
+    expect((await kept()).rules).toHaveLength(3);
+
+    // A rule is changed in its row: its endings, and what it indents with.
+    const endings = java.getByRole('textbox', { name: 'File endings of this rule' });
+    await endings.fill('java');
+    await endings.press('Enter');
+    await expect(group('Indentation for java')).toBeVisible();
+    await expect.poll(async () => (await kept()).rules.at(-1)?.extensions).toEqual(['java']);
+
+    // The Java file follows: the rule is its indentation now.
+    await app.openTask(taskId);
+    await expect(inUse).toHaveText('Indentation: tabs');
+    await expect(inUse).toHaveAttribute(
+      'title',
+      /^From the rule for java in Settings\. A tab is shown 4 columns wide\./,
+    );
+
+    // Kept by the core: a reload of Settings shows the same rows.
+    await openSettings(app);
+    await app.page.reload();
+    await expect(widthOf(group('Indentation for all files'))).toHaveValue('3');
+    await expect(kindOf(group('Indentation for java'))).toHaveValue('tabs');
+
+    // Removed, the rule is gone and Java is indented as all files are.
+    await group('Indentation for java').getByRole('button', { name: 'Remove' }).click();
+    await expect(group('Indentation for java')).toBeHidden();
+    expect((await kept()).rules.map((rule) => rule.extensions[0])).toEqual(['js', 'go']);
+    await app.openTask(taskId);
+    await expect(inUse).toHaveText('Indentation: 3 spaces');
+  });
 });
 
 test.describe('Settings: an agent that does not start', () => {

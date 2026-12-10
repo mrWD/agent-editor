@@ -1,4 +1,5 @@
 import { core } from './client';
+import { watchEditing, type AcceptWith, type Editing } from './editing';
 import type { CpuLimit, MemoryLimit } from './load';
 import { reloadAgents } from './store';
 
@@ -64,6 +65,8 @@ export type Settings = {
   formatOnSave: boolean;
   /** Whether rewriting a line an agent wrote offers a rule at all. A project can stop the offer for itself. */
   ruleOffers: boolean;
+  /** Typing in the editor: which key takes a suggestion, and how files are indented. */
+  editor: Editing;
 };
 
 /** What "Try it" found: how the agent introduces itself, or what went wrong. */
@@ -99,6 +102,9 @@ export function setSettings(change: {
   cpuLimitOnBattery?: boolean;
   formatOnSave?: boolean;
   ruleOffers?: boolean;
+  acceptWith?: AcceptWith;
+  /** The indentation for all files with all of its rules: what is sent takes the place of what was there. */
+  indent?: Editing['indent'];
 }) {
   return core.request<Settings>('settings.set', change);
 }
@@ -128,10 +134,14 @@ export function tryAgent(id: string) {
 
 let watching = false;
 
-/** Keeps the list of agents current everywhere one is picked, when Settings changed it. Call once. */
+/**
+ * Keeps current what Settings change elsewhere in the interface: the list of
+ * agents wherever one is picked, and how the editor types. Call once.
+ */
 export function watchSettings() {
   if (watching) return;
   watching = true;
+  watchEditing();
   core.onEvent((event) => {
     if (event.event === 'settings.changed' && event.data?.agents) void reloadAgents().catch(() => {});
   });

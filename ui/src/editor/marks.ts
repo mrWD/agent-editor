@@ -13,6 +13,7 @@ import {
   Decoration,
   type EditorView,
   gutter,
+  gutterLineClass,
   GutterMarker,
   ViewPlugin,
   type DecorationSet,
@@ -207,7 +208,36 @@ const badges = gutter({
   initialSpacer: () => new Badge('y', 'You'),
 });
 
+/** Gives the columns left of a line the ground of the line itself. */
+class Ground extends GutterMarker {
+  constructor(readonly elementClass: string) {
+    super();
+  }
+  eq(other: Ground) {
+    return other.elementClass === this.elementClass;
+  }
+}
+const agentGround = new Ground('cm-gutter-agent');
+const yourGround = new Ground('cm-gutter-you');
+
+/**
+ * The tint of a line goes on under its number and the other columns left of
+ * it, as one band from the edge of the editor. A tint that began where the
+ * code begins left a strip of it in front of every line, about as wide as a
+ * letter, and each line read as if it started with a space.
+ */
+const grounds = gutterLineClass.compute([authorsField, 'doc'], (state) => {
+  const authors = state.field(authorsField);
+  const builder = new RangeSetBuilder<GutterMarker>();
+  for (let number = 1; number <= Math.min(authors.length, state.doc.lines); number++) {
+    const author = authors[number - 1];
+    if (author !== 'a' && author !== 'y') continue;
+    builder.add(state.doc.line(number).from, state.doc.line(number).from, author === 'a' ? agentGround : yourGround);
+  }
+  return builder.finish();
+});
+
 /** Everything that shows who wrote which line. */
 export function marks(short: string): Extension {
-  return [agentShort.of(short), authorsField, badges, tint];
+  return [agentShort.of(short), authorsField, badges, tint, grounds];
 }

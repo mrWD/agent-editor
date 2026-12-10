@@ -797,8 +797,9 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   tasks that change the same lines are shown to each other.
 - **M5, checks and running.** The Checks view runs the project's own lint,
   tests and build, reads the places they name and stands in the way of a merge
-  when one fails. Problems lists them. Language servers give completions,
-  problems, "go to definition" and formatting on save. The Run tab starts dev
+  when one fails. Problems lists them. Language servers give completions
+  that bring their imports along, problems with the fixes known for them, "go
+  to definition" and formatting on save. The Run tab starts dev
   scripts from `package.json` and services from a compose file, each task in a
   compose project of its own, with taken ports moved to free ones. Launch
   profiles say what starts together; a task has its own values over the
@@ -880,6 +881,44 @@ changes with it. The code, the terminal and the marks of files change with
 everything else. The choice is kept in the browser, so the app and each
 browser have their own.
 
+Typing in the editor:
+
+- **Suggestions.** Tab takes the suggestion picked in the list; Enter starts a
+  new line even while the list is open. Settings, "The editor", "Accept a
+  suggestion with" makes it Enter, or either key. A suggestion of a language
+  server that names something not imported yet writes the import with it:
+  type `HTTPExc` in a Python file that imports `fastapi`, take
+  `HTTPException`, and the first line becomes
+  `from fastapi import FastAPI, HTTPException`. The list, and every other
+  popup of the editor, is drawn over whatever is next to the code, or opens
+  upwards near the bottom of the window: the editor's frame cuts none of it off.
+- **Quick fixes.** The popup of an underlined problem lists the fixes its
+  language server knows, as buttons. From the keyboard, ⌘. (Ctrl+. elsewhere)
+  opens them for the problem at the caret: the arrows move, Enter applies,
+  Escape closes. A fix changes the open file only. One that would change
+  other files too is listed with the reason it cannot be applied here. Which
+  fixes there are is the server's business: the TypeScript server has "Add
+  import"; Pyright has none for a name that is not defined, and brings imports
+  with its suggestions instead, for modules the file or the project already
+  uses.
+- **Folding.** The arrow between a line's number and the code folds a function,
+  a block, an object or a list into its first line; a press on "⋯ 12 lines"
+  or on the arrow opens it again. The keys are ⌘⌥[ and ⌘⌥] (Ctrl+Shift+[ and
+  ] elsewhere), and Ctrl+Alt+[ and ] for everything at once. A language the
+  editor only colours (shell, TOML, Ruby and the like) and plain text fold by
+  indentation. Each open file keeps its folds until its tab is closed.
+- **Indentation.** Settings, "The editor": how wide and with what (spaces or
+  tabs) all files are indented, and rules for the file endings they name, which
+  are added, changed and removed there. Out of the box: four spaces; two for
+  js, jsx, ts, tsx, mjs, cjs, json, html, css, scss, vue, svelte, yaml, yml and
+  md; tabs for go and Makefile. This is what a new or empty file gets. A file
+  that is indented another way already keeps its own indentation, so no file
+  is ever indented two ways, and the status line under the code says which
+  one is in use and why. A change in Settings reaches the open files at once.
+- **Selected code** shows on every line, whoever wrote it, also while the
+  keyboard is somewhere else. The tint of your lines and of the agent's runs
+  on under the line numbers, as one band from the edge of the editor.
+
 The first time the editor is opened it takes the user through three chapters:
 trackers, agents, code. Each is a dialog that connects something, and then
 hints on the interface itself: one thing on screen is ringed, a card beside it
@@ -922,8 +961,9 @@ before as one long message.
 
 Not checked: anything on Windows or Linux (the CI is written and has never
 run); GitLab and Linear against the real services; Codex and Gemini; the
-real language servers for Rust, Go and Python (the one for TypeScript and
-JavaScript was tried by hand; the tests use a practice server); the
+real language servers for Rust and Go (the ones for TypeScript and
+JavaScript and for Python, Pyright, were tried by hand; the tests use a
+practice server); the
 screenshot with a real browser, the real iOS simulator and Android emulator
 (the device tabs were written on a Mac with neither Xcode nor the Android
 tools; starting an emulator, touch through `adb` and `idb`, and light and

@@ -1,14 +1,18 @@
 import { Text } from '@codemirror/state';
 import { describe, expect, it } from 'vitest';
 import {
+  carried,
   changesOf,
   completionType,
   couldMean,
+  editsOfFile,
   firstLocation,
+  fixesOf,
   hoverText,
   offsetAt,
   pathInRoot,
   positionAt,
+  sameAddress,
   severityOf,
   uriOf,
 } from './lspText';
@@ -160,5 +164,126 @@ describe('what was typed against a completion', () => {
     expect(couldMean('practiceAlpha', '')).toBe(true);
     expect(couldMean('practiceAlpha', 'ord')).toBe(false);
     expect(couldMean('abc', 'cba')).toBe(false);
+  });
+});
+
+describe('edits made for an older text', () => {
+  const base = Text.of(['import os', '', 'x = HTTPEx', 'y = 2']);
+  const importEdit = { from: 9, to: 9, insert: '\nfrom fastapi import HTTPException' };
+
+  it('stay where they are when the text is the same', () => {
+    expect(carried(base, base, [importEdit])).toEqual([importEdit]);
+    expect(carried(base, Text.of(base.toJSON()), [importEdit])).toEqual([importEdit]);
+  });
+
+  it('stay where they are when the text changed after them', () => {
+    const now = Text.of(['import os', '', 'x = HTTPException', 'y = 2']);
+    expect(carried(base, now, [importEdit])).toEqual([importEdit]);
+    expect(apply(now, carried(base, now, [importEdit]))).toBe(
+      'import os\nfrom fastapi import HTTPException\n\nx = HTTPException\ny = 2',
+    );
+  });
+
+  it('move with the text when it changed before them', () => {
+    const now = Text.of(['import os', '', 'x = HTTPException', 'y = 2']);
+    const later = { from: base.length - 1, to: base.length, insert: '3' };
+    expect(apply(now, carried(base, now, [later]))).toBe('import os\n\nx = HTTPException\ny = 3');
+  });
+
+  it('are left out when they touch what changed', () => {
+    const now = Text.of(['import os', '', 'x = HTTPException', 'y = 2']);
+    // From inside the word that was being typed to past its end, which is where the text grew.
+    const inside = { from: 19, to: 23, insert: 'Other' };
+    expect(carried(base, now, [inside, importEdit])).toEqual([importEdit]);
+  });
+
+  it('are not led astray by letters that repeat around the change', () => {
+    const before = Text.of(['aaa', 'end']);
+    const after = Text.of(['aaaaa', 'end']);
+    const atEnd = { from: before.length, to: before.length, insert: '!' };
+    expect(apply(after, carried(before, after, [atEnd]))).toBe('aaaaa\nend!');
+    const atStart = { from: 0, to: 0, insert: '!' };
+    expect(apply(after, carried(before, after, [atStart]))).toBe('!aaaaa\nend');
+  });
+});
+
+describe('quick fixes', () => {
+  const here = 'file:///work/task/src/app.ts';
+  const isThisFile = (uri: string) => sameAddress(uri, here);
+  const edit = { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: 'import a;\n' };
+
+  it('tells one address from another however they are spelled', () => {
+    expect(sameAddress('file:///work/a%20b/c.ts', 'file:///work/a b/c.ts')).toBe(true);
+    expect(sameAddress('file:///C:/work/a.ts', 'file:///c:/work/a.ts')).toBe(true);
+    expect(sameAddress('file:///work/a.ts', 'file:///work/b.ts')).toBe(false);
+    expect(sameAddress('untitled:one', 'untitled:one')).toBe(false);
+  });
+
+  it('reads the edits to a file from either shape of a workspace edit', () => {
+    expect(editsOfFile({ changes: { [here]: [edit] } }, isThisFile)).toEqual({ edits: [edit], elsewhere: false });
+    expect(
+      editsOfFile({ documentChanges: [{ textDocument: { uri: here, version: 3 }, edits: [edit] }] }, isThisFile),
+    ).toEqual({ edits: [edit], elsewhere: false });
+    expect(editsOfFile(null, isThisFile)).toEqual({ edits: [], elsewhere: false });
+  });
+
+  it('says when an edit reaches other files', () => {
+    const other = 'file:///work/task/src/other.ts';
+    expect(editsOfFile({ changes: { [here]: [edit], [other]: [edit] } }, isThisFile)).toEqual({
+      edits: [edit],
+      elsewhere: true,
+    });
+    expect(editsOfFile({ changes: { [other]: [] } }, isThisFile).elsewhere).toBe(false);
+    // A file made, renamed or removed counts as another file.
+    expect(
+      editsOfFile(
+        {
+          documentChanges: [
+            { kind: 'create', uri: other },
+            { textDocument: { uri: here }, edits: [edit] },
+          ],
+        },
+        isThisFile,
+      ),
+    ).toEqual({ edits: [edit], elsewhere: true });
+  });
+
+  it('lists the fixes of an answer with the server’s own pick first', () => {
+    const fixes = fixesOf(
+      [
+        { title: 'Ignore this', kind: 'quickfix', edit: { changes: { [here]: [edit] } } },
+        { title: 'Add the import', kind: 'quickfix', isPreferred: true, edit: { changes: { [here]: [edit] } } },
+        { title: 'Add it everywhere', kind: 'quickfix.all', edit: { changes: { 'file:///work/task/b.ts': [edit] } } },
+        { title: 'Filled in later', kind: 'quickfix', data: 7 },
+      ],
+      isThisFile,
+    );
+    expect(fixes.map((fix) => fix.title)).toEqual([
+      'Add the import',
+      'Ignore this',
+      'Add it everywhere',
+      'Filled in later',
+    ]);
+    expect(fixes.map((fix) => fix.elsewhere)).toEqual([false, false, true, false]);
+    expect(fixes[0]).toMatchObject({ preferred: true, edits: [edit] });
+    expect(fixes[2]!.edits).toEqual([]);
+    expect(fixes[3]!.edits).toBeNull();
+  });
+
+  it('leaves out what is not a fix the editor can carry out', () => {
+    expect(fixesOf(null, isThisFile)).toEqual([]);
+    expect(
+      fixesOf(
+        [
+          { title: 'Organize imports', command: 'server.organize' },
+          { title: 'Run it', kind: 'quickfix', command: { title: 'Run it', command: 'server.run' } },
+          { title: 'Extract a function', kind: 'refactor.extract', edit: { changes: { [here]: [edit] } } },
+          { title: 'Not now', kind: 'quickfix', disabled: { reason: 'no' }, edit: { changes: { [here]: [edit] } } },
+          { title: 'Changes nothing', kind: 'quickfix', edit: { changes: {} } },
+          { title: ' ', edit: { changes: { [here]: [edit] } } },
+        ],
+        isThisFile,
+      ),
+    ).toEqual([]);
   });
 });

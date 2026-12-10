@@ -6,8 +6,10 @@ import { APP_FILE, expect, readIn, test, unique, type App, type Project } from '
 /**
  * Language servers in the editor, on the practice language server: the
  * practice agent started with `--lsp`. It serves files that end in
- * `.practice`; it marks every line with FIXME, completes three fixed words,
- * knows the word `limits`, and formats by taking spaces off the ends of lines.
+ * `.practice`; it marks every line with FIXME and knows two fixes for it,
+ * completes three fixed words, two of which need a `use` line at the top of
+ * the file as a name needs its import, knows the word `limits`, and formats
+ * by taking spaces off the ends of lines.
  * No real language server is started, and none is installed.
  */
 
@@ -48,12 +50,20 @@ const line = (app: App, number: number) => app.editor.locator('.cm-line').nth(nu
 /** A point inside the first word of a line: lines are as wide as the editor, so their middle is empty space. */
 const firstWord = { position: { x: 24, y: 9 } };
 
-/** Presses Enter on the first completion. The editor ignores a key that comes in the instant the list appears. */
+/** Takes the first completion with Tab. The editor ignores a key that comes in the instant the list appears. */
 async function takeFirstCompletion(app: App) {
   await expect(completions(app).first()).toBeVisible();
   await app.page.waitForTimeout(200);
-  await app.page.keyboard.press('Enter');
+  await app.page.keyboard.press('Tab');
 }
+
+/** The popup with the problem under the pointer or at the caret, and the fixes in it. */
+const problemPopup = (app: App) => app.page.locator('.cm-tooltip', { hasText: FIXME });
+const fixButton = (app: App, name: string) => app.page.locator('.cm-tooltip').getByRole('button', { name });
+const FIX = 'Write DONE in its place';
+const FIX_ELSEWHERE = 'Write DONE and note it in TODO.md';
+const NOT_HERE =
+  'This fix would change other files too. The editor applies a fix to the open file only, so this one cannot be applied here.';
 
 test.describe('Language servers', () => {
   test('LS-01 a problem is underlined, marked next to its line and listed in Problems; fixing it takes all three away', async ({
@@ -135,10 +145,10 @@ test.describe('Language servers', () => {
     await expect(completions(app)).toContainText(['practiceAlpha', 'practiceBeta', 'practiceGamma']);
     await expect(completions(app).first()).toContainText('practice word');
     // More letters narrow the list down without asking again.
-    await app.page.keyboard.type('cticeG');
+    await app.page.keyboard.type('cticeAl');
     await expect(completions(app)).toHaveCount(1);
     await takeFirstCompletion(app);
-    await expect(line(app, 1)).toHaveText('alpha practiceGamma');
+    await expect(line(app, 1)).toHaveText('alpha practiceAlpha');
     await expect(completions(app)).toHaveCount(0);
 
     // Typing is never held up: letters that fit no completion simply stay as typed.
@@ -460,6 +470,160 @@ test.describe('Language servers and windows', () => {
     await app.page.goto('about:blank');
     // The core closes the file for it: the server no longer knows the file, and has nothing to say about it.
     await expect.poll(() => hoverFromAnotherWindow(app, taskId, uri)).toBeNull();
+  });
+});
+
+test.describe('Language servers: imports and quick fixes', () => {
+  test('LS-16 a completion brings the line it needs at the top of the file along, sent with it or asked for when it is taken', async ({
+    app,
+    project,
+  }) => {
+    const shop = await practiceProject(project, { [NOTES]: 'alpha\nbeta\n' });
+    await openWithServer(app, shop);
+
+    // `practiceGamma` comes with its `use` line: the word and the line go in as one step.
+    await app.typeAtEndOf('beta', ' practiceG');
+    await takeFirstCompletion(app);
+    await expect(line(app, 1)).toHaveText('use practiceGamma');
+    await expect(line(app, 3)).toHaveText('beta practiceGamma');
+    await expect(app.page.getByText('Line 3, column 19', { exact: true })).toBeVisible();
+    // One step back takes both away again.
+    await app.page.keyboard.press('ControlOrMeta+z');
+    await expect(line(app, 1)).toHaveText('alpha');
+    await expect(line(app, 2)).toHaveText('beta practiceG');
+
+    // Taken again, and then once more: the line that is there already is not written twice.
+    await app.page.keyboard.press('Control+Space');
+    await takeFirstCompletion(app);
+    await expect(line(app, 1)).toHaveText('use practiceGamma');
+    await app.page.keyboard.type(' practiceG');
+    await takeFirstCompletion(app);
+    await expect(line(app, 3)).toHaveText('beta practiceGamma practiceGamma');
+    await expect(app.editor.locator('.cm-line', { hasText: /^use practiceGamma$/ })).toHaveCount(1);
+
+    // `practiceBeta` says what it needs only when asked for the rest of it: the line follows the word.
+    await app.page.keyboard.type(' practiceB');
+    await takeFirstCompletion(app);
+    await expect(line(app, 1)).toHaveText('use practiceBeta');
+    await expect(line(app, 2)).toHaveText('use practiceGamma');
+    await expect(line(app, 4)).toHaveText('beta practiceGamma practiceGamma practiceBeta');
+    // The caret stays behind the word that was taken, wherever the new line pushed it.
+    await app.page.keyboard.type('!');
+    await expect(line(app, 4)).toHaveText('beta practiceGamma practiceGamma practiceBeta!');
+
+    // What a completion is about is asked for too, and shown beside the list.
+    await app.page.keyboard.type(' practiceAl');
+    await expect(completions(app)).toHaveCount(1);
+    const about = app.page.locator('.cm-lsp-info');
+    await expect(about).toContainText(
+      'practiceAlpha is one of the three words the practice language server completes.',
+    );
+    // It is really to be read: nothing lies over it, and the list does not cut it off.
+    await expect
+      .poll(() =>
+        about.evaluate((info) => {
+          const box = info.getBoundingClientRect();
+          return info.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+        }),
+      )
+      .toBe(true);
+    // A word that needs no line brings none.
+    await takeFirstCompletion(app);
+    await expect(line(app, 4)).toHaveText('beta practiceGamma practiceGamma practiceBeta! practiceAlpha');
+    await expect(app.editor.locator('.cm-line', { hasText: /^use / })).toHaveCount(2);
+  });
+
+  test('LS-17 the popup of a problem offers the fixes the server knows; a press applies one to the file; a fix that reaches other files says why it cannot be applied', async ({
+    app,
+    project,
+  }) => {
+    const shop = await practiceProject(project, { [NOTES]: 'alpha\nbeta FIXME gamma\nlast\n' });
+    const taskId = await openWithServer(app, shop);
+    const folder = await app.folderOf(taskId);
+    await expect(underlines(app)).toHaveText('FIXME');
+
+    await underlines(app).hover();
+    await expect(problemPopup(app)).toContainText(FIXME);
+    await expect(fixButton(app, FIX)).toBeVisible();
+    // The second fix would also write into a file that is not open: it is named, and it is said why it is no button.
+    await expect(fixButton(app, FIX_ELSEWHERE)).toHaveCount(0);
+    const blocked = problemPopup(app).locator('.cm-fix-blocked');
+    await expect(blocked).toContainText(FIX_ELSEWHERE);
+    await expect(blocked).toContainText(NOT_HERE);
+    // The popup is drawn whole, over whatever is next to the code.
+    const whole = await problemPopup(app).evaluate((popup) => {
+      const box = popup.getBoundingClientRect();
+      const own = (x: number, y: number) => popup.contains(document.elementFromPoint(x, y));
+      return (
+        box.top >= 0 &&
+        box.bottom <= innerHeight &&
+        own(box.left + 6, box.top + 6) &&
+        own(box.right - 6, box.bottom - 6)
+      );
+    });
+    expect(whole).toBe(true);
+
+    await fixButton(app, FIX).click();
+    await expect(line(app, 2)).toHaveText('beta DONE gamma');
+    await expect(underlines(app)).toHaveCount(0);
+    await expect(problemsTab(app)).toHaveText('Problems');
+    await expect(problemPopup(app)).toBeHidden();
+    // The fix is an edit like any other: the line is yours, the file waits to be saved, and typing goes on.
+    await expect(app.editor.locator('.cm-line-you')).toHaveText('beta DONE gamma');
+    await expect(app.notSaved).toBeVisible();
+    await app.page.keyboard.type('!');
+    await expect(app.editor).toContainText('!');
+    await app.saveWithKeyboard();
+    expect(readIn(folder, NOTES)).toContain('DONE');
+    // Nothing was written anywhere else.
+    expect(readIn(folder, 'TODO.md')).toBe('');
+  });
+
+  test('LS-18 the keyboard reaches the fixes: a key opens them for the problem at the caret, Enter applies one, Escape closes them', async ({
+    app,
+    project,
+  }) => {
+    const shop = await practiceProject(project, { [NOTES]: 'alpha\nbeta FIXME gamma\nlast FIXME\n' });
+    await openWithServer(app, shop);
+    await expect(underlines(app)).toHaveCount(2);
+    const menu = app.page.getByRole('dialog', { name: 'Quick fixes for the problem at the caret' });
+
+    // The caret in the underlined word, then the key.
+    await underlines(app).first().click();
+    await app.page.keyboard.press('ControlOrMeta+.');
+    await expect(menu).toContainText(FIXME);
+    await expect(menu.getByRole('button', { name: FIX })).toBeFocused();
+    await expect(menu).toContainText(NOT_HERE);
+    // Escape closes the menu and gives the keyboard back to the code.
+    await app.page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(app.editor).toBeFocused();
+
+    // Opened again, Enter applies the fix that is in focus.
+    await app.page.keyboard.press('ControlOrMeta+.');
+    await expect(menu.getByRole('button', { name: FIX })).toBeFocused();
+    await app.page.keyboard.press('Enter');
+    await expect(line(app, 2)).toHaveText('beta DONE gamma');
+    await expect(menu).toBeHidden();
+    await expect(underlines(app)).toHaveCount(1);
+    await expect(app.editor).toBeFocused();
+
+    // The caret anywhere on a line with a problem is enough.
+    await app.editor.getByText('last').click();
+    await app.page.keyboard.press('Home');
+    await app.page.keyboard.press('ControlOrMeta+.');
+    await expect(menu.getByRole('button', { name: FIX })).toBeFocused();
+    await app.page.keyboard.press('Enter');
+    await expect(line(app, 3)).toHaveText('last DONE');
+    await expect(problemsTab(app)).toHaveText('Problems');
+
+    // On a line with no problem the key says so, in the status line.
+    await app.editor.getByText('alpha').click();
+    await app.page.keyboard.press('ControlOrMeta+.');
+    await expect(menu).toBeHidden();
+    await expect(
+      app.page.getByText('There is no problem at the caret to fix. Put the caret on an underlined place first.'),
+    ).toBeVisible();
   });
 });
 
