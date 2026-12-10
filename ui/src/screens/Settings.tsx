@@ -1,4 +1,5 @@
 import { ToolServers } from '../components/ToolServers';
+import { EditingSettings } from '../components/EditingSettings';
 import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import { recallCopy, rememberCopy } from '../core/kept';
@@ -685,6 +686,10 @@ export function Settings(): JSX.Element {
                     </For>
                   </select>
                 </div>
+                {/* What was shown last time may be from before the editor had these settings. */}
+                <Show when={known().editor}>
+                  {(editing) => <EditingSettings editing={editing()} onChanged={setKnown} />}
+                </Show>
                 <div class="stage-row setting-row">
                   <div class="setting-what">
                     <span class="name">Format files on save in new projects</span>

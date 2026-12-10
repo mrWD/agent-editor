@@ -1,0 +1,278 @@
+import { createSignal, createUniqueId, For, Show, type JSX } from 'solid-js';
+import {
+  readEndings,
+  readWidth,
+  WIDTH_PROBLEM,
+  type AcceptWith,
+  type Editing,
+  type Indent,
+  type IndentRule,
+} from '../core/editing';
+import { setSettings, type Settings } from '../core/settings';
+
+/**
+ * The rows of Settings about typing in the editor: which key takes a
+ * suggestion, the indentation of all files, and the rules that override it
+ * for the file endings they name. Each change is sent to the core as it is
+ * made; what the core refuses is said next to the row it was made in.
+ */
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const ACCEPT_KEYS: { value: AcceptWith; name: string }[] = [
+  { value: 'tab', name: 'Tab' },
+  { value: 'enter', name: 'Enter' },
+  { value: 'either', name: 'Tab or Enter' },
+];
+
+/** The two things that make an indentation: how wide, and tabs or spaces. */
+function IndentFields(props: {
+  /** What the fields are about, for their names: "all files", "js, ts". */
+  what: string;
+  indent: Indent;
+  disabled: boolean;
+  onChange: (indent: Indent) => void;
+  onProblem: (problem: string | null) => void;
+}): JSX.Element {
+  const typed = (text: string) => {
+    const size = readWidth(text);
+    if (size === null) return props.onProblem(WIDTH_PROBLEM);
+    props.onProblem(null);
+    if (size !== props.indent.size) props.onChange({ size, tabs: props.indent.tabs });
+  };
+  return (
+    <>
+      <input
+        class="field indent-width mono"
+        inputmode="numeric"
+        aria-label={`Width of the indentation of ${props.what}`}
+        title={props.indent.tabs ? 'How many columns wide a tab is shown' : 'How many spaces one step takes'}
+        disabled={props.disabled}
+        value={props.indent.size}
+        onChange={(event) => typed(event.currentTarget.value)}
+      />
+      <select
+        class="select-button"
+        aria-label={`Indent ${props.what} with`}
+        disabled={props.disabled}
+        onChange={(event) => props.onChange({ size: props.indent.size, tabs: event.currentTarget.value === 'tabs' })}
+      >
+        <option value="spaces" selected={!props.indent.tabs}>
+          Spaces
+        </option>
+        <option value="tabs" selected={props.indent.tabs}>
+          Tabs
+        </option>
+      </select>
+    </>
+  );
+}
+
+export function EditingSettings(props: {
+  editing: Editing;
+  /** Called with all the settings as they are after a change. */
+  onChanged: (now: Settings) => void;
+}): JSX.Element {
+  const [busy, setBusy] = createSignal(false);
+  /** What is wrong, by the row it was made in: "all", "new", or the place of a rule in the list. */
+  const [problems, setProblems] = createSignal<Record<string, string | undefined>>({});
+  /** True while the row for a new rule is open. */
+  const [adding, setAdding] = createSignal(false);
+  const [newEndings, setNewEndings] = createSignal('');
+  const [newIndent, setNewIndent] = createSignal<Indent>({ size: 2, tabs: false });
+  const acceptId = createUniqueId();
+  const newId = createUniqueId();
+
+  const say = (row: string, problem: string | null) => setProblems((now) => ({ ...now, [row]: problem ?? undefined }));
+  const indent = () => props.editing.indent;
+
+  /** Sends one change, and says next to its row what the core made of it. Answers whether it was taken. */
+  const send = async (row: string, change: Parameters<typeof setSettings>[0]): Promise<boolean> => {
+    if (busy()) return false;
+    setBusy(true);
+    try {
+      props.onChanged(await setSettings(change));
+      say(row, null);
+      return true;
+    } catch (error) {
+      say(row, message(error));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** The rules as they are, plain, with one of them changed or left out. */
+  const rulesWith = (at: number, rule: IndentRule | null): IndentRule[] =>
+    indent()
+      .rules.map((known, place) => (place === at ? rule : known))
+      .filter((known) => known !== null)
+      .map((known) => ({ extensions: [...known.extensions], size: known.size, tabs: known.tabs }));
+
+  const setAll = (all: Indent) => send('all', { indent: { ...all, rules: rulesWith(-1, null) } });
+  const setRule = (at: number, rule: IndentRule | null) =>
+    send(String(at), { indent: { size: indent().size, tabs: indent().tabs, rules: rulesWith(at, rule) } });
+
+  const typedEndings = (at: number, rule: IndentRule, text: string) => {
+    const extensions = readEndings(text);
+    if (extensions.length === 0) return say(String(at), 'A rule names at least one file ending, such as ts.');
+    void setRule(at, { ...rule, extensions });
+  };
+
+  const addRule = async () => {
+    const extensions = readEndings(newEndings());
+    if (extensions.length === 0) return say('new', 'Name at least one file ending, such as ts.');
+    const rules = [...rulesWith(-1, null), { extensions, ...newIndent() }];
+    if (await send('new', { indent: { size: indent().size, tabs: indent().tabs, rules } })) {
+      setAdding(false);
+      setNewEndings('');
+    }
+  };
+
+  const problemOf = (row: string) => (
+    <Show when={problems()[row]}>
+      <span class="fine bad" role="alert">
+        {problems()[row]}
+      </span>
+    </Show>
+  );
+
+  return (
+    <>
+      <div class="stage-row setting-row">
+        <div class="setting-what">
+          <label class="name" for={acceptId}>
+            Accept a suggestion with
+          </label>
+          <span class="soft">
+            The key that takes the suggestion picked in the list of completions. A key that does not take it keeps its
+            own job while the list is open: Enter starts a new line, Tab indents.
+          </span>
+          {problemOf('accept')}
+        </div>
+        <select
+          id={acceptId}
+          class="select-button"
+          disabled={busy()}
+          onChange={(event) => void send('accept', { acceptWith: event.currentTarget.value as AcceptWith })}
+        >
+          <For each={ACCEPT_KEYS}>
+            {(key) => (
+              <option value={key.value} selected={props.editing.acceptWith === key.value}>
+                {key.name}
+              </option>
+            )}
+          </For>
+        </select>
+      </div>
+
+      <div class="stage-row setting-row" role="group" aria-label="Indentation for all files">
+        <div class="setting-what">
+          <span class="name">Indentation for all files</span>
+          <span class="soft">
+            What a new or empty file is indented with, and what Tab writes in it. A file that is indented another way
+            already keeps its own, so no file is indented two ways; the line under the code says which is in use. With
+            tabs, the number is how wide a tab is shown.
+          </span>
+          {problemOf('all')}
+        </div>
+        <div class="indent-choice">
+          <IndentFields
+            what="all files"
+            indent={indent()}
+            disabled={busy()}
+            onChange={(all) => void setAll(all)}
+            onProblem={(problem) => say('all', problem)}
+          />
+        </div>
+      </div>
+
+      <For each={indent().rules}>
+        {(rule, at) => (
+          <div class="stage-row setting-row" role="group" aria-label={`Indentation for ${rule.extensions.join(', ')}`}>
+            <div class="setting-what">
+              <input
+                class="field mono indent-endings"
+                aria-label="File endings of this rule"
+                title="File endings without the dot, or whole file names such as Makefile, parted by commas"
+                spellcheck={false}
+                disabled={busy()}
+                value={rule.extensions.join(', ')}
+                onChange={(event) => typedEndings(at(), rule, event.currentTarget.value)}
+              />
+              {problemOf(String(at()))}
+            </div>
+            <div class="indent-choice">
+              <IndentFields
+                what={rule.extensions.join(', ')}
+                indent={rule}
+                disabled={busy()}
+                onChange={(changed) => void setRule(at(), { ...changed, extensions: rule.extensions })}
+                onProblem={(problem) => say(String(at()), problem)}
+              />
+              <button type="button" class="btn small ghost" disabled={busy()} onClick={() => void setRule(at(), null)}>
+                Remove
+              </button>
+            </div>
+          </div>
+        )}
+      </For>
+
+      <div class="stage-row setting-row">
+        <span class="setting-what soft">
+          A rule gives the files whose endings it names an indentation of their own, in place of the one for all files.
+          An ending is written without its dot; a whole file name, such as Makefile, works too.
+        </span>
+        <button
+          type="button"
+          class="btn small"
+          aria-expanded={adding()}
+          onClick={() => {
+            say('new', null);
+            setAdding(!adding());
+          }}
+        >
+          Add a rule
+        </button>
+        <Show when={adding()}>
+          <form
+            class="card auto-form setting-form"
+            aria-label="A new rule of indentation"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void addRule();
+            }}
+          >
+            <label for={newId}>File endings, parted by commas</label>
+            <input
+              id={newId}
+              class="field mono"
+              placeholder="java, kt"
+              spellcheck={false}
+              value={newEndings()}
+              onInput={(event) => setNewEndings(event.currentTarget.value)}
+            />
+            <div class="indent-choice">
+              <IndentFields
+                what="the new rule"
+                indent={newIndent()}
+                disabled={busy()}
+                onChange={setNewIndent}
+                onProblem={(problem) => say('new', problem)}
+              />
+            </div>
+            {problemOf('new')}
+            <div class="actions">
+              <button type="submit" class="btn primary" disabled={busy()}>
+                Add the rule
+              </button>
+              <button type="button" class="btn ghost" onClick={() => setAdding(false)}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        </Show>
+      </div>
+    </>
+  );
+}
