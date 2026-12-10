@@ -771,7 +771,22 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   by who wrote them since the last review, the agent or you; "Keep" accepts
   the agent's lines, "Undo" takes them back and leaves yours. The agent is told what you changed by hand, and its turn stops
   when you start typing in the code. Files and folders are made, renamed and
-  deleted from the tree; a deleted one can be put back. The tree follows the
+  deleted from the tree; a deleted one can be put back. A new file or folder
+  goes where it was asked for: the row of a folder has a button for each,
+  and the two buttons at the head of the tree make theirs next to what is
+  picked (in the folder pressed last, beside the open file, in the top
+  folder after a press on the empty ground). A file or a folder is moved by
+  dragging it onto a folder, onto a file in that folder, or onto the empty
+  ground for the top folder: where it would land is marked, a closed folder
+  opens when something is held over it, Escape gives the drag up, and what
+  cannot be (a folder into itself, a move to where it already is) is simply
+  not offered. From the keyboard, Cmd/Ctrl+X on a row cuts it and Cmd/Ctrl+V
+  on another row pastes it there. A move is a rename to the core: open tabs,
+  the marks of who wrote what and the note to the agent follow, and a name
+  that is taken says so. Dragging is done with pointer events, not the
+  browser's own drag and drop, which the desktop app's window keeps for
+  itself; dropping files from the system's file manager into the tree is not
+  there. The tree follows the
   disk: what a command in the terminal, an agent or another program makes,
   renames or removes in the task's folder shows within about a second, in the
   top folder and in every folder that is open, and nothing that was open
