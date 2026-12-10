@@ -26,6 +26,11 @@ export type ApiOperation = {
   responses: string[];
   /** Against the base, when the two were compared. */
   change: 'new' | 'changed' | null;
+  /**
+   * For an operation of GraphQL: what kind it is. Its `id` is the kind and the field, such as
+   * `query orders`; its method and its path are those of every other operation of the service.
+   */
+  graphql?: 'query' | 'mutation';
 };
 
 export type ContractChange = { operation: string; level: 'breaking' | 'careful' | 'safe'; text: string };
@@ -33,14 +38,19 @@ export type ContractChange = { operation: string; level: 'breaking' | 'careful' 
 export type ApiState = {
   /** Where requests go. `null` when no service is known. */
   address: string | null;
-  source: { kind: 'file' | 'service'; where: string } | null;
+  /** `graphql` is a running service that was asked for its schema, at the path `where`. */
+  source: { kind: 'file' | 'service' | 'graphql'; where: string } | null;
   title: string;
   version: string;
   /** What stands before every path of the description. */
   prefix: string;
   operations: ApiOperation[];
   note: string | null;
-  contract: { against: string; changes: ContractChange[] } | null;
+  /**
+   * `touches` is for GraphQL, where a change of a type is said once, under the type: by
+   * operation, the types that changed among what it takes and gives.
+   */
+  contract: { against: string; changes: ContractChange[]; touches?: Record<string, string[]> } | null;
   contractNote: string | null;
   settings: { address: string; spec: string; base: string; headers: [string, string][] };
   /** The requests kept together for the project. */
@@ -72,6 +82,8 @@ export type ApiAnswer = {
   statuses?: number[] | null;
   /** The trace the request named: what the service did for it is asked for by this. */
   trace?: string | null;
+  /** What an answer of GraphQL says went wrong, in its body. `null` when it says nothing did. */
+  errors?: string[] | null;
   /** When the request went out and when its answer was read, in microseconds since 1970: of many sendings, the first and the last. */
   at?: { from: number; to: number } | null;
   sent: { method: string; url: string };
@@ -158,6 +170,10 @@ export type ApiDifference = { path: string; base: string | null; task: string | 
 export type ApiRunRow = {
   method: string;
   path: string;
+  /** What a request of GraphQL asks, such as `query orders`. */
+  name?: string;
+  /** What the task's answer to a request of GraphQL says went wrong, in its body. */
+  errors?: string[];
   task: ApiSide;
   base: ApiSide | null;
   /** How the two answers compare. `null` when the set went to the task alone. */
@@ -214,6 +230,9 @@ export type ApiDraft = {
   /** Headers of this request alone, a line each. */
   headers: string;
   body: string;
+  /** For an operation of GraphQL, in place of the body: the document, and its variables as JSON. */
+  document?: string;
+  variables?: string;
 };
 
 /** The request that is not in the description: any method and any path. */
@@ -228,7 +247,175 @@ export function draftOf(operation: ApiOperation): ApiDraft {
     // An optional filter starts empty: its example would narrow the answer unasked.
     if (parameter.required && parameter.example) values[valueKey(parameter)] = parameter.example;
   }
+  if (operation.graphql) return { values, headers: '', body: '', ...graphqlStart(operation.body?.example ?? '') };
   return { values, headers: '', body: operation.body?.example ?? '' };
+}
+
+// ----- a request of GraphQL -----
+
+/** The document and the variables an operation of GraphQL starts from, out of the body the core made for it. */
+function graphqlStart(example: string): { document: string; variables: string } {
+  try {
+    const made = JSON.parse(example) as { query?: unknown; variables?: unknown };
+    const given = made.variables && typeof made.variables === 'object' ? made.variables : {};
+    return {
+      document: typeof made.query === 'string' ? made.query : '',
+      variables: Object.keys(given).length > 0 ? JSON.stringify(given, null, 2) : '',
+    };
+  } catch {
+    return { document: '', variables: '' };
+  }
+}
+
+/** What stands before the next thing of a document: spaces, commas and comments. */
+const skipped = (text: string) => text.replace(/^(?:[\s,\uFEFF]+|#[^\n]*)+/, '');
+
+/** What follows the brackets a text starts with. A bracket inside a text in quotes is not one. */
+function pastBrackets(text: string): string | null {
+  let [depth, quoted, escaped] = [0, false, false];
+  for (let at = 0; at < text.length; at++) {
+    const sign = text[at];
+    if (escaped) escaped = false;
+    else if (sign === '\\' && quoted) escaped = true;
+    else if (sign === '"') quoted = !quoted;
+    else if (sign === '(' && !quoted) depth++;
+    else if (sign === ')' && !quoted) {
+      if (depth === 0) return null;
+      if (--depth === 0) return text.slice(at + 1);
+    }
+  }
+  return null;
+}
+
+const NAME = /^[_A-Za-z][_0-9A-Za-z]*/;
+
+/**
+ * What a document asks: `query`, `mutation` or `subscription`, and the first field it asks for.
+ * `null` for a text that is not a document. The core reads a document the same way.
+ */
+export function graphqlAsks(document: string): { kind: string; field: string } | null {
+  let rest = skipped(document);
+  let kind = 'query';
+  if (!rest.startsWith('{')) {
+    const said = NAME.exec(rest)?.[0];
+    if (said !== 'query' && said !== 'mutation' && said !== 'subscription') return null;
+    kind = said;
+    rest = skipped(rest.slice(said.length));
+    // The name of the operation, its variables and its directives: none of them is the field.
+    rest = skipped(rest.slice(NAME.exec(rest)?.[0].length ?? 0));
+    if (rest.startsWith('(')) {
+      const after = pastBrackets(rest);
+      if (after === null) return null;
+      rest = skipped(after);
+    }
+    while (rest.startsWith('@')) {
+      const directive = NAME.exec(rest.slice(1))?.[0];
+      if (!directive) return null;
+      rest = skipped(rest.slice(1 + directive.length));
+      if (rest.startsWith('(')) {
+        const after = pastBrackets(rest);
+        if (after === null) return null;
+        rest = skipped(after);
+      }
+    }
+  }
+  if (!rest.startsWith('{')) return null;
+  rest = skipped(rest.slice(1));
+  const first = NAME.exec(rest)?.[0];
+  if (!first) return null;
+  // `mine: orders` asks for `orders` and calls it `mine`.
+  const after = skipped(rest.slice(first.length));
+  if (!after.startsWith(':')) return { kind, field: first };
+  const field = NAME.exec(skipped(after.slice(1)))?.[0];
+  return field ? { kind, field } : null;
+}
+
+/**
+ * What a request asks, when its body is the body of a request of GraphQL: `{"query": "…"}` with a
+ * document in it. `null` for any other request.
+ */
+export function graphqlOf(request: Pick<ApiRequest, 'method' | 'body'>): { kind: string; field: string } | null {
+  if (request.method.toUpperCase() !== 'POST' || !request.body.trimStart().startsWith('{')) return null;
+  try {
+    const sent = JSON.parse(request.body) as { query?: unknown };
+    return typeof sent.query === 'string' ? graphqlAsks(sent.query) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The request a draft of GraphQL makes: the document, the variables, and the two as the body
+ * they go in. `problem` says why it cannot be sent as it is.
+ */
+export function graphqlRequest(draft: Pick<ApiDraft, 'document' | 'variables'>): {
+  query: string;
+  variables: Record<string, unknown>;
+  body: string;
+  problem: string | null;
+} {
+  const query = draft.document ?? '';
+  const typed = (draft.variables ?? '').trim();
+  const refused = (problem: string) => ({ query, variables: {}, body: '', problem });
+  if (query.trim() === '') return refused('Write the document: a query or a mutation');
+  let variables: Record<string, unknown> = {};
+  if (typed !== '') {
+    let read: unknown;
+    try {
+      read = JSON.parse(typed);
+    } catch (error) {
+      return refused(`The variables are not JSON: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (read === null || typeof read !== 'object' || Array.isArray(read))
+      return refused('The variables are an object of JSON, such as {"id": 7}');
+    variables = read as Record<string, unknown>;
+  }
+  const whole = Object.keys(variables).length > 0 ? { query, variables } : { query };
+  return { query, variables, body: JSON.stringify(whole), problem: null };
+}
+
+/**
+ * How something that is asked of the API is shown in a list: a word in a tag and a name beside
+ * it. A request of GraphQL is shown by what it asks, `query` and `orders`: its method and its
+ * path are those of every other. `tone` is the method the tag is coloured as.
+ */
+export type ApiShown = { tag: string; tone: string; name: string };
+
+const asGraphql = (kind: string, field: string): ApiShown => ({
+  tag: kind,
+  tone: kind === 'query' ? 'GET' : 'POST',
+  name: field,
+});
+
+export function operationShown(operation: Pick<ApiOperation, 'id' | 'method' | 'path' | 'graphql'>): ApiShown {
+  if (operation.graphql) return asGraphql(operation.graphql, operation.id.slice(operation.graphql.length + 1));
+  return { tag: operation.method, tone: operation.method, name: operation.path };
+}
+
+export function requestShown(request: Pick<ApiRequest, 'method' | 'path' | 'body'>): ApiShown {
+  const asked = graphqlOf(request);
+  return asked ? asGraphql(asked.kind, asked.field) : { tag: request.method, tone: request.method, name: request.path };
+}
+
+/** The same for a row of a run: the core has said what a request of GraphQL asks. */
+export function rowShown(row: Pick<ApiRunRow, 'method' | 'path' | 'name'>): ApiShown {
+  const [kind, field] = (row.name ?? '').split(' ');
+  return kind && field ? asGraphql(kind, field) : { tag: row.method, tone: row.method, name: row.path };
+}
+
+/** "GET /orders/7", or "query orders": what a request is called in a sentence. */
+export const shownName = (shown: ApiShown) => `${shown.tag} ${shown.name}`;
+
+/** "1 error" or "3 errors": what an answer of GraphQL says of itself, beside its status. */
+export const errorsWords = (errors: string[]) => (errors.length === 1 ? '1 error' : `${errors.length} errors`);
+
+/**
+ * How an answer stands. One of GraphQL that says in its body that it failed did not work,
+ * whatever its status: such a service answers 200 to a request it refused.
+ */
+export function answerTone(answer: Pick<ApiAnswer, 'status' | 'errors'>): ReturnType<typeof statusTone> {
+  const tone = statusTone(answer.status);
+  return (answer.errors ?? []).length > 0 && tone === 'good' ? 'refused' : tone;
 }
 
 /** A piece of a path, with everything that would mean something else written out. */
@@ -380,12 +567,16 @@ export function shownBody(answer: Pick<ApiAnswer, 'kind' | 'body'>): string {
   }
 }
 
-/** The operations that match what was typed into the filter: every word is in the method, the path, the summary or a tag. */
+/**
+ * The operations that match what was typed into the filter: every word is in the method, the path,
+ * the summary or a tag, or in the kind and the field of an operation of GraphQL.
+ */
 export function matching(operations: ApiOperation[], filter: string): ApiOperation[] {
   const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return operations;
   return operations.filter((operation) => {
-    const text = `${operation.method} ${operation.path} ${operation.summary} ${operation.tags.join(' ')}`.toLowerCase();
+    const named = operation.graphql ? operation.id : `${operation.method} ${operation.path}`;
+    const text = `${named} ${operation.summary} ${operation.tags.join(' ')}`.toLowerCase();
     return words.every((word) => text.includes(word));
   });
 }
@@ -433,6 +624,8 @@ export function answerForAgent(
   breakdown: ApiBreakdown | null = null,
   profile: ApiProfile | null = null,
   against: ProfileChange | null = null,
+  /** What the request is called when its method and its path do not tell it: `query orders`. */
+  called: string | null = null,
 ): { title: string; text: string } {
   const secret = new Set(kept.map(([name]) => name.toLowerCase()));
   const lines = [`${answer.sent.method} ${answer.sent.url}`];
@@ -440,23 +633,31 @@ export function answerForAgent(
   for (const [name, value] of sent.headers) if (!secret.has(name.toLowerCase())) lines.push(`${name}: ${value}`);
   if (sent.body.trim() !== '') lines.push('', sent.body.trim());
   const body = answer.kind === 'binary' ? `(${sizeWords(answer.size)} that are not text)` : shownBody(answer);
+  const failed = (answer.errors ?? []).length > 0;
   const cut = body.length > MOST_FOR_AGENT;
   lines.push(
     '',
-    `Answered ${answer.status}${answer.reason ? ` ${answer.reason}` : ''} in ${tookWords(answer.took)}${sentMany(answer)}:`,
+    `Answered ${answer.status}${answer.reason ? ` ${answer.reason}` : ''}${failed ? `, with ${errorsWords(answer.errors!)} in the body,` : ''} in ${tookWords(answer.took)}${sentMany(answer)}:`,
     cut ? `${body.slice(0, MOST_FOR_AGENT)}\n… (cut: the answer is ${sizeWords(answer.size)})` : body,
   );
   if (breakdown) lines.push('', ...breakdownForAgent(breakdown));
   if (profile) lines.push('', ...profileForAgent(profile));
   if (against) lines.push('', ...profileChangeForAgent(against));
   const where = answer.sent.url.replace(/^https?:\/\/[^/]+/, '');
-  return { title: `${answer.sent.method} ${where.split('?')[0]} answered ${answer.status}`, text: lines.join('\n') };
+  const name = called ?? `${answer.sent.method} ${where.split('?')[0]}`;
+  return { title: `${name} answered ${failed ? 'with errors' : answer.status}`, text: lines.join('\n') };
 }
 
 // ----- a request sent many times, and a set of requests against the base -----
 
 /** Whether sending a request may change what the service keeps. A reading can be sent any number of times. */
 export const changesData = (method: string) => !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
+
+/** The same of a whole request: a query of GraphQL is a reading though it goes by POST. */
+export function requestChangesData(request: Pick<ApiRequest, 'method' | 'body'>): boolean {
+  const asked = graphqlOf(request);
+  return asked ? asked.kind !== 'query' : changesData(request.method);
+}
 
 /** The fastest, the middle and the slowest of some times. `null` when there are none. */
 export function spread(times: number[]): { min: number; median: number; max: number } | null {
@@ -624,16 +825,19 @@ export function runForAgent(run: ApiRun): { title: string; text: string } {
     '',
   );
   for (const row of run.rows) {
-    const name = `${row.method} ${row.path}`;
+    const name = shownName(rowShown(row));
+    // An answer of GraphQL that failed says so in its body, under a status that says all is well.
+    const failed =
+      (row.errors ?? []).length > 0 ? [`  The task's answer says it failed: ${row.errors!.join('; ')}`] : [];
     if (!row.base) {
       const status = row.task.status === null ? '' : `, answered ${row.task.status}`;
-      lines.push(`${name}: ${sideWords(row.task)}${status}`);
+      lines.push(`${name}: ${sideWords(row.task)}${status}`, ...failed);
       continue;
     }
     const change = timeChange(row.base.times, row.task.times);
     const doubt = change?.doubt ? ` (${doubtWords[change.doubt]})` : '';
     const said = change ? `, ${change.words}${doubt}` : '';
-    lines.push(`${name}: base ${sideWords(row.base)}, task ${sideWords(row.task)}${said}.`);
+    lines.push(`${name}: base ${sideWords(row.base)}, task ${sideWords(row.task)}${said}.`, ...failed);
     if (row.base.split && row.task.split)
       lines.push(`  Database: ${splitWords(row.base.split)} in the base; ${splitWords(row.task.split)} in the task.`);
     const moving = (row.unsteady ?? []).length > 0 ? ` (${row.unsteady!.join(', ')})` : '';

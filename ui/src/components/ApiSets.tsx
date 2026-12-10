@@ -13,17 +13,21 @@ import {
   answersSummary,
   answersWord,
   budgetWords,
-  changesData,
   differencePlace,
   differenceWords,
   doubtWords,
+  errorsWords,
   msWords,
   parseIgnore,
   queriesChange,
   rangeWords,
+  requestChangesData,
+  requestShown,
+  rowShown,
   runForAgent,
   runWords,
   screenRunWords,
+  shownName,
   splitWords,
   spread,
   timeChange,
@@ -117,7 +121,7 @@ export function ApiSets(props: {
   const sets = () => props.api()?.sets ?? [];
   const set = (): ApiSet | null => sets().find((one) => one.name === picked()) ?? sets()[0] ?? null;
   const run = (): ApiRun | null => (set() ? (runs()[set()!.name] ?? null) : null);
-  const writes = createMemo(() => (set()?.requests ?? []).filter((one) => changesData(one.method)).length);
+  const writes = createMemo(() => (set()?.requests ?? []).filter(requestChangesData).length);
 
   onMount(() => {
     const stop = core.onEvent((event) => {
@@ -246,10 +250,19 @@ export function ApiSets(props: {
       <>
         <tr>
           <th scope="row">
-            <span class="api-method mono" data-method={row.one.method}>
-              {row.one.method}
+            <span class="api-method mono" data-method={rowShown(row.one).tone}>
+              {rowShown(row.one).tag}
             </span>
-            <span class="mono api-run-path">{row.one.path}</span>
+            <span class="mono api-run-path">{rowShown(row.one).name}</span>
+            <Show when={(row.one.errors ?? []).length > 0}>
+              <span
+                class="tag"
+                data-tone="refused"
+                title={`The task's answer says in its body that the request failed: ${row.one.errors!.join('; ')}`}
+              >
+                {errorsWords(row.one.errors!)}
+              </span>
+            </Show>
           </th>
           <Show
             when={row.compared && row.one.base}
@@ -308,10 +321,7 @@ export function ApiSets(props: {
           <tr class="api-run-under">
             <td colSpan={5}>
               <Show when={(row.one.differences ?? []).length > 0}>
-                <ul
-                  class="api-differences"
-                  aria-label={`Where the answers to ${row.one.method} ${row.one.path} differ`}
-                >
+                <ul class="api-differences" aria-label={`Where the answers to ${shownName(rowShown(row.one))} differ`}>
                   <For each={row.one.differences}>
                     {(one) => (
                       <li>
@@ -390,18 +400,18 @@ export function ApiSets(props: {
               <For each={now().requests}>
                 {(one) => (
                   <li>
-                    <span class="api-method mono" data-method={one.method}>
-                      {one.method}
+                    <span class="api-method mono" data-method={requestShown(one).tone}>
+                      {requestShown(one).tag}
                     </span>
-                    <span class="mono api-run-path">{one.path}</span>
-                    <Show when={changesData(one.method)}>
+                    <span class="mono api-run-path">{requestShown(one).name}</span>
+                    <Show when={requestChangesData(one)}>
                       <span class="tag">changes data</span>
                     </Show>
                     <span class="grow" />
                     <button
                       type="button"
                       class="btn small ghost"
-                      aria-label={`Take out of the set: ${one.method} ${one.path}`}
+                      aria-label={`Take out of the set: ${shownName(requestShown(one))}`}
                       disabled={going()}
                       onClick={() => void keep({ requests: now().requests.filter((other) => other !== one) })}
                     >

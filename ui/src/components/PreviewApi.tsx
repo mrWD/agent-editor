@@ -4,20 +4,24 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Sh
 import {
   ANY,
   answerForAgent,
+  answerTone,
   bodyProblem,
   contractWords,
   deployedWords,
   draftOf,
+  errorsWords,
+  graphqlRequest,
   guessKind,
   levelWord,
   matching,
+  operationShown,
   profileChange,
   requestHeaders,
   requestPath,
   runsWords,
   shownBody,
+  shownName,
   sizeWords,
-  statusTone,
   taskFromMeasure,
   tasksFromMeasure,
   tookWords,
@@ -246,8 +250,18 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     remember(TASK_DRAFT, { ...made, taskId });
     location.hash = '#/';
   };
-  const changesOf = (id: string): ContractChange[] =>
-    api()?.contract?.changes.filter((one) => one.operation === id) ?? [];
+  /**
+   * What the task changed in one operation. For one of GraphQL, the changes of the types it
+   * gives and takes are among them: those are said once, under the type, and not under each operation.
+   */
+  const changesOf = (id: string): (ContractChange & { of?: string })[] => {
+    const contract = api()?.contract;
+    const types = contract?.touches?.[id] ?? [];
+    return (contract?.changes ?? []).flatMap((one) => {
+      if (one.operation === id) return [one];
+      return types.includes(one.operation) ? [{ ...one, of: one.operation }] : [];
+    });
+  };
 
   /** A task for each thing the measurement of the answer on show found to work on. Empty with fewer than two. */
   const eachThing = () => {
@@ -309,9 +323,19 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
   const request = createMemo(() => {
     const one = operation();
     if (!one) return { method: free().method, path: free().path.trim(), missing: [] as string[] };
+    // Every operation of GraphQL goes to the one path its schema was asked at.
+    if (one.graphql) return { method: 'POST', path: one.path, missing: [] as string[] };
     return { method: one.method, ...requestPath(api()?.prefix ?? '', one, draft()) };
   });
+  /** The operation on show is one of GraphQL: it is written as a document and variables, not as a path and a body. */
+  const asGraphql = () => Boolean(operation()?.graphql);
+  /** What the draft on show asks, for an operation of GraphQL. */
+  const asked = createMemo(() => graphqlRequest(draft()));
   const takesBody = () => (operation() ? operation()!.body !== null : !['GET', 'HEAD'].includes(free().method));
+  /** The body the request on show goes with. */
+  const bodyNow = () => (asGraphql() ? asked().body : takesBody() ? draft().body : '');
+  /** What the request on show is called when its method and its path do not tell it. */
+  const called = () => (operation()?.graphql ? shownName(operationShown(operation()!)) : null);
   /** Why the request cannot be sent yet, in words. `null` when it can. */
   const refusal = (): string | null => {
     if (!api()?.address) return 'Give the address of the service first';
@@ -319,6 +343,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     if (!request().path.startsWith('/')) return 'The path starts with /';
     const made = requestHeaders(operation(), draft());
     if (made.problem) return made.problem;
+    if (asGraphql()) return asked().problem;
     const kind = made.headers.find(([name]) => name.toLowerCase() === 'content-type')?.[1] ?? guessKind(draft().body);
     return takesBody() ? bodyProblem(kind, draft().body) : null;
   };
@@ -328,8 +353,10 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     if (sending() || refusal() || !address) return;
     const at = key();
     const { method, path } = request();
-    const body = takesBody() ? draft().body : '';
+    const body = bodyNow();
     const { headers } = requestHeaders(operation(), { ...draft(), body });
+    // A request of GraphQL is given to the core as what it is: the core then reads the answer as one.
+    const graphql = asGraphql() ? { query: asked().query, variables: asked().variables } : undefined;
     setSending(true);
     setSendProblem(null);
     setHanded(null);
@@ -341,6 +368,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
         path,
         headers,
         body,
+        graphql,
         times: times(),
       });
       setAnswers((before) => ({ ...before, [at]: got }));
@@ -353,12 +381,14 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
           .then((found) => setTraces((before) => ({ ...before, [at]: { ...found, of: named } })))
           .catch(() => undefined);
       // And what Sentry has of the same endpoint where the app is deployed, for a project joined to one of Sentry's.
+      // Not for GraphQL: every operation of it is one endpoint there, and its time says nothing of this one.
       const template = operation() ? `${api()?.prefix ?? ''}${operation()!.path}` : '';
-      const asked = `${got.sent.method} ${got.sent.url}`;
-      void core
-        .request<ApiDeployed>('sentry.times', { taskId, method, path, template })
-        .then((found) => setDeployed((before) => ({ ...before, [at]: { found, of: asked } })))
-        .catch((error) => setDeployed((before) => ({ ...before, [at]: { found: said(error), of: asked } })));
+      const sentTo = `${got.sent.method} ${got.sent.url}`;
+      if (!graphql)
+        void core
+          .request<ApiDeployed>('sentry.times', { taskId, method, path, template })
+          .then((found) => setDeployed((before) => ({ ...before, [at]: { found, of: sentTo } })))
+          .catch((error) => setDeployed((before) => ({ ...before, [at]: { found: said(error), of: sentTo } })));
       // The same for the sampler of a Python service: it knows the request only by its time.
       const when = got.at;
       if (when)
@@ -383,6 +413,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
       traced()?.breakdown ?? null,
       profiled(),
       against(),
+      called(),
     );
     addShown(taskId, made.title, made.text);
     setHanded(made.title);
@@ -395,7 +426,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
   const cannotKeep = (): string | null => {
     if (request().missing.length > 0) return `Fill in ${request().missing.join(', ')} in the path`;
     if (!request().path.startsWith('/')) return 'The path starts with /';
-    return requestHeaders(operation(), draft()).problem;
+    return requestHeaders(operation(), draft()).problem ?? (asGraphql() ? asked().problem : null);
   };
   const startAdding = () => {
     setAdded(null);
@@ -405,7 +436,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
   const addToSet = async () => {
     const choice = adding();
     if (!choice || cannotKeep()) return;
-    const body = takesBody() ? draft().body : '';
+    const body = bodyNow();
     const { headers } = requestHeaders(operation(), { ...draft(), body });
     const one = { method: request().method, path: request().path, headers, body };
     const into = sets().find((set) => set.name === choice.to);
@@ -473,6 +504,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     const source = api()?.source;
     if (!source) return null;
     const named = [api()!.title, api()!.version].filter(Boolean).join(' ');
+    if (source.kind === 'graphql') return `GraphQL, as the service gives its schema at ${source.where}`;
     const from = source.kind === 'file' ? `read from ${source.where}` : `as the service gives it at ${source.where}`;
     return `${named || 'The API'}, ${from}`;
   };
@@ -496,11 +528,11 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                 setAdded(null);
               }}
             >
-              <span class="api-method mono" data-method={shown().method}>
-                {shown().method}
+              <span class="api-method mono" data-method={operationShown(shown()).tone}>
+                {operationShown(shown()).tag}
               </span>
               <span class="api-path mono" classList={{ old: shown().deprecated }}>
-                {shown().path}
+                {operationShown(shown()).name}
               </span>
               <Show when={shown().change}>
                 {(mark) => (
@@ -608,10 +640,10 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
         {(one) => (
           <>
             <h2 class="api-title">
-              <span class="api-method mono" data-method={one().method}>
-                {one().method}
+              <span class="api-method mono" data-method={operationShown(one()).tone}>
+                {operationShown(one()).tag}
               </span>
-              <span class="mono">{one().path}</span>
+              <span class="mono">{operationShown(one()).name}</span>
               <Show when={one().deprecated}>
                 <span class="tag">deprecated</span>
               </Show>
@@ -627,6 +659,9 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                       <span class="tag" data-level={change.level}>
                         {levelWord[change.level]}
                       </span>
+                      <Show when={change.of}>
+                        <span class="mono api-change-op">{change.of}</span>
+                      </Show>
                       <Marked text={change.text} />
                     </li>
                   )}
@@ -666,7 +701,34 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
         )}
       </Show>
 
-      <Show when={takesBody()}>
+      <Show when={asGraphql()}>
+        <label class="api-label" for={`api-document-${taskId}`}>
+          Document
+          <span class="fine"> what is asked for, in GraphQL</span>
+        </label>
+        <textarea
+          id={`api-document-${taskId}`}
+          class="api-text mono"
+          rows={Math.min(22, Math.max(4, (draft().document ?? '').split('\n').length + 1))}
+          spellcheck={false}
+          value={draft().document ?? ''}
+          onInput={(event) => change({ document: event.currentTarget.value })}
+        />
+        <label class="api-label" for={`api-variables-${taskId}`}>
+          Variables
+          <span class="fine"> as JSON; one that is left out takes the value the schema has for it</span>
+        </label>
+        <textarea
+          id={`api-variables-${taskId}`}
+          class="api-text mono"
+          rows={Math.min(10, Math.max(2, (draft().variables ?? '').split('\n').length + 1))}
+          spellcheck={false}
+          placeholder="{}"
+          value={draft().variables ?? ''}
+          onInput={(event) => change({ variables: event.currentTarget.value })}
+        />
+      </Show>
+      <Show when={takesBody() && !asGraphql()}>
         <label class="api-label" for={`api-body-${taskId}`}>
           Body
           <span class="fine"> {operation()?.body?.kind ?? ''}</span>
@@ -804,8 +866,9 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
         {(got) => (
           <section class="api-answer" aria-label="Answer">
             <div class="api-answer-head">
-              <span class="tag mono" data-tone={statusTone(got().status)}>
+              <span class="tag mono" data-tone={answerTone(got())}>
                 {got().status} {got().reason}
+                {(got().errors ?? []).length > 0 ? `, ${errorsWords(got().errors!)}` : ''}
               </span>
               <span class="fine">
                 {(got().runs ?? []).length > 1 ? runsWords(got().runs!) : tookWords(got().took)} ·{' '}
@@ -825,6 +888,16 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                 Show it to the agent
               </button>
             </div>
+            <Show when={(got().errors ?? []).length > 0}>
+              <div class="banner danger api-errors" role="alert">
+                <span class="grow">
+                  The service answered {got().status} and says in the body that the request failed:
+                  <ul aria-label="What the service says went wrong">
+                    <For each={got().errors}>{(error) => <li>{error}</li>}</For>
+                  </ul>
+                </span>
+              </div>
+            </Show>
             <Show when={deployedLine()}>{(line) => <p class="fine api-deployed">{line()}</p>}</Show>
             <Show when={traced()}>
               {(found) => (
@@ -978,7 +1051,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
             id={`api-spec-${taskId}`}
             class="field mono"
             spellcheck={false}
-            placeholder="found by itself: openapi.json in the project, /openapi.json on the service"
+            placeholder="found by itself: openapi.json in the project, /openapi.json or /graphql on the service"
             value={specAt()}
             onInput={(event) => setSpecAt(event.currentTarget.value)}
           />
