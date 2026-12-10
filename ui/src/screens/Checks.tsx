@@ -17,6 +17,8 @@ import {
 } from '../core/checks';
 import { agentOf, sendPrompt, type Task } from '../core/store';
 import { openInEditor } from '../core/work';
+import { checkItems, doneLineItems } from '../menus/lists';
+import { showMenu } from '../menus/show';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -150,6 +152,24 @@ export function ChecksView(props: { task: Task }): JSX.Element {
                 class="check-row"
                 aria-current={isShown(`c:${check.id}`) ? 'true' : undefined}
                 onClick={() => setPicked(`c:${check.id}`)}
+                onContextMenu={(event) =>
+                  showMenu(
+                    event,
+                    checkItems(
+                      check,
+                      { busy: busy(), canAsk: canAsk(), agentName: agentName() },
+                      {
+                        show: () => setPicked(`c:${check.id}`),
+                        run: () => act(() => runChecks(taskId, check.id)),
+                        stop: () => act(() => stopCheck(taskId, check.id)),
+                        send: () => act(() => sendPrompt(taskId, failedPrompt(check))),
+                        turn: () => act(() => turnCheck(taskId, check.id, !check.on)),
+                        remove: () => act(() => removeCheck(taskId, check.id)),
+                      },
+                    ),
+                    check.title,
+                  )
+                }
               >
                 <Mark state={markOf(check)} />
                 <span class="check-title">{check.title}</span>
@@ -164,6 +184,21 @@ export function ChecksView(props: { task: Task }): JSX.Element {
                 class="check-row"
                 aria-current={isShown(`l:${line.id}`) ? 'true' : undefined}
                 onClick={() => setPicked(`l:${line.id}`)}
+                onContextMenu={(event) =>
+                  showMenu(
+                    event,
+                    doneLineItems(
+                      line,
+                      { busy: busy() },
+                      {
+                        show: () => setPicked(`l:${line.id}`),
+                        set: (done) => act(() => setLine(taskId, line.id, done)),
+                        remove: () => act(() => removeLine(taskId, line.id)),
+                      },
+                    ),
+                    line.text,
+                  )
+                }
               >
                 <Mark state={line.done ? 'done' : 'open'} />
                 <span class="check-title">{line.text}</span>

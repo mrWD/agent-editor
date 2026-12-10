@@ -30,6 +30,8 @@ import {
 } from '../core/store';
 import { BringIn } from './BringIn';
 import { SetUp } from './SetUp';
+import { showMenu } from '../menus/show';
+import { listItems } from '../menus/tasks';
 
 const words = ['Nothing', 'One thing', 'Two things', 'Three things', 'Four things', 'Five things'];
 
@@ -454,7 +456,7 @@ function Stage(props: {
         </div>
         <For each={props.tasks}>
           {(task) => (
-            <div class="stage-row">
+            <div class="stage-row" data-menu-task={task.info.id}>
               {/* The issue a task is for stands over its project: the room is there, and the row keeps its width for the name. */}
               <span class="project-cell">
                 <Show when={task.info.issue}>
@@ -540,8 +542,24 @@ export function Home(): JSX.Element {
       : first;
   };
 
+  /** What a right click on a task offers: what the buttons of its stage do, for that one task. */
+  const onMenu = (event: MouseEvent) => {
+    const { items, label } = listItems(event.target, {
+      task: {
+        finish: (task) => forAll('finish', [task], finish),
+        cleanUp: (id) =>
+          forAll(
+            'clean',
+            tasks().filter((task) => task.info.id === id),
+            (task) => cleanUpTask(task.info.id),
+          ),
+      },
+    });
+    if (items.length > 0) showMenu(event, items, label);
+  };
+
   return (
-    <main class="page">
+    <main class="page" onContextMenu={onMenu}>
       <div class="page-inner">
         <div>
           <h1 class="headline">{headline()}</h1>
@@ -572,7 +590,7 @@ export function Home(): JSX.Element {
                   const agent = () => agentOf(task);
                   const question = () => openQuestion(task);
                   return (
-                    <article class="need-card">
+                    <article class="need-card" data-menu-task={task.info.id}>
                       <div class={`need-band ${task.info.agentId}`}>
                         <Chip agentId={task.info.agentId} short={agent()?.short ?? '··'} />
                         <span class="what">{agent()?.name ?? 'The agent'} asks before it acts</span>
