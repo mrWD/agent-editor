@@ -19,7 +19,10 @@
 //! the operations the task touched come first in the list.
 //!
 //! Requests go only to this computer, as with the page preview. The
-//! description of the base may be read from anywhere: it is only read.
+//! description of the base may be read from anywhere: it is only read. For a
+//! service that describes itself only in its code, and with no base running,
+//! the description of the base can be printed by a command of the project in
+//! a copy of the base (see `described`).
 //!
 //! What the task changed in the contract is one question. What it changed in
 //! how the service behaves is another: a request can be sent many times to
@@ -41,6 +44,7 @@ pub mod answers;
 pub mod breakdown;
 pub mod budget;
 pub mod contract;
+pub mod described;
 pub mod measure;
 pub mod otlp;
 pub mod profile;
@@ -343,6 +347,7 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     let kept = |name: &str| manager.store().setting(&project_key(project_id, name)).ok().flatten().unwrap_or_default();
     let (set_address, set_spec, set_base) =
         (manager.store().setting(&address_key(task_id))?.unwrap_or_default(), kept("spec"), kept("base"));
+    let set_describe = kept("describe");
     let headers = kept_headers(manager, project_id);
 
     // Where requests go: what the user gave, else the one of the running services that describes
@@ -427,7 +432,10 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
         });
     }
 
-    let settings = json!({ "address": set_address, "spec": set_spec, "base": set_base, "headers": headers });
+    let settings = json!({
+        "address": set_address, "spec": set_spec, "base": set_base, "headers": headers,
+        "describe": set_describe, "describeFound": described::found(root)
+    });
     // What the task is compared with: the base the editor runs for it, else the one the user gave.
     let the_base = base_kept(manager, task_id, project_id);
     let sets = sets::kept(manager, project_id);
@@ -451,6 +459,8 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     // The description of the base, to say what the task changed.
     let mut contract_note: Option<String> = None;
     let mut against: Option<(String, Option<Value>)> = None;
+    // Whether the base is described by what a command printed, not by a file or a service.
+    let mut described_base = false;
     if !the_base.is_empty() {
         match base_address(&the_base).and_then(|(origin, path)| {
             from_service(&origin, path.as_deref(), &[], true)
@@ -482,11 +492,26 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
             None => contract_note = Some("This task has no base branch to compare the description with.".into()),
         }
     } else {
-        contract_note = Some(
-            "To see what this task changes in the contract, give the address of a service that runs the base branch: \
-             the project's own folder on another port, or a staging server."
-                .into(),
-        );
+        // The service describes itself only in its code. With no base that runs, the description of
+        // the base is the one a command of the project printed in the copy of the base, if it did.
+        let start = crate::infra::start_of(manager, task_id, root)?;
+        let printed = start.as_deref().and_then(|start| described::kept(manager.data_dir(), task_id, start));
+        match (printed, start) {
+            (Some((base, _)), Some(start)) => {
+                // The command itself may be a long line: it is said where the button is, not in every heading.
+                let short: String = start.chars().take(7).collect();
+                against = Some((format!("the base at {short}, as a command of the project prints it"), Some(base)));
+                described_base = true;
+            }
+            _ => {
+                contract_note = Some(
+                    "To see what this task changes in the contract, give the address of a service that runs the base \
+                     branch (the project's own folder on another port, or a staging server), or press \"Describe the \
+                     base\": a command of the project prints the description in a copy of the base, with no service started."
+                        .into(),
+                )
+            }
+        }
     }
 
     let mut operations = spec::operations(&branch);
@@ -516,6 +541,9 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
         "note": if address.is_none() { Some("No service of this task is running. Start one in Run, or give its address, to send requests.".to_string()) } else { None },
         "contract": contract,
         "contractNote": contract_note,
+        "describedBase": described_base,
+        // Whether the base can be described by a command: the service describes itself in its code alone.
+        "canDescribe": matches!(source, Source::Service(_)),
         "settings": settings,
         "sets": sets,
         "compareWith": compare_with,
@@ -523,6 +551,62 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
         "profileTo": profile_to,
         "samplerFolder": sampler
     }))
+}
+
+const NO_DESCRIBE: &str = "Name the command that prints the description of the API first, under Set up.";
+const NO_BASE: &str = "This task has no base branch, so there is no base to describe.";
+
+/// The run of the command that prints the description of the API, in the copy of the base.
+fn describe(
+    manager: &Manager,
+    terminals: &std::sync::Arc<crate::terminals::Terminals>,
+    method: &str,
+    params: &Value,
+) -> Result<Value> {
+    let task_id = text(params, "taskId")?;
+    let (place, project_id) = crate::runner::place_of(manager, task_id)?;
+    let root = place.root.as_path();
+    let data = manager.data_dir();
+    match method {
+        "api.describe" => {
+            let start = crate::infra::start_of(manager, task_id, root)?.ok_or_else(|| anyhow!(NO_BASE))?;
+            if terminals.find(task_id, described::PURPOSE).is_some() {
+                bail!("The base is being described already. Stop it first, or wait for it to end.");
+            }
+            let copy = crate::perf::copy_base(root, data, task_id, &start)?;
+            // The command the project named, or the one its framework has, as the base itself has it.
+            let own = manager.store().setting(&project_key(&project_id, "describe")).ok().flatten().unwrap_or_default();
+            let command = Some(own.trim().to_string())
+                .filter(|own| !own.is_empty())
+                .or_else(|| described::found(&copy))
+                .ok_or_else(|| anyhow!(NO_DESCRIBE))?;
+            // The copy is given its packages the way the Perf view gives them.
+            let run = match crate::perf::packages_for_base(root, &copy, "") {
+                "installs" => format!("{} && {command}", crate::runner::install_command(&copy)),
+                _ => command.clone(),
+            };
+            described::forget(data, task_id);
+            let line = described::line(&run, data, task_id);
+            let info = terminals.run(task_id, &copy, &line, described::PURPOSE, &place.env)?;
+            described::started(data, task_id, &start, &command)?;
+            Ok(json!({ "termId": info.term_id, "command": command }))
+        }
+        "api.described" => {
+            let mut state = crate::jobs::run_state(terminals, task_id, described::PURPOSE, &place.secrets);
+            if state["running"] == false
+                && let Some(exit) = state["exit"].as_u64()
+            {
+                state["problem"] = json!(described::ended(data, task_id, exit));
+            }
+            Ok(state)
+        }
+        _ => {
+            if let Some(info) = terminals.find(task_id, described::PURPOSE) {
+                terminals.stop(info.term_id)?;
+            }
+            Ok(json!({}))
+        }
+    }
 }
 
 /// Keeps what the user chose: the address for the task, the rest for its project. An empty text forgets.
@@ -547,6 +631,13 @@ fn set(manager: &Manager, params: &Value) -> Result<Value> {
             base_address(base)?;
         }
         manager.store().set_setting(&project_key(&task.project_id, "base"), (!base.is_empty()).then_some(base))?;
+    }
+    if let Some(command) = given("describe") {
+        if command.len() > 2000 || command.contains('\n') {
+            bail!("A command is one line");
+        }
+        let key = project_key(&task.project_id, "describe");
+        manager.store().set_setting(&key, (!command.is_empty()).then_some(command))?;
     }
     if params.get("headers").is_some() {
         let headers = headers_param(params)?;
@@ -882,9 +973,18 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
 /// - `api.profile { taskId, from, to }` gives which functions of the project the time `from..to`
 ///   was spent in (`api.send` says when its request went), once the service's sampler has posted it.
 ///
+/// - `api.describe { taskId }` runs the command that prints the description of the API in the copy
+///   of the base, in a terminal of the task. `api.described { taskId }` says whether it still
+///   runs, how it ended, what it complained about, and in `problem` why what it printed is no
+///   description, when it is none. `api.describeStop { taskId }` stops it.
+///
 /// They wait for a service, so they run off the event loop.
 pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<Value> {
     let manager = state.manager.clone();
+    if matches!(method, "api.describe" | "api.described" | "api.describeStop") {
+        let (terminals, method, params) = (state.terminals.clone(), method.to_string(), params.clone());
+        return tokio::task::spawn_blocking(move || describe(&manager, &terminals, &method, &params)).await?;
+    }
     // The port containers come in at, where they have a door of their own: what a service in a
     // container that is started by hand is to be given goes by it.
     let door = state.runner.door_known();
@@ -894,9 +994,16 @@ pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<V
             answer
         })
     };
-    let (method, params) = (method.to_string(), params.clone());
+    let (method, params, terminals) = (method.to_string(), params.clone(), state.terminals.clone());
     tokio::task::spawn_blocking(move || match method.as_str() {
-        "api.get" => with_door(get(&manager, &params)),
+        "api.get" => {
+            // A run that ended while nobody watched it is read now: what it printed is the base to compare with.
+            let task_id = params.get("taskId").and_then(Value::as_str).unwrap_or_default();
+            if described::pending(manager.data_dir(), task_id) {
+                let _ = describe(&manager, &terminals, "api.described", &params);
+            }
+            with_door(get(&manager, &params))
+        }
         "api.set" => set(&manager, &params),
         "api.send" => send(&manager, &params),
         "api.keepSet" => sets::keep(&manager, &params),

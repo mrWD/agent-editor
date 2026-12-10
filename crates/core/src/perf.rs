@@ -153,16 +153,16 @@ fn out_folder(at: &Path, named: &str) -> Option<String> {
 // ---------- the copy of the base ----------
 
 /// Where the core keeps what it knows of a task's measurements, and the copy of its base.
-fn home(data: &Path, task_id: &str) -> PathBuf {
+pub(crate) fn home(data: &Path, task_id: &str) -> PathBuf {
     data.join("perf").join(task_id)
 }
 
-fn base_folder(data: &Path, task_id: &str) -> PathBuf {
+pub(crate) fn base_folder(data: &Path, task_id: &str) -> PathBuf {
     home(data, task_id).join("base")
 }
 
 /// The commit the copy of the base was made of, when there is a copy.
-fn base_commit(data: &Path, task_id: &str) -> Option<String> {
+pub(crate) fn base_commit(data: &Path, task_id: &str) -> Option<String> {
     let commit = std::fs::read_to_string(home(data, task_id).join("base.commit")).ok()?;
     base_folder(data, task_id).is_dir().then(|| commit.trim().to_string()).filter(|commit| !commit.is_empty())
 }
@@ -172,7 +172,7 @@ fn base_commit(data: &Path, task_id: &str) -> Option<String> {
 /// The files come out of git itself (`git archive`), so the copy has what was committed and nothing
 /// else: no working copy is registered with the project, and nothing of the task's own changes
 /// gets in. A copy of another commit (the branch was moved onto a newer base) is made anew.
-fn copy_base(root: &Path, data: &Path, task_id: &str, commit: &str) -> Result<PathBuf> {
+pub(crate) fn copy_base(root: &Path, data: &Path, task_id: &str, commit: &str) -> Result<PathBuf> {
     let folder = base_folder(data, task_id);
     if base_commit(data, task_id).as_deref() == Some(commit) {
         return Ok(folder);
@@ -235,7 +235,7 @@ fn link_folder(from: &Path, to: &Path) -> bool {
 ///
 /// The packages are lent only when both ask for the very same ones. They are lent for the folder
 /// the command runs in and for the top of the project, where a workspace keeps them.
-fn packages_for_base(task_root: &Path, base_root: &Path, folder: &str) -> &'static str {
+pub(crate) fn packages_for_base(task_root: &Path, base_root: &Path, folder: &str) -> &'static str {
     let mut how = "";
     for place in ["", folder] {
         let (task, base) = (task_root.join(place), base_root.join(place));

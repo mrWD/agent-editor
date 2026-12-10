@@ -325,7 +325,7 @@ const PYTHON_APPS: [(&str, &str); 7] = [
 ];
 
 /// The name a file gives to what `made(` makes, as in `app = FastAPI(`. With the module it is in.
-fn python_app(root: &Path, made: &str) -> Option<String> {
+pub(crate) fn python_app(root: &Path, made: &str) -> Option<String> {
     PYTHON_APPS.iter().find_map(|(file, module)| {
         let text = std::fs::read_to_string(root.join(file)).ok()?;
         let line = text
