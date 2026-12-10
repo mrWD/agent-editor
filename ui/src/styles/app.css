@@ -3879,6 +3879,52 @@ button.map-step:hover {
   color: var(--text-3);
   font-size: 11.5px;
 }
+/* The fixes a server knows for a problem: under its message, and in a menu of their own for the keyboard. */
+.editor-popups .cm-fixes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  white-space: normal;
+}
+.editor-popups .cm-fix {
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--pressed);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 12px;
+  text-align: left;
+}
+.editor-popups .cm-fix:hover {
+  border-color: var(--text-3);
+}
+/* A fix that cannot be applied here: its name, and why not. */
+.editor-popups .cm-fix-blocked {
+  display: flex;
+  flex: 1 1 100%;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-2);
+}
+.editor-popups .cm-fix-note {
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+.editor-popups .cm-fix-menu {
+  max-width: min(480px, 60vw);
+  padding: 8px 10px;
+  font-family: var(--sans);
+  font-size: 12.5px;
+}
+.editor-popups .cm-fix-menu:focus {
+  outline: none;
+}
+.editor-popups .cm-fix-menu-message {
+  white-space: pre-wrap;
+}
 .editor-popups .cm-lsp-hover,
 .editor-popups .cm-lsp-info {
   max-height: 260px;

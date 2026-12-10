@@ -6,8 +6,13 @@
 //! installing a server.
 //!
 //! What it does with a file it is given:
-//! - every line with the word `FIXME` gets an error under that word;
-//! - completion always offers the same three words;
+//! - every line with the word `FIXME` gets an error under that word, and two
+//!   fixes for it: one writes `DONE` in its place, the other would also write
+//!   into `TODO.md`, a file the editor does not have open;
+//! - completion always offers the same three words. Two of them need a line
+//!   `use <word>` at the top of the file, as a name needs its import:
+//!   `practiceGamma` brings that line along, `practiceBeta` says so only when
+//!   it is asked for the rest of the completion;
 //! - the word `limits` has hover text, and its definition is in
 //!   `src/limits/config.ts` of the folder the server was started for, when that
 //!   file is there; the word `outside` is "defined" in a file outside that folder;
@@ -30,6 +35,14 @@ use std::time::Duration;
 
 /// The words completion offers, whatever was typed.
 const WORDS: [&str; 3] = ["practiceAlpha", "practiceBeta", "practiceGamma"];
+/// The word whose `use` line comes along with its completion.
+const BRINGS_ITS_USE: &str = "practiceGamma";
+/// The word whose `use` line is only told when the completion is asked for in full.
+const TELLS_ITS_USE_LATER: &str = "practiceBeta";
+/// What the fix of a FIXME writes in its place.
+const FIXED: &str = "DONE";
+/// The file the second fix of a FIXME would write into as well, in the folder the server works in.
+const NOTED_IN: &str = "TODO.md";
 /// The word that has hover text and a definition.
 const KNOWN_WORD: &str = "limits";
 /// The file the known word is defined in, from the folder the server works in.
@@ -169,6 +182,42 @@ fn diagnostics_of(text: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The edit that puts `use <word>` at the top of a text, or nothing when the line is there already.
+fn use_edits(text: &str, word: &str) -> Vec<Value> {
+    let line = format!("use {word}");
+    if text.lines().any(|known| known.trim() == line) {
+        return vec![];
+    }
+    let top = json!({ "line": 0, "character": 0 });
+    vec![json!({ "range": { "start": top, "end": top }, "newText": format!("{line}\n") })]
+}
+
+/// The two fixes of a FIXME: one that changes the file itself, and one that reaches into another file too.
+fn fixes_of(uri: &str, other: Option<String>, diagnostics: &[Value]) -> Vec<Value> {
+    let mut fixes = Vec::new();
+    for diagnostic in diagnostics.iter().filter(|one| one["source"] == "practice") {
+        let replace = json!({ "range": diagnostic["range"], "newText": FIXED });
+        fixes.push(json!({
+            "title": format!("Write {FIXED} in its place"),
+            "kind": "quickfix",
+            "isPreferred": true,
+            "diagnostics": [diagnostic],
+            "edit": { "changes": { uri: [replace] } }
+        }));
+        if let Some(other) = &other {
+            let top = json!({ "line": 0, "character": 0 });
+            let note = json!({ "range": { "start": top, "end": top }, "newText": "- finish what was left\n" });
+            fixes.push(json!({
+                "title": format!("Write {FIXED} and note it in {NOTED_IN}"),
+                "kind": "quickfix",
+                "diagnostics": [diagnostic],
+                "edit": { "changes": { uri: [replace], other: [note] } }
+            }));
+        }
+    }
+    fixes
+}
+
 /// The edits that take the spaces and tabs off the end of every line.
 fn trailing_space_edits(text: &str) -> Vec<Value> {
     text.split('\n')
@@ -294,7 +343,8 @@ impl Server {
                         "capabilities": {
                             "positionEncoding": "utf-16",
                             "textDocumentSync": { "openClose": true, "change": 1, "save": true },
-                            "completionProvider": { "triggerCharacters": ["."] },
+                            "completionProvider": { "triggerCharacters": ["."], "resolveProvider": true },
+                            "codeActionProvider": { "codeActionKinds": ["quickfix"] },
                             "hoverProvider": true,
                             "definitionProvider": true,
                             "documentFormattingProvider": true
@@ -334,11 +384,48 @@ impl Server {
                 }
             }
             ("textDocument/completion", Some(id)) => {
+                let uri = text_uri().unwrap_or_default();
+                let text = self.docs.get(&uri).cloned().unwrap_or_default();
                 let items: Vec<Value> = WORDS
                     .iter()
-                    .map(|word| json!({ "label": word, "kind": 6, "detail": "practice word", "insertText": word }))
+                    .map(|word| {
+                        let mut item = json!({
+                            "label": word,
+                            "kind": 6,
+                            "detail": "practice word",
+                            "insertText": word,
+                            // What the server needs to say the rest of the completion later.
+                            "data": { "uri": uri, "word": word }
+                        });
+                        if *word == BRINGS_ITS_USE {
+                            item["additionalTextEdits"] = json!(use_edits(&text, word));
+                        }
+                        item
+                    })
                     .collect();
                 self.respond(&id, json!({ "isIncomplete": false, "items": items }));
+            }
+            ("completionItem/resolve", Some(id)) => {
+                // The whole completion goes back, with what was left out of the list.
+                let mut item = params.clone();
+                let word = item.pointer("/data/word").and_then(Value::as_str).unwrap_or_default().to_string();
+                let uri = item.pointer("/data/uri").and_then(Value::as_str).unwrap_or_default().to_string();
+                item["documentation"] = json!({
+                    "kind": "markdown",
+                    "value": format!("**{word}** is one of the three words the practice language server completes.")
+                });
+                if word == TELLS_ITS_USE_LATER {
+                    let text = self.docs.get(&uri).cloned().unwrap_or_default();
+                    item["additionalTextEdits"] = json!(use_edits(&text, &word));
+                }
+                self.respond(&id, item);
+            }
+            ("textDocument/codeAction", Some(id)) => {
+                let uri = text_uri().unwrap_or_default();
+                let other = self.root.as_ref().map(|root| uri_of(&root.join(NOTED_IN)));
+                let asked =
+                    params.pointer("/context/diagnostics").and_then(Value::as_array).cloned().unwrap_or_default();
+                self.respond(&id, json!(fixes_of(&uri, other, &asked)));
             }
             ("textDocument/hover", Some(id)) => {
                 let answer = self.hover(&params);
@@ -403,6 +490,33 @@ mod tests {
             json!({ "start": { "line": 2, "character": 2 }, "end": { "line": 2, "character": 4 } })
         );
         assert!(trailing_space_edits("clean\nlines\n").is_empty());
+    }
+
+    #[test]
+    fn a_word_brings_its_use_line_unless_the_line_is_there() {
+        let edits = use_edits("alpha\nbeta\n", "practiceGamma");
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0]["newText"], "use practiceGamma\n");
+        assert_eq!(edits[0]["range"]["start"], json!({ "line": 0, "character": 0 }));
+        assert!(use_edits("use practiceGamma\nalpha\n", "practiceGamma").is_empty());
+        assert_eq!(use_edits("use practiceGamma\n", "practiceBeta").len(), 1, "another word needs its own line");
+    }
+
+    #[test]
+    fn a_fixme_has_a_fix_in_its_file_and_one_that_reaches_into_another() {
+        let uri = "file:///work/notes.practice";
+        let found = diagnostics_of("one FIXME\n");
+        let fixes = fixes_of(uri, Some("file:///work/TODO.md".into()), &found);
+        assert_eq!(fixes.len(), 2);
+        assert_eq!(fixes[0]["title"], "Write DONE in its place");
+        assert_eq!(fixes[0]["isPreferred"], true);
+        assert_eq!(fixes[0]["edit"]["changes"][uri][0]["newText"], "DONE");
+        assert_eq!(fixes[0]["edit"]["changes"][uri][0]["range"], found[0]["range"]);
+        assert_eq!(fixes[1]["title"], "Write DONE and note it in TODO.md");
+        assert!(fixes[1]["edit"]["changes"]["file:///work/TODO.md"].is_array());
+        // Without a folder there is no other file to reach into, and a problem of another server has no fix here.
+        assert_eq!(fixes_of(uri, None, &found).len(), 1);
+        assert!(fixes_of(uri, None, &[json!({ "source": "other", "range": found[0]["range"] })]).is_empty());
     }
 
     #[test]
