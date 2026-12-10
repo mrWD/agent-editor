@@ -307,6 +307,295 @@ async fn a_description_kept_as_a_file_is_compared_with_the_file_where_the_branch
     let missing = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
     assert_eq!(missing["note"], "There is no file missing.yaml in the task's folder");
 }
+// ----- a service that speaks GraphQL -----
+
+/// A type as introspection nests it: `Order`, `Order!`, `[Order!]!`.
+fn gql_type(written: &str) -> Value {
+    if let Some(inner) = written.strip_suffix('!') {
+        return json!({ "kind": "NON_NULL", "name": null, "ofType": gql_type(inner) });
+    }
+    if let Some(inner) = written.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+        return json!({ "kind": "LIST", "name": null, "ofType": gql_type(inner) });
+    }
+    let kind = match written {
+        "Order" | "Buyer" => "OBJECT",
+        "NewOrder" => "INPUT_OBJECT",
+        "State" => "ENUM",
+        _ => "SCALAR",
+    };
+    json!({ "kind": kind, "name": written, "ofType": null })
+}
+
+fn gql_field(name: &str, args: &[(&str, &str)], gives: &str) -> Value {
+    let args: Vec<Value> =
+        args.iter().map(|(name, kind)| json!({ "name": name, "defaultValue": null, "type": gql_type(kind) })).collect();
+    json!({ "name": name, "description": null, "isDeprecated": false, "args": args, "type": gql_type(gives) })
+}
+
+/// The schema of the shop, as its introspection gives it. `with_gift` is how the task's branch
+/// has it: a count more is needed to place an order, an order no longer says its total, and
+/// there is a new query.
+fn schema(with_gift: bool) -> Value {
+    let mut queries = vec![
+        gql_field("orders", &[("state", "State")], "[Order!]!"),
+        gql_field("order", &[("id", "ID!")], "Order"),
+        gql_field("up", &[], "Boolean!"),
+    ];
+    let mut order =
+        vec![gql_field("id", &[], "ID!"), gql_field("total", &[], "Float!"), gql_field("buyer", &[], "Buyer")];
+    let mut placing = vec![json!({ "name": "sku", "defaultValue": null, "type": gql_type("String!") })];
+    if with_gift {
+        queries.push(gql_field("gifts", &[], "[String!]!"));
+        order.remove(1);
+        placing.push(json!({ "name": "count", "defaultValue": null, "type": gql_type("Int!") }));
+    }
+    json!({ "data": { "__schema": {
+        "queryType": { "name": "Query" },
+        "mutationType": { "name": "Mutation" },
+        "types": [
+            { "kind": "OBJECT", "name": "Query", "fields": queries },
+            { "kind": "OBJECT", "name": "Mutation", "fields": [gql_field("placeOrder", &[("order", "NewOrder!")], "Order!")] },
+            { "kind": "OBJECT", "name": "Order", "fields": order },
+            { "kind": "OBJECT", "name": "Buyer", "fields": [gql_field("name", &[], "String!")] },
+            { "kind": "INPUT_OBJECT", "name": "NewOrder", "inputFields": placing },
+            { "kind": "ENUM", "name": "State", "enumValues": [{ "name": "OPEN" }, { "name": "PAID" }] },
+            { "kind": "SCALAR", "name": "String" }, { "kind": "SCALAR", "name": "ID" }
+        ]
+    } } })
+}
+
+/// A stand-in that speaks GraphQL at `path`: it gives its schema when asked for it, unless
+/// `closed`, and answers two queries and a mutation. It writes down every body it was sent.
+async fn graphql_service(path: &'static str, with_gift: bool, closed: bool, got: Arc<Mutex<Vec<Value>>>) -> String {
+    let answer = move |headers: HeaderMap, body: String| {
+        let got = got.clone();
+        async move {
+            let sent: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let document = sent["query"].as_str().unwrap_or_default().to_string();
+            if headers.get("content-type").and_then(|value| value.to_str().ok()) != Some("application/json") {
+                return (StatusCode::UNSUPPORTED_MEDIA_TYPE, axum::Json(json!({ "detail": "Send JSON" })));
+            }
+            if document.contains("__schema") {
+                return match closed {
+                    true => (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({ "errors": [{ "message": "Introspection is not allowed here" }] })),
+                    ),
+                    false => (StatusCode::OK, axum::Json(schema(with_gift))),
+                };
+            }
+            got.lock().unwrap().push(sent.clone());
+            let said = if document.contains("placeOrder") {
+                match sent["variables"]["order"]["sku"].as_str() {
+                    Some(sku) if !sku.is_empty() => json!({ "data": { "placeOrder": { "id": "8", "sku": sku } } }),
+                    // The way GraphQL says "no": all is well by the status, and not by the body.
+                    _ => json!({ "data": null, "errors": [{ "message": "A sku is needed", "path": ["placeOrder"] }] }),
+                }
+            } else if document.contains("orders") {
+                json!({ "data": { "orders": [{ "id": "7", "total": if with_gift { 13.0 } else { 12.5 } }] } })
+            } else if document.contains("up") {
+                json!({ "data": { "up": true } })
+            } else {
+                json!({ "errors": [{ "message": "Cannot query that" }] })
+            };
+            (StatusCode::OK, axum::Json(said))
+        }
+    };
+    let app = Router::new().route(path, post(answer));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    address
+}
+
+fn example(operation: &Value) -> Value {
+    serde_json::from_str(operation["body"]["example"].as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn a_service_that_speaks_graphql_is_asked_for_its_schema_and_every_field_is_an_operation() {
+    let sandbox = Sandbox::new("api-graphql");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let address = graphql_service("/graphql", false, false, got.clone()).await;
+
+    let found = asked(&state, "api.get", json!({ "taskId": task_id, "guess": [address] })).await.unwrap();
+    assert_eq!(found["note"], Value::Null, "{}", found["note"]);
+    assert_eq!(found["address"], address);
+    assert_eq!(found["source"], json!({ "kind": "graphql", "where": "/graphql" }));
+    assert_eq!(ids(&found), ["query orders", "query order", "query up", "mutation placeOrder"]);
+    let orders = &found["operations"][0];
+    assert_eq!(
+        (orders["method"].as_str(), orders["path"].as_str(), orders["graphql"].as_str()),
+        (Some("POST"), Some("/graphql"), Some("query"))
+    );
+    assert_eq!(found["operations"][3]["graphql"], "mutation");
+    let start = example(orders);
+    assert_eq!(
+        start["query"],
+        "query orders($state: State) {\n  orders(state: $state) {\n    id\n    total\n    buyer {\n      name\n    }\n  }\n}"
+    );
+    assert_eq!(start["variables"], json!({}));
+    assert!(found["contractNote"].as_str().unwrap().starts_with("To see what this task changes in the schema"));
+
+    // The request goes as the document and its variables, and the answer comes back whole.
+    let send = |asking: Value| json!({ "taskId": task_id, "address": address, "method": "POST", "path": "/graphql", "graphql": asking });
+    let answered = asked(&state, "api.send", send(start.clone())).await.unwrap();
+    assert_eq!((answered["status"].as_u64(), answered["kind"].as_str()), (Some(200), Some("json")));
+    assert_eq!(answered["errors"], Value::Null);
+    assert_eq!(answered["sent"], json!({ "method": "POST", "url": format!("http://{address}/graphql") }));
+    let body: Value = serde_json::from_str(answered["body"].as_str().unwrap()).unwrap();
+    assert_eq!(body["data"]["orders"][0]["id"], "7");
+    assert_eq!(got.lock().unwrap().as_slice(), [start], "the service got the document and the variables, as JSON");
+
+    // An answer that failed says so in its body, under a status that says all is well: it is told apart.
+    let placing = example(&found["operations"][3]);
+    assert_eq!(placing["variables"], json!({ "order": { "sku": "" } }), "what must be given starts empty");
+    let failed = asked(&state, "api.send", send(placing.clone())).await.unwrap();
+    assert_eq!(failed["status"], 200);
+    assert_eq!(failed["errors"], json!(["A sku is needed (at placeOrder)"]));
+    let mut filled = placing.clone();
+    filled["variables"]["order"]["sku"] = json!("tea-1");
+    let placed = asked(&state, "api.send", send(filled)).await.unwrap();
+    assert_eq!(placed["errors"], Value::Null);
+    assert!(placed["body"].as_str().unwrap().contains("\"sku\":\"tea-1\""));
+
+    // What cannot be sent is said before anything is sent.
+    for (asking, words) in [
+        (json!({ "query": " " }), "Write the document"),
+        (json!({ "query": "{ up }", "variables": "none" }), "object of JSON"),
+    ] {
+        let error = asked(&state, "api.send", send(asking)).await.unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    }
+    // Sent by hand, without saying it is GraphQL, the same body is a request like any other.
+    let by_hand = json!({
+        "taskId": task_id, "address": address, "method": "POST", "path": "/graphql",
+        "headers": [["Content-Type", "application/json"]], "body": placing.to_string()
+    });
+    let plain = asked(&state, "api.send", by_hand).await.unwrap();
+    assert_eq!((plain["status"].as_u64(), plain["errors"].clone()), (Some(200), Value::Null));
+}
+
+#[tokio::test]
+async fn the_path_of_graphql_can_be_given_and_a_service_that_keeps_its_schema_to_itself_is_said_to() {
+    let sandbox = Sandbox::new("api-graphql-path");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    let got = Arc::new(Mutex::new(Vec::new()));
+
+    // At a path of its own, the service is not found until the path is given.
+    let aside = graphql_service("/api/query", false, false, got.clone()).await;
+    let unfound = asked(&state, "api.get", json!({ "taskId": task_id, "guess": [aside] })).await.unwrap();
+    assert_eq!(unfound["source"], Value::Null);
+    let note = unfound["note"].as_str().unwrap();
+    assert!(note.contains("gave no description of its API"), "{note}");
+    assert!(note.ends_with("and for a schema of GraphQL at /graphql."), "{note}");
+    asked(&state, "api.set", json!({ "taskId": task_id, "spec": "/api/query" })).await.unwrap();
+    let found = asked(&state, "api.get", json!({ "taskId": task_id, "guess": [aside] })).await.unwrap();
+    assert_eq!(found["source"], json!({ "kind": "graphql", "where": "/api/query" }));
+    assert_eq!(found["operations"][0]["path"], "/api/query");
+
+    // Introspection turned off: the service is there and speaks GraphQL, and that is what is said.
+    asked(&state, "api.set", json!({ "taskId": task_id, "spec": "" })).await.unwrap();
+    let closed = graphql_service("/graphql", false, true, got.clone()).await;
+    let kept = asked(&state, "api.get", json!({ "taskId": task_id, "guess": [closed] })).await.unwrap();
+    assert_eq!((kept["source"].clone(), kept["address"].as_str()), (Value::Null, Some(closed.as_str())));
+    assert_eq!(
+        kept["note"],
+        format!(
+            "The service at {closed} speaks GraphQL at /graphql and did not give its schema: Introspection is not allowed here. Introspection may be turned off there."
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_schema_is_compared_with_the_one_of_a_service_that_runs_the_base() {
+    let sandbox = Sandbox::new("api-graphql-base");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let base = graphql_service("/graphql", false, false, got.clone()).await;
+    let branch = graphql_service("/graphql", true, false, got.clone()).await;
+
+    asked(&state, "api.set", json!({ "taskId": task_id, "address": branch, "base": base })).await.unwrap();
+    let found = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(
+        ids(&found),
+        ["query orders", "query order", "query gifts", "mutation placeOrder", "query up"],
+        "what the task touched comes first"
+    );
+    let marks: Vec<_> = found["operations"].as_array().unwrap().iter().map(|one| one["change"].clone()).collect();
+    assert_eq!(marks, [json!("changed"), json!("changed"), json!("new"), json!("changed"), Value::Null]);
+    assert_eq!(found["contract"]["against"], base);
+    assert_eq!(
+        found["contract"]["changes"],
+        json!([
+            { "operation": "input NewOrder", "level": "breaking", "text": "It now needs `count`" },
+            { "operation": "type Order", "level": "breaking", "text": "`total` is gone" },
+            { "operation": "query gifts", "level": "safe", "text": "It is new" }
+        ])
+    );
+    // A type is said once, and the operations that give or take it are told which types they are.
+    assert_eq!(
+        found["contract"]["touches"],
+        json!({
+            "query orders": ["type Order"],
+            "query order": ["type Order"],
+            "mutation placeOrder": ["input NewOrder", "type Order"]
+        })
+    );
+
+    // A base that speaks no GraphQL, or does not answer, leaves the list and says why nothing is compared.
+    let rest = service(false).await;
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": rest })).await.unwrap();
+    let alone = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(alone["contract"], Value::Null);
+    assert_eq!(alone["contractNote"], format!("The service at {rest} gave no schema of GraphQL at /graphql"));
+    assert_eq!(ids(&alone)[4], "mutation placeOrder", "the order of the schema, with nothing marked");
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": "127.0.0.1:9" })).await.unwrap();
+    let silent = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    assert!(
+        silent["contractNote"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing answers at 127.0.0.1:9, where the base should run")
+    );
+}
+
+#[tokio::test]
+async fn a_query_of_graphql_in_a_set_is_a_reading_named_by_its_field() {
+    let sandbox = Sandbox::new("api-graphql-set");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let base = graphql_service("/graphql", false, false, got.clone()).await;
+    let address = graphql_service("/graphql", true, false, got.clone()).await;
+    let one = |asking: Value| json!({ "method": "POST", "path": "/graphql", "headers": [["Content-Type", "application/json"]], "body": asking.to_string() });
+    let requests = json!([
+        one(json!({ "query": "query { orders { id total } }" })),
+        one(json!({ "query": "{ nothing }" })),
+        one(json!({ "query": "mutation { placeOrder(order: { sku: \"tea-1\" }) { id } }" }))
+    ]);
+    asked(&state, "api.keepSet", json!({ "taskId": task_id, "name": "Shop", "requests": requests })).await.unwrap();
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": base })).await.unwrap();
+
+    // The two queries are sent though they go by POST; the mutation changes data, and waits to be told.
+    let went = asked(
+        &state,
+        "api.run",
+        json!({ "taskId": task_id, "address": address, "name": "Shop", "rounds": 1, "base": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(went["skipped"], json!(["mutation placeOrder"]));
+    let rows = went["rows"].as_array().unwrap();
+    let names: Vec<_> = rows.iter().map(|row| row["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["query orders", "query nothing"]);
+    assert_eq!((rows[0]["method"].as_str(), rows[0]["path"].as_str()), (Some("POST"), Some("/graphql")));
+    assert_eq!((rows[0]["answers"].as_str(), rows[0]["errors"].clone()), (Some("differs"), Value::Null));
+    assert_eq!(rows[0]["differences"][0]["path"], "data.orders[0].total");
+    // Both services refuse the second in the same words, with a status that says all is well.
+    assert_eq!(rows[1]["task"]["status"], 200);
+    assert_eq!((rows[1]["answers"].as_str(), rows[1]["errors"].clone()), (Some("same"), json!(["Cannot query that"])));
+}
 
 /// A second stand-in, for what a set of requests is sent to. It writes down every request it
 /// gets under its own name, so the order the two services were asked in can be read back.

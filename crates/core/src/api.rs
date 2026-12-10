@@ -13,6 +13,10 @@
 //! - **the running service**, at one of the paths frameworks serve it under,
 //!   such as `/openapi.json`, for a project whose description is made of its code.
 //!
+//! A service that gives no such description may speak GraphQL: it is then
+//! asked for its schema in its own language, at `/graphql`, and the list is
+//! made of that (see `graphql`).
+//!
 //! The description of the base is found the same way: the same file as it was
 //! where the task's branch started, or a service that runs the base branch,
 //! whose address the user gives. The two are compared (see `contract`), and
@@ -45,6 +49,7 @@ pub mod breakdown;
 pub mod budget;
 pub mod contract;
 pub mod described;
+pub mod graphql;
 pub mod measure;
 pub mod otlp;
 pub mod profile;
@@ -136,6 +141,8 @@ enum Source {
     File(String),
     /// The running service, at this path.
     Service(String),
+    /// The running service, asked for its schema in GraphQL at this path.
+    Graphql(String),
 }
 
 impl Source {
@@ -143,6 +150,7 @@ impl Source {
         match self {
             Source::File(path) => json!({ "kind": "file", "where": path }),
             Source::Service(path) => json!({ "kind": "service", "where": path }),
+            Source::Graphql(path) => json!({ "kind": "graphql", "where": path }),
         }
     }
 }
@@ -232,6 +240,36 @@ fn from_service(
         }
     }
     Ok(None)
+}
+
+/// What a running service says of what it offers.
+enum Said {
+    /// A description of OpenAPI or Swagger, and the path it is served at.
+    Described(String, Value),
+    /// A schema of GraphQL, and the path it was asked for at.
+    Schema(String, graphql::Schema),
+    /// GraphQL is spoken at this path, and the schema was not given. With what the service said.
+    Refused(String, String),
+    Nothing,
+}
+
+/// Asks a running service what it offers: for a description first, then for a schema of GraphQL.
+/// `Err` when nothing answers at the address, or not in time.
+fn from_running(origin: &str, path: Option<&str>, headers: &[(String, String)], follow: bool) -> Result<Said> {
+    if let Some((path, spec)) = from_service(origin, path, headers, follow)? {
+        return Ok(Said::Described(path, spec));
+    }
+    Ok(match graphql::from_service(origin, path, headers, follow)? {
+        graphql::Found::Schema(path, schema) => Said::Schema(path, schema),
+        graphql::Found::Refused(path, why) => Said::Refused(path, why),
+        graphql::Found::Nothing => Said::Nothing,
+    })
+}
+
+/// What the list of operations is made of.
+enum Offered {
+    Described(Value),
+    Schema(graphql::Schema),
 }
 
 /// A path inside the task's folder, as the user may type it. Nothing that leads out of the folder.
@@ -339,6 +377,63 @@ fn base_address(text: &str) -> Result<(String, Option<String>)> {
     Ok((format!("{scheme}://{host}"), (!path.is_empty()).then(|| path.to_string())))
 }
 
+/// What the view shows of a service that speaks GraphQL: its operations, and what the task
+/// changed in its schema against a service that runs the base. The base is asked at the path
+/// its address names, else at the path the task's service was asked at.
+fn of_schema(schema: &graphql::Schema, source: &Source, the_base: &str) -> Value {
+    let Source::Graphql(path) = source else { return json!({}) };
+    let mut operations = graphql::operations(schema, path);
+    let mut contract_note: Option<String> = None;
+    let mut contract = Value::Null;
+    if the_base.is_empty() {
+        contract_note = Some(
+            "To see what this task changes in the schema, give the address of a service that runs the base branch: \
+             the project's own folder on another port, or a staging server."
+                .into(),
+        );
+    } else {
+        let asked = base_address(the_base).and_then(|(origin, given)| {
+            let at = given.as_deref().unwrap_or(path);
+            match graphql::from_service(&origin, Some(at), &[], true) {
+                Ok(graphql::Found::Schema(_, base)) => Ok(base),
+                Ok(graphql::Found::Refused(_, why)) => {
+                    bail!("The service at {the_base} did not give its schema at {at}: {why}")
+                }
+                Ok(graphql::Found::Nothing) => bail!("The service at {the_base} gave no schema of GraphQL at {at}"),
+                Err(why) if why.is::<TooSlow>() => bail!("{}", slow_words(the_base)),
+                Err(why) => bail!("Nothing answers at {the_base}, where the base should run ({why})"),
+            }
+        });
+        match asked {
+            Ok(base) => {
+                let compared = graphql::compare(&base, schema);
+                for operation in &mut operations {
+                    let mine: Vec<_> = compared.changes.iter().filter(|one| one.operation == operation.id).collect();
+                    operation.change = match mine.as_slice() {
+                        [only] if only.text == "It is new" => Some("new"),
+                        // A type it gives or takes changed, though nothing of its own did.
+                        [] if !compared.touches.contains_key(&operation.id) => None,
+                        _ => Some("changed"),
+                    };
+                }
+                contract = json!({ "against": the_base, "changes": compared.changes, "touches": compared.touches });
+            }
+            Err(error) => contract_note = Some(format!("{error:#}")),
+        }
+    }
+    operations.sort_by_key(|operation| operation.change.is_none());
+    json!({
+        "source": source.shown(),
+        "title": "",
+        "version": "",
+        "prefix": "",
+        "operations": operations,
+        "note": null,
+        "contract": contract,
+        "contractNote": contract_note
+    })
+}
+
 /// Everything the API view of a task shows.
 fn get(manager: &Manager, params: &Value) -> Result<Value> {
     let task_id = text(params, "taskId")?;
@@ -366,12 +461,12 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     }
 
     let mut note: Option<String> = None;
-    let mut found: Option<(Source, Value)> = None;
+    let mut found: Option<(Source, Offered)> = None;
     let mut address: Option<String> = None;
     // A file is the description the project itself keeps: it is taken before what a service says.
     if on_service.is_none() {
         match from_files(root, in_file.as_deref()) {
-            Ok(Some((path, spec))) => found = Some((Source::File(path), spec)),
+            Ok(Some((path, spec))) => found = Some((Source::File(path), Offered::Described(spec))),
             Ok(None) => {}
             Err(error) => note = Some(format!("{error:#}")),
         }
@@ -396,21 +491,39 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
             }
             continue;
         }
-        match from_service(&target.origin(), on_service, &headers, false) {
-            Ok(Some((path, spec))) => {
+        match from_running(&target.origin(), on_service, &headers, false) {
+            Ok(Said::Described(path, spec)) => {
                 address = Some(target.authority());
-                found = Some((Source::Service(path), spec));
+                found = Some((Source::Service(path), Offered::Described(spec)));
                 break;
             }
-            Ok(None) if note.is_none() => {
+            Ok(Said::Schema(path, schema)) => {
+                address = Some(target.authority());
+                found = Some((Source::Graphql(path), Offered::Schema(schema)));
+                break;
+            }
+            Ok(Said::Refused(path, why)) if note.is_none() => {
+                note = Some(format!(
+                    "The service at {} speaks GraphQL at {path} and did not give its schema: {why}. \
+                     Introspection may be turned off there.",
+                    target.authority()
+                ));
+            }
+            Ok(Said::Nothing) if note.is_none() => {
                 let looked = on_service.map_or_else(|| SERVICE_PATHS[..5].join(", "), str::to_string);
                 note = Some(format!(
                     "The service at {} gave no description of its API. It was asked at {looked}{}.",
                     target.authority(),
-                    if on_service.is_some() { "" } else { " and other usual paths" }
+                    match on_service {
+                        Some(_) => ", for a description and for a schema of GraphQL".to_string(),
+                        None => format!(
+                            " and other usual paths, and for a schema of GraphQL at {}",
+                            graphql::USUAL_PATHS[0]
+                        ),
+                    }
                 ));
             }
-            Ok(None) => {}
+            Ok(_) => {}
             // Slow is not silent: a service that is running must not be said to need starting.
             Err(error) if note.is_none() && error.is::<TooSlow>() => note = Some(slow_words(&target.authority())),
             Err(_) if note.is_none() => {
@@ -447,13 +560,32 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     // The folder of the sampler: what a service the user starts by hand, such as one that runs
     // the base, has first on its path to be profiled as well.
     let sampler = manager.data_dir().join("python-sampler").to_string_lossy().into_owned();
-    let Some((source, branch)) = found else {
+    let Some((source, offered)) = found else {
         return Ok(json!({
             "address": address, "source": null, "title": "", "version": "", "prefix": "", "operations": [],
             "note": note, "contract": null, "contractNote": null, "settings": settings,
             "sets": sets, "compareWith": compare_with, "tracesTo": traces_to, "profileTo": profile_to,
             "samplerFolder": sampler
         }));
+    };
+    let branch = match offered {
+        Offered::Described(branch) => branch,
+        // A service that speaks GraphQL has its own list and its own comparison.
+        Offered::Schema(schema) => {
+            let mut answer = of_schema(&schema, &source, &the_base);
+            for (name, value) in [
+                ("address", json!(address)),
+                ("settings", settings),
+                ("sets", json!(sets)),
+                ("compareWith", json!(compare_with)),
+                ("tracesTo", json!(traces_to)),
+                ("profileTo", json!(profile_to)),
+                ("samplerFolder", json!(sampler)),
+            ] {
+                answer[name] = value;
+            }
+            return Ok(answer);
+        }
     };
 
     // The description of the base, to say what the task changed.
@@ -813,16 +945,25 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
             base
         }
     };
-    let method = request_method(text(params, "method")?)?;
+    // A request of GraphQL is a document and its variables: it goes by POST, as JSON.
+    let asked = params.get("graphql").filter(|asked| !asked.is_null());
+    let method = match asked {
+        Some(_) => "POST".to_string(),
+        None => request_method(text(params, "method")?)?,
+    };
     let path = text(params, "path")?;
     request_path(path)?;
-    let body = params.get("body").and_then(Value::as_str).unwrap_or_default();
+    let made = asked.map(graphql::envelope).transpose()?;
+    let body = made.as_deref().unwrap_or_else(|| params.get("body").and_then(Value::as_str).unwrap_or_default());
     let times = params.get("times").and_then(Value::as_u64).unwrap_or(1);
     if !(1..=MOST_TIMES).contains(&times) {
         bail!("A request is sent between 1 and {MOST_TIMES} times");
     }
 
     let mut headers = with_kept(manager, &task.project_id, headers_param(params)?);
+    if asked.is_some() && !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type")) {
+        headers.push(("Content-Type".into(), "application/json".into()));
+    }
     let url = format!("{}{path}", target.origin());
     // Where the task's service is, for a check that sends by itself: not where the base is.
     if !to_the_base {
@@ -883,6 +1024,12 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
         _ => &got.bytes[..],
     };
     let is_text = readable(&kind, whole);
+    // An answer of GraphQL that failed says so in its body, under a status that says all is well.
+    let errors = asked
+        .filter(|_| !got.cut)
+        .and_then(|_| serde_json::from_slice::<Value>(&got.bytes).ok())
+        .map(|answer| graphql::errors(&answer))
+        .filter(|said| !said.is_empty());
     Ok(json!({
         "status": got.status,
         "reason": got.reason,
@@ -896,6 +1043,7 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
         "runs": if times > 1 { json!(runs) } else { Value::Null },
         "statuses": if times > 1 { json!(statuses) } else { Value::Null },
         "trace": trace,
+        "errors": errors,
         // In microseconds since 1970: a number of that size is whole in every language.
         "at": { "from": first_sent_at, "to": last_sent_at + got.took.as_micros() as u64 },
         "sent": { "method": method, "url": url }
@@ -958,9 +1106,11 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
 /// - `api.get { taskId, guess? }` gives the address, the operations and what the task changed.
 ///   `guess` is the addresses of the services that run, to ask when the user gave none.
 /// - `api.set { taskId, address?, spec?, base?, headers? }` keeps a choice.
-/// - `api.send { taskId, address, method, path, headers?, body?, times?, base? }` gives the answer of
-///   the service; with `times`, the last of that many, and the time of each. With `base`, the
-///   request goes to the service that runs the base.
+/// - `api.send { taskId, address, method, path, headers?, body?, times?, base?, graphql? }` gives the
+///   answer of the service; with `times`, the last of that many, and the time of each. With `base`,
+///   the request goes to the service that runs the base. With `graphql { query, variables? }`, the
+///   request is one of GraphQL: it goes by `POST` with the two as its body, and `errors` in the
+///   answer has what the service said went wrong, whatever the status.
 /// - `api.keepSet { taskId, name, was?, requests, ignore? }` keeps requests together under a name,
 ///   for the project. `was` is the name the set had, when it is given another.
 /// - `api.dropSet { taskId, name }` forgets a set.

@@ -146,8 +146,12 @@ pub fn judge(budget: &Budget, went: &Value) -> (bool, String) {
     let (mut unanswered, mut differ, mut uncompared) = (Vec::new(), Vec::new(), Vec::new());
     let (mut more_queries, mut untraced, mut slower) = (Vec::new(), Vec::new(), Vec::new());
     for row in went["rows"].as_array().into_iter().flatten() {
-        let name =
-            format!("{} {}", row["method"].as_str().unwrap_or_default(), row["path"].as_str().unwrap_or_default());
+        let word = |name: &str| row[name].as_str().unwrap_or_default();
+        // A request of GraphQL goes by what it asks.
+        let name = match row["name"].as_str() {
+            Some(asked) => asked.to_string(),
+            None => format!("{} {}", word("method"), word("path")),
+        };
         let (base, task) = (&row["base"], &row["task"]);
         let mut said = Vec::new();
         if let Some(problem) = task["problem"].as_str().or(base["problem"].as_str()) {
@@ -355,6 +359,18 @@ mod tests {
                 "PASSED: the answers are those of the base; no request makes more queries; none is more than 10 % slower."
             ]
         );
+    }
+
+    #[test]
+    fn a_request_of_graphql_is_named_by_what_it_asks() {
+        let rows = json!([
+            { "method": "POST", "path": "/graphql", "name": "query orders", "base": side(&[5.0, 5.0, 5.0], None),
+              "task": side(&[5.0, 5.0, 5.0], None), "answers": "same" }
+        ]);
+        let (held, text) = judge(&budget(true, false, None), &went(rows));
+        assert!(held, "{text}");
+        assert!(text.contains("\nquery orders: base 5.0 ms, task 5.0 ms; answers the same"), "{text}");
+        assert!(!text.contains("POST /graphql"), "{text}");
     }
 
     #[test]

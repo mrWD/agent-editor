@@ -4448,6 +4448,10 @@ a.deploy-name:hover {
   line-height: 1.5;
   resize: vertical;
 }
+/* What is being written keeps its height when an answer comes under it: the view scrolls instead. */
+.api-one > .api-text {
+  flex-shrink: 0;
+}
 .api-more summary {
   color: var(--text-2);
   cursor: default;
@@ -4469,6 +4473,10 @@ a.deploy-name:hover {
 }
 .api-one .banner {
   margin: 0;
+}
+.api-errors ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
 }
 .api-answer {
   display: flex;

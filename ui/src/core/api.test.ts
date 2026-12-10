@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   answerForAgent,
+  answerTone,
   answersSummary,
   answersWord,
   bodyProblem,
@@ -13,10 +14,15 @@ import {
   differencePlace,
   differenceWords,
   draftOf,
+  errorsWords,
   functionChangeWords,
   functionPlace,
+  graphqlAsks,
+  graphqlOf,
+  graphqlRequest,
   matching,
   msWords,
+  operationShown,
   parseIgnore,
   profileChange,
   profileChangeForAgent,
@@ -27,14 +33,18 @@ import {
   partsWords,
   queriesChange,
   rangeWords,
+  requestChangesData,
   requestHeaders,
   requestPath,
+  requestShown,
+  rowShown,
   runForAgent,
   runWords,
   runsWords,
   samplerEnv,
   screenRunWords,
   shownBody,
+  shownName,
   sizeWords,
   splitWords,
   spread,
@@ -271,6 +281,165 @@ const run = (over: Partial<ApiRun> = {}): ApiRun => ({
   took: 900,
   rows: [row()],
   ...over,
+});
+
+describe('a service that speaks GraphQL', () => {
+  const document = 'query orders($state: State) {\n  orders(state: $state) {\n    id\n  }\n}';
+  const orders = operation({
+    id: 'query orders',
+    method: 'POST',
+    path: '/graphql',
+    summary: 'The orders of the shop.',
+    tags: [],
+    parameters: [],
+    body: {
+      kind: 'application/json',
+      required: true,
+      example: JSON.stringify({ query: document, variables: {} }),
+    },
+    responses: [],
+    graphql: 'query',
+  });
+  const placing = operation({
+    ...orders,
+    id: 'mutation placeOrder',
+    summary: '',
+    body: {
+      kind: 'application/json',
+      required: true,
+      example: JSON.stringify({ query: 'mutation placeOrder { placeOrder }', variables: { order: { sku: '' } } }),
+    },
+    graphql: 'mutation',
+  });
+  const posted = (body: unknown) => ({ method: 'POST', path: '/graphql', headers: [], body: JSON.stringify(body) });
+
+  it('shows an operation by its field, not by the method and the path all of them share', () => {
+    expect(operationShown(orders)).toEqual({ tag: 'query', tone: 'GET', name: 'orders' });
+    expect(operationShown(placing)).toEqual({ tag: 'mutation', tone: 'POST', name: 'placeOrder' });
+    expect(operationShown(operation())).toEqual({ tag: 'GET', tone: 'GET', name: '/orders/{id}' });
+    expect(shownName(operationShown(orders))).toBe('query orders');
+    // The filter finds it by its kind, its field and its summary; "post" finds no query.
+    expect(matching([orders, placing], 'orders').map((one) => one.id)).toEqual(['query orders']);
+    expect(matching([orders, placing], 'mutation').map((one) => one.id)).toEqual(['mutation placeOrder']);
+    expect(matching([orders, placing], 'shop')).toEqual([orders]);
+    expect(matching([orders, placing], 'post')).toEqual([]);
+  });
+
+  it('starts from a document and its variables in place of a body', () => {
+    expect(draftOf(orders)).toEqual({ values: {}, headers: '', body: '', document, variables: '' });
+    expect(draftOf(placing).variables).toBe('{\n  "order": {\n    "sku": ""\n  }\n}');
+    // A body the core could not have made is no document, and nothing is made up.
+    expect(draftOf({ ...orders, body: null })).toMatchObject({ document: '', variables: '' });
+  });
+
+  it('makes the request of the two, and says why one cannot be sent', () => {
+    expect(graphqlRequest({ document, variables: ' ' })).toEqual({
+      query: document,
+      variables: {},
+      body: JSON.stringify({ query: document }),
+      problem: null,
+    });
+    const filled = graphqlRequest({ document, variables: '{"state": "OPEN"}' });
+    expect(filled.variables).toEqual({ state: 'OPEN' });
+    expect(JSON.parse(filled.body)).toEqual({ query: document, variables: { state: 'OPEN' } });
+    expect(graphqlRequest({ document: '  ', variables: '' }).problem).toBe('Write the document: a query or a mutation');
+    expect(graphqlRequest({ document, variables: '{state: OPEN}' }).problem).toMatch(/^The variables are not JSON: /);
+    expect(graphqlRequest({ document, variables: '[1]' }).problem).toBe(
+      'The variables are an object of JSON, such as {"id": 7}',
+    );
+    expect(graphqlRequest({}).problem).not.toBeNull();
+    // What the content of the body is, is said as for any body that is JSON.
+    const { headers } = requestHeaders(orders, { ...draftOf(orders), body: filled.body });
+    expect(headers).toEqual([['Content-Type', 'application/json']]);
+  });
+
+  it('reads what a document asks off its first field', () => {
+    expect(graphqlAsks(document)).toEqual({ kind: 'query', field: 'orders' });
+    expect(graphqlAsks('{ orders { id } }')).toEqual({ kind: 'query', field: 'orders' });
+    expect(graphqlAsks('# the open ones\nquery { mine: orders(state: OPEN) { id } }')).toEqual({
+      kind: 'query',
+      field: 'orders',
+    });
+    expect(
+      graphqlAsks(
+        'mutation Place($order: NewOrder! = { note: "a ) in a note" }) @live(if: true) { placeOrder(order: $order) { id } }',
+      ),
+    ).toEqual({ kind: 'mutation', field: 'placeOrder' });
+    expect(graphqlAsks('subscription { placed { id } }')).toEqual({ kind: 'subscription', field: 'placed' });
+    for (const text of ['tea', 'query Orders(', '{ ...Everything }', '']) expect(graphqlAsks(text)).toBeNull();
+  });
+
+  it('calls a request of a set by what it asks, and takes a query for a reading', () => {
+    const query = posted({ query: '{ orders { id } }' });
+    const mutation = posted({ query: 'mutation { placeOrder(order: {sku: "tea-1"}) { id } }' });
+    const search = posted({ query: 'tea', page: 2 });
+    expect(requestShown(query)).toEqual({ tag: 'query', tone: 'GET', name: 'orders' });
+    expect(requestShown(mutation)).toEqual({ tag: 'mutation', tone: 'POST', name: 'placeOrder' });
+    expect(requestShown(search)).toEqual({ tag: 'POST', tone: 'POST', name: '/graphql' });
+    expect([query, mutation, search].map(requestChangesData)).toEqual([false, true, true]);
+    expect(requestChangesData({ method: 'GET', body: '' })).toBe(false);
+    expect(graphqlOf({ method: 'PUT', body: query.body })).toBeNull();
+    expect(graphqlOf({ method: 'POST', body: '{"query": ' })).toBeNull();
+    // A row of a run goes by what the core said the request asks.
+    expect(rowShown({ method: 'POST', path: '/graphql', name: 'query orders' })).toEqual(requestShown(query));
+    expect(rowShown({ method: 'GET', path: '/orders' })).toEqual({ tag: 'GET', tone: 'GET', name: '/orders' });
+  });
+
+  it('takes an answer that says in its body that it failed for a failure, whatever its status', () => {
+    const failed = answer({ status: 200, reason: 'OK', errors: ['A sku is needed (at placeOrder)'] });
+    expect(answerTone(failed)).toBe('refused');
+    expect(answerTone(answer({ status: 200, errors: null }))).toBe('good');
+    expect(answerTone(answer({ status: 500, errors: ['It broke'] }))).toBe('failed');
+    expect([errorsWords(['one']), errorsWords(['one', 'two'])]).toEqual(['1 error', '2 errors']);
+
+    const sent = { headers: [] as [string, string][], body: '{"query":"mutation placeOrder { placeOrder }"}' };
+    const made = answerForAgent(
+      { ...failed, body: '{"errors":[]}' },
+      sent,
+      [],
+      null,
+      null,
+      null,
+      'mutation placeOrder',
+    );
+    expect(made.title).toBe('mutation placeOrder answered with errors');
+    expect(made.text).toContain('Answered 200 OK, with 1 error in the body, in 12 ms:');
+    const fine = answerForAgent(answer({ status: 200, reason: 'OK' }), sent, [], null, null, null, 'query orders');
+    expect(fine.title).toBe('query orders answered 200');
+  });
+
+  it('says in the run of a set which request it was and that its answer failed', () => {
+    const side: ApiSide = { status: 200, statuses: [200], times: [4, 5, 6], size: 40, problem: null };
+    const run: ApiRun = {
+      name: 'Shop',
+      address: 'localhost:8000',
+      against: null,
+      rounds: 3,
+      asked: 3,
+      warmed: true,
+      stopped: false,
+      broke: null,
+      skipped: ['mutation placeOrder'],
+      ignore: [],
+      took: 40,
+      rows: [
+        {
+          method: 'POST',
+          path: '/graphql',
+          name: 'query orders',
+          errors: ['Not signed in'],
+          task: side,
+          base: null,
+          answers: null,
+        },
+      ],
+    };
+    const text = runForAgent(run).text;
+    expect(text).toContain('query orders: 5.0 ms (4.0–6.0 ms), answered 200');
+    expect(text).toContain("  The task's answer says it failed: Not signed in");
+    expect(text).toContain('Not sent, because they change data: mutation placeOrder.');
+    expect(text).not.toContain('POST /graphql');
+  });
 });
 
 describe('a request sent many times', () => {

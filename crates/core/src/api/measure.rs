@@ -596,6 +596,16 @@ pub(crate) fn run(manager: &Manager, params: &Value) -> Result<Value> {
                 "base": Value::Null,
                 "answers": Value::Null
             });
+            // What a request of GraphQL asks: its method and its path do not tell it from another.
+            if let Some(asked) = request.graphql() {
+                row["name"] = json!(asked);
+                // And it says that it failed in its body, under a status that says all is well.
+                let said = of_task[at].first.as_deref().and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+                let said = said.map(|answer| super::graphql::errors(&answer)).unwrap_or_default();
+                if !said.is_empty() {
+                    row["errors"] = json!(said);
+                }
+            }
             if base.is_some() {
                 let compared = compare(&of_base[at], &of_task[at], &set.ignore);
                 row["base"] = of_base[at].shown();

@@ -185,6 +185,101 @@ async function startService(ofTask: boolean): Promise<Service> {
   return service;
 }
 
+/** A type as introspection nests it: `Order`, `Order!`, `[Order!]!`. */
+function gqlType(written: string): unknown {
+  if (written.endsWith('!')) return { kind: 'NON_NULL', name: null, ofType: gqlType(written.slice(0, -1)) };
+  if (written.startsWith('[')) return { kind: 'LIST', name: null, ofType: gqlType(written.slice(1, -1)) };
+  const kinds: Record<string, string> = { Order: 'OBJECT', Buyer: 'OBJECT', NewOrder: 'INPUT_OBJECT', State: 'ENUM' };
+  return { kind: kinds[written] ?? 'SCALAR', name: written, ofType: null };
+}
+
+const gqlInput = (name: string, kind: string) => ({ name, defaultValue: null, type: gqlType(kind) });
+
+const gqlField = (name: string, args: [string, string][], gives: string, about: string | null = null) => ({
+  name,
+  description: about,
+  isDeprecated: false,
+  args: args.map(([arg, kind]) => gqlInput(arg, kind)),
+  type: gqlType(gives),
+});
+
+/**
+ * The schema of the shop, as its introspection gives it. `ofTask` is how the task's branch has
+ * it: placing an order needs a count, an order no longer says its total, and there is a new query.
+ */
+function schema(ofTask: boolean) {
+  const queries = [
+    gqlField('orders', [['state', 'State']], '[Order!]!', 'The orders of the shop.'),
+    gqlField('order', [['id', 'ID!']], 'Order'),
+    gqlField('up', [], 'Boolean!'),
+    ...(ofTask ? [gqlField('gifts', [], '[String!]!')] : []),
+  ];
+  const order = [
+    gqlField('id', [], 'ID!'),
+    ...(ofTask ? [] : [gqlField('total', [], 'Float!')]),
+    gqlField('buyer', [], 'Buyer'),
+  ];
+  const placing = [gqlInput('sku', 'String!'), ...(ofTask ? [gqlInput('count', 'Int!')] : [])];
+  return {
+    data: {
+      __schema: {
+        queryType: { name: 'Query' },
+        mutationType: { name: 'Mutation' },
+        types: [
+          { kind: 'OBJECT', name: 'Query', fields: queries },
+          {
+            kind: 'OBJECT',
+            name: 'Mutation',
+            fields: [gqlField('placeOrder', [['order', 'NewOrder!']], 'Order!')],
+          },
+          { kind: 'OBJECT', name: 'Order', fields: order },
+          { kind: 'OBJECT', name: 'Buyer', fields: [gqlField('name', [], 'String!')] },
+          { kind: 'INPUT_OBJECT', name: 'NewOrder', inputFields: placing },
+          { kind: 'ENUM', name: 'State', enumValues: [{ name: 'OPEN' }, { name: 'PAID' }] },
+          { kind: 'SCALAR', name: 'String' },
+          { kind: 'SCALAR', name: 'ID' },
+        ],
+      },
+    },
+  };
+}
+
+type Asked = { query: string; variables?: Record<string, unknown> };
+
+/**
+ * A service of the test's own that speaks GraphQL at `/graphql`: it gives its schema when asked
+ * for it and answers two queries and a mutation. It writes down what it was sent. It says "no"
+ * the way GraphQL does: with a status that says all is well, and `errors` in the body.
+ */
+async function startGraphql(ofTask: boolean): Promise<{ address: string; server: Server; asked: Asked[] }> {
+  const asked: Asked[] = [];
+  const server = createServer((request, response) => {
+    let sent = '';
+    request.on('data', (chunk) => (sent += chunk));
+    request.on('end', () => {
+      const say = (status: number, body: unknown) => {
+        response.writeHead(status, { 'content-type': 'application/json' });
+        response.end(JSON.stringify(body));
+      };
+      if (request.method !== 'POST' || request.url !== '/graphql') return say(404, { detail: 'Not found' });
+      const one = JSON.parse(sent || '{}') as Asked;
+      if (one.query.includes('__schema')) return say(200, schema(ofTask));
+      asked.push(one);
+      if (one.query.includes('placeOrder')) {
+        const sku = (one.variables?.order as { sku?: string } | undefined)?.sku;
+        return sku
+          ? say(200, { data: { placeOrder: { id: '8' } } })
+          : say(200, { data: null, errors: [{ message: 'A sku is needed', path: ['placeOrder'] }] });
+      }
+      if (one.query.includes('orders'))
+        return say(200, { data: { orders: [{ id: '7', state: one.variables?.state ?? null }] } });
+      return say(200, { errors: [{ message: 'Cannot query that' }] });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { address: `127.0.0.1:${(server.address() as AddressInfo).port}`, server, asked };
+}
+
 /** A task with the API of the Preview on show. */
 async function openApi(app: App, folder: string) {
   await app.openHome();
@@ -1074,5 +1169,129 @@ test.describe('The API of a task', () => {
     const answer = request.getByRole('region', { name: 'Answer' });
     await expect(answer.getByLabel('Body of the answer')).toContainText('"up": true');
     await expect(answer.locator('.api-deployed')).toHaveCount(0);
+  });
+
+  test('API-31 API-32 API-33 a service that speaks GraphQL is listed by its fields, a request is a document with its variables, an answer that failed in its body is shown as a failure, and the schema is compared with the base', async ({
+    app,
+    project,
+  }) => {
+    const [shop, before] = await Promise.all([startGraphql(true), startGraphql(false)]);
+    try {
+      const view = await openApi(app, (await project()).dir);
+      await view.getByLabel('Address of the service').fill(shop.address);
+      await view.getByLabel('Address of the service').press('Enter');
+      await expect(view).toContainText('GraphQL, as the service gives its schema at /graphql');
+      // An operation is its field: "POST /graphql" would be the name of every one of them.
+      const list = view.getByRole('navigation', { name: 'What the API offers' });
+      await expect(list.locator('.api-row')).toHaveText([
+        /^query\s*orders$/,
+        /^query\s*order$/,
+        /^query\s*up$/,
+        /^query\s*gifts$/,
+        /^mutation\s*placeOrder$/,
+        'Any request',
+      ]);
+      await expect(list).not.toContainText('/graphql');
+
+      // The request is a document and its variables: no blanks of a path, no body.
+      const request = view.getByRole('region', { name: 'Request' });
+      const answer = request.getByRole('region', { name: 'Answer' });
+      await expect(request.getByRole('heading')).toHaveText('queryorders');
+      await expect(request).toContainText('The orders of the shop.');
+      await expect(request.getByLabel('Document')).toHaveValue(
+        'query orders($state: State) {\n  orders(state: $state) {\n    id\n    buyer {\n      name\n    }\n  }\n}',
+      );
+      await expect(request.getByLabel('Variables')).toHaveValue('');
+      await expect(request.getByLabel('Body')).toHaveCount(0);
+      await expect(request.getByLabel('Where the request goes')).toHaveText(`POST http://${shop.address}/graphql`);
+      // Variables that are not an object of JSON are not sent.
+      await request.getByLabel('Variables').fill('{state: OPEN}');
+      await expect(request.getByRole('button', { name: 'Send' })).toBeDisabled();
+      await expect(request).toContainText('The variables are not JSON');
+      await request.getByLabel('Variables').fill('{"state": "OPEN"}');
+      await request.getByRole('button', { name: 'Send' }).click();
+      await expect(answer.locator('.tag')).toHaveText('200 OK');
+      await expect(answer.getByLabel('Body of the answer')).toContainText('"state": "OPEN"');
+      expect(shop.asked).toHaveLength(1);
+      expect(shop.asked[0]!.variables).toEqual({ state: 'OPEN' });
+      expect(shop.asked[0]!.query).toContain('orders(state: $state)');
+
+      // The service says "no" under a status that says all is well: it is shown as a failure, in its own words.
+      await list.getByRole('button', { name: /placeOrder/ }).click();
+      await expect(request.getByLabel('Variables')).toHaveValue(
+        '{\n  "order": {\n    "count": 0,\n    "sku": ""\n  }\n}',
+      );
+      await request.getByRole('button', { name: 'Send' }).click();
+      await expect(answer.locator('.tag')).toHaveText('200 OK, 1 error');
+      await expect(answer.locator('.tag')).toHaveAttribute('data-tone', 'refused');
+      await expect(answer.getByRole('list', { name: 'What the service says went wrong' })).toHaveText(
+        'A sku is needed (at placeOrder)',
+      );
+      await answer.getByRole('button', { name: 'Show it to the agent' }).click();
+      await expect(
+        app.conversation.getByRole('region', { name: 'From the preview: mutation placeOrder answered with errors' }),
+      ).toContainText('Answered 200 OK, with 1 error in the body');
+      // Filled in and sent again, it is an answer like any other, and the first draft waited meanwhile.
+      await request.getByLabel('Variables').fill('{"order": {"sku": "tea-1", "count": 2}}');
+      await request.getByRole('button', { name: 'Send' }).click();
+      await expect(answer.locator('.tag')).toHaveText('200 OK');
+      await expect(answer.getByRole('alert')).toHaveCount(0);
+      await list.getByRole('button', { name: /^query\s*orders$/ }).click();
+      await expect(request.getByLabel('Variables')).toHaveValue('{"state": "OPEN"}');
+
+      // In a set, a request goes by what it asks; a query is a reading, a mutation changes data.
+      await addToSet(view, 'Shop');
+      await list.getByRole('button', { name: /placeOrder/ }).click();
+      await addToSet(view, 'Shop');
+      await request.getByRole('button', { name: 'Open the set' }).click();
+      const sets = view.getByRole('region', { name: 'Sets of requests' });
+      const kept = sets.getByRole('list', { name: 'Requests of the set' }).getByRole('listitem');
+      await expect(kept).toHaveText([
+        /^query\s*orders\s*Take out$/,
+        /^mutation\s*placeOrder\s*changes data\s*Take out$/,
+      ]);
+      shop.asked.length = 0;
+      await sets.getByLabel('Rounds').selectOption({ label: '1 round' });
+      await sets.getByRole('button', { name: 'Send to the task alone' }).click();
+      const went = sets.getByRole('region', { name: 'How the set went' });
+      const rows = went.getByRole('table').locator('tbody tr');
+      await expect(rows).toHaveCount(1);
+      await expect(rows.nth(0)).toContainText(/query\s*orders\s*200/);
+      await expect(went).toContainText('Not sent, because it changes data: mutation placeOrder');
+      expect(shop.asked.map((one) => one.variables)).toEqual([{ state: 'OPEN' }]);
+      await view.getByRole('button', { name: /^Sets/ }).click();
+
+      // Against a service that runs the base, the two schemas are compared: a type is said once, under its name.
+      await view.getByRole('button', { name: 'Set up' }).click();
+      const setup = view.getByRole('form', { name: 'How the API is read' });
+      await setup.getByLabel('A service that runs the base branch').fill(before.address);
+      await setup.getByRole('button', { name: 'Save' }).click();
+      await view.getByRole('button', { name: '2 breaking, 1 safe' }).click();
+      const contract = view.getByRole('region', { name: 'What the task changes in the contract' });
+      await expect(contract.getByRole('listitem')).toHaveText([
+        'input NewOrderIt now needs count',
+        'type Ordertotal is gone',
+        'query giftsIt is new',
+      ]);
+      // What gives or takes a type that changed is marked, and says which type it was.
+      const scope = list.getByRole('group', { name: 'Which operations to list' });
+      await expect(scope.getByRole('button', { name: 'Changed 4' })).toHaveAttribute('aria-pressed', 'true');
+      await expect(list.locator('.api-row')).toHaveText([
+        /^query\s*orders\s*changed$/,
+        /^query\s*order\s*changed$/,
+        /^query\s*gifts\s*new$/,
+        /^mutation\s*placeOrder\s*changed$/,
+        'Any request',
+      ]);
+      await contract.getByRole('button', { name: 'query gifts' }).click();
+      await expect(request.getByRole('heading')).toHaveText('querygifts');
+      await list.getByRole('button', { name: /placeOrder/ }).click();
+      await expect(request.getByRole('list', { name: 'What the task changed here' }).getByRole('listitem')).toHaveText([
+        'Breaks clientsinput NewOrderIt now needs count',
+        'Breaks clientstype Ordertotal is gone',
+      ]);
+    } finally {
+      await Promise.all([shop, before].map((one) => new Promise((resolve) => one.server.close(resolve))));
+    }
   });
 });

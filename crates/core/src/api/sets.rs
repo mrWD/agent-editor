@@ -8,7 +8,7 @@
 //! for it: a request of a set may carry a header of its own, and that may be
 //! a key.
 
-use super::{header, project_key, request_method, request_path, text};
+use super::{graphql, header, project_key, request_method, request_path, text};
 use crate::tasks::Manager;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -35,14 +35,25 @@ pub struct Request {
 }
 
 impl Request {
-    /// "GET /orders/7": what a request is called in a table and in a note.
+    /// "GET /orders/7": what a request is called in a table and in a note. A request of GraphQL is
+    /// called by what it asks, "query orders": its method and its path are those of every other.
     pub fn name(&self) -> String {
-        format!("{} {}", self.method, self.path)
+        self.graphql().unwrap_or_else(|| format!("{} {}", self.method, self.path))
     }
 
-    /// Whether sending it may change what the service keeps. A reading can be sent any number of times.
+    /// What a request of GraphQL asks, "query orders". `None` for any other request.
+    pub fn graphql(&self) -> Option<String> {
+        let asked = if self.method == "POST" { graphql::asked_by(&self.body) } else { None };
+        asked.map(|(word, field)| format!("{word} {field}"))
+    }
+
+    /// Whether sending it may change what the service keeps. A reading can be sent any number of
+    /// times, and a query of GraphQL is a reading though it goes by `POST`.
     pub fn changes_data(&self) -> bool {
-        !matches!(self.method.as_str(), "GET" | "HEAD" | "OPTIONS")
+        match self.graphql() {
+            Some(asked) => !asked.starts_with("query "),
+            None => !matches!(self.method.as_str(), "GET" | "HEAD" | "OPTIONS"),
+        }
     }
 }
 
@@ -167,4 +178,26 @@ pub(super) fn drop(manager: &Manager, params: &Value) -> Result<Value> {
     sets.retain(|set| set.name != name);
     write(manager, &task.project_id, &sets)?;
     Ok(json!({ "sets": sets }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn posted(body: &str) -> Request {
+        Request { method: "POST".into(), path: "/graphql".into(), headers: Vec::new(), body: body.into() }
+    }
+
+    #[test]
+    fn a_request_of_graphql_is_called_by_what_it_asks_and_a_query_is_a_reading() {
+        let query = posted(r#"{"query": "query Open { orders(state: OPEN) { id } }"}"#);
+        assert_eq!((query.name().as_str(), query.changes_data()), ("query orders", false));
+        let mutation = posted(r#"{"query": "mutation { placeOrder(order: {sku: \"tea-1\"}) { id } }"}"#);
+        assert_eq!((mutation.name().as_str(), mutation.changes_data()), ("mutation placeOrder", true));
+        // A body that only happens to have a `query` in it is a request like any other.
+        let search = posted(r#"{"query": "tea", "page": 2}"#);
+        assert_eq!((search.name().as_str(), search.changes_data()), ("POST /graphql", true));
+        let read = Request { method: "GET".into(), ..posted("") };
+        assert_eq!((read.name().as_str(), read.changes_data()), ("GET /graphql", false));
+    }
 }

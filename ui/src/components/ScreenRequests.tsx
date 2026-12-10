@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, on, Show, type JSX } from 'solid-js';
-import { changesData, msWords, statusTone } from '../core/api';
+import { msWords, requestChangesData, statusTone } from '../core/api';
 import { core } from '../core/client';
 import {
   asSet,
@@ -63,7 +63,7 @@ export function ScreenRequests(props: {
         requests,
         together: Math.min(32, Math.max(1, mostAtOnce(props.list.filter((one) => one.url.startsWith(service()))))),
       });
-      const writes = requests.filter((one) => changesData(one.method)).length;
+      const writes = requests.filter(requestChangesData).length;
       setKept(
         `Kept as “${name().trim()}”: ${requests.length} ${requests.length === 1 ? 'request' : 'requests'} to ${where(service())}${
           writes > 0

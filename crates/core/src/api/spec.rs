@@ -298,6 +298,10 @@ pub struct Operation {
     pub responses: Vec<String>,
     /// "new" or "changed" against the base, when the two were compared.
     pub change: Option<&'static str>,
+    /// "query" or "mutation", for an operation of GraphQL: it is told by its field, the last word
+    /// of its `id`, and not by its method and its path, which all of them share.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graphql: Option<&'static str>,
 }
 
 /// The parameters of one operation: those of its path, with its own in place of the ones they repeat.
@@ -457,6 +461,7 @@ pub fn operations(spec: &Value) -> Vec<Operation> {
                     .map(|all| all.keys().cloned().collect())
                     .unwrap_or_default(),
                 change: None,
+                graphql: None,
             });
         }
     }
