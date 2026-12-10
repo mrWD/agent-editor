@@ -560,7 +560,7 @@ Twig, EEx), in a place whose name says mail (`emails/`,
 `app/views/user_mailer/`, `password_reset_email.html`), or any MJML file.
 
 The templates are listed, the ones the task touched first. The one you pick
-is shown as it is written, at the widths mail is read at (a phone, the 600
+is shown at the widths mail is read at (a phone, the 600
 pixels mail is written for, a wide window), side by side, in **Light** or in
 **Dark**, and with its **pictures shown or held back**. A picture that lies
 in the project is put into the page, so it is drawn; one at an address is
@@ -568,10 +568,44 @@ fetched as a mail client would fetch it. A frame is given the page as text
 and runs nothing in it, as a mail client runs nothing, and a link in it
 leads nowhere.
 
-What a template language fills in when the message is sent stays as it
-stands (`{{ user.name }}`, `<%= @url %>`) and is listed under the frames. A
-view that a layout is put around is said to be a part of a message. MJML is
-not HTML yet: it is made into HTML by the project's own `mjml`
+A template says where something is filled in when the message is sent: a
+name, a link, a line that only some readers get. Those places are listed
+under **Values**, above the frames, each as the template has it and each
+with a place for a value of yours. Give one and the message is shown with
+it, the way a reader gets it; a place with none stays as it is written
+(`{{ user.name }}`). What a value is depends on the mark:
+
+- `{{ title }}`, `<%= @url %>`, `${count}`, `*|FNAME|*` take a text. It
+  goes in as text; only where the template itself says the value is safe
+  (`{{ body|safe }}`, `{{{ body }}}`) does it go in as HTML. A default the
+  template gives (`{{ name|default("friend") }}`) stands until you give
+  another.
+- `{% if show_help %}`, `{{#if paid}}` and their kin are answered
+  **Yes** or **No**. A condition is not worked out, however it is written:
+  you say which way it goes, and until you do it holds.
+- `{% for item in items %}`, `{{#each lines}}` take a number: how many
+  times that part is shown, once to begin with, and the part for "nothing
+  there" at 0.
+- An empty block of a layout (`{% block content %}{% endblock %}`) takes
+  HTML to stand in it, so that a layout can be looked at with something
+  inside.
+
+The marks of a translation are taken off and its words stay
+(`{% trans %}Sent by{% endtrans %}`, `{{ _("Hello") }}`). A template that
+names a layout (`{% extends "emails/base.html" %}`) is shown inside it, its
+blocks in the places the layout has for them, and a file it includes is put
+in; the file is looked for beside the template, in the folders above it,
+and then anywhere in the project under that name. The marks are read by
+their look, which Jinja, Django, Twig, Liquid and Nunjucks share, as do
+Handlebars and Mustache for theirs: no template language is asked and
+nothing of the project is run. What is not understood, a line of Ruby in
+`<% %>` or a tag of the project's own, is left out and listed. The values
+are kept for the project, so a place that several templates name is filled
+in all of them, and **Take all values away** forgets them. **As it is
+written** shows the template the way its file has it.
+
+A view that a layout is put around, and whose layout was not found, is said
+to be a part of a message. MJML is not HTML yet: it is made into HTML by the project's own `mjml`
 (`node_modules/.bin/mjml`), and without it the view says what to install. A
 project whose emails have a preview server of their own (React Email,
 Maizzle) is looked at as any running app, under Web.

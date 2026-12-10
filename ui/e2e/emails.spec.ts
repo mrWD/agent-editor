@@ -91,7 +91,7 @@ test.describe('The emails of a project', () => {
     await list.getByRole('button', { name: /^welcome\.html/ }).click();
     const email = view.getByRole('region', { name: 'Email' });
     await expect(email.getByRole('heading', { level: 2 })).toContainText('emails/welcome.html');
-    await expect(email.getByRole('heading', { level: 2 })).toContainText('shown as it is written · 1 KB');
+    await expect(email.getByRole('heading', { level: 2 })).toContainText('shown with its values put in · 1 KB');
 
     // A phone and the column mail is written for, side by side, each as wide as it says.
     const frames = email.locator('iframe');
@@ -166,9 +166,10 @@ test.describe('The emails of a project', () => {
       /^It says nothing of dark: no color-scheme, and no styles for it\./,
     ]);
     await expect(notes).toContainText('2 of these break the message for a reader.');
-    await expect(email.getByRole('region', { name: 'Filled in when it is sent' }).getByRole('listitem')).toHaveText([
-      '{{ name }}',
-    ]);
+    // What is filled in when it is sent is listed, each with a place for a value.
+    const values = email.getByRole('region', { name: 'Values of the message' });
+    await expect(values.getByRole('listitem')).toHaveText(['{{ name }}']);
+    await expect(values.getByRole('textbox', { name: 'Value of name' })).toHaveValue('');
 
     // The view passes the rules people who use a screen reader depend on. (The markup is the same in every engine.)
     if (browserName === 'chromium') {
@@ -200,10 +201,117 @@ test.describe('The emails of a project', () => {
     await expect(email).toContainText(
       'This is a part of a message: the layout that is put around it when it is sent is not shown.',
     );
-    await expect(email.getByRole('region', { name: 'Filled in when it is sent' })).toContainText(
-      "<%= link_to 'Choose a new one', @url %>",
-    );
+    await expect(values.getByRole('listitem')).toHaveText(["<%= link_to 'Choose a new one', @url %>"]);
     await expect(notes).toContainText('Nothing was found that mail clients are known to break.');
+  });
+
+  test('EM-07 EM-08 EM-09 values are given for what a template fills in, and the message is shown with them inside its layout', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    withEmails(shop);
+    const layout = [
+      '<!doctype html>',
+      '<html><head><meta name="color-scheme" content="light dark"><title>{{ title }}</title></head>',
+      '<body>',
+      '<h1>{{ title }}</h1>',
+      '{% block content %}{% endblock %}',
+      '{% if show_help %}<p id="help">{% trans %}Any questions?{% endtrans %}</p>{% endif %}',
+      '<p>{% trans %}Sent by{% endtrans %} the shop</p>',
+      '</body></html>',
+      '',
+    ].join('\n');
+    const order = [
+      '{% extends "layouts/base.html" %}',
+      '{% block content %}',
+      '<p>Order {{ code }}</p>',
+      '<ul>{% for item in order.items %}<li>{{ item.name }}</li>{% endfor %}</ul>',
+      '{% endblock %}',
+      '',
+    ].join('\n');
+    const { view } = await openEmails(app, shop, (folder) => {
+      // The layout is no email by its place: it is not listed, and is found from the template that names it.
+      mkdirSync(path.join(folder, 'templates/layouts'), { recursive: true });
+      mkdirSync(path.join(folder, 'templates/emails'), { recursive: true });
+      writeIn(folder, 'templates/layouts/base.html', layout);
+      writeIn(folder, 'templates/emails/order.html', order);
+    });
+    const list = view.getByRole('navigation', { name: 'The emails of the project' });
+    await expect(list.getByRole('button', { name: /^order\.html/ })).toHaveAttribute('aria-current', 'true');
+    await expect(list.getByRole('button', { name: /^base\.html/ })).toHaveCount(0);
+    const email = view.getByRole('region', { name: 'Email' });
+    await expect(email.getByRole('heading', { level: 2 })).toContainText('shown with its values put in');
+
+    // Before any value is given: the template stands inside its layout, the marks of a translation
+    // and of a condition are gone, and a place with no value stays as it is written.
+    const column = email.frameLocator('iframe[title="order.html at 600, light"]');
+    await expect(column.getByRole('heading', { name: '{{ title }}' })).toBeVisible();
+    await expect(column.getByText('Order {{ code }}')).toBeVisible();
+    await expect(column.locator('#help')).toHaveText('Any questions?');
+    await expect(column.getByText('Sent by the shop')).toBeVisible();
+    await expect(column.getByRole('listitem')).toHaveText(['{{ item.name }}']);
+    await expect(email).toContainText('Shown inside its layout, templates/layouts/base.html.');
+    const values = email.getByRole('region', { name: 'Values of the message' });
+    await expect(values.getByRole('listitem')).toHaveText([
+      '{{ title }}',
+      /^\{% if show_help %\}/,
+      '{{ code }}',
+      '{% for item in order.items %}',
+      '{{ item.name }}',
+    ]);
+
+    // A value is given: it stands in the message, wherever the template names it.
+    const title = values.getByRole('textbox', { name: 'Value of title' });
+    await title.fill('Your order <42>');
+    await title.blur();
+    await expect(column.getByRole('heading', { name: 'Your order <42>' })).toBeVisible();
+    const code = values.getByRole('textbox', { name: 'Value of code' });
+    await code.fill('4711');
+    await code.blur();
+    await expect(column.getByText('Order 4711')).toBeVisible();
+
+    // The user says which way a condition goes, and how many times a part is gone through.
+    const help = values.getByRole('group', { name: 'Whether show_help holds' });
+    await expect(help.getByRole('button', { name: 'Yes' })).toHaveAttribute('aria-pressed', 'true');
+    await help.getByRole('button', { name: 'No' }).click();
+    await expect(column.locator('#help')).toHaveCount(0);
+    await expect(help.getByRole('button', { name: 'No' })).toHaveAttribute('aria-pressed', 'true');
+    const item = values.getByRole('textbox', { name: 'Value of item.name' });
+    await item.fill('Tea');
+    await item.blur();
+    const times = values.getByRole('spinbutton', { name: 'How many times order.items is gone through' });
+    await times.fill('3');
+    await times.blur();
+    await expect(column.getByRole('listitem')).toHaveText(['Tea', 'Tea', 'Tea']);
+
+    // The template as its file has it stays one press away.
+    const how = email.getByRole('group', { name: 'What the email is shown with' });
+    await how.getByRole('button', { name: 'As it is written' }).click();
+    await expect(email.getByRole('heading', { level: 2 })).toContainText('shown as it is written');
+    await expect(column.getByText('Order {{ code }}')).toBeVisible();
+    await expect(column.getByRole('heading')).toHaveCount(0);
+    await expect(email).toContainText(
+      'This is a part of a message: the layout that is put around it when it is sent is not shown.',
+    );
+    await how.getByRole('button', { name: 'Values put in' }).click();
+    await expect(column.getByText('Order 4711')).toBeVisible();
+
+    // The values are the project's: another template that names the same place has it too, and they
+    // are there again when the view is left and come back to.
+    await list.getByRole('button', { name: /^welcome\.html/ }).click();
+    const welcome = email.frameLocator('iframe[title="welcome.html at 600, light"]');
+    await expect(welcome.getByText('Your code is 4711.')).toBeVisible();
+    await kinds(app).getByRole('button', { name: 'Infra', exact: true }).click();
+    await kinds(app).getByRole('button', { name: 'Emails', exact: true }).click();
+    await expect(welcome.getByText('Your code is 4711.')).toBeVisible();
+    await expect(values.getByRole('textbox', { name: 'Value of code' })).toHaveValue('4711');
+
+    // All of them are taken away: the places stand as they are written again.
+    await values.getByRole('button', { name: 'Take all values away' }).click();
+    await expect(welcome.getByText('Your code is {{ code }}.')).toBeVisible();
+    await expect(values.getByRole('textbox', { name: 'Value of code' })).toHaveValue('');
+    await expect(values.getByRole('button', { name: 'Take all values away' })).toHaveCount(0);
   });
 
   test('EM-05 EM-06 MJML is shown through the project’s own mjml and says what it needs without it; a project without emails is not offered them', async ({

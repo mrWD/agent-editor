@@ -203,6 +203,96 @@ async fn mjml_becomes_a_page_through_the_projects_own_mjml_and_says_what_it_need
 }
 
 #[tokio::test]
+async fn a_template_is_shown_with_the_values_of_the_user_put_in_and_inside_its_layout() {
+    let sandbox = Sandbox::new("emails-values");
+    let (state, task_id, folder) = core_with_emails(&sandbox).await;
+    let get = async |path: &str| asked(&state, "emails.get", json!({ "taskId": task_id, "path": path })).await.unwrap();
+    let give = async |key: &str, value: Value| {
+        asked(&state, "emails.value", json!({ "taskId": task_id, "key": key, "value": value })).await
+    };
+
+    // With no value given the places stay as written, and the pictures are put in all the same.
+    let email = get("emails/welcome.html").await;
+    let filled = &email["filled"];
+    assert!(filled["html"].as_str().unwrap().contains("<h1>Welcome, {{ user.name }}</h1>"));
+    assert!(filled["html"].as_str().unwrap().contains(&format!("<img src=\"data:image/png;base64,{PIXEL}\"")));
+    assert_eq!(
+        filled["asks"],
+        json!([
+            { "key": "user.name", "kind": "text", "written": "{{ user.name }}", "value": null },
+            { "key": "code", "kind": "text", "written": "{{ code }}", "value": null },
+        ])
+    );
+    assert_eq!(filled["part"], false);
+    assert!(email["html"].as_str().unwrap().contains("{{ user.name }}"), "as it is written stays beside it");
+
+    give("user.name", json!("Ann <Lee>")).await.unwrap();
+    give("code", json!("4711")).await.unwrap();
+    let email = get("emails/welcome.html").await;
+    let html = email["filled"]["html"].as_str().unwrap();
+    assert!(html.contains("<h1>Welcome, Ann &lt;Lee&gt;</h1>") && html.contains("Your code is 4711."), "{html}");
+    assert_eq!(email["filled"]["asks"][0]["value"], "Ann <Lee>");
+    assert!(email["html"].as_str().unwrap().contains("{{ user.name }}"));
+
+    // A template that names a layout is shown inside it. The layout is no email by its place: it is
+    // found above the template. A file that is included lies elsewhere and is found by its name.
+    write(
+        &folder,
+        "templates/layouts/base.html",
+        "<html><body><h1>{{ title }}</h1>{% block content %}{% endblock %}\
+         {% if show_help %}<p>{% trans %}Any questions?{% endtrans %}</p>{% endif %}\
+         {% include \"partials/sign.html\" %}{% include \"notes.txt\" %}</body></html>\n",
+    );
+    write(&folder, "app/partials/sign.html", "<i>{{ user.name }}</i>");
+    write(&folder, "templates/notes.txt", "not a template");
+    write(
+        &folder,
+        "templates/emails/order.html",
+        "{% extends \"layouts/base.html\" %}\n{% block content %}<p>Order {{ code }}</p>{% endblock %}\n",
+    );
+    let email = get("templates/emails/order.html").await;
+    assert_eq!(email["part"], true, "as it is written it is a part");
+    let filled = &email["filled"];
+    assert_eq!(filled["part"], false);
+    assert_eq!(filled["layout"], "templates/layouts/base.html");
+    assert_eq!(
+        filled["html"],
+        "<html><body><h1>{{ title }}</h1><p>Order 4711</p><p>Any questions?</p><i>Ann &lt;Lee&gt;</i></body></html>\n"
+    );
+    assert_eq!(filled["left"], json!(["{% include \"notes.txt\" %} (the file was not found)"]));
+    let keys: Vec<&str> = filled["asks"].as_array().unwrap().iter().map(|ask| ask["key"].as_str().unwrap()).collect();
+    assert_eq!(keys, vec!["title", "show_help", "user.name", "code"]);
+
+    // The user says a condition does not hold; an empty value takes one away again.
+    give("show_help", json!("no")).await.unwrap();
+    give("code", json!("")).await.unwrap();
+    let html = get("templates/emails/order.html").await["filled"]["html"].as_str().unwrap().to_string();
+    assert!(!html.contains("Any questions?") && html.contains("<p>Order {{ code }}</p>"), "{html}");
+
+    // The values belong to the project: another task of it has them too.
+    let mut events = state.manager.subscribe();
+    let project_id = state.manager.projects().unwrap()[0].id.clone();
+    let other = state.manager.create(&project_id, "mock", "And here?").await.unwrap();
+    until(&mut events, &other.row.id, |e| state_is(e, "idle")).await;
+    let there =
+        asked(&state, "emails.get", json!({ "taskId": other.row.id, "path": "emails/welcome.html" })).await.unwrap();
+    assert!(there["filled"]["html"].as_str().unwrap().contains("Welcome, Ann &lt;Lee&gt;"));
+
+    // What is no name of a place, or far too long, is refused; and all of them can be taken away.
+    assert!(give("  ", json!("x")).await.is_err());
+    let long = give("title", json!("x".repeat(20_001))).await.unwrap_err().to_string();
+    assert_eq!(long, "A value is at most 20,000 characters long");
+    asked(&state, "emails.forget", json!({ "taskId": task_id })).await.unwrap();
+    let email = get("emails/welcome.html").await;
+    assert!(email["filled"]["html"].as_str().unwrap().contains("Welcome, {{ user.name }}"));
+
+    // A template that fills nothing in has nothing to put in.
+    write(&folder, "emails/plain.html", "<html><body>Thank you</body></html>\n");
+    assert!(get("emails/plain.html").await["filled"].is_null());
+    state.manager.stop_all().await;
+}
+
+#[tokio::test]
 async fn a_project_without_emails_has_none_and_a_task_without_a_base_lists_them_all_the_same() {
     let sandbox = Sandbox::new("emails-none");
     // A folder that is no git repository: the task works in it as it is.

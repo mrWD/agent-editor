@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  askHolds,
+  askTimes,
   emailDangers,
   emailFolder,
   emailForAgent,
@@ -7,7 +9,9 @@ import {
   emailName,
   emailOnShow,
   emailPage,
+  emailShown,
   frameHeightFor,
+  givenWords,
   readEmail,
   readEmailList,
   weightWords,
@@ -80,6 +84,7 @@ describe('the emails of a project', () => {
       notes: [{ kind: 'script', text: 'It has a script.', danger: true }],
       places: ['{{ name }}'],
       part: true,
+      filled: null,
     });
     expect(emailDangers(email)).toBe(1);
     expect(readEmail({ path: 'a.mjml', kind: 'mjml', html: null, needs: 'It needs mjml.' }).needs).toBe(
@@ -89,6 +94,71 @@ describe('the emails of a project', () => {
     expect(weightWords(2100)).toBe('3 KB');
     expect(weightWords(0)).toBe('1 KB');
     expect(weightWords(102 * 1024)).toBe('102 KB');
+  });
+
+  it('reads the message with its values put in, and shows it unless the template is asked for', () => {
+    const email = readEmail({
+      path: 'emails/order.html',
+      html: '{% extends "base.html" %}{{ title }}',
+      part: true,
+      filled: {
+        html: '<html><body>Your order</body></html>',
+        asks: [
+          { key: 'title', kind: 'text', written: '{{ title }}', value: 'Your order' },
+          { key: 'paid', kind: 'yes', written: '{% if paid %}', value: null },
+          { key: 'items', kind: 'times', written: '{% for item in items %}', value: '3' },
+          { key: 'block content', kind: 'of its own', value: 7 },
+          { kind: 'text' },
+          null,
+        ],
+        layout: 'templates/base.html',
+        left: ['{% now "Y" %}', 7],
+        part: false,
+      },
+    });
+    expect(email.filled).toEqual({
+      html: '<html><body>Your order</body></html>',
+      asks: [
+        { key: 'title', kind: 'text', written: '{{ title }}', value: 'Your order' },
+        { key: 'paid', kind: 'yes', written: '{% if paid %}', value: null },
+        { key: 'items', kind: 'times', written: '{% for item in items %}', value: '3' },
+        { key: 'block content', kind: 'text', written: 'block content', value: null },
+      ],
+      layout: 'templates/base.html',
+      left: ['{% now "Y" %}'],
+      part: false,
+    });
+    expect(emailShown(email, 'filled')).toEqual({
+      html: '<html><body>Your order</body></html>',
+      part: false,
+      filled: true,
+    });
+    expect(emailShown(email, 'written')).toEqual({
+      html: '{% extends "base.html" %}{{ title }}',
+      part: true,
+      filled: false,
+    });
+    // A template that fills nothing in is the same either way, and one with no page has nothing put in.
+    const plain = readEmail({ path: 'a.html', html: '<p>Hi</p>' });
+    expect(emailShown(plain, 'filled')).toEqual({ html: '<p>Hi</p>', part: false, filled: false });
+    expect(readEmail({ path: 'a.mjml', html: null, filled: { html: '<p>x</p>' } }).filled).toBeNull();
+    expect(readEmail({ path: 'a.html', html: '<p>Hi</p>', filled: { asks: [] } }).filled).toBeNull();
+  });
+
+  it('takes a condition to hold until the user says it does not, and a repeated part to be shown once', () => {
+    const ask = (value: string | null) => ({ key: 'x', kind: 'yes' as const, written: '{% if x %}', value });
+    expect(askHolds(ask(null))).toBe(true);
+    expect(askHolds(ask('yes'))).toBe(true);
+    expect(askHolds(ask('Ann'))).toBe(true);
+    for (const no of ['no', 'No', ' false ', '0', 'off', 'none', '']) expect(askHolds(ask(no)), no).toBe(false);
+    expect(givenWords([ask(null)])).toBe('1 place, none with a value');
+    expect(givenWords([ask('no'), ask(null), ask('x')])).toBe('3 places, 2 with a value');
+    expect(askTimes(ask(null))).toBe(1);
+    expect(askTimes(ask('3'))).toBe(3);
+    expect(askTimes(ask('0'))).toBe(0);
+    expect(askTimes(ask('900'))).toBe(20);
+    expect(askTimes(ask('-2'))).toBe(1);
+    expect(askTimes(ask('many'))).toBe(1);
   });
 
   it('puts what the frame needs into the page after the doctype, never before it', () => {
@@ -163,6 +233,7 @@ describe('the emails of a project', () => {
       ],
       places: ['{{ user.name }}', '{{ code }}'],
       part: false,
+      filled: null,
     };
     expect(emailForAgent(email)).toEqual({
       title: 'the email emails/welcome.html',
