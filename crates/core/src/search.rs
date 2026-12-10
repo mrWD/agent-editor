@@ -116,9 +116,11 @@ pub struct Search {
     files: Mutex<HashMap<PathBuf, ListedFiles>>,
     /// Per task: the number of its next event when the list was built, and the list.
     said: Mutex<HashMap<String, SaidSoFar>>,
+    /// Which search of the whole project each window asked for last: see `find`.
+    pub finds: crate::find::Newest,
 }
 
-fn walker(root: &Path) -> WalkBuilder {
+pub(crate) fn walker(root: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder
         // Dot files are part of a project; only git's own folder is noise.
@@ -130,7 +132,7 @@ fn walker(root: &Path) -> WalkBuilder {
     builder
 }
 
-fn relative(root: &Path, path: &Path) -> String {
+pub(crate) fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
         .components()
