@@ -373,6 +373,63 @@ fn base_address(text: &str) -> Result<(String, Option<String>)> {
     Ok((format!("{scheme}://{host}"), (!path.is_empty()).then(|| path.to_string())))
 }
 
+/// What the view shows of a service that speaks GraphQL: its operations, and what the task
+/// changed in its schema against a service that runs the base. The base is asked at the path
+/// its address names, else at the path the task's service was asked at.
+fn of_schema(schema: &graphql::Schema, source: &Source, the_base: &str) -> Value {
+    let Source::Graphql(path) = source else { return json!({}) };
+    let mut operations = graphql::operations(schema, path);
+    let mut contract_note: Option<String> = None;
+    let mut contract = Value::Null;
+    if the_base.is_empty() {
+        contract_note = Some(
+            "To see what this task changes in the schema, give the address of a service that runs the base branch: \
+             the project's own folder on another port, or a staging server."
+                .into(),
+        );
+    } else {
+        let asked = base_address(the_base).and_then(|(origin, given)| {
+            let at = given.as_deref().unwrap_or(path);
+            match graphql::from_service(&origin, Some(at), &[], true) {
+                Ok(graphql::Found::Schema(_, base)) => Ok(base),
+                Ok(graphql::Found::Refused(_, why)) => {
+                    bail!("The service at {the_base} did not give its schema at {at}: {why}")
+                }
+                Ok(graphql::Found::Nothing) => bail!("The service at {the_base} gave no schema of GraphQL at {at}"),
+                Err(why) if why.is::<TooSlow>() => bail!("{}", slow_words(the_base)),
+                Err(why) => bail!("Nothing answers at {the_base}, where the base should run ({why})"),
+            }
+        });
+        match asked {
+            Ok(base) => {
+                let compared = graphql::compare(&base, schema);
+                for operation in &mut operations {
+                    let mine: Vec<_> = compared.changes.iter().filter(|one| one.operation == operation.id).collect();
+                    operation.change = match mine.as_slice() {
+                        [only] if only.text == "It is new" => Some("new"),
+                        // A type it gives or takes changed, though nothing of its own did.
+                        [] if !compared.touches.contains_key(&operation.id) => None,
+                        _ => Some("changed"),
+                    };
+                }
+                contract = json!({ "against": the_base, "changes": compared.changes, "touches": compared.touches });
+            }
+            Err(error) => contract_note = Some(format!("{error:#}")),
+        }
+    }
+    operations.sort_by_key(|operation| operation.change.is_none());
+    json!({
+        "source": source.shown(),
+        "title": "",
+        "version": "",
+        "prefix": "",
+        "operations": operations,
+        "note": null,
+        "contract": contract,
+        "contractNote": contract_note
+    })
+}
+
 /// Everything the API view of a task shows.
 fn get(manager: &Manager, params: &Value) -> Result<Value> {
     let task_id = text(params, "taskId")?;
@@ -495,28 +552,31 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     // The folder of the sampler: what a service the user starts by hand, such as one that runs
     // the base, has first on its path to be profiled as well.
     let sampler = manager.data_dir().join("python-sampler").to_string_lossy().into_owned();
-    // What every answer of this has, whatever the list was made of.
-    let whole = |mut own: Value| {
-        own["settings"] = settings;
-        own["sets"] = json!(sets);
-        own["compareWith"] = json!(compare_with);
-        own["tracesTo"] = json!(traces_to);
-        own["profileTo"] = json!(profile_to);
-        own["samplerFolder"] = json!(sampler);
-        own
+    let Some((source, offered)) = found else {
+        return Ok(json!({
+            "address": address, "source": null, "title": "", "version": "", "prefix": "", "operations": [],
+            "note": note, "contract": null, "contractNote": null, "settings": settings,
+            "sets": sets, "compareWith": compare_with, "tracesTo": traces_to, "profileTo": profile_to,
+            "samplerFolder": sampler
+        }));
     };
-    let (source, branch) = match found {
-        None => {
-            return Ok(whole(json!({
-                "address": address, "source": null, "title": "", "version": "", "prefix": "", "operations": [],
-                "note": note, "contract": null, "contractNote": null
-            })));
-        }
-        Some((source, Offered::Described(branch))) => (source, branch),
-        Some((source, Offered::Schema(schema))) => {
+    let branch = match offered {
+        Offered::Described(branch) => branch,
+        // A service that speaks GraphQL has its own list and its own comparison.
+        Offered::Schema(schema) => {
             let mut answer = of_schema(&schema, &source, &the_base);
-            answer["address"] = json!(address);
-            return Ok(whole(answer));
+            for (name, value) in [
+                ("address", json!(address)),
+                ("settings", settings),
+                ("sets", json!(sets)),
+                ("compareWith", json!(compare_with)),
+                ("tracesTo", json!(traces_to)),
+                ("profileTo", json!(profile_to)),
+                ("samplerFolder", json!(sampler)),
+            ] {
+                answer[name] = value;
+            }
+            return Ok(answer);
         }
     };
 
@@ -578,7 +638,7 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     // What the task touched comes first; the rest keeps its order.
     operations.sort_by_key(|operation| operation.change.is_none());
     let (title, version) = spec::title(&branch);
-    Ok(whole(json!({
+    Ok(json!({
         "address": address,
         "source": source.shown(),
         "title": title,
@@ -587,65 +647,14 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
         "operations": operations,
         "note": if address.is_none() { Some("No service of this task is running. Start one in Run, or give its address, to send requests.".to_string()) } else { None },
         "contract": contract,
-        "contractNote": contract_note
-    })))
-}
-
-/// What the view shows of a service that speaks GraphQL: its operations, and what the task
-/// changed in its schema against a service that runs the base. The base is asked at the path
-/// its address names, else at the path the task's service was asked at.
-fn of_schema(schema: &graphql::Schema, source: &Source, the_base: &str) -> Value {
-    let Source::Graphql(path) = source else { return json!({}) };
-    let mut operations = graphql::operations(schema, path);
-    let mut contract_note: Option<String> = None;
-    let mut contract = Value::Null;
-    if the_base.is_empty() {
-        contract_note = Some(
-            "To see what this task changes in the schema, give the address of a service that runs the base branch: \
-             the project's own folder on another port, or a staging server."
-                .into(),
-        );
-    } else {
-        let asked = base_address(the_base).and_then(|(origin, given)| {
-            let at = given.as_deref().unwrap_or(path);
-            match graphql::from_service(&origin, Some(at), &[], true) {
-                Ok(graphql::Found::Schema(_, base)) => Ok(base),
-                Ok(graphql::Found::Refused(_, why)) => {
-                    bail!("The service at {the_base} did not give its schema at {at}: {why}")
-                }
-                Ok(graphql::Found::Nothing) => bail!("The service at {the_base} gave no schema of GraphQL at {at}"),
-                Err(why) if why.is::<TooSlow>() => bail!("{}", slow_words(the_base)),
-                Err(why) => bail!("Nothing answers at {the_base}, where the base should run ({why})"),
-            }
-        });
-        match asked {
-            Ok(base) => {
-                let compared = graphql::compare(&base, schema);
-                for operation in &mut operations {
-                    let mine: Vec<_> = compared.changes.iter().filter(|one| one.operation == operation.id).collect();
-                    operation.change = match mine.as_slice() {
-                        [only] if only.text == "It is new" => Some("new"),
-                        // A type it gives or takes changed, though nothing of its own did.
-                        [] if !compared.touches.contains_key(&operation.id) => None,
-                        _ => Some("changed"),
-                    };
-                }
-                contract = json!({ "against": the_base, "changes": compared.changes, "touches": compared.touches });
-            }
-            Err(error) => contract_note = Some(format!("{error:#}")),
-        }
-    }
-    operations.sort_by_key(|operation| operation.change.is_none());
-    json!({
-        "source": source.shown(),
-        "title": "",
-        "version": "",
-        "prefix": "",
-        "operations": operations,
-        "note": null,
-        "contract": contract,
-        "contractNote": contract_note
-    })
+        "contractNote": contract_note,
+        "settings": settings,
+        "sets": sets,
+        "compareWith": compare_with,
+        "tracesTo": traces_to,
+        "profileTo": profile_to,
+        "samplerFolder": sampler
+    }))
 }
 
 /// Keeps what the user chose: the address for the task, the rest for its project. An empty text forgets.
