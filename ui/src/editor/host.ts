@@ -1,4 +1,4 @@
-import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
+import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { bracketMatching, indentOnInput, indentUnit } from '@codemirror/language';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
@@ -20,7 +20,9 @@ import {
   lineNumbers,
   tooltips,
 } from '@codemirror/view';
+import { editing, onEditing, type Editing } from '../core/editing';
 import type { Run } from '../core/store';
+import { completionKeys } from './accept';
 import type { Language } from './languages';
 import { agentLineCount, authorsField, authorsFromRuns, fromOutside, marks, setAuthors } from './marks';
 import { graphite } from './theme';
@@ -61,7 +63,12 @@ export class EditorHost {
   private scrolls = new Map<string, number>();
   private current: string | null = null;
   private language = new Compartment();
+  /** The key that takes a suggestion, as Settings say. The same for every file. */
+  private keys = new Compartment();
   private base: Extension;
+  /** What Settings say about typing, as last heard. */
+  private editing: Editing = editing();
+  private stopEditing: () => void;
   /** Where completions, hover texts and problems pop up: outside the editor, so its frame cuts none of them off. */
   private popups: HTMLElement;
 
@@ -83,7 +90,8 @@ export class EditorHost {
       indentOnInput(),
       bracketMatching(),
       closeBrackets(),
-      autocompletion(),
+      // Which key takes a suggestion is the user's choice: see `keys`.
+      autocompletion({ defaultKeymap: false }),
       // Placed from the corner of the window in every browser: left to itself, the editor does so in
       // some and falls back to its own frame in others, where the frame then cuts the popups off.
       tooltips({ parent: this.popups, position: 'absolute' }),
@@ -125,7 +133,6 @@ export class EditorHost {
         ...defaultKeymap,
         ...searchKeymap,
         ...historyKeymap,
-        ...completionKeymap,
         indentWithTab,
       ]),
       graphite,
@@ -145,6 +152,15 @@ export class EditorHost {
       }),
     ];
     this.view = new EditorView({ parent, state: this.idleState() });
+    this.stopEditing = onEditing((now) => this.applyEditing(now));
+  }
+
+  /** Settings changed: every open file gets the new key for suggestions. */
+  private applyEditing(now: Editing) {
+    this.editing = now;
+    for (const path of this.states.keys()) {
+      if (this.stateOf(path)) this.change(path, { effects: this.keys.reconfigure(completionKeys(now.acceptWith)) });
+    }
   }
 
   /**
@@ -202,6 +218,7 @@ export class EditorHost {
       extensions: [
         this.base,
         this.language.of([]),
+        this.keys.of(completionKeys(this.editing.acceptWith)),
         indentUnit.of(usesTabs ? '\t' : '  '),
         EditorState.tabSize.of(usesTabs ? 4 : 2),
         authorsField.init((created) => authorsFromRuns(created.doc.lines, runs)),
@@ -320,6 +337,7 @@ export class EditorHost {
   }
 
   destroy() {
+    this.stopEditing();
     this.view.destroy();
     this.popups.remove();
   }
