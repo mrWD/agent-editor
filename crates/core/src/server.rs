@@ -474,7 +474,9 @@ async fn converse(socket: WebSocket, state: AppState) {
                         if method.starts_with("lsp.") && let Some(given) = params.as_object_mut() {
                             given.insert("window".into(), json!(window.id()));
                         }
-                        if method == "notifications.attention" && let Some(given) = params.as_object_mut() {
+                        if (method == "notifications.attention" || method == "files.watch" || method == "files.unwatch")
+                            && let Some(given) = params.as_object_mut()
+                        {
                             given.insert("window".into(), json!(looking.id()));
                         }
                         if method.starts_with("devices.") && let Some(given) = params.as_object_mut() {
@@ -866,6 +868,27 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             let kept = text_param(params, "keptAs")?.to_string();
             let manager = manager.clone();
             tokio::task::spawn_blocking(move || manager.file_restore(&task_id, &kept)).await?
+        }
+        "files.watch" => {
+            // The window shows the files of this task, with these folders open in its tree: from
+            // now on it is told what happens in the task's folder from outside the editor.
+            let window = number_param(params, "window")?;
+            let task_id = text_param(params, "taskId")?.to_string();
+            let open: Vec<String> = params
+                .get("folders")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|folder| folder.as_str().map(str::to_string))
+                .collect();
+            let manager = manager.clone();
+            // Starting a watch walks the folder on some systems.
+            tokio::task::spawn_blocking(move || manager.files_watch(window, &task_id, open)).await??;
+            Ok(json!({}))
+        }
+        "files.unwatch" => {
+            manager.files_unwatch(number_param(params, "window")?, text_param(params, "taskId")?);
+            Ok(json!({}))
         }
         "files.list" => {
             let root = manager.cwd(text_param(params, "taskId")?)?;

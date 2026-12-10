@@ -147,6 +147,8 @@ impl Drop for Window {
         // A window that is gone is not looking.
         self.manager.notifier.windows.lock().unwrap().remove(&self.id);
         self.manager.window_shows(self.id, None);
+        // Nor does it show the files of any task: folders nobody else shows are no longer watched.
+        self.manager.watch.window_closed(self.id);
     }
 }
 

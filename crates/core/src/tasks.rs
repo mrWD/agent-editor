@@ -212,6 +212,8 @@ pub struct Manager {
     pub(crate) awake: crate::awake::KeepAwake,
     /// The load of the computer and what the editor is doing to keep it under the user's limit.
     pub(crate) load: crate::load::Load,
+    /// The folders of the tasks on screen, watched for what other programs do in them.
+    pub(crate) watch: crate::watch::Watch,
     store: Store,
     data_dir: PathBuf,
     live: RwLock<HashMap<String, Arc<Live>>>,
@@ -278,6 +280,7 @@ impl Manager {
             notifier: Default::default(),
             awake: Default::default(),
             load: Default::default(),
+            watch: Default::default(),
             store,
             data_dir,
             live: RwLock::new(HashMap::new()),

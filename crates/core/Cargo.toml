@@ -36,6 +36,7 @@ ureq = { version = "3", features = ["json"] }
 uuid = { version = "1", features = ["v4"] }
 which = "8"
 serde_yaml_ng = "0.10.0"
+notify = "8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
