@@ -12,11 +12,12 @@ import {
   Switch,
   type JSX,
 } from 'solid-js';
-import { sideWidth } from '../core/layout';
+import { foldSide, sideOpen, sideWidth } from '../core/layout';
 import { go, route, taskHref } from '../app/router';
 import {
   agentOf,
   answerPermission,
+  isByHand,
   cancelTurn,
   sendPrompt,
   restoreFile,
@@ -40,7 +41,7 @@ import { clearPointed, pointedText, sendsShot, setSendsShot, shooterOf } from '.
 import { hideSince, sinceOf } from '../core/visits';
 import { Timeline } from '../screens/LookBack';
 import { PlanAbout, planAboutText, PlanProposals, showBlock } from '../screens/Plan';
-import { ago, Check, Chip, clock, money, Ring, RingDot } from './bits';
+import { ago, Check, Chip, clock, Icon, money, Ring, RingDot, sideKeys } from './bits';
 import { fileIn, Markdown } from './Markdown';
 import { fileItems, fileLinkAt, saidItems, stepItems } from '../menus/conversation';
 import { showMenu } from '../menus/show';
@@ -182,7 +183,10 @@ function OptionSelect(props: {
 
 export function AgentPane(props: { task: Task }): JSX.Element {
   const agent = () => agentOf(props.task);
-  const name = () => agent()?.name ?? props.task.info.agentId;
+  // A task that is worked on by hand has no agent: nobody was started for it, and nobody is until
+  // it is handed to one. The pane then says so, offers that, and shows what was done by hand.
+  const byHand = () => isByHand(props.task);
+  const name = () => agent()?.name ?? (byHand() ? 'nobody' : props.task.info.agentId);
   const short = () => agent()?.short ?? '··';
   const agentId = () => props.task.info.agentId;
   const sessionState = () => props.task.info.state;
@@ -271,8 +275,12 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   const [starting, setStarting] = ofTask(false);
   let feedEl: HTMLDivElement | undefined;
 
+  /** How far down the conversation was read, for when the pane comes back from being folded away. */
+  let readAt = 0;
   const onScroll = () => {
-    if (!feedEl) return;
+    // Folded away, the pane has no height: what it would say about itself then is not where it was read.
+    if (!feedEl || !sideOpen('agent')) return;
+    readAt = feedEl.scrollTop;
     pinnedToEnd = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 40;
   };
   createEffect(
@@ -281,6 +289,18 @@ export function AgentPane(props: { task: Task }): JSX.Element {
       () => {
         if (feedEl && pinnedToEnd) feedEl.scrollTop = feedEl.scrollHeight;
       },
+    ),
+  );
+
+  // A pane that is folded away is not drawn and has nowhere to scroll to. Back on screen it is
+  // where it was read, or at the newest line if that is where it was.
+  createEffect(
+    on(
+      () => sideOpen('agent'),
+      (open) => {
+        if (open && feedEl) feedEl.scrollTop = pinnedToEnd ? feedEl.scrollHeight : readAt;
+      },
+      { defer: true },
     ),
   );
 
@@ -694,16 +714,22 @@ export function AgentPane(props: { task: Task }): JSX.Element {
     <aside
       class="agent-pane"
       classList={{ racing: Boolean(props.task.info.race) }}
-      style={{ 'flex-basis': `${sideWidth('agent')}px` }}
-      aria-label={`Conversation with ${name()}`}
+      style={{
+        // Folded away it is only not drawn: the conversation goes on, and is here when the pane comes back.
+        display: sideOpen('agent') ? undefined : 'none',
+        'flex-basis': `${sideWidth('agent')}px`,
+      }}
+      aria-label={byHand() ? 'What was done in this task. No agent works on it' : `Conversation with ${name()}`}
     >
       <Show when={props.task.info.race}>
         <TalkingTo task={props.task} />
       </Show>
       <div class="agent-head">
         <span class="agent-name">
-          <Chip agentId={agentId()} short={short()} />
-          <Show when={others().length > 0} fallback={name()}>
+          <Show when={!byHand()}>
+            <Chip agentId={agentId()} short={short()} />
+          </Show>
+          <Show when={others().length > 0} fallback={byHand() ? 'No agent' : name()}>
             <select
               class="pick agent-pick"
               aria-label="The agent of this task"
@@ -713,7 +739,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
               onChange={(event) => hand(event.currentTarget.value)}
             >
               <option value={agentId()} selected>
-                {name()}
+                {byHand() ? 'No agent' : name()}
               </option>
               <For each={others()}>{(other) => <option value={other.id}>{other.name}</option>}</For>
             </select>
@@ -740,8 +766,8 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             More
           </button>
         </Show>
-        {/* An entrant of a race works alone: a team on it would be a race inside a race. */}
-        <Show when={!props.task.info.race}>
+        {/* An entrant of a race works alone: a team on it would be a race inside a race. By hand there is nobody to team up. */}
+        <Show when={!props.task.info.race && !byHand()}>
           <button
             type="button"
             class="btn small ghost"
@@ -763,15 +789,17 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             Look back
           </button>
         </Show>
-        <button
-          type="button"
-          class="btn small ghost"
-          aria-pressed={allSteps()}
-          title="Show every step of the work, one under another, in place of one line for each run of them"
-          onClick={() => setAllSteps(!allSteps())}
-        >
-          All steps
-        </button>
+        <Show when={!byHand()}>
+          <button
+            type="button"
+            class="btn small ghost"
+            aria-pressed={allSteps()}
+            title="Show every step of the work, one under another, in place of one line for each run of them"
+            onClick={() => setAllSteps(!allSteps())}
+          >
+            All steps
+          </button>
+        </Show>
         <span class="grow" />
         <Show when={usage()}>
           <span class="meta" title={usageTitle()}>
@@ -781,6 +809,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
         </Show>
         <span class="meta">
           <Switch>
+            <Match when={byHand()}>By hand</Match>
             <Match when={sessionState() === 'running'}>Working</Match>
             <Match when={sessionState() === 'waiting_permission'}>Waiting for you</Match>
             <Match when={sessionState() === 'idle'}>Paused</Match>
@@ -788,6 +817,15 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             <Match when={sessionState() === 'asleep'}>Asleep</Match>
           </Switch>
         </span>
+        <button
+          type="button"
+          class="side-fold"
+          aria-label="Hide the conversation"
+          title={`Hide the conversation (${sideKeys.agent})`}
+          onClick={() => foldSide('agent')}
+        >
+          <Icon.SideRight />
+        </button>
       </div>
       <Show when={moreOpen() && otherOptions().length > 0}>
         <section class="agent-more" id={`more-${taskId()}`} aria-label={`More settings of ${name()}`}>
@@ -845,6 +883,37 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             </Show>
           </section>
         </Show>
+        <Show when={byHand()}>
+          <section class="practice-note by-hand" aria-label="Nobody works on this task">
+            <p>
+              <strong>Nobody is working on this task but you.</strong> No agent was started for it and nothing is sent
+              to a model. The files, the terminal and the changes are yours to work with.
+            </p>
+            <Show
+              when={others().length > 0}
+              fallback={<p class="fine">Connect an agent in Settings to hand the task to one later.</p>}
+            >
+              <div class="actions">
+                <For each={(realOthers().length > 0 ? realOthers() : others()).slice(0, 3)}>
+                  {(one) => (
+                    <button type="button" class="btn small" disabled={setting()} onClick={() => hand(one.id)}>
+                      Hand the task to {one.name}
+                    </button>
+                  )}
+                </For>
+              </div>
+              <p class="fine">
+                Handing it over starts nothing yet: the agent starts with your first message to it, and works where you
+                worked.
+              </p>
+            </Show>
+            <Show when={problem()}>
+              <p class="notice danger" role="alert">
+                {problem()}
+              </p>
+            </Show>
+          </section>
+        </Show>
         <Show when={teamOpen() || team()}>
           <TeamPanel task={props.task} onClose={() => setTeamOpen(false)} />
         </Show>
@@ -855,6 +924,8 @@ export function AgentPane(props: { task: Task }): JSX.Element {
         {/* A block the agent thinks is missing from the plan waits here for a yes or a no. */}
         <PlanProposals task={props.task} />
         <Switch>
+          {/* By hand it is nobody's turn and nobody sleeps: none of the cards below is true of such a task. */}
+          <Match when={byHand()}>{null}</Match>
           <Match when={sessionState() === 'waiting_permission' && !props.task.info.race}>
             <section class="card pinned">
               <h2>{name()} is waiting for your answer</h2>
@@ -943,7 +1014,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
           </Show>
         </div>
 
-        <section class="composer">
+        <section class="composer" style={{ display: byHand() ? 'none' : undefined }}>
           {/* The edge between the conversation and the box: dragged up, the box takes room from the conversation. */}
           <Grip
             name="composer"

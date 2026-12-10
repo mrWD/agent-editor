@@ -34,6 +34,11 @@ const SETTLED: Duration = Duration::from_millis(800);
 #[cfg(unix)]
 const MAX_COMMAND_CHARS: usize = 120;
 
+/// What the core writes into a shell's output where a line was typed and entered at the prompt.
+/// It draws nothing: an interface that knows it marks that line, so the commands of a session
+/// stand out from what they printed; any other reader skips it as a code it does not know.
+pub const TYPED_MARK: &[u8] = b"\x1b]7733;typed\x07";
+
 /// What a terminal is for. The interface shows each kind in its own place.
 pub const SHELL: &str = "shell";
 /// The terminal an agent runs in when it does not speak the protocol. A task has at most one.
@@ -97,6 +102,8 @@ struct Term {
     kept: Arc<Mutex<Kept>>,
     /// The address the program said it serves on, once it has said so.
     address: Mutex<Option<String>>,
+    /// Something was typed into a shell since Enter was last pressed in it: the next Enter enters a line.
+    typed: std::sync::atomic::AtomicBool,
     /// Set when the user stopped it on purpose: then how it ended is not worth remembering.
     stopped_on_purpose: std::sync::atomic::AtomicBool,
     /// Set once the program has ended, so nothing is sent to a process that is no longer it.
@@ -137,6 +144,111 @@ struct Kept {
     total: u64,
     /// The newest text without colour codes, for finding an address in it.
     plain: String,
+    /// Where the output stands: between two codes, or in the middle of one.
+    flow: Flow,
+}
+
+/// Where a stream of terminal output stands after the bytes read so far. Something of the core's
+/// own may be written into the stream only on `Ground`: anywhere else it would land in the
+/// middle of a code or of a letter the program is still printing, and spoil it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    #[default]
+    Ground,
+    /// After ESC.
+    Escape,
+    /// In "ESC [ … letter".
+    Control,
+    /// In a code that carries a text ("ESC ] … BEL" and its kind).
+    Text,
+    /// After an ESC inside such a text: a backslash ends the text.
+    TextEscape,
+    /// In a letter of several bytes, with this many still to come.
+    Letter(u8),
+}
+
+impl Flow {
+    fn after(self, byte: u8) -> Self {
+        match self {
+            Flow::Letter(left) if (0x80..=0xbf).contains(&byte) => {
+                if left > 1 {
+                    Flow::Letter(left - 1)
+                } else {
+                    Flow::Ground
+                }
+            }
+            // A letter that was cut short: the byte starts whatever comes next.
+            Flow::Ground | Flow::Letter(_) => match byte {
+                0x1b => Flow::Escape,
+                0xc0..=0xdf => Flow::Letter(1),
+                0xe0..=0xef => Flow::Letter(2),
+                0xf0..=0xf7 => Flow::Letter(3),
+                _ => Flow::Ground,
+            },
+            Flow::Escape => match byte {
+                b'[' => Flow::Control,
+                b']' | b'P' | b'_' | b'^' | b'X' => Flow::Text,
+                // "ESC ( B" and its kind: signs from ' ' to '/', then one sign that closes it.
+                b' '..=b'/' => Flow::Escape,
+                _ => Flow::Ground,
+            },
+            Flow::Control => match byte {
+                b'@'..=b'~' => Flow::Ground,
+                0x1b => Flow::Escape,
+                _ => Flow::Control,
+            },
+            Flow::Text => match byte {
+                0x07 => Flow::Ground,
+                0x1b => Flow::TextEscape,
+                _ => Flow::Text,
+            },
+            Flow::TextEscape => match byte {
+                b'\\' => Flow::Ground,
+                _ => Flow::Escape.after(byte),
+            },
+        }
+    }
+
+    fn after_all(self, bytes: &[u8]) -> Self {
+        bytes.iter().fold(self, |flow, byte| flow.after(*byte))
+    }
+}
+
+/// What keys sent to a shell say about the line being typed: whether a line was entered by
+/// them, and whether one is being typed after them. `typing` is how it stood before the keys.
+fn line_entered(typing: bool, keys: &[u8]) -> (bool, bool) {
+    // Text pasted between these marks is not run line by line: its line ends are part of the text.
+    if keys.windows(6).any(|window| window == b"\x1b[200~") {
+        return (false, true);
+    }
+    let (mut typing, mut entered) = (typing, false);
+    for key in keys {
+        match key {
+            b'\r' => {
+                entered |= typing;
+                typing = false;
+            }
+            // Ctrl+C gives the line up.
+            0x03 => typing = false,
+            b' ' | b'\n' => {}
+            _ => typing = true,
+        }
+    }
+    (entered, typing)
+}
+
+/// Whether the shell itself has its terminal: it waits at its prompt, and what is typed is a line
+/// for it. With a program in front, the keys are that program's, and Enter means whatever it likes.
+#[cfg(unix)]
+fn at_prompt(term: &Term) -> bool {
+    let Some(shell) = term.pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) else { return false };
+    term.master.lock().unwrap().process_group_leader() == Some(shell)
+}
+
+/// Windows cannot say which program has the terminal, so no line is taken for a command there.
+#[cfg(not(unix))]
+fn at_prompt(_term: &Term) -> bool {
+    false
 }
 
 /// How a program ended and what it printed up to then.
@@ -171,6 +283,28 @@ fn default_shell() -> String {
     } else {
         std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
     }
+}
+
+/// What every program started in a terminal is told about the terminal it is in. `set` says
+/// whether the core's own environment has a variable: what the user chose there is left as it is.
+///
+/// A terminal app sets these for its shells; the core is started by a desktop app or a service
+/// and has none of them, so without this `ls` on macOS prints in one colour, and a shell other
+/// than zsh shows names in any script but Latin as question marks.
+fn terminal_env(set: impl Fn(&str) -> bool, macos: bool) -> Vec<(&'static str, &'static str)> {
+    let mut env = vec![("TERM", "xterm-256color"), ("COLORTERM", "truecolor")];
+    // "Colour your output when it goes to a terminal": `ls` of macOS and the BSDs, and the many
+    // tools that follow the same convention, colour nothing without it. Somebody who asked for
+    // no colour at all (NO_COLOR) is not overruled.
+    if !set("CLICOLOR") && !set("NO_COLOR") {
+        env.push(("CLICOLOR", "1"));
+    }
+    // An app opened from the Dock has no language set, and text is then taken for ASCII. macOS
+    // gives its own zsh this very value in /etc/zprofile; other shells and programs get it here.
+    if macos && !["LANG", "LC_ALL", "LC_CTYPE"].iter().any(|name| set(name)) {
+        env.push(("LANG", "C.UTF-8"));
+    }
+    env
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {
@@ -417,8 +551,9 @@ impl Terminals {
         }
         let pair = native_pty_system().openpty(size(cols, rows)).context("Could not open a terminal")?;
         command.cwd(cwd);
-        command.env("TERM", "xterm-256color");
-        command.env("COLORTERM", "truecolor");
+        for (name, value) in terminal_env(|name| std::env::var_os(name).is_some(), cfg!(target_os = "macos")) {
+            command.env(name, value);
+        }
         let mut child = pair.slave.spawn_command(command).with_context(|| format!("Could not start: {title}"))?;
         // The program holds its own end; ours is no longer needed.
         drop(pair.slave);
@@ -439,6 +574,7 @@ impl Terminals {
             killer: Mutex::new(child.clone_killer()),
             kept: Arc::new(Mutex::new(Kept::default())),
             address: Mutex::new(None),
+            typed: std::sync::atomic::AtomicBool::new(false),
             stopped_on_purpose: std::sync::atomic::AtomicBool::new(false),
             gone: std::sync::atomic::AtomicBool::new(false),
         });
@@ -464,6 +600,7 @@ impl Terminals {
                             let offset = kept.total;
                             kept.bytes.extend(chunk.iter().copied());
                             kept.total += n as u64;
+                            kept.flow = kept.flow.after_all(chunk);
                             let extra = kept.bytes.len().saturating_sub(SCROLLBACK_BYTES);
                             kept.bytes.drain(..extra);
                             if sniff && reading.address.lock().unwrap().is_none() {
@@ -524,10 +661,31 @@ impl Terminals {
     /// Sends what the user typed to the program.
     pub fn input(&self, term_id: u32, data: &[u8]) -> Result<()> {
         let term = self.get(term_id)?;
+        if term.purpose == SHELL {
+            let (entered, typing) = line_entered(term.typed.load(Ordering::SeqCst), data);
+            term.typed.store(typing, Ordering::SeqCst);
+            // Before the keys go to the shell: the cursor is still on the line that was typed.
+            if entered && at_prompt(&term) {
+                self.mark_typed(term_id, &term);
+            }
+        }
         let mut writer = term.writer.lock().unwrap();
         writer.write_all(data)?;
         writer.flush()?;
         Ok(())
+    }
+
+    /// Writes the mark of a typed line into a terminal's output, for everybody who reads it now
+    /// and for those who join later. Left out when the output stands in the middle of a code.
+    fn mark_typed(&self, term_id: u32, term: &Term) {
+        let mut kept = term.kept.lock().unwrap();
+        if kept.flow != Flow::Ground {
+            return;
+        }
+        let offset = kept.total;
+        kept.bytes.extend(TYPED_MARK.iter().copied());
+        kept.total += TYPED_MARK.len() as u64;
+        let _ = self.events.send(TermEvent::Data { term_id, offset, bytes: Arc::from(TYPED_MARK) });
     }
 
     pub fn resize(&self, term_id: u32, cols: u16, rows: u16) -> Result<()> {
@@ -674,6 +832,132 @@ mod tests {
         assert_eq!(strip_codes("plain"), "plain");
         // A choice of character set is three signs long, not two.
         assert_eq!(strip_codes("\u{1b}(Bready\u{1b}c"), "ready");
+    }
+
+    #[test]
+    fn the_mark_of_a_typed_line_is_a_code_that_leaves_no_words() {
+        let marked = format!("$ ls{}\r\nREADME.md", String::from_utf8_lossy(TYPED_MARK));
+        assert_eq!(strip_codes(&marked), "$ ls\r\nREADME.md");
+        assert_eq!(Flow::Ground.after_all(TYPED_MARK), Flow::Ground);
+    }
+
+    #[test]
+    fn a_program_is_told_the_terminal_shows_colour_unless_the_user_said_otherwise() {
+        let nothing_set = |_: &str| false;
+        let on_linux = terminal_env(nothing_set, false);
+        assert_eq!(on_linux, vec![("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("CLICOLOR", "1")]);
+        // An app opened from the Dock of macOS has no language: text would be taken for ASCII.
+        assert!(terminal_env(nothing_set, true).contains(&("LANG", "C.UTF-8")));
+
+        // What the user set is theirs: no colour, another choice for `ls`, a language.
+        assert!(!terminal_env(|name| name == "NO_COLOR", false).iter().any(|(name, _)| *name == "CLICOLOR"));
+        assert!(!terminal_env(|name| name == "CLICOLOR", false).iter().any(|(name, _)| *name == "CLICOLOR"));
+        for theirs in ["LANG", "LC_ALL", "LC_CTYPE"] {
+            assert!(!terminal_env(|name| name == theirs, true).iter().any(|(name, _)| *name == "LANG"), "{theirs}");
+        }
+    }
+
+    #[test]
+    fn output_is_on_the_ground_only_between_codes_and_letters() {
+        let after = |text: &[u8]| Flow::Ground.after_all(text);
+        assert_eq!(after(b"plain"), Flow::Ground);
+        assert_eq!(after(b"\x1b[32mgreen\x1b[0m"), Flow::Ground);
+        assert_eq!(after(b"\x1b"), Flow::Escape);
+        assert_eq!(after(b"\x1b[38;5"), Flow::Control);
+        assert_eq!(after(b"\x1b]0;a title"), Flow::Text);
+        assert_eq!(after(b"\x1b]0;a title\x07"), Flow::Ground);
+        assert_eq!(after(b"\x1b]8;;http://x\x1b"), Flow::TextEscape);
+        assert_eq!(after(b"\x1b]8;;http://x\x1b\\"), Flow::Ground);
+        assert_eq!(after(b"\x1b(B"), Flow::Ground);
+        // A letter of several bytes, cut after its first.
+        let letter = "я".as_bytes();
+        assert_eq!(after(&letter[..1]), Flow::Letter(1));
+        assert_eq!(after(letter), Flow::Ground);
+        assert_eq!(after(&"€".as_bytes()[..1]), Flow::Letter(2));
+    }
+
+    #[test]
+    fn a_line_is_entered_when_enter_follows_something_typed() {
+        // (was a line being typed, the keys) -> (a line was entered, a line is being typed)
+        assert_eq!(line_entered(false, b"l"), (false, true));
+        assert_eq!(line_entered(true, b"\r"), (true, false));
+        assert_eq!(line_entered(false, b"ls -la\r"), (true, false));
+        // Enter on an empty prompt, or after nothing but spaces, enters nothing.
+        assert_eq!(line_entered(false, b"\r"), (false, false));
+        assert_eq!(line_entered(false, b"  \r"), (false, false));
+        // A line that was given up with Ctrl+C is not entered by the Enter after it.
+        assert_eq!(line_entered(true, b"\x03"), (false, false));
+        assert_eq!(line_entered(true, b"\x03\r"), (false, false));
+        // A line recalled with the arrow keys counts as typed.
+        assert_eq!(line_entered(false, b"\x1b[A"), (false, true));
+        // Two lines at once, and the start of a third.
+        assert_eq!(line_entered(false, b"a\rb\rc"), (true, true));
+        // What is pasted as one block is not entered by the line ends inside it.
+        assert_eq!(line_entered(false, b"\x1b[200~one\rtwo\x1b[201~"), (false, true));
+    }
+
+    /// What a terminal printed so far, as text, once `done` says it is enough.
+    #[cfg(unix)]
+    fn printed_until(terminals: &Terminals, term_id: u32, done: impl Fn(&str) -> bool) -> String {
+        let started = Instant::now();
+        loop {
+            let (bytes, _) = terminals.scrollback(term_id).unwrap();
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            if done(&text) {
+                return text;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "the terminal never printed what was waited for: {text:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_line_entered_at_the_prompt_is_marked_and_one_typed_into_a_program_is_not() {
+        let mark = String::from_utf8_lossy(TYPED_MARK).into_owned();
+        let terminals = Arc::new(Terminals::new());
+        let cwd = std::env::temp_dir();
+        let mut shell = CommandBuilder::new("/bin/sh");
+        // A prompt of its own, so the test can tell when the shell waits; nothing read from the user's setup.
+        shell.env("PS1", "ready> ");
+        shell.env("ENV", "");
+        let info = terminals.start("task", &cwd, shell, "sh", SHELL, Some(1), 80, 24).unwrap();
+        let id = info.term_id;
+        printed_until(&terminals, id, |text| text.contains("ready> "));
+
+        // Enter on an empty prompt enters nothing.
+        terminals.input(id, b"\r").unwrap();
+        printed_until(&terminals, id, |text| text.matches("ready> ").count() >= 2);
+        // Typed key by key, as a person types; the program is told the terminal shows colour.
+        for key in b"echo colour-$TERM" {
+            terminals.input(id, &[*key]).unwrap();
+        }
+        terminals.input(id, b"\r").unwrap();
+        let text = printed_until(&terminals, id, |text| text.contains("colour-xterm-256color"));
+        assert_eq!(text.matches(&mark).count(), 1, "{text:?}");
+        // The mark stands on the line that was typed: before the output of the command.
+        assert!(text.find(&mark).unwrap() < text.find("colour-xterm-256color").unwrap(), "{text:?}");
+
+        // With a program in front the keys are the program's: its lines are not commands.
+        terminals.input(id, b"cat\r").unwrap();
+        let started = Instant::now();
+        while terminals.running(id).unwrap().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(20), "cat never came to the front");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        terminals.input(id, b"said to cat\r").unwrap();
+        // The line comes back twice: once as typed, once from cat.
+        let text = printed_until(&terminals, id, |text| text.matches("said to cat").count() >= 2);
+        assert_eq!(
+            text.matches(&mark).count(),
+            2,
+            "one for `echo`, one for `cat`, none for what cat was told: {text:?}"
+        );
+
+        terminals.stop(id).unwrap();
     }
 
     #[test]

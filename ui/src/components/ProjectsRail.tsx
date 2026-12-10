@@ -10,7 +10,7 @@ import { listItems } from '../menus/tasks';
 import { StageGlyph } from './bits';
 
 /** Tasks that want attention come first inside a project, so they are never off to the right. */
-const order: Record<Stage, number> = { needs: 0, ready: 1, checks: 2, merged: 3, turn: 4, running: 5 };
+const order: Record<Stage, number> = { needs: 0, ready: 1, checks: 2, merged: 3, turn: 4, hand: 5, running: 6 };
 
 /** How many tasks are listed by name before the rest is summed up: in the hover card and in the open dock. */
 const CARD_ROWS = 6;
@@ -61,6 +61,8 @@ function noteOf(task: Task): string {
     // A task the editor holds back for the load says so: it is waiting, not stuck.
     case 'turn':
       return heldOf(load(), task.info.id) ? 'held back' : 'your turn';
+    case 'hand':
+      return 'by hand';
     case 'running':
       return heldOf(load(), task.info.id) ? 'running, held back' : 'running';
   }

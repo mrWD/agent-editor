@@ -471,7 +471,9 @@ async fn converse(socket: WebSocket, state: AppState) {
                         if method.starts_with("lsp.") && let Some(given) = params.as_object_mut() {
                             given.insert("window".into(), json!(window.id()));
                         }
-                        if method == "notifications.attention" && let Some(given) = params.as_object_mut() {
+                        if (method == "notifications.attention" || method == "files.watch" || method == "files.unwatch")
+                            && let Some(given) = params.as_object_mut()
+                        {
                             given.insert("window".into(), json!(looking.id()));
                         }
                         if method.starts_with("devices.") && let Some(given) = params.as_object_mut() {
@@ -779,6 +781,25 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             manager.load_warns_new(&task.row.id);
             Ok(json!(task))
         }
+        "tasks.open" => {
+            // A task nobody but the user works on: no agent is started.
+            let place = match params.get("place").and_then(Value::as_str).unwrap_or("folder") {
+                "folder" => crate::byhand::Place::Folder,
+                "branch" => crate::byhand::Place::NewBranch(
+                    params
+                        .get("branch")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string),
+                ),
+                "worktree" => crate::byhand::Place::Worktree(text_param(params, "path")?.to_string()),
+                other => bail!("Unknown place to work in: {other}"),
+            };
+            let title = params.get("title").and_then(Value::as_str).unwrap_or_default();
+            Ok(json!(manager.open_by_hand(text_param(params, "projectId")?, title, place).await?))
+        }
+        "projects.places" => Ok(json!(manager.places(text_param(params, "projectId")?).await?)),
         "setup.start" => {
             // An agent sets the editor up: it is told to follow the guide, then what the user said about their team.
             let told = params.get("text").and_then(Value::as_str).unwrap_or_default().trim();
@@ -863,6 +884,27 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             let kept = text_param(params, "keptAs")?.to_string();
             let manager = manager.clone();
             tokio::task::spawn_blocking(move || manager.file_restore(&task_id, &kept)).await?
+        }
+        "files.watch" => {
+            // The window shows the files of this task, with these folders open in its tree: from
+            // now on it is told what happens in the task's folder from outside the editor.
+            let window = number_param(params, "window")?;
+            let task_id = text_param(params, "taskId")?.to_string();
+            let open: Vec<String> = params
+                .get("folders")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|folder| folder.as_str().map(str::to_string))
+                .collect();
+            let manager = manager.clone();
+            // Starting a watch walks the folder on some systems.
+            tokio::task::spawn_blocking(move || manager.files_watch(window, &task_id, open)).await??;
+            Ok(json!({}))
+        }
+        "files.unwatch" => {
+            manager.files_unwatch(number_param(params, "window")?, text_param(params, "taskId")?);
+            Ok(json!({}))
         }
         "files.list" => {
             let root = manager.cwd(text_param(params, "taskId")?)?;

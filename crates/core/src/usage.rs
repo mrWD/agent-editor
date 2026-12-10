@@ -175,7 +175,12 @@ impl Manager {
         }
         self.stop_agent_and_wait(task_id).await?;
         self.store().set_task_agent(task_id, agent_id)?;
-        let from = self.registry().get(&task.agent_id).map_or(task.agent_id.clone(), |agent| agent.name.clone());
+        let from = match self.registry().get(&task.agent_id) {
+            Some(agent) => agent.name.clone(),
+            // A task that was worked on by hand had nobody to take it from.
+            None if task.agent_id == crate::byhand::BY_HAND => "nobody".to_string(),
+            None => task.agent_id.clone(),
+        };
         self.emit(
             task_id,
             json!({ "type": "agent_switched", "from": task.agent_id, "fromName": from, "to": agent.id, "toName": agent.name }),

@@ -4,6 +4,7 @@ import { showCommit } from '../core/commits';
 import { onboardingOpen } from '../core/onboarding';
 import {
   agentOf,
+  isByHand,
   projectName,
   searchChats,
   searchCommits,
@@ -291,8 +292,8 @@ export function SearchPalette(): JSX.Element {
           key: `task:${task.info.id}`,
           text: task.info.title,
           marks,
-          note: `${projectName(task.info.projectId)} · ${stateLabel(task.info.state)}`,
-          lead: () => <StateGlyph state={task.info.state} />,
+          note: `${projectName(task.info.projectId)} · ${stateLabel(task.info.state, isByHand(task))}`,
+          lead: () => <StateGlyph state={task.info.state} byHand={isByHand(task)} />,
           run: finish(() => go(taskHref(task.info.id))),
         },
       ];

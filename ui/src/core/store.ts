@@ -691,6 +691,14 @@ export function startStore() {
   core.start();
 }
 
+/** What stands in a task for its agent when nobody but the user works on it. The core's word for it. */
+export const BY_HAND = 'hand';
+
+/** Whether nobody but the user works on a task: no agent was started for it, and none is until it is handed to one. */
+export function isByHand(task: { info: { agentId: string } }): boolean {
+  return task.info.agentId === BY_HAND;
+}
+
 export function agentOf(task: Task): AgentDef | undefined {
   return state.agents.find((agent) => agent.id === task.info.agentId);
 }
@@ -1030,6 +1038,41 @@ export function archiveTask(taskId: string) {
   return core.request('tasks.archive', { taskId });
 }
 
+/** Where a task that is opened by hand works. */
+export type Place =
+  | { place: 'folder' }
+  /** A working copy of its own on a new branch; without a name the branch is named after the task. */
+  | { place: 'branch'; branch?: string }
+  /** A working copy the project has already, by its folder. */
+  | { place: 'worktree'; path: string };
+
+/** Where the work of a project can be done by hand. */
+export type Places = {
+  /** Whether the project's folder is a git repository with commits. */
+  git: boolean;
+  /** The branch the project's folder is on. */
+  branch: string | null;
+  /** The working copies the project has besides its folder and those of the editor's own tasks. */
+  worktrees: { path: string; branch: string | null }[];
+};
+
+export function placesOf(projectId: string) {
+  return core.request<Places>('projects.places', { projectId });
+}
+
+/**
+ * Opens a task to be worked on by hand: no agent is started and nothing is sent to a model.
+ * Returns the task's id. A place that is open by hand already gives the task that is there.
+ */
+export async function openByHand(projectId: string, title: string, where: Place): Promise<string> {
+  const info = await core.request<TaskInfo>('tasks.open', { projectId, title, ...where });
+  if (!state.tasks[info.id]) {
+    addTask(info);
+    await loadHistory(info.id, info.state);
+  }
+  return info.id;
+}
+
 /** Tells the core how far the user has read in a task. */
 export function markSeen(taskId: string, seq: number) {
   return core.request('tasks.seen', { taskId, seq });
@@ -1039,6 +1082,20 @@ export type FileEntry = { name: string; path: string; isDir: boolean };
 
 export function listFiles(taskId: string, path: string) {
   return core.request<{ entries: FileEntry[] }>('files.list', { taskId, path });
+}
+
+/**
+ * Says that this window shows the files of a task, with these folders open in its tree. From then
+ * on the core tells what happens in the task's folder from outside the editor (`files.disk`).
+ * Said again whenever other folders are open, and after the connection came back.
+ */
+export function watchFiles(taskId: string, folders: string[]) {
+  return core.request('files.watch', { taskId, folders });
+}
+
+/** Says that this window no longer shows the files of a task. */
+export function unwatchFiles(taskId: string) {
+  return core.request('files.unwatch', { taskId });
 }
 
 export type FileText = { path: string; text: string; size: number; version: string };

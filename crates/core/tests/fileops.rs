@@ -137,3 +137,65 @@ async fn a_deleted_file_is_kept_and_can_be_put_back() {
     assert!(error.contains("again"), "{error}");
     assert_eq!(std::fs::read_to_string(root.join("README.md")).unwrap(), "new\n");
 }
+
+/// Reads what the core tells every window until one message is the one waited for.
+async fn told(events: &mut tokio::sync::broadcast::Receiver<Value>, wanted: impl Fn(&Value) -> bool) -> Value {
+    let wait = async {
+        loop {
+            let message = events.recv().await.expect("event stream stays open");
+            if wanted(&message) {
+                return message;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), wait).await.expect("the core never said so")
+}
+
+fn names(list: &Value, one: &str) -> bool {
+    list.as_array().is_some_and(|all| all.iter().any(|entry| entry == one))
+}
+
+#[tokio::test]
+async fn what_another_program_does_in_the_folder_is_told_and_counts_as_changed() {
+    let sandbox = Sandbox::new("file-watch");
+    let (manager, id, root) = started(&sandbox).await;
+    let about = |message: &Value, event: &str| message["event"] == event && message["data"]["taskId"] == id.as_str();
+
+    // A window shows the files of the task. Nothing is watched before that.
+    manager.files_watch(7, &id, vec![]).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let mut events = manager.subscribe();
+
+    // A folder and a file made the way a terminal or another program makes them: not through the editor.
+    std::fs::create_dir(root.join("made-outside")).unwrap();
+    std::fs::write(root.join("made-outside/notes.txt"), "one line\n").unwrap();
+    // The tree is told which folder lists other entries now.
+    told(&mut events, |message| about(message, "files.disk") && names(&message["data"]["folders"], "")).await;
+    // And the file counts as changed, by the user: no agent was at work.
+    told(&mut events, |message| {
+        about(message, "review.changed") && names(&message["data"]["paths"], "made-outside/notes.txt")
+    })
+    .await;
+    told(&mut events, |message| about(message, "git.changed")).await;
+    let changed = manager.changed_files(&id).unwrap();
+    let review = changed.iter().find(|file| file.path == "made-outside/notes.txt").expect("the new file is listed");
+    assert!(review.exists && !review.existed);
+    assert_eq!((review.your_lines, review.agent_lines), (1, 0));
+
+    // Removed again from outside: it is no change any more.
+    std::fs::remove_dir_all(root.join("made-outside")).unwrap();
+    told(&mut events, |message| {
+        about(message, "review.changed") && names(&message["data"]["paths"], "made-outside/notes.txt")
+    })
+    .await;
+    assert!(!manager.changed_files(&id).unwrap().iter().any(|file| file.path == "made-outside/notes.txt"));
+
+    // With no window on the task, its folder is not watched.
+    manager.files_unwatch(7, &id);
+    let mut events = manager.subscribe();
+    std::fs::write(root.join("unseen.txt"), "x\n").unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    while let Ok(message) = events.try_recv() {
+        assert!(message["event"] != "files.disk", "{message}");
+    }
+}

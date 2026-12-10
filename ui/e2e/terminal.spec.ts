@@ -93,6 +93,108 @@ test.describe('The terminal of a task', () => {
     await app.runInTerminal('echo second-$((40+2))');
     await expect(app.terminal).toContainText('second-42');
   });
+
+  test('J-07 a line typed at the prompt is marked, also after coming back, and a line typed into a program is not', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openTerminal();
+    const marks = app.bottom.locator('.terminal-typed');
+    /** How far down the screen a mark, or the row that holds some text, stands. */
+    const topOf = async (what: ReturnType<typeof marks.nth>) => Math.round((await what.boundingBox())!.y);
+    const row = (text: string) => app.terminal.locator('> div', { hasText: text }).first();
+
+    // Enter on the bare prompt is no command.
+    await app.runInTerminal('');
+    await app.runInTerminal('echo typed-$((6*7))');
+    await expect(app.terminal).toContainText('typed-42');
+    await expect(marks).toHaveCount(1);
+    // The mark lies on the line that was typed, not on what was printed: it starts with a bar
+    // before the first letter and reaches the right edge of the terminal.
+    expect(await topOf(marks.first())).toBe(await topOf(row('echo typed-')));
+    const [mark, screen] = [await marks.first().boundingBox(), await app.terminal.boundingBox()];
+    expect(Math.round(mark!.x)).toBeLessThan(Math.round(screen!.x));
+    expect(Math.round(mark!.x + mark!.width)).toBe(Math.round(screen!.x + screen!.width));
+
+    // What is typed into a program that runs in front is the program's, not a command.
+    await app.runInTerminal('cat');
+    await expect(marks).toHaveCount(2);
+    await app.runInTerminal('said to cat');
+    await expect(app.terminal.locator('> div', { hasText: 'said to cat' })).toHaveCount(2);
+    await app.page.keyboard.press('Control+d');
+    await app.runInTerminal('echo after-$((6*7))');
+    await expect(app.terminal).toContainText('after-42');
+    await expect(marks).toHaveCount(3);
+    if (process.env.SHOT) await app.page.screenshot({ path: process.env.SHOT });
+
+    // The marks are part of what the terminal printed: they are there again after a reload.
+    await app.page.reload();
+    await expect(app.terminal).toContainText('after-42');
+    await expect(marks).toHaveCount(3);
+    expect(await topOf(marks.first())).toBe(await topOf(row('echo typed-')));
+
+    // Clearing the screen takes the marks of the cleared lines with it.
+    await app.runInTerminal('clear');
+    await expect(app.terminal).not.toContainText('after-42');
+    await expect(marks).toHaveCount(0);
+  });
+
+  test('J-08 programs are told the terminal shows colour, and no text falls short of its ground', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openTerminal();
+    await app.runInTerminal('echo "[$TERM][$COLORTERM][$CLICOLOR]"');
+    await expect(app.terminal).toContainText('[xterm-256color][truecolor][1]');
+    // On macOS that is what makes `ls` colour its output; a folder is printed in one of the sixteen colours.
+    if (process.platform === 'darwin') {
+      await app.runInTerminal('ls');
+      await expect(app.terminal.locator('span[class*="xterm-fg-"]', { hasText: 'src' })).toHaveCount(1);
+    }
+
+    // "Black" on the dark ground, and white on a coloured one, are shifted until they can be read.
+    await app.runInTerminal(String.raw`printf '\033[30mINK\033[0m \033[37;41mBANNER\033[0m \033[2mFAINT\033[0m\n'`);
+    const contrast = (word: string) =>
+      app.terminal
+        .locator('span', { hasText: new RegExp(`^${word}$`) })
+        .last()
+        .evaluate((span) => {
+          const channels = (colour: string) => (colour.match(/[\d.]+/g) ?? []).map(Number);
+          const light = (colour: string) => {
+            const [r, g, b] = channels(colour).map((value) => {
+              const part = value / 255;
+              return part <= 0.03928 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+            });
+            return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+          };
+          // The ground of a letter is its own, or the terminal's when it has none.
+          let ground = getComputedStyle(span).backgroundColor;
+          if (channels(ground)[3] === 0) {
+            ground = getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim();
+            const probe = document.createElement('span');
+            probe.style.color = ground;
+            document.body.append(probe);
+            ground = getComputedStyle(probe).color;
+            probe.remove();
+          }
+          const [a, b] = [light(getComputedStyle(span).color), light(ground)];
+          return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        });
+    expect(await contrast('INK')).toBeGreaterThanOrEqual(4.5);
+    expect(await contrast('BANNER')).toBeGreaterThanOrEqual(4.5);
+    // Faint text is drawn apart from plain text: in a colour of its own, between the text and the ground.
+    const [faint, plain] = await app.terminal
+      .locator('span', { hasText: /^FAINT$/ })
+      .last()
+      .evaluate((span) => [getComputedStyle(span).color, getComputedStyle(span.parentElement!).color]);
+    expect(faint).not.toBe(plain);
+  });
 });
 
 /** The tab of one of the task's shells, by its name. */

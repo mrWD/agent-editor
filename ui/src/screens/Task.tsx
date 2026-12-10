@@ -14,19 +14,20 @@ import {
   Switch,
   type JSX,
 } from 'solid-js';
-import { createStore } from 'solid-js/store';
+import { createStore, reconcile } from 'solid-js/store';
 import { RACE_VIEW, taskHref, VIEWS, type View } from '../app/router';
 import { AgentPane } from '../components/AgentPane';
 import { FileIcon } from '../components/FileIcon';
 import { SideGrip } from '../components/SideGrip';
-import { sideWidth } from '../core/layout';
+import { foldSide, setSideOpen, sideOfKey, sideOpen, sideToggleId, sideWidth } from '../core/layout';
 import { IndentStatus } from '../components/IndentStatus';
 import { middleClick } from '../core/middleClick';
+import { onboardingOpen } from '../core/onboarding';
 import { LspBadge, LspStatus } from '../components/LspStatus';
 import { ProblemsTab } from '../components/ProblemsTab';
 import { RunTab } from '../components/RunTab';
 import { runCount } from '../core/run';
-import { Chip, Icon, modKey } from '../components/bits';
+import { Chip, Icon, modKey, onMac, sideKeys } from '../components/bits';
 import { stageOfTask } from '../core/requests';
 import { stageWord } from '../core/stages';
 import { core } from '../core/client';
@@ -41,6 +42,7 @@ import { arrive, leave } from '../core/visits';
 import {
   agentOf,
   cancelTurn,
+  isByHand,
   keepFile,
   listFiles,
   markSeen,
@@ -56,7 +58,11 @@ import {
   createFile,
   deleteFile,
   renameFile,
+  unwatchFiles,
+  watchFiles,
 } from '../core/store';
+import { filesToRead, foldersToRead, oneAtATime, type DiskBatch } from '../core/disk';
+import { canMoveInto, foldersTo, inFolder, landsIn, nameOf, type TreeEntry } from '../core/treeMove';
 import {
   bottomHeight,
   bottomOpen,
@@ -196,20 +202,68 @@ function FileTree(props: {
   const [armed, setArmed] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   let nameEl: HTMLInputElement | undefined;
+  // The row that was pressed last, or the file that is open: what "New file" and "New folder" at
+  // the head of the tree make their entry next to. Nothing picked: they make it in the top folder.
+  const [picked, setPicked] = createSignal<TreeEntry | null>(null);
+  /** The row that was cut with the keyboard and waits to be pasted somewhere. */
+  const [cut, setCut] = createSignal<TreeEntry | null>(null);
+  createEffect(() => {
+    const open = props.current;
+    if (open) setPicked({ path: open, isDir: false });
+  });
+  /** Where a new entry made from the head of the tree goes. */
+  const madeIn = () => {
+    const row = picked();
+    // What was picked may be gone since: then there is nothing to make it next to.
+    const listed = row && folders[parentOf(row.path)]?.entries.some((entry) => entry.path === row.path);
+    return landsIn(row && (listed || !folders[parentOf(row.path)]) ? row : null);
+  };
+  /** Opens a folder and every folder on the way to it. */
+  const openTo = (folder: string) => {
+    for (const path of foldersTo(folder)) {
+      if (!folders[path]) void load(path);
+      else setFolders(path, 'open', true);
+    }
+  };
 
   const load = async (path: string, quiet = false) => {
     if (!quiet) setFolders(path, { entries: [], open: true, loading: true, problem: null });
     try {
       const result = await listFiles(taskId, path);
-      setFolders(path, { entries: result.entries, open: folders[path]?.open ?? true, loading: false, problem: null });
+      if (!folders[path]) return;
+      // Entries that are still there stay the rows they were: a name being typed in one of them,
+      // or a row under the pointer, is not made anew because a file appeared next to it.
+      setFolders(path, 'entries', reconcile(result.entries, { key: 'path' }));
+      setFolders(path, { loading: false, problem: null });
+      // A folder that is no longer listed is gone, or has another name: what was known of it goes too.
+      const listed = new Set(result.entries.filter((entry) => entry.isDir).map((entry) => entry.path));
+      for (const known of Object.keys(folders)) {
+        if (known !== '' && parentOf(known) === path && !listed.has(known)) forget(known);
+      }
+      // A row that was cut and is no longer there has nothing left to paste.
+      const waiting = cut();
+      if (waiting && parentOf(waiting.path) === path && !result.entries.some((entry) => entry.path === waiting.path)) {
+        setCut(null);
+      }
     } catch (error) {
       if (!quiet) setFolders(path, { entries: [], open: true, loading: false, problem: message(error) });
+      // Read again because something changed, and the folder is gone: so is what was known of it.
+      else if (path !== '' && /^No such path|^Not a folder/.test(message(error))) forget(path);
     }
   };
-  const reloadAll = () => {
-    for (const [path, folder] of Object.entries(folders)) {
-      if (folder && !folder.loading) void load(path, true);
+  /** Drops what is known of a folder and of every folder inside it. */
+  const forget = (path: string) => {
+    for (const known of Object.keys(folders)) {
+      if (known === path || known.startsWith(`${path}/`)) setFolders(known, undefined!);
     }
+  };
+  // Changes may come faster than a folder is read: each folder is read once at a time, and once
+  // more when something changed meanwhile.
+  // eslint-disable-next-line solid/reactivity -- called later, when something changed: it reads what is current then
+  const reload = oneAtATime((path) => load(path, true));
+  const read = () => Object.keys(folders).filter((path) => folders[path] && !folders[path]!.loading);
+  const reloadAll = () => {
+    for (const path of read()) void reload(path);
   };
 
   const toggle = (path: string) => {
@@ -228,13 +282,37 @@ function FileTree(props: {
 
   onMount(() => {
     void load('');
-    // Files made, renamed or deleted in any window show here at once.
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
     const stop = core.onEvent((event) => {
+      // Files made, renamed or deleted in any window show here at once.
       if (event.event === 'files.changed' && event.data.taskId === taskId) reloadAll();
+      // So does what a terminal, an agent or another program did on disk: the folders that list
+      // other entries now are read again, and stay open or closed as they were.
+      if (event.event === 'files.disk' && event.data.taskId === taskId) {
+        for (const path of foldersToRead(event.data as DiskBatch, read())) void reload(path);
+      }
+      // The connection was gone for a while: the core has to be told again what is on show here,
+      // and what happened meanwhile was not heard.
+      if (event.event === 'link.open') {
+        void watchFiles(taskId, openOnes()).catch(() => {});
+        reloadAll();
+      }
     });
     onCleanup(stop);
+    // The core watches the task's folder for as long as its files are on show in some window.
+    onCleanup(() => void unwatchFiles(taskId).catch(() => {}));
   });
+  // The core is told which folders are open: where every folder needs a watch of its own, a
+  // folder of dependencies gets one only while it is looked into.
+  createEffect(
+    on(
+      () => openOnes().join('\n'),
+      () => {
+        const told = setTimeout(() => void watchFiles(taskId, openOnes()).catch(() => {}), 150);
+        onCleanup(() => clearTimeout(told));
+      },
+    ),
+  );
 
   // Files may appear and disappear when something changes: read the open folders again.
   const reviewed = (path: string) => props.task.changed.find((file) => file.path === path);
@@ -247,11 +325,8 @@ function FileTree(props: {
     setArmed(null);
     setName(value);
     setNaming(next);
-    // A new entry is typed inside its folder, so the folder has to be open.
-    if (next.kind !== 'rename' && next.at !== '') {
-      if (!folders[next.at]) void load(next.at);
-      else setFolders(next.at, 'open', true);
-    }
+    // A new entry is typed inside its folder, so the folder has to be open, and those it is in too.
+    if (next.kind !== 'rename') openTo(next.at);
   };
   const stopNaming = () => {
     setNaming(null);
@@ -330,6 +405,153 @@ function FileTree(props: {
   });
   const agentName = () => agentOf(props.task)?.name ?? 'the agent';
 
+  /**
+   * Moves a file or folder into another folder, under the name it has. It is a rename as far as the
+   * core goes: open tabs, the marks of who wrote what and the note to the agent follow as they do there.
+   */
+  const moveInto = async (from: TreeEntry, folder: string) => {
+    if (!canMoveInto(from.path, folder) || busy()) return;
+    const to = inFolder(folder, nameOf(from.path));
+    setBusy(true);
+    setProblem(null);
+    try {
+      // What was typed in the file goes with it to its new place.
+      await saveAll(taskId);
+      props.onMoved((await renameFile(taskId, from.path, to)).moved);
+      openTo(folder);
+      setPicked({ path: to, isDir: from.isDir });
+      reloadAll();
+    } catch (error) {
+      // A name that is taken there, say: told the way a rename tells it.
+      setProblem(message(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ----- moving by dragging -----
+
+  /** What is being dragged, and where the pointer is. */
+  const [dragged, setDragged] = createSignal<{ entry: TreeEntry; x: number; y: number } | null>(null);
+  /** The folder the drop would land in; `null` where it cannot be dropped. */
+  const [dropAt, setDropAt] = createSignal<string | null>(null);
+  /** How far the pointer moves with the button down before a press becomes a drag. */
+  const DRAG_AFTER = 5;
+  /** How long something is held over a closed folder before the folder opens. */
+  const OPENS_AFTER = 700;
+  let stopDrag: (() => void) | undefined;
+  onCleanup(() => stopDrag?.());
+
+  /** The folder a drop at this point of the screen lands in, if it is in the tree at all. */
+  const folderUnder = (x: number, y: number): string | null => {
+    const under = document.elementFromPoint(x, y);
+    if (!under || !treeEl?.contains(under)) return null;
+    // The buttons at the end of a row lie over it: the whole line counts as its row.
+    const line = under.closest<HTMLElement>('.tree-line');
+    const row = line?.querySelector<HTMLElement>(':scope > [data-path]') ?? under.closest<HTMLElement>('[data-path]');
+    if (row) return landsIn({ path: row.dataset.path!, isDir: row.dataset.dir === 'true' });
+    // Between the rows of an open folder, or on its "Empty": that folder. Anywhere else: the top folder.
+    return under.closest<HTMLElement>('[data-folder]')?.dataset.folder ?? '';
+  };
+
+  /** A row was pressed: if the pointer goes on with the button down, the row is dragged. */
+  const press = (event: PointerEvent, entry: TreeEntry) => {
+    // A finger scrolls the tree; only a mouse or a pen drags.
+    if (event.button !== 0 || event.pointerType === 'touch' || naming() || busy()) return;
+    const from = { x: event.clientX, y: event.clientY };
+    let opens: ReturnType<typeof setTimeout> | undefined;
+    let waitsOn: string | null = null;
+
+    const move = (moved: PointerEvent) => {
+      if (!dragged() && Math.hypot(moved.clientX - from.x, moved.clientY - from.y) < DRAG_AFTER) return;
+      if (!dragged()) {
+        document.body.classList.add('tree-dragging');
+        window.getSelection()?.removeAllRanges();
+      }
+      setDragged({ entry, x: moved.clientX, y: moved.clientY });
+      const folder = folderUnder(moved.clientX, moved.clientY);
+      const lands = folder !== null && canMoveInto(entry.path, folder) ? folder : null;
+      setDropAt(lands);
+      // Held over a closed folder for a moment, the folder opens, so the drop can go deeper.
+      if (lands !== waitsOn) {
+        clearTimeout(opens);
+        waitsOn = lands;
+        if (lands !== null && lands !== '' && !folders[lands]?.open) {
+          opens = setTimeout(() => dropAt() === lands && openTo(lands), OPENS_AFTER);
+        }
+      }
+      // Near the upper or lower edge of the pane the tree scrolls under the pointer.
+      const pane = treeEl?.closest<HTMLElement>('.files');
+      const box = pane?.getBoundingClientRect();
+      if (pane && box) {
+        if (moved.clientY < box.top + 24) pane.scrollTop -= 12;
+        else if (moved.clientY > box.bottom - 24) pane.scrollTop += 12;
+      }
+    };
+    const end = () => {
+      clearTimeout(opens);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', drop);
+      window.removeEventListener('pointercancel', end);
+      window.removeEventListener('blur', end);
+      window.removeEventListener('keydown', key, true);
+      document.body.classList.remove('tree-dragging');
+      setDragged(null);
+      setDropAt(null);
+      stopDrag = undefined;
+    };
+    const drop = () => {
+      const [was, lands] = [dragged(), dropAt()];
+      end();
+      if (!was) return;
+      // The press that ends a drag is not a click on the row it started from.
+      const swallow = (click: MouseEvent) => {
+        click.stopPropagation();
+        click.preventDefault();
+      };
+      window.addEventListener('click', swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', swallow, true), 0);
+      if (lands !== null) void moveInto(was.entry, lands);
+    };
+    const key = (pressed: KeyboardEvent) => {
+      if (pressed.key !== 'Escape' || !dragged()) return;
+      pressed.preventDefault();
+      pressed.stopPropagation();
+      end();
+    };
+    stopDrag?.();
+    stopDrag = end;
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', drop);
+    window.addEventListener('pointercancel', end);
+    window.addEventListener('blur', end);
+    window.addEventListener('keydown', key, true);
+  };
+
+  // ----- moving with the keyboard: cut a row, paste it on another -----
+
+  const onTreeKey = (event: KeyboardEvent) => {
+    const row = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('.tree-row[data-path]') : null;
+    if (!row) return;
+    if (event.key === 'Escape' && cut()) {
+      setCut(null);
+      return;
+    }
+    if (!(onMac ? event.metaKey : event.ctrlKey) || event.altKey || event.shiftKey) return;
+    const entry = { path: row.dataset.path!, isDir: row.dataset.dir === 'true' };
+    const letter = event.key.toLowerCase();
+    if (letter === 'x' || event.code === 'KeyX') {
+      event.preventDefault();
+      setProblem(null);
+      setCut(entry);
+    } else if ((letter === 'v' || event.code === 'KeyV') && cut()) {
+      event.preventDefault();
+      const moving = cut()!;
+      setCut(null);
+      void moveInto(moving, landsIn(entry));
+    }
+  };
+
   /** The box a name is typed in. Enter applies, Escape gives up, leaving the box applies too. */
   const nameBox = (label: string, depth: number): JSX.Element => (
     <div class="tree-line" style={{ 'padding-left': indent(depth) }}>
@@ -387,6 +609,7 @@ function FileTree(props: {
                   fallback={
                     <div
                       class="tree-line"
+                      classList={{ drop: entry.isDir && dropAt() === entry.path }}
                       onContextMenu={(event) =>
                         showMenu(event, treeItems(entry, menuAbout(entry.path), menuDoes), entry.path)
                       }
@@ -394,10 +617,22 @@ function FileTree(props: {
                       <button
                         type="button"
                         class="tree-row"
+                        classList={{
+                          picked: entry.isDir && picked()?.path === entry.path,
+                          cut: cut()?.path === entry.path,
+                          lifted: dragged()?.entry.path === entry.path,
+                        }}
                         style={{ 'padding-left': indent(depth) }}
+                        data-path={entry.path}
+                        data-dir={entry.isDir}
                         aria-current={entry.path === props.current ? 'true' : undefined}
                         aria-expanded={entry.isDir ? Boolean(folders[entry.path]?.open) : undefined}
-                        onClick={() => (entry.isDir ? toggle(entry.path) : props.onOpen(entry.path))}
+                        onPointerDown={(event) => press(event, entry)}
+                        onClick={() => {
+                          setPicked({ path: entry.path, isDir: entry.isDir });
+                          if (entry.isDir) toggle(entry.path);
+                          else props.onOpen(entry.path);
+                        }}
                       >
                         {/* A file keeps the twisty's room empty, so names of one level start on one line. */}
                         <Show when={entry.isDir} fallback={<span class="tree-twisty" />}>
@@ -420,6 +655,14 @@ function FileTree(props: {
                             onClick={() => startNaming({ kind: 'file', at: entry.path }, '')}
                           >
                             <Icon.Plus />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`New folder in ${entry.path}`}
+                            title="New folder in this folder"
+                            onClick={() => startNaming({ kind: 'folder', at: entry.path }, '')}
+                          >
+                            <Icon.FolderPlus />
                           </button>
                         </Show>
                         <button
@@ -450,7 +693,12 @@ function FileTree(props: {
                 </Show>
                 <Show when={entry.isDir && folders[entry.path]?.open}>
                   {/* The line down the side shows how far the folder reaches. */}
-                  <div class="tree-inside" style={{ '--guide': `${TREE_EDGE + depth * TREE_STEP + 7}px` }}>
+                  <div
+                    class="tree-inside"
+                    classList={{ drop: dropAt() === entry.path }}
+                    data-folder={entry.path}
+                    style={{ '--guide': `${TREE_EDGE + depth * TREE_STEP + 7}px` }}
+                  >
                     {level(entry.path, depth + 1)}
                   </div>
                 </Show>
@@ -465,8 +713,14 @@ function FileTree(props: {
   return (
     <div
       class="tree"
+      classList={{ drop: dropAt() === '' }}
       ref={treeEl}
+      onKeyDown={onTreeKey}
       onContextMenu={(event) => showMenu(event, groundItems(props.task.info.cwd, menuDoes), 'Files')}
+      onClick={(event) => {
+        // A press on the empty ground of the tree picks nothing: what is made next goes to the top folder.
+        if (event.target === event.currentTarget) setPicked(null);
+      }}
     >
       <div class="tree-tools">
         <span class="tree-root" title={projectName()}>
@@ -475,16 +729,16 @@ function FileTree(props: {
         <button
           type="button"
           aria-label="New file"
-          title="New file"
-          onClick={() => startNaming({ kind: 'file', at: '' }, '')}
+          title={madeIn() === '' ? 'New file' : `New file in ${madeIn()}`}
+          onClick={() => startNaming({ kind: 'file', at: madeIn() }, '')}
         >
           <Icon.FilePlus />
         </button>
         <button
           type="button"
           aria-label="New folder"
-          title="New folder"
-          onClick={() => startNaming({ kind: 'folder', at: '' }, '')}
+          title={madeIn() === '' ? 'New folder' : `New folder in ${madeIn()}`}
+          onClick={() => startNaming({ kind: 'folder', at: madeIn() }, '')}
         >
           <Icon.FolderPlus />
         </button>
@@ -506,7 +760,41 @@ function FileTree(props: {
           </button>
         </p>
       </Show>
+      {/* A row that was cut waits here to be pasted: said in words, for those who do not see it dimmed. */}
+      <Show when={cut()}>
+        {(moving) => (
+          <p class="tree-cut" role="status">
+            <span class="grow">
+              <span class="mono">{moving().path}</span> is cut. Press {modKey}V on a folder to move it there.
+            </span>
+            <Show when={canMoveInto(moving().path, '')}>
+              <button
+                type="button"
+                class="btn tiny"
+                onClick={() => {
+                  const entry = moving();
+                  setCut(null);
+                  void moveInto(entry, '');
+                }}
+              >
+                To the top folder
+              </button>
+            </Show>
+            <button type="button" class="btn tiny" onClick={() => setCut(null)}>
+              Leave it
+            </button>
+          </p>
+        )}
+      </Show>
       {level('', 0)}
+      {/* What is being dragged, by its name, next to the pointer. */}
+      <Show when={dragged()}>
+        {(drag) => (
+          <div class="tree-drag" style={{ left: `${drag().x + 12}px`, top: `${drag().y + 8}px` }} aria-hidden="true">
+            {nameOf(drag().entry.path)}
+          </div>
+        )}
+      </Show>
     </div>
   );
 }
@@ -1048,6 +1336,11 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
           if (fileAt(path)) void refresh(path);
         }
       }
+      // Something outside the editor wrote to the task's folder: the open files it touched are read again.
+      if (event.event === 'files.disk' && event.data.taskId === taskId) {
+        const open = files.map((file) => file.path);
+        for (const path of filesToRead(event.data as DiskBatch, open)) void refresh(path);
+      }
     });
     // Coming back to the window: another program may have changed the files meanwhile.
     const onFocus = () => {
@@ -1129,7 +1422,11 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       <section
         class="files"
         aria-label="Files of this task"
-        style={{ display: props.shown ? undefined : 'none', 'flex-basis': `${sideWidth('files')}px` }}
+        style={{
+          // Folded away it is only not drawn: the tree keeps what was opened in it.
+          display: props.shown && sideOpen('files') ? undefined : 'none',
+          'flex-basis': `${sideWidth('files')}px`,
+        }}
       >
         <div class="files-head">
           <h2 class="pane-title grow">Files</h2>
@@ -1143,6 +1440,15 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
             onClick={() => setListing('changed')}
           >
             Changed{props.task.changed.length > 0 ? ` ${props.task.changed.length}` : ''}
+          </button>
+          <button
+            type="button"
+            class="side-fold"
+            aria-label="Hide the files"
+            title={`Hide the files (${sideKeys.files})`}
+            onClick={() => foldSide('files')}
+          >
+            <Icon.SideLeft />
           </button>
         </div>
         <div class="tree-fill" style={{ display: listing() === 'all' ? undefined : 'none' }}>
@@ -1165,7 +1471,11 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
           />
         </Show>
       </section>
-      <SideGrip side="files" label="Drag to make the files wider or narrower" hidden={!props.shown} />
+      <SideGrip
+        side="files"
+        label="Drag to make the files wider or narrower"
+        hidden={!props.shown || !sideOpen('files')}
+      />
 
       <section
         class={`center ${toneOf(props.task.info.agentId)}`}
@@ -1307,10 +1617,21 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
           <Match when={files.length === 0}>
             <div class="center-note">
               <h2>Pick a file on the left</h2>
-              <p>
-                It opens here, next to the conversation. Edit it like in any editor; {modKey}S saves, and {agentName()}{' '}
-                is told what you changed.
-              </p>
+              <Show
+                when={!isByHand(props.task)}
+                fallback={<p>It opens here. Edit it like in any editor; {modKey}S saves.</p>}
+              >
+                <p>
+                  It opens here, next to the conversation. Edit it like in any editor; {modKey}S saves, and{' '}
+                  {agentName()} is told what you changed.
+                </p>
+              </Show>
+              {/* With the files folded away there is nothing on the left to pick from. */}
+              <Show when={!sideOpen('files')}>
+                <button type="button" class="btn small" onClick={() => setSideOpen('files', true)}>
+                  Show the files
+                </button>
+              </Show>
             </div>
           </Match>
           <Match when={shown()?.problem}>
@@ -1340,9 +1661,12 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
               <IndentStatus indent={host?.indentInUse(file().path)} />
               <LspStatus lsp={lsp} path={file().path} />
               <span class="grow" />
-              <span>
-                Select code and press <span class="mono soft">{modKey}K</span> to ask {agentName()} about it
-              </span>
+              {/* Worked on by hand, the task has nobody to ask. */}
+              <Show when={!isByHand(props.task)}>
+                <span>
+                  Select code and press <span class="mono soft">{modKey}K</span> to ask {agentName()} about it
+                </span>
+              </Show>
             </div>
           )}
         </Show>
@@ -1480,6 +1804,25 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
     onCleanup(() => clearTimeout(timer));
   });
 
+  // The files stand beside the code only: the other views have a column of their own there, or none.
+  const filesShown = () => props.view === 'code' && workOf(props.id).lookBack === null;
+  // A side is folded away and brought back from the keyboard too, wherever the keys are being typed:
+  // the key is taken on its way down, before the code or a terminal makes something else of it.
+  onMount(() => {
+    const onKey = (event: KeyboardEvent) => {
+      // The first run covers the page: nothing behind it is to move unseen.
+      if (!task() || onboardingOpen()) return;
+      const typedInto = event.target instanceof Element ? event.target.closest('.terminal') : null;
+      const side = sideOfKey(event, onMac, typedInto !== null);
+      if (!side || (side === 'files' && !filesShown())) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setSideOpen(side, !sideOpen(side));
+    };
+    window.addEventListener('keydown', onKey, true);
+    onCleanup(() => window.removeEventListener('keydown', onKey, true));
+  });
+
   // The issue the task works on, whole, at the side of the editor: its description, what was written
   // under it and its pictures are read here, without leaving for the tracker in a browser.
   const issueDetails = createDetails();
@@ -1589,6 +1932,33 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
           <span class="state" classList={{ needs: stageOfTask(current()) === 'needs' }}>
             {stageWord(stageOfTask(current()))}
           </span>
+          {/* The sides of the task are folded away and brought back here: these two never leave the screen. */}
+          <span class="side-toggles" role="group" aria-label="Sides of this task">
+            <Show when={filesShown()}>
+              <button
+                type="button"
+                id={sideToggleId('files')}
+                class="side-toggle"
+                aria-label="Show the files"
+                aria-pressed={sideOpen('files')}
+                title={`${sideOpen('files') ? 'Hide the files' : 'Show the files'} (${sideKeys.files})`}
+                onClick={() => setSideOpen('files', !sideOpen('files'))}
+              >
+                <Icon.SideLeft />
+              </button>
+            </Show>
+            <button
+              type="button"
+              id={sideToggleId('agent')}
+              class="side-toggle"
+              aria-label="Show the conversation"
+              aria-pressed={sideOpen('agent')}
+              title={`${sideOpen('agent') ? 'Hide the conversation' : 'Show the conversation'} (${sideKeys.agent})`}
+              onClick={() => setSideOpen('agent', !sideOpen('agent'))}
+            >
+              <Icon.SideRight />
+            </button>
+          </span>
         </div>
 
         <div class="workbench">
@@ -1601,7 +1971,7 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
               </Show>
             )}
           </Show>
-          <SideGrip side="agent" label="Drag to make the conversation wider or narrower" />
+          <SideGrip side="agent" label="Drag to make the conversation wider or narrower" hidden={!sideOpen('agent')} />
           <AgentPane task={current()} />
         </div>
         <DetailDock>

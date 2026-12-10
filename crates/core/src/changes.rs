@@ -35,7 +35,9 @@ impl Manager {
 
     pub fn git_state(&self, task_id: &str) -> Result<BranchState> {
         let (root, base) = self.git_place(task_id)?;
-        gitops::state(&root, base.as_deref())
+        let state = gitops::state(&root, base.as_deref())?;
+        self.follow_branch(task_id, state.branch.as_deref());
+        Ok(state)
     }
 
     /// One file's changes, each with who wrote its new lines when that is known.

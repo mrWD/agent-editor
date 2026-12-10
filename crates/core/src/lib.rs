@@ -9,6 +9,7 @@ pub mod agents;
 pub mod api;
 pub mod automations;
 pub mod awake;
+pub mod byhand;
 pub mod changes;
 pub mod checkpoints;
 pub mod checks;
@@ -63,6 +64,7 @@ pub mod terminals;
 pub mod tools;
 pub mod toolservers;
 pub mod usage;
+pub mod watch;
 
 pub use notify::Notice;
 pub use startup::{Core, DEFAULT_PORT, Desktop, Options, Port, default_data_dir, log_to_stdout, run, start};

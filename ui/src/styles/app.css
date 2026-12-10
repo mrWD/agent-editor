@@ -787,6 +787,36 @@ textarea::placeholder {
 .side-grip:hover::after {
   transition-delay: 0.15s;
 }
+/* Folding a side away, from inside it; and the two buttons over the workbench that bring the sides back. */
+.side-fold,
+.side-toggle {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+}
+.side-fold:hover,
+.side-toggle:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.side-toggles {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+/* A side that is on screen has its button lit; one that is folded away has it dim. */
+.side-toggle[aria-pressed='true'] {
+  background: var(--pressed);
+  color: var(--text);
+}
 .files-head {
   display: flex;
   align-items: center;
@@ -1807,9 +1837,23 @@ button.what.cut:hover {
 }
 .terminal-host .xterm {
   height: 100%;
+  /* Room for the bar that marks a typed line, so it stands before the text and not on its first letter. */
+  padding-left: 8px;
 }
 .terminal-host .xterm-viewport {
   background: transparent !important;
+}
+/* A line where a command was typed: a bar at its start and a faint band across the terminal, so a
+   session reads as commands and what each of them printed. It lies over the text and takes no clicks. */
+.terminal-host .xterm-decoration.terminal-typed {
+  /* The terminal sets how wide it is in cells, as they were when the line was typed; the band
+     spans whatever the terminal is wide now. */
+  left: -8px !important;
+  width: calc(100% + 8px) !important;
+  box-sizing: border-box;
+  border-left: 2px solid var(--accent);
+  background: var(--veil-3);
+  pointer-events: none;
 }
 .terminal-note {
   display: flex;
@@ -3177,6 +3221,76 @@ button.issue-chip[aria-expanded='true'] {
 .tree-actions button.sure {
   background: var(--red-bg);
   color: var(--red);
+}
+/* The tree takes what is left of its pane, so its empty ground can be pressed and dropped on. */
+.tree-fill {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+.tree-fill > .tree {
+  flex: 1 1 auto;
+}
+/* The folder that was pressed last: "New file" and "New folder" at the head of the tree make their entry in it. */
+.tree-row.picked {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+/* Where a drop would land: the row of the folder and what is open under it, or the whole tree for the top folder. */
+.tree-line.drop > .tree-row {
+  background: var(--selection);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.tree-inside.drop {
+  background: var(--selection);
+}
+.tree.drop {
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+/* The row that is being dragged, or was cut, stays where it is, dimmed, until it lands. */
+.tree-row.lifted,
+.tree-row.cut {
+  opacity: 0.5;
+}
+/* The name of what is dragged, next to the pointer. It takes no part in what is under the pointer. */
+.tree-drag {
+  position: fixed;
+  z-index: 50;
+  max-width: 260px;
+  padding: 2px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  pointer-events: none;
+}
+/* While something is dragged the pointer shows it everywhere, and no text is selected on the way. */
+body.tree-dragging,
+body.tree-dragging * {
+  cursor: grabbing !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* The buttons of the rows passed on the way stay out of sight: they are not what is being aimed at. */
+body.tree-dragging .tree-actions {
+  opacity: 0;
+}
+.tree-cut {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text-2);
+  font-size: 12px;
 }
 .tree-name {
   flex: 1 1 0;
@@ -8307,6 +8421,11 @@ button.picked-source:hover {
 }
 .practice-note p {
   margin: 0;
+}
+/* The same note for a task nobody but the user works on: it is no warning, so it has no colour of one. */
+.practice-note.by-hand {
+  border-color: var(--line-strong);
+  background: var(--raised);
 }
 
 /* ---------- Hints on the interface: a tour ---------- */

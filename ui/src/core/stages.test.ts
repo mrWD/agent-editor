@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { listed, restLine, stageOf, summary } from './stages';
+import { listed, restLine, stageOf, stageWord, summary } from './stages';
 import type { TaskState } from './store';
 
 let next = 0;
@@ -60,5 +60,29 @@ describe('where a task stands', () => {
     expect(listed(tasks, 2, null).map((t) => t.info.id)).toEqual(['a', 'b']);
     expect(listed(tasks, 2, 'd').map((t) => t.info.id)).toEqual(['a', 'd']);
     expect(listed(tasks, 2, 'a').map((t) => t.info.id)).toEqual(['a', 'b']);
+  });
+});
+
+describe('a task nobody but the user works on', () => {
+  it('is "by hand", not a turn after an agent', () => {
+    expect(stageOf('asleep', null, true)).toBe('hand');
+    expect(stageOf('asleep', null, false)).toBe('turn');
+    expect(stageWord('hand')).toBe('by hand');
+  });
+
+  it('still follows its merge request', () => {
+    const open = { state: 'open', ready: true, checks: 'passed' } as const;
+    expect(stageOf('asleep', open, true)).toBe('ready');
+    expect(stageOf('asleep', { ...open, ready: false, checks: 'failed' }, true)).toBe('needs');
+    expect(stageOf('asleep', { ...open, state: 'merged' }, true)).toBe('merged');
+  });
+
+  it('is counted apart from the tasks that wait for a word', () => {
+    const tasks = [
+      { info: { id: 'a', state: 'asleep' as const }, stage: 'hand' as const },
+      { info: { id: 'b', state: 'idle' as const }, stage: 'turn' as const },
+    ];
+    expect(summary(tasks)).toBe('1 your turn · 2 tasks');
+    expect(restLine(tasks)).toBe('2 more: 1 your turn, 1 by hand');
   });
 });

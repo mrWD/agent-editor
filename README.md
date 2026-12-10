@@ -813,6 +813,22 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   every screen shows every project and the state of each task; projects go
   into folders, and the ones that do not fit fold into one item, never one
   that needs you.
+  A task does not need an agent. "No agent: I work by hand" in the agent list
+  of the "New task" row opens one with nobody on it: no agent process is
+  started and nothing is sent to a model, and what is to be done need not be
+  described. It works in the project's folder as it is, with git or without;
+  in a git project also on a new branch in a working copy of its own (the
+  branch can be named) or in a working copy the project has already (those
+  `git worktree list` shows, besides the editor's own). The files, the
+  editor, the terminal, Changes and the other views work as in any task. The
+  pane at the right says that nobody works on the task and offers to hand it
+  to an agent; handed over, it is a task like any other, and the agent
+  starts with the first message. Such tasks stand under "By hand" on Home
+  and say "by hand" where others say "your turn". Finishing one removes only
+  a working copy the editor made: the project's folder and your own working
+  copies are never deleted. The same folder opened again is the task that is
+  there. In the project's folder, a branch changed in the terminal becomes
+  the task's branch the next time its changes are looked at.
 - **M2, agents.** The model, the mode and the agent's other settings are in the
   head of the conversation and are remembered. What an agent offered to set
   in its last task, its model and how hard it thinks, also stands on the
@@ -826,6 +842,14 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   lists of the Preview and the panels of an issue and a request. An arrow key
   moves an edge the way it points, a double click puts the part back as it
   was, and the sizes are kept in the browser.
+  The files and the conversation fold away to leave their room to the code:
+  a button in the head of each hides it, and two buttons at the end of the
+  bar over the workbench bring them back (they hide too). Cmd+B folds the
+  files and Option+Cmd+B the conversation (Ctrl+B and Ctrl+Alt+B on Windows
+  and Linux; in a terminal there, Ctrl+B stays the terminal's). A side that
+  is folded away loses nothing: the agent goes on working, the tree keeps
+  its open folders, a message half typed is still in its box. Which sides
+  are folded is kept in the browser with the sizes.
   The conversation is folded the way it is read. A turn that was answered
   since shows what was asked and the agent's last word, with all the work
   between as one line ("Worked for 1h 6m · 100 steps, 28 messages") that
@@ -844,8 +868,47 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   by who wrote them since the last review, the agent or you; "Keep" accepts
   the agent's lines, "Undo" takes them back and leaves yours. The agent is told what you changed by hand, and its turn stops
   when you start typing in the code. Files and folders are made, renamed and
-  deleted from the tree; a deleted one can be put back. A real terminal runs in
-  the task's folder. Cmd/Ctrl+K searches tasks, files, conversations, commands
+  deleted from the tree; a deleted one can be put back. A new file or folder
+  goes where it was asked for: the row of a folder has a button for each,
+  and the two buttons at the head of the tree make theirs next to what is
+  picked (in the folder pressed last, beside the open file, in the top
+  folder after a press on the empty ground). A file or a folder is moved by
+  dragging it onto a folder, onto a file in that folder, or onto the empty
+  ground for the top folder: where it would land is marked, a closed folder
+  opens when something is held over it, Escape gives the drag up, and what
+  cannot be (a folder into itself, a move to where it already is) is simply
+  not offered. From the keyboard, Cmd/Ctrl+X on a row cuts it and Cmd/Ctrl+V
+  on another row pastes it there. A move is a rename to the core: open tabs,
+  the marks of who wrote what and the note to the agent follow, and a name
+  that is taken says so. Dragging is done with pointer events, not the
+  browser's own drag and drop, which the desktop app's window keeps for
+  itself; dropping files from the system's file manager into the tree is not
+  there. The tree follows the
+  disk: what a command in the terminal, an agent or another program makes,
+  renames or removes in the task's folder shows within about a second, in the
+  top folder and in every folder that is open, and nothing that was open
+  folds; "Changed" counts it, and an open file that was written elsewhere is
+  read again. The core watches the folder of a task while a window shows it
+  (one watch for the whole tree on macOS and Windows; on Linux one for each
+  folder, leaving out `node_modules`, a Python environment, a cache marked
+  `CACHEDIR.TAG` and what `.gitignore` names, unless such a folder is open in
+  the tree). An install that writes thousands of files is told in a few
+  batches a second at most, and what git ignores never sets off a look at who
+  wrote what. In a folder without git a file made outside the editor shows
+  in the tree but is not counted as changed: there is nothing to tell a
+  source file from a dependency by. A real terminal runs in
+  the task's folder. Programs in it are told it shows colour (`TERM`,
+  `COLORTERM`, and `CLICOLOR`, which is what makes `ls` on macOS colour its
+  output; `NO_COLOR` or a `CLICOLOR` of your own is left as it is), and on
+  macOS, where an app opened from the Dock has no language set, they get
+  `LANG=C.UTF-8` so names in any script are shown as written. No text is
+  left unreadable on its ground: a colour that falls short of a contrast of
+  4.5 against what is behind it (black on the dark theme, white on a
+  coloured banner) is shifted until it reaches it. A line that was typed
+  and entered at the shell's prompt is marked with a bar and a faint band,
+  so a session reads as commands and what each printed; lines typed into a
+  program that runs in the shell are not marked, and Windows, where the
+  editor cannot tell the two apart, has no marks. Cmd/Ctrl+K searches tasks, files, conversations, commands
   and the text of the code; with code selected it attaches that code to your
   next message.
 - **M4, git.** The Changes view, in three parts along the path of a change,
