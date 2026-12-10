@@ -753,6 +753,87 @@ asked for twice.
 **Show it to the agent** puts the list of differences, or an example with
 how it ended and what it printed, before the agent with your next message.
 
+## Context menus
+
+A right click opens a menu of the editor's own, about the thing under the
+pointer. The system's menu ("Back", "Reload", "Ask Siri", "Look Up") is shown
+in one place only: a plain box to type into, such as the message box, where its
+spelling and its paste are the right ones. Everywhere else it is kept away; a
+place that has nothing to offer opens no menu at all. Text that is selected can
+be copied from the menu wherever it is, and so can a link and a block of code.
+
+The groups stand in the same order in every menu, with a line between them:
+open or go · make something new · change what is there · the clipboard · the
+agent · how things are shown · what cannot be taken back, in red. An item shows
+the keys that do the same. One that cannot be chosen right now is still listed
+and says why ("Nothing is selected"). An item that would lose something is
+never done from the menu at once: "Delete…" and "Revert…" make the first press
+of the row's own button, which then asks, and the keyboard is on the question.
+
+The Menu key and Shift+F10 open the menu of whatever has the keyboard, with the
+first item picked (in a terminal only the Menu key: Shift+F10 belongs to the
+program that runs there). The arrows go up and down and round the ends, Home
+and End to the ends, a letter to the next item that starts with it, Enter
+chooses, Escape or Tab closes. A press anywhere else, a turn of the wheel,
+another size of the window, leaving the window or the screen close it too, and
+the keyboard goes back to where it was. The menu never leaves the window: near
+an edge it opens to the other side of the pointer.
+
+| Where                                  | What the menu offers                                                                                                                                                                                                                              |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| File tree: a file                      | Open · New file…, New folder… (next to it) · Rename…, Keep what the agent wrote · Copy the path, Copy the path from the project · Fold every folder · Undo what the agent wrote, Delete…                                                          |
+| File tree: a folder                    | New file…, New folder… (inside it) · Rename… · Copy the path, Copy the path from the project · Fold every folder · Delete…                                                                                                                        |
+| File tree: the ground                  | New file…, New folder… · Copy the path of the folder · Fold every folder                                                                                                                                                                          |
+| "Changed" list: a file                 | Open · Keep what the agent wrote · the two paths · Undo what the agent wrote. A deleted file: Put back · the two paths                                                                                                                            |
+| The tab of an open file                | Show its changes (when it is not committed) · Save, Keep what the agent wrote · the two paths · Close, Close the others, Close the ones to the right, Close the saved ones, Close all · Undo what the agent wrote                                 |
+| The code                               | Go to definition (where a language server answers) · Save, Keep what the agent wrote in this file (on a line of the agent) · Cut, Copy, Paste, Select all · Ask the agent about the selection, or about this line · Find… · Undo what the agent wrote in this file |
+| Conversation: what you said            | Copy the message                                                                                                                                                                                                                                  |
+| Conversation: an answer, a note        | Copy the answer (as written, with its Markdown), Copy the note; on a file it names: Open the file · the two paths                                                                                                                                 |
+| Conversation: a step, "You edited …"   | Open the file · the two paths; for a command: Copy the command                                                                                                                                                                                    |
+| The message box, any box to type into  | The system's own menu                                                                                                                                                                                                                             |
+| A terminal                             | New terminal · Copy, Paste, Select all · Clear · Close this terminal                                                                                                                                                                              |
+| The tab of a terminal                  | Show this terminal · New terminal · Close this terminal                                                                                                                                                                                           |
+| Plan: a block                          | Add a step after it · Rename…, I will do it myself or Give it back, Add it to the plan and Not needed for a proposed one · Copy its name · Build this block · Remove                                                                              |
+| Plan: the ground                       | Add a step, Add a question, Add a note · Tidy up                                                                                                                                                                                                  |
+| Changes: a file                        | Show its changes, Open in the editor · Leave it out of the commit or Put it into the commit · the two paths · Revert…                                                                                                                             |
+| Changes: a change, a line of it        | Open in the editor (at this line) · Leave this change out of the commit or Put it in · Copy the line · Ask the agent about this line · Revert this change…                                                                                        |
+| Changes: a commit                      | Show what it changed · Copy its hash, Copy its subject · Undo (not pushed) or Revert… (pushed)                                                                                                                                                    |
+| A task: Home, the rail, the dock, any link to it | Open, Open its changes · Stop this turn · Copy the title, Copy the name of its branch · what Home offers for its stage: Archive, Clean up, or Merge and finish (on Home)                                                                |
+| A project: the rail, the dock          | Show only its tasks on Home · Put into a folder… · Copy the path of its folder                                                                                                                                                                    |
+| Issues: an issue                       | Read it here, Open it in the tracker · Start a task on it · Copy its key, Copy its title, Copy the link                                                                                                                                           |
+| Checks: a check                        | Show what it printed · Run or Stop, Turn off for this project · Copy the command · Send to the agent (a failed one) · Remove (one of your own)                                                                                                    |
+| Checks: a line of "Done when"          | Show it · Yes, this is done or Not done after all · Copy the line · Remove                                                                                                                                                                        |
+| Map: a file, a definition, a box       | Open the file · the two paths                                                                                                                                                                                                                     |
+| Health: a finding                      | Start a task that fixes it · Ignore · Copy what is missing                                                                                                                                                                                        |
+| Automations: an automation             | Turn on or Turn off · Remove (one of your own)                                                                                                                                                                                                    |
+| Anywhere else                          | Copy for selected text · Open the link in the browser, Copy the link for a link out of the app · Copy the code block · and nothing where there is nothing of these                                                                                |
+
+Every item calls what a button or a key already does; the menu is another way
+to it. The tabs of the open files are the one place with moves of their own:
+each closing item closes its tabs one after another the way a tab's × does, so
+a file with edits is saved as it closes, nobody is asked once per tab, and a
+file that could not be saved (it changed on disk meanwhile) keeps its tab and
+says why. A click with the wheel on a tab closes it like its ×, in the row of
+open files and in the row of terminals.
+
+"Paste" needs the text of the clipboard, and a script in a web view may not
+simply read it: the web view of the desktop app on a Mac answers with a "Paste"
+bubble the user has to press each time, or refuses. So in the desktop app the
+app itself reads the clipboard (`clipboard.read`, answered only to the app's own
+window and only while that window is in front) and "Paste" pastes at once, in
+the code and in a terminal. In a browser there is only the browser's way: it
+asks once (Chrome) or each time (Safari, Firefox), and where it says no a line
+at the foot of the window says to paste with the keyboard. A browser that
+offers no way at all gets no "Paste" item.
+
+A Mac selects the word under a right click. In a text that is read (a message,
+an answer) that word can then be copied from the menu; on a button, a tab or
+the name of a file the mark is taken away again, and in the code a right click
+is a place for the caret, as in other code editors.
+
+What a page shown in Preview does on a right click is that page's business: it
+is the user's own app in a frame, and the editor does not reach into it.
+
 ## Where it stands
 
 Milestones are listed in PLAN.md under "План разработки по вехам"; the state
@@ -766,6 +847,22 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   every screen shows every project and the state of each task; projects go
   into folders, and the ones that do not fit fold into one item, never one
   that needs you.
+  A task does not need an agent. "No agent: I work by hand" in the agent list
+  of the "New task" row opens one with nobody on it: no agent process is
+  started and nothing is sent to a model, and what is to be done need not be
+  described. It works in the project's folder as it is, with git or without;
+  in a git project also on a new branch in a working copy of its own (the
+  branch can be named) or in a working copy the project has already (those
+  `git worktree list` shows, besides the editor's own). The files, the
+  editor, the terminal, Changes and the other views work as in any task. The
+  pane at the right says that nobody works on the task and offers to hand it
+  to an agent; handed over, it is a task like any other, and the agent
+  starts with the first message. Such tasks stand under "By hand" on Home
+  and say "by hand" where others say "your turn". Finishing one removes only
+  a working copy the editor made: the project's folder and your own working
+  copies are never deleted. The same folder opened again is the task that is
+  there. In the project's folder, a branch changed in the terminal becomes
+  the task's branch the next time its changes are looked at.
 - **M2, agents.** The model, the mode and the agent's other settings are in the
   head of the conversation and are remembered. What an agent offered to set
   in its last task, its model and how hard it thinks, also stands on the
@@ -779,6 +876,14 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   lists of the Preview and the panels of an issue and a request. An arrow key
   moves an edge the way it points, a double click puts the part back as it
   was, and the sizes are kept in the browser.
+  The files and the conversation fold away to leave their room to the code:
+  a button in the head of each hides it, and two buttons at the end of the
+  bar over the workbench bring them back (they hide too). Cmd+B folds the
+  files and Option+Cmd+B the conversation (Ctrl+B and Ctrl+Alt+B on Windows
+  and Linux; in a terminal there, Ctrl+B stays the terminal's). A side that
+  is folded away loses nothing: the agent goes on working, the tree keeps
+  its open folders, a message half typed is still in its box. Which sides
+  are folded is kept in the browser with the sizes.
   The conversation is folded the way it is read. A turn that was answered
   since shows what was asked and the agent's last word, with all the work
   between as one line ("Worked for 1h 6m · 100 steps, 28 messages") that
@@ -797,8 +902,47 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   by who wrote them since the last review, the agent or you; "Keep" accepts
   the agent's lines, "Undo" takes them back and leaves yours. The agent is told what you changed by hand, and its turn stops
   when you start typing in the code. Files and folders are made, renamed and
-  deleted from the tree; a deleted one can be put back. A real terminal runs in
-  the task's folder. Cmd/Ctrl+K searches tasks, files, conversations, commands
+  deleted from the tree; a deleted one can be put back. A new file or folder
+  goes where it was asked for: the row of a folder has a button for each,
+  and the two buttons at the head of the tree make theirs next to what is
+  picked (in the folder pressed last, beside the open file, in the top
+  folder after a press on the empty ground). A file or a folder is moved by
+  dragging it onto a folder, onto a file in that folder, or onto the empty
+  ground for the top folder: where it would land is marked, a closed folder
+  opens when something is held over it, Escape gives the drag up, and what
+  cannot be (a folder into itself, a move to where it already is) is simply
+  not offered. From the keyboard, Cmd/Ctrl+X on a row cuts it and Cmd/Ctrl+V
+  on another row pastes it there. A move is a rename to the core: open tabs,
+  the marks of who wrote what and the note to the agent follow, and a name
+  that is taken says so. Dragging is done with pointer events, not the
+  browser's own drag and drop, which the desktop app's window keeps for
+  itself; dropping files from the system's file manager into the tree is not
+  there. The tree follows the
+  disk: what a command in the terminal, an agent or another program makes,
+  renames or removes in the task's folder shows within about a second, in the
+  top folder and in every folder that is open, and nothing that was open
+  folds; "Changed" counts it, and an open file that was written elsewhere is
+  read again. The core watches the folder of a task while a window shows it
+  (one watch for the whole tree on macOS and Windows; on Linux one for each
+  folder, leaving out `node_modules`, a Python environment, a cache marked
+  `CACHEDIR.TAG` and what `.gitignore` names, unless such a folder is open in
+  the tree). An install that writes thousands of files is told in a few
+  batches a second at most, and what git ignores never sets off a look at who
+  wrote what. In a folder without git a file made outside the editor shows
+  in the tree but is not counted as changed: there is nothing to tell a
+  source file from a dependency by. A real terminal runs in
+  the task's folder. Programs in it are told it shows colour (`TERM`,
+  `COLORTERM`, and `CLICOLOR`, which is what makes `ls` on macOS colour its
+  output; `NO_COLOR` or a `CLICOLOR` of your own is left as it is), and on
+  macOS, where an app opened from the Dock has no language set, they get
+  `LANG=C.UTF-8` so names in any script are shown as written. No text is
+  left unreadable on its ground: a colour that falls short of a contrast of
+  4.5 against what is behind it (black on the dark theme, white on a
+  coloured banner) is shifted until it reaches it. A line that was typed
+  and entered at the shell's prompt is marked with a bar and a faint band,
+  so a session reads as commands and what each printed; lines typed into a
+  program that runs in the shell are not marked, and Windows, where the
+  editor cannot tell the two apart, has no marks. Cmd/Ctrl+K searches tasks, files, conversations, commands
   and the text of the code; with code selected it attaches that code to your
   next message.
 - **M4, git.** The Changes view, in three parts along the path of a change,
@@ -831,8 +975,9 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   tasks that change the same lines are shown to each other.
 - **M5, checks and running.** The Checks view runs the project's own lint,
   tests and build, reads the places they name and stands in the way of a merge
-  when one fails. Problems lists them. Language servers give completions,
-  problems, "go to definition" and formatting on save. The Run tab starts dev
+  when one fails. Problems lists them. Language servers give completions
+  that bring their imports along, problems with the fixes known for them, "go
+  to definition" and formatting on save. The Run tab starts dev
   scripts from `package.json` and services from a compose file, each task in a
   compose project of its own, with taken ports moved to free ones. Launch
   profiles say what starts together; a task has its own values over the
@@ -914,6 +1059,44 @@ changes with it. The code, the terminal and the marks of files change with
 everything else. The choice is kept in the browser, so the app and each
 browser have their own.
 
+Typing in the editor:
+
+- **Suggestions.** Tab takes the suggestion picked in the list; Enter starts a
+  new line even while the list is open. Settings, "The editor", "Accept a
+  suggestion with" makes it Enter, or either key. A suggestion of a language
+  server that names something not imported yet writes the import with it:
+  type `HTTPExc` in a Python file that imports `fastapi`, take
+  `HTTPException`, and the first line becomes
+  `from fastapi import FastAPI, HTTPException`. The list, and every other
+  popup of the editor, is drawn over whatever is next to the code, or opens
+  upwards near the bottom of the window: the editor's frame cuts none of it off.
+- **Quick fixes.** The popup of an underlined problem lists the fixes its
+  language server knows, as buttons. From the keyboard, ⌘. (Ctrl+. elsewhere)
+  opens them for the problem at the caret: the arrows move, Enter applies,
+  Escape closes. A fix changes the open file only. One that would change
+  other files too is listed with the reason it cannot be applied here. Which
+  fixes there are is the server's business: the TypeScript server has "Add
+  import"; Pyright has none for a name that is not defined, and brings imports
+  with its suggestions instead, for modules the file or the project already
+  uses.
+- **Folding.** The arrow between a line's number and the code folds a function,
+  a block, an object or a list into its first line; a press on "⋯ 12 lines"
+  or on the arrow opens it again. The keys are ⌘⌥[ and ⌘⌥] (Ctrl+Shift+[ and
+  ] elsewhere), and Ctrl+Alt+[ and ] for everything at once. A language the
+  editor only colours (shell, TOML, Ruby and the like) and plain text fold by
+  indentation. Each open file keeps its folds until its tab is closed.
+- **Indentation.** Settings, "The editor": how wide and with what (spaces or
+  tabs) all files are indented, and rules for the file endings they name, which
+  are added, changed and removed there. Out of the box: four spaces; two for
+  js, jsx, ts, tsx, mjs, cjs, json, html, css, scss, vue, svelte, yaml, yml and
+  md; tabs for go and Makefile. This is what a new or empty file gets. A file
+  that is indented another way already keeps its own indentation, so no file
+  is ever indented two ways, and the status line under the code says which
+  one is in use and why. A change in Settings reaches the open files at once.
+- **Selected code** shows on every line, whoever wrote it, also while the
+  keyboard is somewhere else. The tint of your lines and of the agent's runs
+  on under the line numbers, as one band from the edge of the editor.
+
 The first time the editor is opened it takes the user through three chapters:
 trackers, agents, code. Each is a dialog that connects something, and then
 hints on the interface itself: one thing on screen is ringed, a card beside it
@@ -956,8 +1139,9 @@ before as one long message.
 
 Not checked: anything on Windows or Linux (the CI is written and has never
 run); GitLab and Linear against the real services; Codex and Gemini; the
-real language servers for Rust, Go and Python (the one for TypeScript and
-JavaScript was tried by hand; the tests use a practice server); the
+real language servers for Rust and Go (the ones for TypeScript and
+JavaScript and for Python, Pyright, were tried by hand; the tests use a
+practice server); the
 screenshot with a real browser, the real iOS simulator and Android emulator
 (the device tabs were written on a Mac with neither Xcode nor the Android
 tools; starting an emulator, touch through `adb` and `idb`, and light and

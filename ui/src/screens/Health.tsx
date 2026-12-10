@@ -17,6 +17,8 @@ import {
   type Finding,
   type Health as HealthState,
 } from '../core/store';
+import { findingItems } from '../menus/lists';
+import { showMenu } from '../menus/show';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -124,7 +126,23 @@ export function Health(): JSX.Element {
         <section class="stage" aria-label="What is missing">
           <For each={health()?.findings ?? []}>
             {(finding) => (
-              <div class="stage-row finding">
+              <div
+                class="stage-row finding"
+                onContextMenu={(event) =>
+                  showMenu(
+                    event,
+                    findingItems(
+                      finding,
+                      { busy: Boolean(busy()), agentChosen: chosenAgent() !== '' },
+                      {
+                        fix: () => fix(finding),
+                        ignore: () => act('ignore', () => ignoreFinding(finding.id).then(load)),
+                      },
+                    ),
+                    finding.title,
+                  )
+                }
+              >
                 <div class="finding-what">
                   <span class="finding-top">
                     <span class={`tag finding-${finding.category.toLowerCase()}`}>{finding.category}</span>

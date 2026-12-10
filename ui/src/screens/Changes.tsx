@@ -2,7 +2,7 @@ import { Grip } from '../components/Grip';
 import { sizeOf } from '../core/sizes';
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { createStore } from 'solid-js/store';
-import { createKept } from '../core/kept';
+import { createKept, remember } from '../core/kept';
 import { go, taskHref } from '../app/router';
 import { ago, Chip } from '../components/bits';
 import { RequestCard } from '../components/RequestCard';
@@ -13,6 +13,7 @@ import { core } from '../core/client';
 import type { GitWatch } from '../core/gitstate';
 import {
   agentOf,
+  isByHand,
   createRequest,
   getRequest,
   gitCommit,
@@ -28,6 +29,7 @@ import {
   sendPrompt,
   state,
   type DiffHunk,
+  type DiffLine,
   type FileDiff,
   type GitCommit,
   type GitFile,
@@ -41,9 +43,22 @@ import { refreshRequests, requests, stageOfTask } from '../core/requests';
 import { stageWord } from '../core/stages';
 import { openInEditor, saveAll, setWork, workOf } from '../core/work';
 import { ChangesTabs, createSpan, SpanCenter, SpanFiles } from './Span';
+import { showCommit } from '../core/commits';
+import { barOf, changedFileItems, changeItems, commitItems, pressOwn } from '../menus/changes';
+import { showMenu } from '../menus/show';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+/** The name the file picked in a task's Changes view is kept under. */
+const pickedKey = (taskId: string) => `task:${taskId}:changes.picked`;
+
+/** Opens the Changes view of a task on one of its files that is not committed. */
+export function showChangesOf(taskId: string, path: string) {
+  remember(pickedKey(taskId), path);
+  setWork(taskId, { changes: 'head' });
+  go(taskHref(taskId, 'changes'));
+}
 
 /**
  * A button for something that cannot be taken back with one click. The first
@@ -125,7 +140,7 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
   const git = () => props.git.state();
 
   // The file that was picked and its lines are there at once when the view is opened again.
-  const [selected, setSelected] = createKept<string | null>(`task:${taskId}:changes.picked`, null);
+  const [selected, setSelected] = createKept<string | null>(pickedKey(taskId), null);
   const [diff, setDiff] = createKept<FileDiff | null>(`task:${taskId}:changes.diff`, null);
   const [diffProblem, setDiffProblem] = createSignal<string | null>(null);
   const [off, setOff] = createStore<Off>({});
@@ -472,6 +487,70 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
     setTimeout(() => openInEditor(taskId, path, line), 0);
   };
 
+  // ----- what a right click offers: the buttons of the row it lands on -----
+  const fileMenu = (event: MouseEvent, file: GitFile) => {
+    const row = event.currentTarget as Element;
+    showMenu(
+      event,
+      changedFileItems(
+        file,
+        {
+          cwd: props.task.info.cwd,
+          selected: file.path === selected(),
+          ticked: fileTicked(file.path),
+          busy: Boolean(busy()),
+        },
+        {
+          show: () => setSelected(file.path),
+          openInEditor: () => showInEditor(file.path),
+          tick: () => toggleFile(file.path),
+          askRevert: () => pressOwn(row),
+        },
+      ),
+      file.path,
+    );
+  };
+  /** On a change of the file on show, or on one of its lines. */
+  const changeMenu = (event: MouseEvent, hunk: DiffHunk, line: DiffLine | null) => {
+    const path = selected();
+    const file = files().find((entry) => entry.path === path);
+    if (!path || !file) return;
+    const bar = barOf(event.currentTarget as Element);
+    const lineNo = line ? (line.newNo ?? line.oldNo ?? 1) : hunk.fromLine;
+    showMenu(
+      event,
+      changeItems(
+        {
+          ticked: changeTicked(path, hunk.index),
+          busy: Boolean(busy()),
+          agentName: agentName(),
+          byHand: isByHand(props.task),
+          line: line ? { text: line.text, deleted: line.kind === 'remove' } : null,
+          opens: file.kind !== 'deleted',
+        },
+        {
+          tick: () => toggleChange(file, hunk.index),
+          openInEditor: () => showInEditor(path, lineNo),
+          ask: () => line && ask(path, lineNo, line.text),
+          askRevert: () => pressOwn(bar),
+        },
+      ),
+      `${where(hunk)} of ${path}`,
+    );
+  };
+  const commitMenu = (event: MouseEvent, made: GitCommit, newest: boolean) => {
+    const row = event.currentTarget as Element;
+    showMenu(
+      event,
+      commitItems(
+        made,
+        { busy: Boolean(busy()), newest },
+        { show: () => showCommit(taskId, made.hash), pressOwn: () => pressOwn(row) },
+      ),
+      made.subject,
+    );
+  };
+
   // Other windows may change the same task; the core tells every one of them.
   onMount(() => {
     const stop = core.onEvent((event) => {
@@ -600,7 +679,11 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                 </Show>
                 <For each={files()}>
                   {(file) => (
-                    <div class="git-file" aria-current={file.path === selected() ? 'true' : undefined}>
+                    <div
+                      class="git-file"
+                      aria-current={file.path === selected() ? 'true' : undefined}
+                      onContextMenu={(event) => fileMenu(event, file)}
+                    >
                       <input
                         type="checkbox"
                         checked={fileTicked(file.path)}
@@ -667,15 +750,18 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                           ? ''
                           : "Taken from the task's title. Edit it freely."}
                     </span>
-                    <button
-                      type="button"
-                      class="btn tiny ghost"
-                      disabled={Boolean(busy()) || !canAsk() || awaited() !== null}
-                      title={`${agentName()} reads the changes and writes the message. It is a turn of the conversation.`}
-                      onClick={() => void askForMessage()}
-                    >
-                      Ask {agentName()} to write it
-                    </button>
+                    {/* Worked on by hand, the task has nobody to ask. */}
+                    <Show when={!isByHand(props.task)}>
+                      <button
+                        type="button"
+                        class="btn tiny ghost"
+                        disabled={Boolean(busy()) || !canAsk() || awaited() !== null}
+                        title={`${agentName()} reads the changes and writes the message. It is a turn of the conversation.`}
+                        onClick={() => void askForMessage()}
+                      >
+                        Ask {agentName()} to write it
+                      </button>
+                    </Show>
                   </div>
 
                   <fieldset class="git-after">
@@ -753,7 +839,7 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                 </Show>
                 <For each={ahead()}>
                   {(made, index) => (
-                    <div class="git-commit">
+                    <div class="git-commit" onContextMenu={(event) => commitMenu(event, made, index() === 0)}>
                       <div class="grow">
                         <span class="subject">{made.subject}</span>
                         <span class="git-commit-meta">
@@ -826,7 +912,7 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                 </Show>
                 <For each={pushed()}>
                   {(made) => (
-                    <div class="git-commit">
+                    <div class="git-commit" onContextMenu={(event) => commitMenu(event, made, false)}>
                       <div class="grow">
                         <span class="subject">{made.subject}</span>
                         <span class="git-commit-meta">
@@ -972,7 +1058,7 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                         <For each={hunks()}>
                           {(hunk) => (
                             <>
-                              <div class="hunk-bar">
+                              <div class="hunk-bar" onContextMenu={(event) => changeMenu(event, hunk, null)}>
                                 <label>
                                   <input
                                     type="checkbox"
@@ -996,7 +1082,10 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                               </div>
                               <For each={hunk.lines}>
                                 {(line) => (
-                                  <div class={`diff-row ${line.kind}`}>
+                                  <div
+                                    class={`diff-row ${line.kind}`}
+                                    onContextMenu={(event) => changeMenu(event, hunk, line)}
+                                  >
                                     <button
                                       type="button"
                                       class="no"
@@ -1017,9 +1106,11 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                         </For>
                       </div>
 
-                      <div class="statusline">
-                        <span>Click a line number to ask {agentName()} about that line</span>
-                      </div>
+                      <Show when={!isByHand(props.task)}>
+                        <div class="statusline">
+                          <span>Click a line number to ask {agentName()} about that line</span>
+                        </div>
+                      </Show>
                     </>
                   );
                 }}

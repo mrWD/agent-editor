@@ -31,6 +31,8 @@ import {
 import { agentOf, state as app, type Task } from '../core/store';
 import { openInEditor, saveAll } from '../core/work';
 import { Lines, Stage } from './Map';
+import { blockItems, planGroundItems } from '../menus/plan';
+import { showMenu } from '../menus/show';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
@@ -351,6 +353,26 @@ export function PlanView(props: { task: Task }): JSX.Element {
     });
   };
 
+  /** What a right click on a block offers: the buttons of its panel, without picking it first. */
+  const blockMenu = (event: MouseEvent, block: Block) =>
+    showMenu(
+      event,
+      blockItems(
+        block,
+        { whyNot: pending() > 0 ? 'Wait until what is under way has ended' : whyNot(), agentName: agentName() },
+        {
+          rename: () => rename(block.id),
+          addAfter: () => add('step', block.id),
+          accept: () => act(() => acceptBlock(taskId, block.id)),
+          decline: () => act(() => declineBlock(taskId, block.id)),
+          build: () => send(() => buildBlock(taskId, block.id)),
+          take: () => act(() => takeBlock(taskId, block.id, block.state !== 'yours')),
+          remove: () => act(() => removeBlock(taskId, block.id)),
+        },
+      ),
+      block.text,
+    );
+
   const showInEditor = (place: Place) => {
     go(taskHref(taskId, 'code'));
     setTimeout(() => openInEditor(taskId, place.path, place.line ?? undefined), 0);
@@ -500,7 +522,19 @@ export function PlanView(props: { task: Task }): JSX.Element {
       </Show>
 
       <div class="plan-body">
-        <div class="plan-chart">
+        <div
+          class="plan-chart"
+          onContextMenu={(event) =>
+            showMenu(
+              event,
+              planGroundItems({
+                add: (kind) => add(kind, anchor(kind)?.id ?? null),
+                tidy: () => setTidied((count) => count + 1),
+              }),
+              'Plan',
+            )
+          }
+        >
           <Show
             when={blocks().length > 0}
             fallback={
@@ -564,6 +598,7 @@ export function PlanView(props: { task: Task }): JSX.Element {
                             aria-label={describeBlock(block, { blocks: blocks(), arrows: arrows() })}
                             onClick={() => pick(block.id)}
                             onDblClick={() => rename(block.id)}
+                            onContextMenu={(event) => blockMenu(event, block)}
                           >
                             <Show when={block.kind === 'ask'}>
                               <svg

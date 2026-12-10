@@ -1,4 +1,4 @@
-import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
+import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { bracketMatching, indentOnInput, indentUnit } from '@codemirror/language';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
@@ -18,8 +18,14 @@ import {
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
+  tooltips,
 } from '@codemirror/view';
+import { createStore } from 'solid-js/store';
+import { editing, onEditing, type Editing } from '../core/editing';
 import type { Run } from '../core/store';
+import { completionKeys } from './accept';
+import { folding } from './folding';
+import { indentInUse, type IndentInUse } from './indent';
 import type { Language } from './languages';
 import { agentLineCount, authorsField, authorsFromRuns, fromOutside, marks, setAuthors } from './marks';
 import { graphite } from './theme';
@@ -60,15 +66,34 @@ export class EditorHost {
   private scrolls = new Map<string, number>();
   private current: string | null = null;
   private language = new Compartment();
+  /** The key that takes a suggestion, as Settings say. The same for every file. */
+  private keys = new Compartment();
+  /** The indentation of a file: Settings and the file's own text decide it, file by file. */
+  private indent = new Compartment();
   private base: Extension;
+  /** What Settings say about typing, as last heard. */
+  private editing: Editing = editing();
+  private stopEditing: () => void;
+  /** The indentation each open file is edited with, for whoever shows it. */
+  private indents;
+  private setIndents;
+  /** Where completions, hover texts and problems pop up: outside the editor, so its frame cuts none of them off. */
+  private popups: HTMLElement;
 
   constructor(
     parent: HTMLElement,
     private options: HostOptions,
   ) {
+    const [indents, setIndents] = createStore<Record<string, IndentInUse | undefined>>({});
+    this.indents = indents;
+    this.setIndents = setIndents;
+    this.popups = document.createElement('div');
+    this.popups.className = 'editor-popups';
+    document.body.append(this.popups);
     this.base = [
       marks(options.short),
       lineNumbers(),
+      folding(),
       highlightActiveLineGutter(),
       history(),
       drawSelection(),
@@ -77,7 +102,11 @@ export class EditorHost {
       indentOnInput(),
       bracketMatching(),
       closeBrackets(),
-      autocompletion(),
+      // Which key takes a suggestion is the user's choice: see `keys`.
+      autocompletion({ defaultKeymap: false }),
+      // Placed from the corner of the window in every browser: left to itself, the editor does so in
+      // some and falls back to its own frame in others, where the frame then cuts the popups off.
+      tooltips({ parent: this.popups, position: 'absolute' }),
       highlightActiveLine(),
       highlightSelectionMatches(),
       // Long lines wrap: the design has no horizontal scrolling.
@@ -116,7 +145,6 @@ export class EditorHost {
         ...defaultKeymap,
         ...searchKeymap,
         ...historyKeymap,
-        ...completionKeymap,
         indentWithTab,
       ]),
       graphite,
@@ -136,6 +164,38 @@ export class EditorHost {
       }),
     ];
     this.view = new EditorView({ parent, state: this.idleState() });
+    this.stopEditing = onEditing((now) => this.applyEditing(now));
+  }
+
+  /** Settings changed: every open file gets the new key for suggestions, and its indentation is looked at anew. */
+  private applyEditing(now: Editing) {
+    this.editing = now;
+    for (const path of this.states.keys()) {
+      const state = this.stateOf(path);
+      if (!state) continue;
+      this.change(path, {
+        effects: [
+          this.keys.reconfigure(completionKeys(now.acceptWith)),
+          this.indent.reconfigure(this.indentOf(path, state.doc.iterLines())),
+        ],
+      });
+    }
+  }
+
+  /**
+   * The indentation a file is edited with, as a part of its state. Settings
+   * decide it for a new or empty file; a file that is indented already keeps
+   * its own, so it is never indented two ways.
+   */
+  private indentOf(path: string, lines: Iterable<string>): Extension {
+    const use = indentInUse(path, lines, this.editing.indent);
+    this.setIndents(path, use);
+    return [indentUnit.of(use.tabs ? '\t' : ' '.repeat(use.size)), EditorState.tabSize.of(use.size)];
+  }
+
+  /** The indentation a file is edited with, and where it comes from. Reactive. */
+  indentInUse(path: string): IndentInUse | undefined {
+    return this.indents[path];
   }
 
   /**
@@ -187,14 +247,13 @@ export class EditorHost {
 
   /** Starts holding a file. Its language is fetched in the background. */
   open(path: string, text: string, runs: Run[], language: Language) {
-    const usesTabs = /^\t/m.test(text);
     const state = EditorState.create({
       doc: text,
       extensions: [
         this.base,
         this.language.of([]),
-        indentUnit.of(usesTabs ? '\t' : '  '),
-        EditorState.tabSize.of(usesTabs ? 4 : 2),
+        this.keys.of(completionKeys(this.editing.acceptWith)),
+        this.indent.of(this.indentOf(path, text.split(/\r\n?|\n/))),
         authorsField.init((created) => authorsFromRuns(created.doc.lines, runs)),
       ],
     });
@@ -234,6 +293,7 @@ export class EditorHost {
     this.states.delete(path);
     this.saved.delete(path);
     this.scrolls.delete(path);
+    this.setIndents(path, undefined);
     this.options.onClosed?.(path);
   }
 
@@ -267,7 +327,11 @@ export class EditorHost {
       changes: { from: 0, to: state.doc.length, insert: next },
       selection: EditorSelection.cursor(head),
       annotations: fromOutside.of(true),
-      effects: setAuthors.of(authorsFromRuns(next.lines, runs)),
+      // The file may be written another way now, or be indented for the first time.
+      effects: [
+        setAuthors.of(authorsFromRuns(next.lines, runs)),
+        this.indent.reconfigure(this.indentOf(path, next.iterLines())),
+      ],
     });
     // The replacement made a new document object; remember that one as saved.
     const after = this.stateOf(path);
@@ -311,6 +375,8 @@ export class EditorHost {
   }
 
   destroy() {
+    this.stopEditing();
     this.view.destroy();
+    this.popups.remove();
   }
 }

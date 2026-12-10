@@ -1,10 +1,13 @@
 import { FitAddon } from '@xterm/addon-fit';
-import { Terminal as Xterm } from '@xterm/xterm';
+import { Terminal as Xterm, type IDecoration, type IMarker } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { createEffect, createSignal, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { core } from '../core/client';
 import { listTerminals, type TermInfo } from '../core/store';
+import type { MenuItem } from '../core/menu';
 import { colourOf, currentTheme } from '../core/theme';
+import { showMenu } from '../menus/show';
+import { terminalMenu } from '../menus/terminal';
 
 /** Kinds of raw-byte messages; they match the core's. */
 const OUTPUT = 1;
@@ -45,6 +48,64 @@ function colours() {
 const encoder = new TextEncoder();
 
 /**
+ * The least contrast between a letter and the ground it stands on. The terminal shifts a colour
+ * that falls short of it: "black" on the dark ground, and white or black text on one of the
+ * sixteen colours (a red banner, a status bar), would otherwise be there and not be readable.
+ */
+const LEAST_CONTRAST = 4.5;
+
+/** The number of the code the core writes where a line was typed at the prompt (see `TYPED_MARK` there). */
+const TYPED_CODE = 7733;
+
+/**
+ * Marks the lines of a terminal where a command was typed, so a session reads as commands and
+ * what each of them printed. The core says where: it knows when the shell waits at its prompt.
+ */
+function markTypedLines(term: Xterm): void {
+  let marks: { marker: IMarker; decoration: IDecoration }[] = [];
+  const forget = (which: (marker: IMarker) => boolean) => {
+    marks = marks.filter(({ marker, decoration }) => {
+      if (marker.isDisposed) return false;
+      if (!which(marker)) return true;
+      decoration.dispose();
+      marker.dispose();
+      return false;
+    });
+  };
+
+  term.parser.registerOscHandler(TYPED_CODE, () => {
+    const buffer = term.buffer.active;
+    // A program that took the whole screen draws there what it likes: no line of it is a command.
+    if (buffer.type !== 'normal') return true;
+    // The row the cursor is on. A command too long for one row is marked on its last: the shells
+    // break such a line themselves, so the terminal cannot tell where it began.
+    const line = buffer.baseY + buffer.cursorY;
+    forget(() => false);
+    if (marks.some(({ marker }) => marker.line === line)) return true;
+    const marker = term.registerMarker(0);
+    const decoration = term.registerDecoration({ marker, x: 0, width: term.cols });
+    if (!decoration) {
+      marker.dispose();
+      return true;
+    }
+    decoration.onRender((element) => element.classList.add('terminal-typed'));
+    marks.push({ marker, decoration });
+    return true;
+  });
+
+  // Clearing the screen wipes the lines and leaves them where they are: their marks would stay
+  // over whatever is printed there next. "Clear the screen" takes the marks on screen with it,
+  // "clear everything" all of them.
+  term.parser.registerCsiHandler({ final: 'J' }, (params) => {
+    const what = params[0];
+    if (what === 3) forget(() => true);
+    else if (what === 2) forget((marker) => marker.line >= term.buffer.active.baseY);
+    // The terminal clears the screen itself: this only looks on.
+    return false;
+  });
+}
+
+/**
  * A terminal of a task. Without `attach` it is one of the user's shells in the
  * task's folder: the shell runs in the core and outlives this view, so leaving
  * the task and coming back shows the same terminal with what it printed
@@ -65,6 +126,8 @@ export function TerminalView(props: {
    * message box: appearing while the user types there must not take their keys.
    */
   quiet?: boolean;
+  /** What a right click here offers besides the clipboard: a new terminal, closing this one. */
+  menu?: () => MenuItem[];
 }): JSX.Element {
   let host: HTMLDivElement | undefined;
   let term: Xterm | undefined;
@@ -145,12 +208,14 @@ export function TerminalView(props: {
       lineHeight: 1.3,
       cursorBlink: true,
       theme: colours(),
+      minimumContrastRatio: LEAST_CONTRAST,
       scrollback: 5000,
       allowProposedApi: true,
     });
     fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host!);
+    markTypedLines(term);
 
     // Drawing on the graphics card is faster; where it is not available the plain renderer does the job.
     void import('@xterm/addon-webgl').then(
@@ -236,7 +301,16 @@ export function TerminalView(props: {
 
   return (
     <div class="terminal">
-      <div class="terminal-host" ref={host} />
+      <div
+        class="terminal-host"
+        ref={host}
+        onContextMenu={(event) =>
+          term &&
+          showMenu(event, [...terminalMenu(term, termId !== null), ...(props.menu?.() ?? [])], 'Terminal', {
+            plain: true,
+          })
+        }
+      />
       <Show when={ended()}>
         <div class="terminal-note">
           <span>{props.attach === undefined ? 'The shell ended.' : 'This program has ended.'}</span>

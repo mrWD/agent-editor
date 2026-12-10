@@ -2,6 +2,7 @@ import {
   autocompletion,
   completeFromList,
   insertCompletionText,
+  pickedCompletion,
   type Completion,
   type CompletionContext,
   type CompletionResult,
@@ -24,25 +25,33 @@ import { toHtml } from '../components/Markdown';
 import { core, type CoreEvent } from '../core/client';
 import { setProblems, type Problem } from '../core/problems';
 import {
+  carried,
   changesOf,
   completionType,
   couldMean,
+  editsOfFile,
   firstLocation,
+  fixesOf,
   hoverText,
   offsetAt,
   pathInRoot,
   positionAt,
+  sameAddress,
   severityOf,
   uriOf,
+  type Change,
+  type Fix,
 } from './lspText';
+import { fixesElement, fixMenu, type FixLoader, type OfferedFix } from './quickfix';
 
 /**
  * A small client for language servers, for the editor of one task.
  *
  * The servers run in the core, one per task and language. This side keeps
  * each open file in step with its server and turns what the server knows into
- * what the editor shows: problems under the code and in the Problems tab,
- * completions, hover text, "go to definition" and formatting on save.
+ * what the editor shows: problems under the code and in the Problems tab
+ * with the fixes the server knows for them, completions that bring their
+ * imports along, hover text, "go to definition" and formatting on save.
  *
  * It is never in the way. Nothing here is waited for while the user types,
  * and a file whose server is missing, slow or gone is edited as before.
@@ -53,6 +62,9 @@ const SYNC_DELAY = 150;
 /** How long formatting may take before the file is saved as typed. */
 const FORMAT_WITHIN = 1000;
 const COMPLETE_WITHIN = 1500;
+/** How long the rest of a completion may take: its documentation, and the imports it brings along. */
+const RESOLVE_WITHIN = 2000;
+const FIXES_WITHIN = 3000;
 const HOVER_WITHIN = 2000;
 const DEFINITION_WITHIN = 3000;
 /** A longer file is edited without a server: sending it whole after every pause would cost more than it gives. */
@@ -68,6 +80,8 @@ const onMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigat
 export type LspHost = {
   stateOf(path: string): EditorState | undefined;
   change(path: string, spec: TransactionSpec): void;
+  /** Gives the keyboard back to the code, after a press on something that took it. */
+  focus?(): void;
 };
 
 export type LspOptions = {
@@ -144,6 +158,13 @@ type Waiting = {
   timer: ReturnType<typeof setTimeout>;
 };
 
+/** The rest of a completion, once the server was asked for it, and the text the server had then. */
+type Resolved = { item: any; base: Text } | null;
+
+/** Why a fix that reaches other files is shown and cannot be pressed. */
+const ELSEWHERE =
+  'This fix would change other files too. The editor applies a fix to the open file only, so this one cannot be applied here.';
+
 /** What was said once already in this browser, so it is not said at every visit. */
 const TOLD_KEY = 'ae.lsp.told';
 
@@ -206,6 +227,10 @@ export class LspSession {
   /** Every window has ids of its own, so an answer meant for another window is told apart. */
   private tag = ownTag();
   private nextId = 1;
+  /** Each problem shown in the code, as the server sent it: the server wants it back when asked for fixes. */
+  private reported = new WeakMap<Diagnostic, unknown>();
+  /** The fixes of each problem, asked for once. */
+  private fixes = new WeakMap<Diagnostic, Promise<OfferedFix[]>>();
   private saidHere = new Set<string>();
   private noteTimer: ReturnType<typeof setTimeout> | undefined;
   /** What the note on screen is about, so it can be taken away when that is no longer so. */
@@ -588,7 +613,17 @@ export class LspSession {
       const severity = severityOf(one?.severity);
       const message = String(one?.message ?? '');
       const source = typeof one?.source === 'string' && one.source ? one.source : server.name;
-      marks.push({ from, to, severity, message, source });
+      const mark: Diagnostic = { from, to, severity, message, source };
+      if (server.capabilities?.codeActionProvider) {
+        this.reported.set(mark, one);
+        // Under the message, the fixes the server knows for it. They are asked for when the message is shown.
+        mark.renderMessage = () => {
+          const shown = document.createDocumentFragment();
+          shown.append(message, fixesElement(this.fixLoader(file, server, mark)!));
+          return shown;
+        };
+      }
+      marks.push(mark);
       // A hint is a suggestion, not a problem: it shows in the code and stays out of the list.
       if (severity === 'hint') continue;
       const line = doc.lineAt(from);
@@ -627,6 +662,14 @@ export class LspSession {
     if (can.hoverProvider) {
       added.push(
         hoverTooltip((view, pos) => this.hover(file, server, view, pos), { hoverTime: 350, hideOnChange: true }),
+      );
+    }
+    if (can.codeActionProvider) {
+      added.push(
+        fixMenu(
+          (diagnostic) => this.fixLoader(file, server, diagnostic),
+          (text) => this.say({ text }, REMARK_FOR),
+        ),
       );
     }
     if (can.definitionProvider) {
@@ -690,6 +733,8 @@ export class LspSession {
 
     const from = word ? word.from : pos;
     const prefix = state.sliceDoc(from, pos);
+    // A server that fills a completion in later is asked when the completion is looked at or taken.
+    const fillsIn = Boolean(server.capabilities?.completionProvider?.resolveProvider);
     const options: Completion[] = [];
     for (const item of items) {
       const label = String(item?.label ?? '');
@@ -707,19 +752,167 @@ export class LspSession {
         type: completionType(item.kind),
         sortText: typeof item.sortText === 'string' ? item.sortText : undefined,
         boost: item.preselect ? 10 : undefined,
-        // An edit that starts somewhere else than the typed word replaces from its own start.
-        apply:
-          editFrom === from
-            ? text
-            : (view, _completion, _from, to) => view.dispatch(insertCompletionText(view.state, text, editFrom, to)),
       };
+      const rest = fillsIn ? this.resolver(file, server, item) : null;
+      // An edit that starts somewhere else than the typed word replaces from its own start.
+      option.apply = (view, completion, _from, to) =>
+        this.take(file, view, completion, { text, from: editFrom, to }, { item, base: state.doc }, rest);
       const about = hoverText(item.documentation);
       if (about) option.info = () => proseElement(about.text, about.markdown, 'cm-lsp-info md');
+      else if (rest) {
+        option.info = async () => {
+          const more = hoverText((await rest())?.item?.documentation);
+          return more ? proseElement(more.text, more.markdown, 'cm-lsp-info md') : null;
+        };
+      }
       options.push(option);
     }
     // Nothing of the server's fits what was typed: the editor's own completions get their turn.
     if (options.length === 0) return null;
     return { from, options, validFor: answer?.isIncomplete ? undefined : /^[\w$]*$/ };
+  }
+
+  /**
+   * Asks the server for the rest of a completion: its documentation, and the
+   * edits it makes elsewhere in the file, such as the import of what it names.
+   * Asked once, however often it is wanted. The server is given the text as it
+   * is first, so what it answers is known to be about that text.
+   */
+  private resolver(file: FileLink, server: Server, item: unknown): () => Promise<Resolved> {
+    let asked: Promise<Resolved> | undefined;
+    return () =>
+      (asked ??= (async () => {
+        if (!server.alive || file.server !== server) return null;
+        this.flush(file);
+        const base = this.options.host()?.stateOf(file.path)?.doc;
+        if (!base) return null;
+        try {
+          const more = await this.request(server, 'completionItem/resolve', item, RESOLVE_WITHIN);
+          return more ? { item: more, base } : null;
+        } catch {
+          return null;
+        }
+      })());
+  }
+
+  /**
+   * Takes a completion: writes its text, and with it what the completion
+   * changes elsewhere in the file. That is how a name that is not imported
+   * yet gets its import. Edits the server sent along go in with the text, as
+   * one step to undo; edits it has to be asked for follow as soon as it answers.
+   */
+  private take(
+    file: FileLink,
+    view: EditorView,
+    completion: Completion,
+    insert: { text: string; from: number; to: number },
+    sent: { item: any; base: Text },
+    rest: (() => Promise<Resolved>) | null,
+  ) {
+    const written = { from: insert.from, to: insert.to };
+    const elsewhere = (edits: unknown, base: Text, now: Text): Change[] =>
+      // An edit that reaches into the word being written is the completion itself, said twice.
+      carried(base, now, changesOf(base, edits)).filter((one) => one.to <= written.from || one.from >= written.to);
+    const doc = view.state.doc;
+    const along = elsewhere(sent.item?.additionalTextEdits, sent.base, doc);
+    // Asked before the text is written, so the answer is about the text as it is now.
+    const later = along.length === 0 && rest ? rest() : null;
+    view.dispatch(
+      // The other edits first: where one of them meets the completion, as an import on the first
+      // line of a file does with a name typed there, it goes in front of the completion.
+      ...(along.length > 0 ? [{ changes: along }] : []),
+      {
+        ...insertCompletionText(view.state, insert.text, insert.from, insert.to),
+        annotations: pickedCompletion.of(completion),
+      },
+    );
+    if (!later) return;
+    // Where the completion stands once it is written, to keep the server's other edits out of it.
+    written.to = insert.from + insert.text.length;
+    void later.then((resolved) => {
+      const host = this.options.host();
+      const now = host?.stateOf(file.path);
+      if (!resolved || !host || !now || this.files.get(file.path) !== file) return;
+      const changes = elsewhere(resolved.item?.additionalTextEdits, resolved.base, now.doc);
+      if (changes.length > 0) host.change(file.path, { changes, userEvent: 'input.complete' });
+    });
+  }
+
+  /**
+   * The way to load the fixes of a problem shown in the code, or `null` when
+   * the server was not the one that reported it. The server is asked once per
+   * problem; a problem is reported anew whenever the text changes.
+   */
+  private fixLoader(file: FileLink, server: Server, diagnostic: Diagnostic): FixLoader | null {
+    const reported = this.reported.get(diagnostic);
+    if (!reported) return null;
+    return () => {
+      let asked = this.fixes.get(diagnostic);
+      if (!asked) {
+        asked = this.findFixes(file, server, reported).catch(() => []);
+        this.fixes.set(diagnostic, asked);
+      }
+      return asked;
+    };
+  }
+
+  private async findFixes(file: FileLink, server: Server, reported: any): Promise<OfferedFix[]> {
+    if (!server.alive || file.server !== server) return [];
+    this.flush(file);
+    const base = this.options.host()?.stateOf(file.path)?.doc;
+    if (!base) return [];
+    const answer = await this.request(
+      server,
+      'textDocument/codeAction',
+      {
+        textDocument: { uri: file.uri },
+        range: reported.range,
+        // The problem goes back as it came: servers find their fixes by what they wrote into it.
+        context: { diagnostics: [reported], only: ['quickfix'], triggerKind: 1 },
+      },
+      FIXES_WITHIN,
+    );
+    return fixesOf(answer, (uri) => sameAddress(uri, file.uri)).map((fix) => ({
+      title: fix.title,
+      blocked: fix.elsewhere ? ELSEWHERE : null,
+      apply: () => void this.applyFix(file, server, fix, base),
+    }));
+  }
+
+  /** Carries a fix out: its edits go into the open file, as if they were typed. `base` is the text it was made for. */
+  private async applyFix(file: FileLink, server: Server, fix: Fix, base: Text): Promise<void> {
+    let edits = fix.edits;
+    if (edits === null) {
+      // The server said what the fix is called and kept the edits until somebody wants them.
+      let filled: any;
+      try {
+        filled = await this.request(server, 'codeAction/resolve', fix.raw, FIXES_WITHIN);
+      } catch {
+        filled = null;
+      }
+      const found = editsOfFile(filled?.edit, (uri) => sameAddress(uri, file.uri));
+      if (found.elsewhere) return this.say({ text: ELSEWHERE }, REMARK_FOR);
+      edits = found.edits;
+    }
+    const host = this.options.host();
+    const now = host?.stateOf(file.path);
+    if (!host || !now || this.files.get(file.path) !== file) return;
+    const changes = now.doc === base ? changesOf(base, edits) : [];
+    if (changes.length === 0) {
+      this.say(
+        {
+          text:
+            now.doc === base
+              ? `“${fix.title}” changes nothing in this file, so nothing was done.`
+              : 'The file changed since this fix was offered, so it was not applied. Point at the problem again.',
+        },
+        REMARK_FOR,
+      );
+      return;
+    }
+    host.change(file.path, { changes, userEvent: 'input.fix' });
+    // The press on the fix took the keyboard; typing goes on in the code.
+    host.focus?.();
   }
 
   private async hover(file: FileLink, server: Server, view: EditorView, pos: number): Promise<Tooltip | null> {

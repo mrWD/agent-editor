@@ -199,3 +199,114 @@ export function couldMean(label: string, typed: string): boolean {
   }
   return true;
 }
+
+/** Whether two addresses name the same file, however each of them is spelled. */
+export function sameAddress(one: string, other: string): boolean {
+  const first = plainPath(one);
+  return first !== null && first === plainPath(other);
+}
+
+/**
+ * Changes made for one text, moved onto a later text of the same file.
+ *
+ * A server answers for the text it was last given, and the user types on
+ * meanwhile: the word a completion finishes grows by a letter or two, and the
+ * line an import goes to is far from it. The two texts are taken to differ in
+ * one stretch. Changes before that stretch stay where they are, changes after
+ * it move with the text, and a change that touches the stretch is left out:
+ * nobody can say where it belongs now.
+ */
+export function carried(base: Text, now: Text, changes: Change[]): Change[] {
+  if (base === now || changes.length === 0) return changes;
+  const before = base.toString();
+  const after = now.toString();
+  if (before === after) return changes;
+  const shortest = Math.min(before.length, after.length);
+  let same = 0;
+  while (same < shortest && before[same] === after[same]) same++;
+  let sameEnd = 0;
+  while (sameEnd < shortest - same && before[before.length - 1 - sameEnd] === after[after.length - 1 - sameEnd]) {
+    sameEnd++;
+  }
+  const untilEnd = before.length - sameEnd;
+  const moved = after.length - before.length;
+  const kept: Change[] = [];
+  for (const change of changes) {
+    if (change.to <= same) kept.push(change);
+    else if (change.from >= untilEnd) kept.push({ ...change, from: change.from + moved, to: change.to + moved });
+  }
+  return kept;
+}
+
+/** A fix a server offers for a problem, as far as the editor can carry it out. */
+export type Fix = {
+  title: string;
+  /** The server's own pick among the fixes of one problem. */
+  preferred: boolean;
+  /** The edits to the file itself; `null` while the server has yet to be asked for them. */
+  edits: unknown[] | null;
+  /** True when the fix would also change, make, rename or remove other files. */
+  elsewhere: boolean;
+  /** The fix as the server sent it, for asking the server to fill it in. */
+  raw: unknown;
+};
+
+/**
+ * What an edit of the whole workspace does to one file: the edits to that
+ * file, and whether anything else would be touched. `isThisFile` says
+ * whether an address is the file's. Both shapes of the protocol are read.
+ */
+export function editsOfFile(
+  edit: unknown,
+  isThisFile: (uri: string) => boolean,
+): { edits: unknown[]; elsewhere: boolean } {
+  const edits: unknown[] = [];
+  let elsewhere = false;
+  const take = (uri: unknown, found: unknown) => {
+    if (typeof uri !== 'string' || !Array.isArray(found)) return;
+    if (isThisFile(uri)) edits.push(...found);
+    else if (found.length > 0) elsewhere = true;
+  };
+  const whole = (edit ?? {}) as { changes?: Record<string, unknown>; documentChanges?: unknown };
+  if (Array.isArray(whole.documentChanges)) {
+    for (const one of whole.documentChanges as {
+      kind?: unknown;
+      textDocument?: { uri?: unknown };
+      edits?: unknown;
+    }[]) {
+      // A file made, renamed or removed is another file changed.
+      if (typeof one?.kind === 'string') elsewhere = true;
+      else take(one?.textDocument?.uri, one?.edits);
+    }
+  } else if (whole.changes && typeof whole.changes === 'object') {
+    for (const [uri, found] of Object.entries(whole.changes)) take(uri, found);
+  }
+  return { edits, elsewhere };
+}
+
+/**
+ * The quick fixes in a server's answer, in the server's order with its own
+ * pick first. Left out: what the server marked as not possible, what is not a
+ * fix but a rewrite of working code, and what is only a command for the
+ * server to run, which would have it change files behind the editor's back.
+ */
+export function fixesOf(answer: unknown, isThisFile: (uri: string) => boolean): Fix[] {
+  if (!Array.isArray(answer)) return [];
+  const fixes: Fix[] = [];
+  for (const raw of answer as Record<string, unknown>[]) {
+    if (!raw || typeof raw.title !== 'string' || raw.title.trim() === '') continue;
+    // A bare command has its name where a fix has nothing or a command with a name of its own.
+    if (typeof raw.command === 'string' || raw.disabled) continue;
+    if (typeof raw.kind === 'string' && raw.kind !== '' && !raw.kind.startsWith('quickfix')) continue;
+    const preferred = raw.isPreferred === true;
+    if (raw.edit) {
+      const { edits, elsewhere } = editsOfFile(raw.edit, isThisFile);
+      if (edits.length === 0 && !elsewhere) continue;
+      fixes.push({ title: raw.title, preferred, edits, elsewhere, raw });
+    } else if (!raw.command) {
+      // Neither an edit nor a command yet: the server fills the fix in when it is asked to.
+      fixes.push({ title: raw.title, preferred, edits: null, elsewhere: false, raw });
+    }
+  }
+  return fixes.sort((one, other) => Number(other.preferred) - Number(one.preferred));
+}

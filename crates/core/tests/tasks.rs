@@ -6,7 +6,7 @@ mod common;
 
 use ae_core::tasks::TaskState;
 use common::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[tokio::test]
 async fn a_task_streams_an_answer_and_ends_the_turn() {
@@ -317,4 +317,125 @@ async fn a_project_is_put_into_a_folder_of_projects_and_taken_out() {
     assert_eq!(manager.set_project_folder(&project.id, None).unwrap().folder, None);
     assert!(manager.set_project_folder(&project.id, Some(&"x".repeat(41))).unwrap_err().to_string().contains("40"));
     assert!(manager.set_project_folder("nobody", Some("Products")).is_err());
+}
+
+// ----- tasks nobody but the user works on -----
+
+#[tokio::test]
+async fn a_folder_without_git_is_opened_by_hand_with_no_agent_and_handed_to_one_later() {
+    use ae_core::byhand::{BY_HAND, Place};
+    let sandbox = Sandbox::new("by-hand-plain");
+    std::fs::write(sandbox.project().join("notes.txt"), "plain\n").unwrap();
+    let manager = sandbox.manager();
+    let project = manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let places = manager.places(&project.id).await.unwrap();
+    assert!(!places.git && places.worktrees.is_empty());
+
+    let task = manager.open_by_hand(&project.id, "", Place::Folder).await.unwrap();
+    assert_eq!(task.row.agent_id, BY_HAND);
+    assert_eq!(task.state, TaskState::Asleep);
+    assert_eq!(PathBuf::from(&task.row.cwd), sandbox.project());
+    assert_eq!(task.row.branch, None);
+    assert_eq!(task.row.title, "By hand in project");
+    assert!(task.config.is_none(), "no agent, so nothing of an agent's to set");
+    // Its history says what it is, and says nothing of an agent starting.
+    let history = manager.history(&task.row.id).unwrap();
+    assert!(history.iter().any(|event| is(event, "tracker")));
+    assert!(!history.iter().any(|event| is(event, "agent_started")));
+
+    // The same folder opened again is the same task. A new branch needs git.
+    assert_eq!(manager.open_by_hand(&project.id, "Again", Place::Folder).await.unwrap().row.id, task.row.id);
+    let refused = manager.open_by_hand(&project.id, "", Place::NewBranch(Some("feat/x".into()))).await.unwrap_err();
+    assert!(refused.to_string().contains("not a git repository"), "{refused}");
+
+    // What needs no agent works: a file is made by hand.
+    manager.file_create(&task.row.id, "made.txt", false).unwrap();
+    assert!(sandbox.project().join("made.txt").is_file());
+    // A message has nobody to go to, and starts nobody.
+    let refused = manager.prompt(&task.row.id, "Do it".into()).await.unwrap_err().to_string();
+    assert!(refused.contains("Nobody is working on this task"), "{refused}");
+    assert_eq!(manager.task(&task.row.id).unwrap().state, TaskState::Asleep);
+    assert!(!manager.history(&task.row.id).unwrap().iter().any(|event| is(event, "agent_started")));
+
+    // Handed to an agent, it is a task like any other: the next message starts the agent.
+    let mut events = manager.subscribe();
+    let handed = manager.switch_agent(&task.row.id, "mock").await.unwrap();
+    assert_eq!(handed.row.agent_id, "mock");
+    let switched = until(&mut events, &task.row.id, |event| is(event, "agent_switched")).await;
+    assert_eq!(switched.last().unwrap()["fromName"], "nobody");
+    manager.prompt(&task.row.id, "What does the limiter do?".into()).await.unwrap();
+    let seen = until(&mut events, &task.row.id, |event| state_is(event, "idle")).await;
+    assert!(seen.iter().any(|event| is(event, "agent_started")));
+    assert!(!answer_text(&seen).is_empty());
+}
+
+#[tokio::test]
+async fn a_git_project_is_opened_by_hand_in_its_folder_on_a_new_branch_or_in_a_working_copy_it_has() {
+    use ae_core::byhand::{BY_HAND, Place};
+    let sandbox = Sandbox::new("by-hand-git");
+    let project_dir = git_project(&sandbox);
+    let manager = sandbox.manager();
+    let project = manager.add_project(&project_dir.to_string_lossy(), None).unwrap();
+    // A working copy the user made outside the editor.
+    let extra = sandbox.0.join("shop-extra");
+    git(&project_dir, &["worktree", "add", "-q", "-b", "feat/extra", &extra.to_string_lossy()]);
+
+    let places = manager.places(&project.id).await.unwrap();
+    assert!(places.git);
+    assert_eq!(places.branch.as_deref(), Some("main"));
+    assert_eq!(places.worktrees.len(), 1);
+    assert_eq!(places.worktrees[0].branch.as_deref(), Some("feat/extra"));
+    assert_eq!(ae_core::paths::real_path(Path::new(&places.worktrees[0].path)).unwrap(), extra);
+
+    // The folder itself: the task is on the branch the folder is on.
+    let in_folder = manager.open_by_hand(&project.id, "", Place::Folder).await.unwrap();
+    assert_eq!(PathBuf::from(&in_folder.row.cwd), project_dir);
+    assert_eq!(in_folder.row.branch.as_deref(), Some("main"));
+    assert_eq!(in_folder.row.title, "By hand on main");
+    // A branch changed in the terminal is the task's branch the next time git is looked at.
+    git(&project_dir, &["checkout", "-q", "-b", "wip"]);
+    assert_eq!(manager.git_state(&in_folder.row.id).unwrap().branch.as_deref(), Some("wip"));
+    assert_eq!(manager.task(&in_folder.row.id).unwrap().row.branch.as_deref(), Some("wip"));
+    git(&project_dir, &["checkout", "-q", "main"]);
+
+    // A new branch with a name of the user's: a working copy of its own, started from the folder's branch.
+    let named =
+        manager.open_by_hand(&project.id, "Try a cache", Place::NewBranch(Some("feat/cache".into()))).await.unwrap();
+    assert_eq!(named.row.agent_id, BY_HAND);
+    assert_eq!(named.row.branch.as_deref(), Some("feat/cache"));
+    assert_eq!(named.row.base_branch.as_deref(), Some("main"));
+    assert_eq!(named.row.title, "Try a cache");
+    let copy = PathBuf::from(&named.row.cwd);
+    assert!(copy.starts_with(sandbox.data().join("worktrees")) && copy.join("README.md").is_file());
+    assert_eq!(git(&copy, &["symbolic-ref", "--short", "HEAD"]), "feat/cache");
+    // Without a name the branch is named after the task, as for a task with an agent.
+    let unnamed = manager.open_by_hand(&project.id, "Tidy the limiter", Place::NewBranch(None)).await.unwrap();
+    assert!(unnamed.row.branch.as_deref().unwrap().starts_with("task/tidy-the-limiter-"));
+    // What cannot be a branch, a branch that is there, and a new branch with nothing to name it by, are refused.
+    for (title, name) in [("x", Some("no good")), ("x", Some("feat/cache")), ("", None)] {
+        let place = Place::NewBranch(name.map(str::to_string));
+        assert!(manager.open_by_hand(&project.id, title, place).await.is_err(), "{title:?} {name:?}");
+    }
+
+    // A working copy the project has: the task works there, on its branch. Any other folder is refused.
+    let there = manager.open_by_hand(&project.id, "", Place::Worktree(extra.to_string_lossy().into())).await.unwrap();
+    assert_eq!(PathBuf::from(&there.row.cwd), extra);
+    assert_eq!(there.row.branch.as_deref(), Some("feat/extra"));
+    assert_eq!(there.row.base_branch.as_deref(), Some("main"));
+    let elsewhere = sandbox.0.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let refused = manager.open_by_hand(&project.id, "", Place::Worktree(elsewhere.to_string_lossy().into())).await;
+    assert!(refused.unwrap_err().to_string().contains("not a working copy of this project"));
+
+    // Finishing with such tasks removes only what the editor made: the copy on the new branch.
+    for task in [&in_folder, &there, &named] {
+        manager.clean_up(&task.row.id, true, true).await.unwrap();
+    }
+    assert!(project_dir.join("README.md").is_file(), "the project's folder is the user's");
+    assert!(extra.join("README.md").is_file(), "so is a working copy the user made");
+    assert_eq!(
+        git(&project_dir, &["branch", "--list", "feat/extra"]).trim_start_matches(['+', '*', ' ']),
+        "feat/extra"
+    );
+    assert!(!copy.exists(), "the copy the editor made is gone");
 }

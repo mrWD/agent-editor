@@ -1,4 +1,5 @@
 import { createMemo, ErrorBoundary, lazy, Match, Suspense, Switch, type JSX } from 'solid-js';
+import { ContextMenu } from '../components/ContextMenu';
 import { Header } from '../components/Header';
 import { ProjectsRail } from '../components/ProjectsRail';
 import { SearchPalette } from '../components/SearchPalette';
@@ -77,6 +78,7 @@ export function App(): JSX.Element {
       <ProjectsRail />
       <SearchPalette />
       <Onboarding />
+      <ContextMenu />
     </div>
   );
 }

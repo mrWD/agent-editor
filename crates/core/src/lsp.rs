@@ -1,6 +1,6 @@
-//! Language servers: what gives the editor errors and warnings in the code,
-//! completions, hover text, "go to definition" and formatting. No model is
-//! involved and nothing is spent.
+//! Language servers: what gives the editor errors and warnings in the code
+//! with the fixes known for them, completions, hover text, "go to definition"
+//! and formatting. No model is involved and nothing is spent.
 //!
 //! A language server is a child process that speaks the Language Server
 //! Protocol on its stdin and stdout: JSON-RPC messages, each behind a
@@ -528,14 +528,31 @@ impl Server {
                         "completionItem": {
                             "snippetSupport": false,
                             "documentationFormat": ["markdown", "plaintext"],
-                            "labelDetailsSupport": true
+                            "labelDetailsSupport": true,
+                            // What a completion may bring later, when it is looked at or taken: above all the
+                            // edits it makes elsewhere in the file, such as the import of the name it writes.
+                            "resolveSupport": { "properties": ["documentation", "detail", "additionalTextEdits"] }
                         }
+                    },
+                    // Quick fixes for a problem, as edits the editor applies to the open file itself.
+                    "codeAction": {
+                        "dynamicRegistration": false,
+                        "isPreferredSupport": true,
+                        "disabledSupport": true,
+                        "dataSupport": true,
+                        "resolveSupport": { "properties": ["edit"] },
+                        "codeActionLiteralSupport": { "codeActionKind": { "valueSet": ["", "quickfix"] } }
                     },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                     "definition": { "linkSupport": true },
                     "formatting": { "dynamicRegistration": false }
                 },
-                "workspace": { "workspaceFolders": true, "configuration": true },
+                "workspace": {
+                    "workspaceFolders": true,
+                    "configuration": true,
+                    // Both ways to write the edits of a fix are read. The server itself never gets to apply one.
+                    "workspaceEdit": { "documentChanges": true }
+                },
                 "window": { "workDoneProgress": false }
             }
         })

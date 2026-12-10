@@ -1425,10 +1425,8 @@ fn said_in_environment(service: &serde_json::Map<String, Value>, name: &str) -> 
 /// is, unless `anew`.
 fn give(service: &mut serde_json::Map<String, Value>, name: &str, value: &str, anew: bool) {
     match service.entry("environment").or_insert_with(|| json!({})) {
-        Value::Object(values) => {
-            if anew || !values.contains_key(name) {
-                values.insert(name.to_string(), json!(value));
-            }
+        Value::Object(values) if (anew || !values.contains_key(name)) => {
+            values.insert(name.to_string(), json!(value));
         }
         Value::Array(lines) => {
             let named = |line: &Value| line.as_str().is_some_and(|line| line.split('=').next() == Some(name));

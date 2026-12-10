@@ -195,6 +195,7 @@ async fn the_folder_dialog_is_shown_only_to_the_window_of_the_desktop_app() {
         key: "the-window".into(),
         pick_folder: Arc::new(move || Some(answer.clone())),
         notify: Arc::new(|_| {}),
+        read_clipboard: Arc::new(|| None),
     });
     let picked = dispatch(&inside, "dialogs.pickFolder", &json!({ "key": "the-window" })).await.unwrap();
     assert_eq!(picked, json!({ "path": chosen.to_string_lossy() }));
@@ -207,8 +208,50 @@ async fn the_folder_dialog_is_shown_only_to_the_window_of_the_desktop_app() {
 
     // The user closed the dialog without choosing: that is an answer, not an error.
     let mut closed = AppState::new(sandbox.manager());
-    closed.desktop =
-        Some(Desktop { key: "the-window".into(), pick_folder: Arc::new(|| None::<PathBuf>), notify: Arc::new(|_| {}) });
+    closed.desktop = Some(Desktop {
+        key: "the-window".into(),
+        pick_folder: Arc::new(|| None::<PathBuf>),
+        notify: Arc::new(|_| {}),
+        read_clipboard: Arc::new(|| None),
+    });
     let nothing = dispatch(&closed, "dialogs.pickFolder", &json!({ "key": "the-window" })).await.unwrap();
     assert_eq!(nothing, json!({ "path": null }));
+}
+
+#[tokio::test]
+async fn the_clipboard_is_read_only_for_the_window_of_the_desktop_app() {
+    let sandbox = Sandbox::new("clipboard");
+
+    // A core on its own reads no clipboard: a browser has its own way, and its own question to the user.
+    let alone = AppState::new(sandbox.manager());
+    let refused = dispatch(&alone, "clipboard.read", &json!({ "key": "anything" })).await.unwrap_err();
+    assert_eq!(refused.to_string(), "Only the desktop app can read the clipboard. Paste with the keyboard instead.");
+
+    // Inside the desktop app the clipboard is read by the app; here a stand-in that holds one line.
+    let mut inside = AppState::new(sandbox.manager());
+    inside.desktop = Some(Desktop {
+        key: "the-window".into(),
+        pick_folder: Arc::new(|| None::<PathBuf>),
+        notify: Arc::new(|_| {}),
+        read_clipboard: Arc::new(|| Some("limit: 5,\n".into())),
+    });
+    let read = dispatch(&inside, "clipboard.read", &json!({ "key": "the-window" })).await.unwrap();
+    assert_eq!(read, json!({ "text": "limit: 5,\n" }));
+
+    // Any page on this computer can reach the core. Without the key of the window it learns nothing.
+    for params in [json!({}), json!({ "key": "a-guess" }), json!({ "key": "" })] {
+        let refused = dispatch(&inside, "clipboard.read", &params).await.unwrap_err();
+        assert!(refused.to_string().starts_with("Only the desktop app"), "{refused}");
+    }
+
+    // A clipboard that holds a picture, or nothing, is an answer too: there is no text to paste.
+    let mut empty = AppState::new(sandbox.manager());
+    empty.desktop = Some(Desktop {
+        key: "the-window".into(),
+        pick_folder: Arc::new(|| None::<PathBuf>),
+        notify: Arc::new(|_| {}),
+        read_clipboard: Arc::new(|| None),
+    });
+    let nothing = dispatch(&empty, "clipboard.read", &json!({ "key": "the-window" })).await.unwrap();
+    assert_eq!(nothing, json!({ "text": null }));
 }

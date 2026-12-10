@@ -43,6 +43,18 @@ test.describe('Every screen can be read and used without a mouse', () => {
       // The conversation with a question in it, next to the code.
       await app.openFile(DEMO_FILE);
       expect.soft(await problemsOn(app.page), 'Code, with a question from the agent').toEqual([]);
+      // A context menu: one of a file, and the one of the code, where items that cannot be chosen say why.
+      await app.files.getByRole('button', { name: /^rateLimit\.ts/ }).click({ button: 'right' });
+      await expect(app.page.getByRole('menu')).toBeVisible();
+      expect.soft(await problemsOn(app.page), 'The menu of a file').toEqual([]);
+      await app.page.keyboard.press('Escape');
+      await app.editor.locator('.cm-line').last().click({ button: 'right' });
+      await expect(app.page.getByRole('menuitem', { name: 'Copy', exact: true })).toHaveAttribute(
+        'aria-disabled',
+        'true',
+      );
+      expect.soft(await problemsOn(app.page), 'The menu of the code').toEqual([]);
+      await app.page.keyboard.press('Escape');
       await app.answer('Allow this edit');
       await app.turnEnds();
 

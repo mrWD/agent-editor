@@ -368,6 +368,85 @@ async fn the_offer_of_a_rule_is_stopped_everywhere_at_once_and_a_project_can_sti
     assert!(!offers(&two.id), "but not where the project said no");
 }
 
+#[tokio::test]
+async fn the_key_for_a_suggestion_and_the_indentation_are_kept_and_every_window_is_told() {
+    let sandbox = Sandbox::new("editing");
+    let state = AppState::new(sandbox.manager());
+
+    // What the editor comes with: Tab takes a suggestion, four spaces, two for the web, tabs for Go.
+    let fresh = dispatch(&state, "settings.get", &json!({})).await.unwrap();
+    assert_eq!(fresh["editor"]["acceptWith"], "tab");
+    assert_eq!((&fresh["editor"]["indent"]["size"], &fresh["editor"]["indent"]["tabs"]), (&json!(4), &json!(false)));
+    let rules = fresh["editor"]["indent"]["rules"].as_array().unwrap();
+    assert!(
+        rules.iter().any(|rule| rule["extensions"].as_array().unwrap().contains(&json!("ts")) && rule["size"] == 2)
+    );
+    assert!(
+        rules.iter().any(|rule| rule["extensions"].as_array().unwrap().contains(&json!("go")) && rule["tabs"] == true)
+    );
+
+    let mut changes = state.manager.subscribe();
+    let indent = json!({
+        "size": 4,
+        "tabs": false,
+        "rules": [
+            { "extensions": ["js", ".ts", "html", "css"], "size": 2, "tabs": false },
+            { "extensions": ["java"], "size": 4, "tabs": true }
+        ]
+    });
+    let settings = set(&state, json!({ "acceptWith": "either", "indent": indent })).await;
+    let kept = json!({
+        "acceptWith": "either",
+        "indent": {
+            "size": 4,
+            "tabs": false,
+            "rules": [
+                { "extensions": ["js", "ts", "html", "css"], "size": 2, "tabs": false },
+                { "extensions": ["java"], "size": 4, "tabs": true }
+            ]
+        }
+    });
+    assert_eq!(settings["editor"], kept);
+    // The change itself carries the editor's part: an open file is indented anew without asking again.
+    let told = std::iter::from_fn(|| changes.try_recv().ok())
+        .find(|message| message["event"] == "settings.changed")
+        .expect("every window is told");
+    assert_eq!(told["data"]["editor"], kept);
+    assert_eq!(told["data"]["agents"], false);
+
+    // One of the two changes alone leaves the other as it was, and both outlive the core.
+    set(&state, json!({ "acceptWith": "enter" })).await;
+    drop(state);
+    let again = AppState::new(sandbox.manager());
+    let read = dispatch(&again, "settings.get", &json!({})).await.unwrap();
+    assert_eq!(read["editor"]["acceptWith"], "enter");
+    assert_eq!(read["editor"]["indent"], kept["indent"]);
+
+    // No rules at all is a choice, not a reason to bring the first ones back.
+    let bare = set(&again, json!({ "indent": { "size": 3, "tabs": true, "rules": [] } })).await;
+    assert_eq!(bare["editor"]["indent"], json!({ "size": 3, "tabs": true, "rules": [] }));
+
+    for (change, why) in [
+        (json!({ "acceptWith": "space" }), "A suggestion is accepted with \"tab\", \"enter\" or \"either\""),
+        (json!({ "indent": { "size": 0 } }), "The width of an indentation is a whole number from 1 to 8"),
+        (
+            json!({ "indent": { "size": 4, "rules": [{ "extensions": [], "size": 2 }] } }),
+            "A rule names at least one file ending, such as \"ts\"",
+        ),
+        (
+            json!({ "indent": { "size": 4, "rules": [
+                { "extensions": ["ts"], "size": 2 }, { "extensions": ["ts"], "size": 4 }
+            ] } }),
+            "\"ts\" is in two rules. A file ending can have one indentation only",
+        ),
+    ] {
+        assert_eq!(dispatch(&again, "settings.set", &change).await.unwrap_err().to_string(), why);
+    }
+    // A change that was refused changed nothing.
+    let after = dispatch(&again, "settings.get", &json!({})).await.unwrap();
+    assert_eq!(after["editor"]["indent"], json!({ "size": 3, "tabs": true, "rules": [] }));
+}
+
 // ----- notifications -----
 
 #[tokio::test]
@@ -508,6 +587,7 @@ async fn inside_the_desktop_app_the_app_shows_the_notice_with_or_without_a_windo
         key: "the-window".into(),
         pick_folder: Arc::new(|| None::<PathBuf>),
         notify: Arc::new(move |notice| show.lock().unwrap().push(notice.clone())),
+        read_clipboard: Arc::new(|| None),
     };
     let options = Options { port: Port::Free { prefer: None }, desktop: Some(desktop), ..Options::default() };
     let core = ae_core::startup::serve(sandbox.manager(), &options).await.unwrap();

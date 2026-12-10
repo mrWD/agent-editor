@@ -534,7 +534,7 @@ impl Manager {
         // Kept and no longer waited for in one step: whoever asks what is connected sees it waited
         // for or connected, never the half of it. Cancelled while Sentry was asked: nothing is kept.
         let mut waited = self.sentry.signin.lock().unwrap();
-        if !waited.as_ref().is_some_and(|waited| waited.number == number) {
+        if waited.as_ref().is_none_or(|waited| waited.number != number) {
             return Ok(());
         }
         self.store().set_setting(URL, (base != SENTRY_IO).then_some(base))?;

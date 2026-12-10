@@ -5,10 +5,10 @@ import type { TaskState } from './store';
  * running right now is not part of that: a task whose agent has stopped waits
  * for the user's next word just like one whose agent is idle.
  */
-export type Stage = 'needs' | 'ready' | 'checks' | 'merged' | 'turn' | 'running';
+export type Stage = 'needs' | 'ready' | 'checks' | 'merged' | 'turn' | 'hand' | 'running';
 
 /** The stages in the order they are always listed: what needs the user comes first. */
-export const STAGES: Stage[] = ['needs', 'ready', 'checks', 'merged', 'turn', 'running'];
+export const STAGES: Stage[] = ['needs', 'ready', 'checks', 'merged', 'turn', 'hand', 'running'];
 
 /** What is known of a task's merge request, as far as the stage goes. */
 export type RequestStage = {
@@ -20,8 +20,10 @@ export type RequestStage = {
 /**
  * A question from the agent comes before anything else. After that the merge
  * request decides: merged and not cleaned up, ready to merge, or checks running.
+ * What is left is the user's turn; for a task nobody but the user works on
+ * (`byHand`) that is no turn after an agent's, so it has a stage of its own.
  */
-export function stageOf(state: TaskState, request?: RequestStage | null): Stage {
+export function stageOf(state: TaskState, request?: RequestStage | null, byHand = false): Stage {
   if (state === 'waiting_permission') return 'needs';
   if (request?.state === 'merged') return 'merged';
   if (state === 'running') return 'running';
@@ -30,7 +32,7 @@ export function stageOf(state: TaskState, request?: RequestStage | null): Stage 
     if (request.ready) return 'ready';
     if (request.checks === 'pending') return 'checks';
   }
-  return 'turn';
+  return byHand ? 'hand' : 'turn';
 }
 
 /** What each stage is called next to a task's name. */
@@ -46,6 +48,8 @@ export function stageWord(stage: Stage): string {
       return 'merged';
     case 'turn':
       return 'your turn';
+    case 'hand':
+      return 'by hand';
     case 'running':
       return 'running';
   }
@@ -81,6 +85,7 @@ export function restLine(rest: Staged[]): string {
     checks: 'checks running',
     merged: 'merged',
     turn: 'your turn',
+    hand: 'by hand',
     running: 'running',
   };
   const present = STAGES.filter((stage) => countIn(rest, stage) > 0);

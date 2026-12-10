@@ -7,8 +7,9 @@
 //!   user's own, and which agent a new task starts with;
 //! - what the user is told about while not looking (see `notify`);
 //! - whether the computer is kept awake while an agent works (see `awake`);
-//! - the editor: whether a new project starts with formatting on save, and
-//!   whether a correction of an agent's line offers to make a rule of it.
+//! - the editor: whether a new project starts with formatting on save,
+//!   whether a correction of an agent's line offers to make a rule of it,
+//!   which key takes a suggestion and how files are indented (see `editing`).
 //!
 //! Formatting on save is a start, not a rule: each project has its own switch,
 //! and a project that exists already keeps what it has. The offer of a rule is
@@ -17,6 +18,7 @@
 
 use crate::acp::{Connection, RpcError};
 use crate::agents::{AgentDef, Registry, Speaks, find_program};
+use crate::editing::{ACCEPT_WITH, AcceptWith, INDENT, Indent};
 use crate::store::Store;
 use crate::tasks::Manager;
 use anyhow::{Result, anyhow, bail};
@@ -549,6 +551,16 @@ impl Manager {
         }
     }
 
+    /// What the user chose for typing in the editor: the key that takes a suggestion, and the indentation.
+    /// The interface applies it to the files that are open.
+    pub fn editing(&self) -> Value {
+        let kept = |key: &str| self.store().setting(key).ok().flatten();
+        json!({
+            "acceptWith": AcceptWith::kept(kept(ACCEPT_WITH).as_deref()).word(),
+            "indent": Indent::kept(kept(INDENT).as_deref())
+        })
+    }
+
     /// Everything the Settings section shows.
     pub fn settings(&self) -> Value {
         json!({
@@ -559,7 +571,8 @@ impl Manager {
             "cpuLimit": self.cpu_limit_as_set(),
             "memoryLimit": self.memory_limit_as_set(),
             "formatOnSave": self.new_projects_format(),
-            "ruleOffers": self.rule_offers_wanted()
+            "ruleOffers": self.rule_offers_wanted(),
+            "editor": self.editing()
         })
     }
 
@@ -595,10 +608,15 @@ impl Manager {
                     self.store().set_setting(FORMAT_ON_SAVE, (!switch(name, value)?).then_some("off"))?;
                 }
                 "ruleOffers" => self.store().set_setting(RULE_OFFERS, (!switch(name, value)?).then_some("off"))?,
+                "acceptWith" => self.store().set_setting(ACCEPT_WITH, Some(AcceptWith::read(value)?.word()))?,
+                "indent" => {
+                    self.store().set_setting(INDENT, Some(&serde_json::to_string(&Indent::read(value)?)?))?;
+                }
                 other => bail!("There is no setting called {other}"),
             }
         }
-        self.broadcast("settings.changed", json!({ "agents": agents }));
+        // The editor's part goes along, so every window with a file open applies it without asking again.
+        self.broadcast("settings.changed", json!({ "agents": agents, "editor": self.editing() }));
         Ok(())
     }
 }

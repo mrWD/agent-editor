@@ -1,11 +1,19 @@
 import { createSignal, type JSX } from 'solid-js';
 import { stageOf, stageWord, type Stage } from '../core/stages';
+import type { Side } from '../core/layout';
 import type { TaskState } from '../core/store';
 
 export { stageOf, type Stage };
 
+/** Whether this machine is an Apple one: its shortcuts go with ⌘, everybody else's with Ctrl. */
+export const onMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 /** The key that goes with S, K and friends on this machine. */
-export const modKey = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+export const modKey = onMac ? '⌘' : 'Ctrl+';
+/** The keys that fold a side of a task away and bring it back, as they are written on this machine. */
+export const sideKeys: Record<Side, string> = {
+  files: `${modKey}B`,
+  agent: onMac ? '⌥⌘B' : 'Ctrl+Alt+B',
+};
 
 /** A clock that moves twice a minute, so "4 min ago" stays true without a timer per row. */
 const [now, setNow] = createSignal(Date.now());
@@ -72,9 +80,9 @@ export function Chip(props: { agentId: string; short: string; flat?: boolean; la
   );
 }
 
-/** What a task's stage is called when only its state is known. */
-export function stateLabel(state: TaskState): string {
-  return stageWord(stageOf(state));
+/** What a task's stage is called when only its state is known, and whether anybody but the user works on it. */
+export function stateLabel(state: TaskState, byHand = false): string {
+  return stageWord(stageOf(state, null, byHand));
 }
 
 /** The 12-pixel mark of a task's stage. Shape and colour both carry the meaning. */
@@ -102,13 +110,23 @@ export function StageGlyph(props: { stage: Stage }): JSX.Element {
         <rect x="2" y="2" width="8" height="8" rx="1.5" fill="none" stroke="var(--text-3)" stroke-width="1.5" />
       )}
       {props.stage === 'turn' && <circle cx="6" cy="6" r="4.5" fill="none" stroke="var(--text)" stroke-width="1.5" />}
+      {/* By hand: a pencil, the one mark here that is not a state of an agent. */}
+      {props.stage === 'hand' && (
+        <path
+          d="M2.5 9.5l.6-2.4 5-5 1.8 1.8-5 5z"
+          fill="none"
+          stroke="var(--text-2)"
+          stroke-width="1.3"
+          stroke-linejoin="round"
+        />
+      )}
       {props.stage === 'running' && <circle cx="6" cy="6" r="2.5" fill="var(--text-3)" />}
     </svg>
   );
 }
 
-export function StateGlyph(props: { state: TaskState }): JSX.Element {
-  return <StageGlyph stage={stageOf(props.state)} />;
+export function StateGlyph(props: { state: TaskState; byHand?: boolean }): JSX.Element {
+  return <StageGlyph stage={stageOf(props.state, null, props.byHand)} />;
 }
 
 export function Check(): JSX.Element {
@@ -230,6 +248,20 @@ export const Icon = {
   ChevronUp: () => (
     <svg width="14" height="14" viewBox="0 0 16 16" {...stroke} stroke-width="1.5" aria-hidden="true">
       <path d="M4 10l4-4 4 4" />
+    </svg>
+  ),
+  /** A window with its left side marked off: the files of a task. */
+  SideLeft: () => (
+    <svg width="16" height="16" viewBox="0 0 16 16" {...stroke} stroke-width="1.4" aria-hidden="true">
+      <rect x="2" y="3" width="12" height="10" rx="2" />
+      <path d="M6 3v10" />
+    </svg>
+  ),
+  /** A window with its right side marked off: the conversation of a task. */
+  SideRight: () => (
+    <svg width="16" height="16" viewBox="0 0 16 16" {...stroke} stroke-width="1.4" aria-hidden="true">
+      <rect x="2" y="3" width="12" height="10" rx="2" />
+      <path d="M10 3v10" />
     </svg>
   ),
 };
