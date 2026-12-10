@@ -4533,6 +4533,12 @@ a.deploy-name:hover {
   font-size: 13px;
   font-weight: 600;
 }
+/* "Describe the base": its button, what it does, and what its command said when it failed. */
+.api-describe {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 .api-level[data-level='breaking'] {
   color: var(--red);
 }
