@@ -732,6 +732,22 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   every screen shows every project and the state of each task; projects go
   into folders, and the ones that do not fit fold into one item, never one
   that needs you.
+  A task does not need an agent. "No agent: I work by hand" in the agent list
+  of the "New task" row opens one with nobody on it: no agent process is
+  started and nothing is sent to a model, and what is to be done need not be
+  described. It works in the project's folder as it is, with git or without;
+  in a git project also on a new branch in a working copy of its own (the
+  branch can be named) or in a working copy the project has already (those
+  `git worktree list` shows, besides the editor's own). The files, the
+  editor, the terminal, Changes and the other views work as in any task. The
+  pane at the right says that nobody works on the task and offers to hand it
+  to an agent; handed over, it is a task like any other, and the agent
+  starts with the first message. Such tasks stand under "By hand" on Home
+  and say "by hand" where others say "your turn". Finishing one removes only
+  a working copy the editor made: the project's folder and your own working
+  copies are never deleted. The same folder opened again is the task that is
+  there. In the project's folder, a branch changed in the terminal becomes
+  the task's branch the next time its changes are looked at.
 - **M2, agents.** The model, the mode and the agent's other settings are in the
   head of the conversation and are remembered. What an agent offered to set
   in its last task, its model and how hard it thinks, also stands on the
