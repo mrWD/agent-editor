@@ -1820,9 +1820,23 @@ button.what.cut:hover {
 }
 .terminal-host .xterm {
   height: 100%;
+  /* Room for the bar that marks a typed line, so it stands before the text and not on its first letter. */
+  padding-left: 8px;
 }
 .terminal-host .xterm-viewport {
   background: transparent !important;
+}
+/* A line where a command was typed: a bar at its start and a faint band across the terminal, so a
+   session reads as commands and what each of them printed. It lies over the text and takes no clicks. */
+.terminal-host .xterm-decoration.terminal-typed {
+  /* The terminal sets how wide it is in cells, as they were when the line was typed; the band
+     spans whatever the terminal is wide now. */
+  left: -8px !important;
+  width: calc(100% + 8px) !important;
+  box-sizing: border-box;
+  border-left: 2px solid var(--accent);
+  background: var(--veil-3);
+  pointer-events: none;
 }
 .terminal-note {
   display: flex;
