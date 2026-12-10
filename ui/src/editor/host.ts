@@ -18,6 +18,7 @@ import {
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
+  tooltips,
 } from '@codemirror/view';
 import type { Run } from '../core/store';
 import type { Language } from './languages';
@@ -61,11 +62,16 @@ export class EditorHost {
   private current: string | null = null;
   private language = new Compartment();
   private base: Extension;
+  /** Where completions, hover texts and problems pop up: outside the editor, so its frame cuts none of them off. */
+  private popups: HTMLElement;
 
   constructor(
     parent: HTMLElement,
     private options: HostOptions,
   ) {
+    this.popups = document.createElement('div');
+    this.popups.className = 'editor-popups';
+    document.body.append(this.popups);
     this.base = [
       marks(options.short),
       lineNumbers(),
@@ -78,6 +84,9 @@ export class EditorHost {
       bracketMatching(),
       closeBrackets(),
       autocompletion(),
+      // Placed from the corner of the window in every browser: left to itself, the editor does so in
+      // some and falls back to its own frame in others, where the frame then cuts the popups off.
+      tooltips({ parent: this.popups, position: 'absolute' }),
       highlightActiveLine(),
       highlightSelectionMatches(),
       // Long lines wrap: the design has no horizontal scrolling.
@@ -312,5 +321,6 @@ export class EditorHost {
 
   destroy() {
     this.view.destroy();
+    this.popups.remove();
   }
 }

@@ -104,7 +104,15 @@ const frame = EditorView.theme(
       boxShadow: '0 12px 32px rgba(0, 0, 0, 0.45)',
       overflow: 'hidden',
     },
-    '.cm-tooltip.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--mono)', fontSize: '12.5px', maxHeight: '260px' },
+    // What a completion is about is drawn beside the list, outside its frame: the list must not cut it off.
+    '.cm-tooltip.cm-tooltip-autocomplete': { overflow: 'visible' },
+    '.cm-tooltip.cm-tooltip-autocomplete > ul': {
+      borderRadius: '8px',
+      fontFamily: 'var(--mono)',
+      fontSize: '12.5px',
+      maxHeight: '260px',
+    },
+    '.cm-tooltip.cm-completionInfo': { margin: '0 4px', padding: '0' },
     '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { padding: '4px 10px', lineHeight: '1.5' },
     '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: 'var(--pressed)', color: 'var(--text)' },
     '.cm-completionDetail': { color: 'var(--text-3)', fontStyle: 'normal' },

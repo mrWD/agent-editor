@@ -3836,36 +3836,47 @@ button.map-step:hover {
   background: var(--text-3);
 }
 
+/* Where the editor's popups are drawn: over the whole window, outside the editor, so the frame of
+   the editor cuts none of them off. It is as wide as the window, so a popup is as wide as its
+   words want, and it has no height, so it takes no clicks itself. */
+.editor-popups {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 35;
+  height: 0;
+}
 /* What the pointer brings up: the problem under it, and what the server knows about the word. */
-.editor .cm-tooltip-hover {
+.editor-popups .cm-tooltip-hover {
   max-width: min(560px, 60vw);
 }
-.editor .cm-tooltip-section:not(:first-child) {
+.editor-popups .cm-tooltip-section:not(:first-child) {
   border-top: 1px solid var(--line-soft);
 }
-.editor .cm-tooltip-lint {
+.editor-popups .cm-tooltip-lint {
   margin: 0;
   padding: 0;
 }
-.editor .cm-diagnostic {
+.editor-popups .cm-diagnostic {
   padding: 6px 10px;
   border-left: 3px solid var(--text-3);
   font-family: var(--sans);
   font-size: 12.5px;
   white-space: pre-wrap;
 }
-.editor .cm-diagnostic-error {
+.editor-popups .cm-diagnostic-error {
   border-left-color: var(--red);
 }
-.editor .cm-diagnostic-warning {
+.editor-popups .cm-diagnostic-warning {
   border-left-color: var(--accent);
 }
-.editor .cm-diagnosticSource {
+.editor-popups .cm-diagnosticSource {
   color: var(--text-3);
   font-size: 11.5px;
 }
-.editor .cm-lsp-hover,
-.editor .cm-lsp-info {
+.editor-popups .cm-lsp-hover,
+.editor-popups .cm-lsp-info {
   max-height: 260px;
   overflow: auto;
   padding: 8px 10px;
@@ -3873,12 +3884,12 @@ button.map-step:hover {
   font-size: 12.5px;
   line-height: 1.5;
 }
-.editor .cm-lsp-hover > :first-child,
-.editor .cm-lsp-info > :first-child {
+.editor-popups .cm-lsp-hover > :first-child,
+.editor-popups .cm-lsp-info > :first-child {
   margin-top: 0;
 }
-.editor .cm-lsp-hover > :last-child,
-.editor .cm-lsp-info > :last-child {
+.editor-popups .cm-lsp-hover > :last-child,
+.editor-popups .cm-lsp-info > :last-child {
   margin-bottom: 0;
 }
 
