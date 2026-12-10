@@ -378,6 +378,58 @@ test.describe('The API of a task', () => {
     ]);
   });
 
+  test('API-31 with no base running, a command of the project prints the description in a copy of the base, and the contract is compared with that', async ({
+    app,
+    project,
+  }) => {
+    // The service describes itself only in its code; here the "code" is a file a script prints.
+    const shop = await project();
+    shop.write('routes.json', JSON.stringify(description(false)));
+    shop.write(
+      'print-api.mjs',
+      "import { readFileSync } from 'node:fs';\nconsole.error('reading the routes');\nconsole.log(readFileSync('routes.json', 'utf8'));\n",
+    );
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'The routes']);
+    const view = await openApi(app, shop.dir);
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    await expect(view.getByRole('navigation', { name: 'What the API offers' }).locator('.api-row')).toHaveCount(5);
+
+    // No base runs: the view says what can be done, and that a command has to be named first.
+    await view.getByRole('button', { name: 'Contract', exact: true }).click();
+    const contract = view.getByRole('region', { name: 'What the task changes in the contract' });
+    await expect(contract).toContainText('or press "Describe the base"');
+    const describe = contract.getByRole('region', { name: 'The base, described by a command' });
+    await expect(describe).toContainText(
+      'Name the command of the project that prints the description of its API, under Set up',
+    );
+
+    // A command that prints something else: nothing to compare with, and why.
+    await view.getByRole('button', { name: 'Set up' }).click();
+    const setup = view.getByRole('form', { name: 'How the API is read' });
+    await setup.getByLabel('A command that prints the description').fill('echo loading; echo "not ready" >&2');
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await describe.getByRole('button', { name: 'Describe the base' }).click();
+    await expect(describe).toContainText('What the command printed is not a description of an API');
+    await expect(describe.getByLabel('What the command said')).toContainText('not ready');
+    await expect(view.getByRole('button', { name: /breaking/ })).toHaveCount(0);
+
+    // The command that prints it, run in the copy of the base: what the task changed is weighed against that.
+    await view.getByRole('button', { name: 'Set up' }).click();
+    await setup.getByLabel('A command that prints the description').fill('node print-api.mjs');
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await expect(describe).toContainText('It runs node print-api.mjs in a copy of the project as it was');
+    await describe.getByRole('button', { name: 'Describe the base' }).click();
+    await expect(contract.getByRole('heading', { level: 2 })).toHaveText(
+      /^2 breaking, 1 safe against the base at [0-9a-f]{7}, as a command of the project prints it$/,
+    );
+    await expect(contract.getByRole('listitem')).toHaveCount(3);
+    await expect(contract.getByRole('button', { name: 'Describe the base again' })).toBeVisible();
+    // The operations the task touched come first in the list, as with any other base.
+    await expect(view.getByRole('button', { name: '2 breaking, 1 safe' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
   test('API-06 a description kept as a file is compared with the file where the branch started', async ({
     app,
     project,

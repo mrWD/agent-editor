@@ -246,8 +246,14 @@ things to look at, next to Web and the two devices.
   (a key, usually) go with every request. **Contract** compares the
   description with the one of the base: the same file where the branch
   started, or a service that runs the base branch, whose address you give
-  under Set up. Each difference is weighed by what it does to a client written
-  against the base: it breaks clients, it is worth a look, or it is safe. Once
+  under Set up. A service that describes itself only in its code needs no
+  base running for that: **Describe the base** runs a command of the project
+  that prints the description (the one named under Set up; for a FastAPI app
+  the one that asks the app for it) in a copy of the project as it was where
+  the branch left its base, the copy Perf builds in, and reads what it
+  prints. No service is started. Each difference is weighed by what it does
+  to a client written against the base: it breaks clients, it is worth a
+  look, or it is safe. Once
   there is something to compare with, the list holds only the operations the
   task added or changed; "All" above it brings the whole API back, with what
   the task touched first.

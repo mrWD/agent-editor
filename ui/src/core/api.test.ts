@@ -55,6 +55,7 @@ import {
   type ApiRun,
   type ApiRunRow,
   type ApiSide,
+  describeWords,
 } from './api';
 import { describePointed } from './preview';
 
@@ -818,5 +819,28 @@ describe('how long an endpoint takes where the app is deployed', () => {
       'Sentry has no transaction of this path in shop-api over the last 14 days, among the 4 it has most of.',
     );
     expect(deployedWords({ slug: null }, 12)).toBeNull();
+  });
+});
+
+describe('the base described by a command', () => {
+  const settings = { address: '', spec: '', base: '', headers: [] as [string, string][] };
+  it('says what the button does, how the run stands, and why what was printed is no description', () => {
+    expect(describeWords({ settings }, null)).toContain('Name the command of the project that prints the description');
+    expect(describeWords({ settings: { ...settings, describeFound: 'uv run python -c x' } }, null)).toBe(
+      'It runs uv run python -c x in a copy of the project as it was where this branch left its base, and reads what it prints. No service is started.',
+    );
+    // The project's own command is the one that is said, not the one that was found.
+    expect(describeWords({ settings: { ...settings, describe: 'make api', describeFound: 'other' } }, null)).toContain(
+      'It runs make api in a copy',
+    );
+    expect(describeWords({ settings }, { running: true, exit: null, output: null })).toBe(
+      'The command is running in a copy of the base.',
+    );
+    expect(
+      describeWords({ settings }, { running: false, exit: 2, output: 'x', problem: 'It ended with code 2.' }),
+    ).toBe('It ended with code 2.');
+    expect(
+      describeWords({ settings, describedBase: true }, { running: false, exit: 0, output: '', problem: null }),
+    ).toContain('The base is described by what a command of the project printed');
   });
 });
