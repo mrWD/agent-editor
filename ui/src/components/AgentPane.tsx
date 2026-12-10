@@ -41,7 +41,9 @@ import { hideSince, sinceOf } from '../core/visits';
 import { Timeline } from '../screens/LookBack';
 import { PlanAbout, planAboutText, PlanProposals, showBlock } from '../screens/Plan';
 import { ago, Check, Chip, clock, money, Ring, RingDot } from './bits';
-import { Markdown } from './Markdown';
+import { fileIn, Markdown } from './Markdown';
+import { fileItems, fileLinkAt, saidItems, stepItems } from '../menus/conversation';
+import { showMenu } from '../menus/show';
 import {
   AttachPictures,
   dropPictures,
@@ -374,13 +376,31 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   /** The conversation as it is read: the work of a turn folded, what was said left open (see `feed`). */
   const rows = createMemo<Row[]>((before) => keepRows(before, rowsOf(props.task.feed, working(), allSteps())), []);
 
+  // ----- what a right click offers on the entries of the conversation -----
+  const cwd = () => props.task.info.cwd;
+  /** On a file named in an entry: open it, copy its path. */
+  const fileMenu = (event: MouseEvent, path: string, gone = false) =>
+    showMenu(event, fileItems({ path }, cwd(), { open: showFile }, gone), path);
+  /** On something that was said: copy it, and what the file under the pointer offers when a link to one was clicked. */
+  const saidMenu = (event: MouseEvent, what: 'message' | 'answer' | 'note', text: string) => {
+    const file = fileLinkAt(event.target, fileIn);
+    showMenu(
+      event,
+      [...(file ? fileItems(file, cwd(), { open: showFile }) : []), ...saidItems(what, text)],
+      what === 'message' ? 'Your message' : what === 'note' ? 'Note' : `Answer of ${name()}`,
+    );
+  };
+
   /** A step of the agent, on one line. A long command is cut to its first line and opens when pressed. */
   const ToolRow = (row: { tool: Extract<FeedItem, { kind: 'tool' }> }): JSX.Element => {
     const [whole, setWhole] = createSignal(false);
     const text = () => row.tool.path ?? row.tool.title;
     const cut = () => oneLine(text());
     return (
-      <div class="activity">
+      <div
+        class="activity"
+        onContextMenu={(event) => showMenu(event, stepItems(row.tool, cwd(), { open: showFile }), 'Step')}
+      >
         <Chip agentId={agentId()} short={short()} flat />
         <span class="verb">{toolVerb(row.tool.toolKind, row.tool.status)}</span>
         <Switch fallback={<span class="what">{text()}</span>}>
@@ -453,7 +473,9 @@ export function AgentPane(props: { task: Task }): JSX.Element {
         {(user) => (
           <>
             <Show when={user().text !== ''}>
-              <p class="bubble">{user().text}</p>
+              <p class="bubble" onContextMenu={(event) => saidMenu(event, 'message', user().text)}>
+                {user().text}
+              </p>
             </Show>
             <MessagePictures taskId={taskId()} images={user().images} />
             <Show when={user().edited.length > 0}>
@@ -487,7 +509,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
       </Match>
       <Match when={entry.kind === 'edit' && entry}>
         {(edit) => (
-          <div class="activity">
+          <div class="activity" onContextMenu={(event) => fileMenu(event, edit().path)}>
             <Chip agentId="you" short="You" flat />
             <span class="verb">edited</span>
             <button type="button" class="what link" onClick={() => showFile(edit().path)}>
@@ -498,7 +520,11 @@ export function AgentPane(props: { task: Task }): JSX.Element {
       </Match>
       <Match when={entry.kind === 'file' && entry}>
         {(did) => (
-          <div class="activity">
+          <div
+            class="activity"
+            // A renamed file is found under its new name; a deleted one is not there to open.
+            onContextMenu={(event) => fileMenu(event, did().to ?? did().path, did().action === 'deleted')}
+          >
             <Chip agentId="you" short="You" flat />
             <span class="verb">{did().action === 'restored' ? 'put back' : did().action}</span>
             <Show
@@ -530,7 +556,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
       </Match>
       <Match when={entry.kind === 'note' && entry}>
         {(note) => (
-          <div class="team-note">
+          <div class="team-note" onContextMenu={(event) => saidMenu(event, 'note', note().text)}>
             <span class="fine">
               Note · {note().from}
               {note().to ? ` to ${note().to}` : ', for whoever works on this next'}
@@ -541,7 +567,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
       </Match>
       <Match when={entry.kind === 'agent' && entry}>
         {(said) => (
-          <article class="said">
+          <article class="said" onContextMenu={(event) => saidMenu(event, 'answer', said().text)}>
             <Show when={lead}>
               <div class="said-head">
                 <Chip agentId={agentId()} short={short()} />

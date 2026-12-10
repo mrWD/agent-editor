@@ -5,6 +5,8 @@ import { requests, stageOfTask } from '../core/requests';
 import { countIn, listed, restLine, STAGES, summary, type Stage } from '../core/stages';
 import { heldOf, load } from '../core/load';
 import { agentOf, setProjectFolder, state, type Task } from '../core/store';
+import { showMenu } from '../menus/show';
+import { listItems } from '../menus/tasks';
 import { StageGlyph } from './bits';
 
 /** Tasks that want attention come first inside a project, so they are never off to the right. */
@@ -413,6 +415,23 @@ export function ProjectsRail(): JSX.Element {
     }
   };
 
+  /** What a right click on the rail or in the dock offers: on a task, or on the project it landed in. */
+  const onMenu = (event: MouseEvent) => {
+    const { items, label } = listItems(event.target, {
+      onScreen: currentId(),
+      project: {
+        // The form that puts a project into a folder is a part of the open dock.
+        move: (id) => {
+          const project = projects().find((one) => one.id === id);
+          if (!project) return;
+          setOpen(true);
+          startMoving(project);
+        },
+      },
+    });
+    if (items.length > 0) showMenu(event, items, label);
+  };
+
   // ----- pieces drawn in more than one place -----
 
   /** A project's tasks by name: the same rows in the hover card and in the open dock. */
@@ -526,6 +545,7 @@ export function ProjectsRail(): JSX.Element {
         role="group"
         aria-label={project.name}
         data-project={top ? project.id : undefined}
+        data-menu-project={project.id}
         aria-hidden={isAway() ? 'true' : undefined}
         inert={isAway()}
         classList={{
@@ -579,7 +599,11 @@ export function ProjectsRail(): JSX.Element {
   };
 
   const dockProject = (project: RailProject, tag: 'h3' | 'h4'): JSX.Element => (
-    <section class="dock-project" classList={{ current: project.id === currentProject() }}>
+    <section
+      class="dock-project"
+      classList={{ current: project.id === currentProject() }}
+      data-menu-project={project.id}
+    >
       {head(project, tag, true)}
       {rows(project, looking() ? FOUND_ROWS : DOCK_ROWS)}
     </section>
@@ -600,6 +624,7 @@ export function ProjectsRail(): JSX.Element {
           aria-label="Projects and their tasks"
           ref={dockEl}
           style={height() === null ? undefined : { height: `${height()}px`, 'max-height': `${dockMax()}px` }}
+          onContextMenu={onMenu}
         >
           <div
             class="dock-grip"
@@ -738,7 +763,7 @@ export function ProjectsRail(): JSX.Element {
         </section>
       }
     >
-      <section class="rail" aria-label="Projects and the state of each task" ref={railEl}>
+      <section class="rail" aria-label="Projects and the state of each task" ref={railEl} onContextMenu={onMenu}>
         <h2>Projects</h2>
         <Show when={projects().length > 0} fallback={<span class="summary">No projects yet</span>}>
           <For each={grouped().folders}>

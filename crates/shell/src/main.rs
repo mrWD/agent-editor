@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, RunEvent, Url};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_window_state::StateFlags;
@@ -58,6 +59,8 @@ fn main() {
         // it could start a second core on the same data, and the first one shows its window.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| window::show(app)))
         .plugin(tauri_plugin_dialog::init())
+        // "Paste" in a menu of the interface reads the clipboard through the app (see `clipboard_reader`).
+        .plugin(tauri_plugin_clipboard_manager::init())
         // How the user is told that an agent asks or has finished while the window is behind or closed.
         .plugin(tauri_plugin_notification::init())
         // Links are sent out by the window itself (see `window::open`), not by a script in the page.
@@ -123,7 +126,12 @@ fn start(app: &AppHandle, settings: &Settings) -> Result<()> {
         port: Port::Free { prefer: settings::remembered_port(&data_dir) },
         ui_dir: Some(ui_dir),
         data_dir: Some(data_dir),
-        desktop: Some(Desktop { key: key.clone(), pick_folder: folder_dialog(app), notify: notifier(app) }),
+        desktop: Some(Desktop {
+            key: key.clone(),
+            pick_folder: folder_dialog(app),
+            notify: notifier(app),
+            read_clipboard: clipboard_reader(app),
+        }),
         ..Options::default()
     };
     let core = tauri::async_runtime::block_on(ae_core::start(options))?;
@@ -175,6 +183,30 @@ fn notifier(app: &AppHandle) -> Arc<dyn Fn(&ae_core::Notice) + Send + Sync> {
     })
 }
 
+/// The text on the system's clipboard, in the shape the core asks for it.
+///
+/// A script in the window may not read the clipboard by itself: the system's web view asks the
+/// user with a "Paste" bubble each time, or refuses. The app may, so "Paste" in a menu of the
+/// interface asks here. The page gets the text only while the user is looking at the window:
+/// what is copied in another program is not handed to a window that is behind or closed.
+fn clipboard_reader(app: &AppHandle) -> Arc<dyn Fn() -> Option<String> + Send + Sync> {
+    let app = app.clone();
+    Arc::new(move || {
+        let focused = app.get_webview_window(window::MAIN).map(|window| window.is_focused().unwrap_or(false));
+        if !may_read_clipboard(focused) {
+            return None;
+        }
+        // No text there (a picture, a file, nothing at all) reads as an error; to the page it is "nothing to paste".
+        app.clipboard().read_text().ok().filter(|text| !text.is_empty())
+    })
+}
+
+/// The clipboard is read for the window only while the user is looking at it.
+/// `window_focused` is `None` when the window is closed.
+fn may_read_clipboard(window_focused: Option<bool>) -> bool {
+    window_focused == Some(true)
+}
+
 /// A notification is shown unless the user is looking at the app's window right now.
 /// `window_focused` is `None` when the window is closed, as it can be on a Mac while the app runs.
 fn worth_showing(window_focused: Option<bool>) -> bool {
@@ -222,5 +254,12 @@ mod tests {
         assert!(worth_showing(None), "the window is closed and the app runs on: this is what notifications are for");
         assert!(worth_showing(Some(false)), "the window is behind another program");
         assert!(!worth_showing(Some(true)), "the user is looking at it");
+    }
+
+    #[test]
+    fn the_clipboard_is_read_only_for_a_window_the_user_is_looking_at() {
+        assert!(may_read_clipboard(Some(true)), "the user chose Paste in the window in front");
+        assert!(!may_read_clipboard(Some(false)), "the window is behind another program");
+        assert!(!may_read_clipboard(None), "the window is closed");
     }
 }

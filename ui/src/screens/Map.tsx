@@ -30,6 +30,8 @@ import {
   type Task,
 } from '../core/store';
 import { openInEditor, saveAll } from '../core/work';
+import { fileItems } from '../menus/conversation';
+import { showMenu } from '../menus/show';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const baseName = (path: string) => path.split('/').pop() ?? path;
@@ -253,11 +255,15 @@ function describe(node: MapNode, graph: MapGraph, verbs: { before: string; after
 }
 
 /** One of the two pictures the core works out: boxes in layers with arrows between them. */
+/** Shows the menu of a place in the code that a part of the map stands for: it opens in the editor, its path is copied. */
+type PlaceMenu = (event: MouseEvent, path: string, line?: number) => void;
+
 function Picture(props: {
   label: string;
   graph: MapGraph;
   verbs: { before: string; after: string };
   onOpen: (node: MapNode) => void;
+  onMenu: PlaceMenu;
 }): JSX.Element {
   // Until the card is measured, the width the design draws for.
   const [room, setRoom] = createSignal(470);
@@ -280,6 +286,7 @@ function Picture(props: {
                 title={node.title}
                 aria-label={describe(node, props.graph, props.verbs)}
                 onClick={() => props.onOpen(node)}
+                onContextMenu={(event) => node.path && props.onMenu(event, node.path, node.line ?? undefined)}
               >
                 <span>{node.label}</span>
               </button>
@@ -401,7 +408,11 @@ function foldersOf(files: MapFile[]): Folder {
 }
 
 /** One file of the tree: its name, then what it defines. */
-function FileRow(props: { file: MapFile; onOpen: (path: string, line?: number) => void }): JSX.Element {
+function FileRow(props: {
+  file: MapFile;
+  onOpen: (path: string, line?: number) => void;
+  onMenu: PlaceMenu;
+}): JSX.Element {
   const [all, setAll] = createSignal(false);
   const shown = createMemo<MapDef[]>(() => {
     const defs = props.file.defs;
@@ -413,7 +424,14 @@ function FileRow(props: { file: MapFile; onOpen: (path: string, line?: number) =
   const more = () => props.file.defs.length - shown().length;
   const name = () => baseName(props.file.path);
   return (
-    <li class="map-file-row">
+    <li
+      class="map-file-row"
+      // On a file or on one of the things it defines.
+      onContextMenu={(event) => {
+        const def = (event.target as Element).closest<HTMLElement>('[data-line]');
+        props.onMenu(event, props.file.path, def ? Number(def.dataset.line) : undefined);
+      }}
+    >
       <button
         type="button"
         class="map-file"
@@ -433,6 +451,7 @@ function FileRow(props: { file: MapFile; onOpen: (path: string, line?: number) =
                 <button
                   type="button"
                   class="map-def"
+                  data-line={def.line}
                   title={`${props.file.path}, line ${def.line}`}
                   aria-label={`${def.kind} ${def.name}${def.changed ? ', changed in this task' : ''}`}
                   onClick={() => props.onOpen(props.file.path, def.line)}
@@ -542,6 +561,8 @@ export function MapView(props: { task: Task }): JSX.Element {
     go(taskHref(taskId, 'code'));
     setTimeout(() => openInEditor(taskId, path, line), 0);
   };
+  const placeMenu: PlaceMenu = (event, path, line) =>
+    showMenu(event, fileItems({ path, line }, props.task.info.cwd, { open: showInEditor }), path);
   const openNode = (node: MapNode) => {
     if (node.path) showInEditor(node.path, node.line ?? undefined);
   };
@@ -629,7 +650,7 @@ export function MapView(props: { task: Task }): JSX.Element {
           </li>
         )}
       </For>
-      <For each={folder.files}>{(file) => <FileRow file={file} onOpen={showInEditor} />}</For>
+      <For each={folder.files}>{(file) => <FileRow file={file} onOpen={showInEditor} onMenu={placeMenu} />}</For>
     </>
   );
   const unread = () => (state.map?.tree ?? []).some((file) => file.language === null);
@@ -829,6 +850,7 @@ export function MapView(props: { task: Task }): JSX.Element {
                           graph={map().deps}
                           verbs={{ before: 'needs', after: 'needed by' }}
                           onOpen={openNode}
+                          onMenu={placeMenu}
                         />
                         <Show when={map().deps.nodes.length === 1}>
                           <span class="fine">
@@ -851,6 +873,7 @@ export function MapView(props: { task: Task }): JSX.Element {
                             graph={map().calls}
                             verbs={{ before: 'uses', after: 'used by' }}
                             onOpen={openNode}
+                            onMenu={placeMenu}
                           />
                           <Show
                             when={map().calls.nodes.length === map().calls.nodes.filter((n) => n.layer === 0).length}

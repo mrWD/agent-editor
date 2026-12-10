@@ -14,6 +14,8 @@ import {
   type AutomationThen,
   type AutomationWhen,
 } from '../core/store';
+import { automationItems } from '../menus/lists';
+import { showMenu } from '../menus/show';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -271,7 +273,24 @@ export function Automations(): JSX.Element {
           </Show>
           <For each={list() ?? []}>
             {(automation) => (
-              <div class="stage-row auto-item" aria-label={whenWords(automation.when)}>
+              <div
+                class="stage-row auto-item"
+                aria-label={whenWords(automation.when)}
+                onContextMenu={(event) =>
+                  showMenu(
+                    event,
+                    automationItems(
+                      automation,
+                      { busy: busy() },
+                      {
+                        turn: () => act(() => turnAutomation(automation.id, !automation.on)),
+                        remove: () => act(() => removeAutomation(automation.id)),
+                      },
+                    ),
+                    whenWords(automation.when),
+                  )
+                }
+              >
                 <div class="auto-what">
                   <span class="name">{whenWords(automation.when)}</span>
                   <span class="soft">

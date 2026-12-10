@@ -587,6 +587,7 @@ async fn inside_the_desktop_app_the_app_shows_the_notice_with_or_without_a_windo
         key: "the-window".into(),
         pick_folder: Arc::new(|| None::<PathBuf>),
         notify: Arc::new(move |notice| show.lock().unwrap().push(notice.clone())),
+        read_clipboard: Arc::new(|| None),
     };
     let options = Options { port: Port::Free { prefer: None }, desktop: Some(desktop), ..Options::default() };
     let core = ae_core::startup::serve(sandbox.manager(), &options).await.unwrap();

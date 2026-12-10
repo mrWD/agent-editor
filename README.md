@@ -719,6 +719,87 @@ asked for twice.
 **Show it to the agent** puts the list of differences, or an example with
 how it ended and what it printed, before the agent with your next message.
 
+## Context menus
+
+A right click opens a menu of the editor's own, about the thing under the
+pointer. The system's menu ("Back", "Reload", "Ask Siri", "Look Up") is shown
+in one place only: a plain box to type into, such as the message box, where its
+spelling and its paste are the right ones. Everywhere else it is kept away; a
+place that has nothing to offer opens no menu at all. Text that is selected can
+be copied from the menu wherever it is, and so can a link and a block of code.
+
+The groups stand in the same order in every menu, with a line between them:
+open or go · make something new · change what is there · the clipboard · the
+agent · how things are shown · what cannot be taken back, in red. An item shows
+the keys that do the same. One that cannot be chosen right now is still listed
+and says why ("Nothing is selected"). An item that would lose something is
+never done from the menu at once: "Delete…" and "Revert…" make the first press
+of the row's own button, which then asks, and the keyboard is on the question.
+
+The Menu key and Shift+F10 open the menu of whatever has the keyboard, with the
+first item picked (in a terminal only the Menu key: Shift+F10 belongs to the
+program that runs there). The arrows go up and down and round the ends, Home
+and End to the ends, a letter to the next item that starts with it, Enter
+chooses, Escape or Tab closes. A press anywhere else, a turn of the wheel,
+another size of the window, leaving the window or the screen close it too, and
+the keyboard goes back to where it was. The menu never leaves the window: near
+an edge it opens to the other side of the pointer.
+
+| Where                                  | What the menu offers                                                                                                                                                                                                                              |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| File tree: a file                      | Open · New file…, New folder… (next to it) · Rename…, Keep what the agent wrote · Copy the path, Copy the path from the project · Fold every folder · Undo what the agent wrote, Delete…                                                          |
+| File tree: a folder                    | New file…, New folder… (inside it) · Rename… · Copy the path, Copy the path from the project · Fold every folder · Delete…                                                                                                                        |
+| File tree: the ground                  | New file…, New folder… · Copy the path of the folder · Fold every folder                                                                                                                                                                          |
+| "Changed" list: a file                 | Open · Keep what the agent wrote · the two paths · Undo what the agent wrote. A deleted file: Put back · the two paths                                                                                                                            |
+| The tab of an open file                | Show its changes (when it is not committed) · Save, Keep what the agent wrote · the two paths · Close, Close the others, Close the ones to the right, Close the saved ones, Close all · Undo what the agent wrote                                 |
+| The code                               | Go to definition (where a language server answers) · Save, Keep what the agent wrote in this file (on a line of the agent) · Cut, Copy, Paste, Select all · Ask the agent about the selection, or about this line · Find… · Undo what the agent wrote in this file |
+| Conversation: what you said            | Copy the message                                                                                                                                                                                                                                  |
+| Conversation: an answer, a note        | Copy the answer (as written, with its Markdown), Copy the note; on a file it names: Open the file · the two paths                                                                                                                                 |
+| Conversation: a step, "You edited …"   | Open the file · the two paths; for a command: Copy the command                                                                                                                                                                                    |
+| The message box, any box to type into  | The system's own menu                                                                                                                                                                                                                             |
+| A terminal                             | New terminal · Copy, Paste, Select all · Clear · Close this terminal                                                                                                                                                                              |
+| The tab of a terminal                  | Show this terminal · New terminal · Close this terminal                                                                                                                                                                                           |
+| Plan: a block                          | Add a step after it · Rename…, I will do it myself or Give it back, Add it to the plan and Not needed for a proposed one · Copy its name · Build this block · Remove                                                                              |
+| Plan: the ground                       | Add a step, Add a question, Add a note · Tidy up                                                                                                                                                                                                  |
+| Changes: a file                        | Show its changes, Open in the editor · Leave it out of the commit or Put it into the commit · the two paths · Revert…                                                                                                                             |
+| Changes: a change, a line of it        | Open in the editor (at this line) · Leave this change out of the commit or Put it in · Copy the line · Ask the agent about this line · Revert this change…                                                                                        |
+| Changes: a commit                      | Show what it changed · Copy its hash, Copy its subject · Undo (not pushed) or Revert… (pushed)                                                                                                                                                    |
+| A task: Home, the rail, the dock, any link to it | Open, Open its changes · Stop this turn · Copy the title, Copy the name of its branch · what Home offers for its stage: Archive, Clean up, or Merge and finish (on Home)                                                                |
+| A project: the rail, the dock          | Show only its tasks on Home · Put into a folder… · Copy the path of its folder                                                                                                                                                                    |
+| Issues: an issue                       | Read it here, Open it in the tracker · Start a task on it · Copy its key, Copy its title, Copy the link                                                                                                                                           |
+| Checks: a check                        | Show what it printed · Run or Stop, Turn off for this project · Copy the command · Send to the agent (a failed one) · Remove (one of your own)                                                                                                    |
+| Checks: a line of "Done when"          | Show it · Yes, this is done or Not done after all · Copy the line · Remove                                                                                                                                                                        |
+| Map: a file, a definition, a box       | Open the file · the two paths                                                                                                                                                                                                                     |
+| Health: a finding                      | Start a task that fixes it · Ignore · Copy what is missing                                                                                                                                                                                        |
+| Automations: an automation             | Turn on or Turn off · Remove (one of your own)                                                                                                                                                                                                    |
+| Anywhere else                          | Copy for selected text · Open the link in the browser, Copy the link for a link out of the app · Copy the code block · and nothing where there is nothing of these                                                                                |
+
+Every item calls what a button or a key already does; the menu is another way
+to it. The tabs of the open files are the one place with moves of their own:
+each closing item closes its tabs one after another the way a tab's × does, so
+a file with edits is saved as it closes, nobody is asked once per tab, and a
+file that could not be saved (it changed on disk meanwhile) keeps its tab and
+says why. A click with the wheel on a tab closes it like its ×, in the row of
+open files and in the row of terminals.
+
+"Paste" needs the text of the clipboard, and a script in a web view may not
+simply read it: the web view of the desktop app on a Mac answers with a "Paste"
+bubble the user has to press each time, or refuses. So in the desktop app the
+app itself reads the clipboard (`clipboard.read`, answered only to the app's own
+window and only while that window is in front) and "Paste" pastes at once, in
+the code and in a terminal. In a browser there is only the browser's way: it
+asks once (Chrome) or each time (Safari, Firefox), and where it says no a line
+at the foot of the window says to paste with the keyboard. A browser that
+offers no way at all gets no "Paste" item.
+
+A Mac selects the word under a right click. In a text that is read (a message,
+an answer) that word can then be copied from the menu; on a button, a tab or
+the name of a file the mark is taken away again, and in the code a right click
+is a place for the caret, as in other code editors.
+
+What a page shown in Preview does on a right click is that page's business: it
+is the user's own app in a frame, and the editor does not reach into it.
+
 ## Where it stands
 
 Milestones are listed in PLAN.md under "План разработки по вехам"; the state

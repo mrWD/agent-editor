@@ -47,6 +47,9 @@ import {
   type ProjectIssues,
   type Task,
 } from '../core/store';
+import { issueItems, issueRowAt } from '../menus/lists';
+import { showMenu } from '../menus/show';
+import { taskAt } from '../menus/tasks';
 
 /** Where Linear makes personal API keys. It opens in the system's browser. */
 const LINEAR_KEYS = 'https://linear.app/settings/account/security';
@@ -471,7 +474,14 @@ export function Issues(): JSX.Element {
 
   return (
     <div class="page-with-side">
-      <main class="page">
+      <main
+        class="page"
+        // On an issue: what its row offers. A link to its task is left to the task's own menu.
+        onContextMenu={(event) => {
+          const issue = taskAt(event.target) ? null : issueRowAt(event.target);
+          if (issue) showMenu(event, issueItems(issue), `${issue.key} ${issue.title}`);
+        }}
+      >
         <div class="page-inner wide">
           <div class="issues-status">
             <span class="soft">

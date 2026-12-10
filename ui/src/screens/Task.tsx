@@ -21,6 +21,7 @@ import { FileIcon } from '../components/FileIcon';
 import { SideGrip } from '../components/SideGrip';
 import { sideWidth } from '../core/layout';
 import { IndentStatus } from '../components/IndentStatus';
+import { middleClick } from '../core/middleClick';
 import { LspBadge, LspStatus } from '../components/LspStatus';
 import { ProblemsTab } from '../components/ProblemsTab';
 import { RunTab } from '../components/RunTab';
@@ -70,7 +71,7 @@ import {
 } from '../core/work';
 import { watchGit, type GitWatch } from '../core/gitstate';
 import { EditorHost, type FileMeta } from '../editor/host';
-import { ChangesView } from './Changes';
+import { ChangesView, showChangesOf } from './Changes';
 import { ChecksView } from './Checks';
 import { CommitView } from './Commit';
 import { CompareView, RaceHead } from './Compare';
@@ -81,6 +82,10 @@ import { MapView } from './Map';
 import { PlanView } from './Plan';
 import { languageOf } from '../editor/languages';
 import { LspSession } from '../editor/lsp';
+import { codeMenu } from '../menus/code';
+import { changedItems, groundItems, tabItems, treeItems, type TreeDoes } from '../menus/files';
+import { leftToSystem, showMenu } from '../menus/show';
+import { shellItems } from '../menus/terminal';
 
 // The terminal is fetched the first time it is opened.
 const TerminalView = lazy(() => import('../components/Terminal').then((module) => ({ default: module.TerminalView })));
@@ -162,6 +167,14 @@ type Naming = { kind: 'file' | 'folder' | 'rename'; at: string };
 
 const parentOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
 
+/** What the lists of files borrow from the code view for their menus. */
+type FileReviewing = {
+  keep: (path: string) => unknown;
+  undo: (path: string) => unknown;
+  /** Whether the file is open with edits that are not saved. */
+  dirty: (path: string) => boolean;
+};
+
 function FileTree(props: {
   task: Task;
   current: string | null;
@@ -170,9 +183,12 @@ function FileTree(props: {
   onMoved: (moved: { from: string; to: string }[]) => void;
   /** Files that are gone, so their tabs can close. */
   onGone: (paths: string[]) => void;
+  /** What the code view does with the agent's lines of a file, for the menu of a file. */
+  review: FileReviewing;
 }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
   const taskId = props.task.info.id;
+  let treeEl: HTMLDivElement | undefined;
   const [folders, setFolders] = createStore<Record<string, Folder>>({});
   const [naming, setNaming] = createSignal<Naming | null>(null);
   const [name, setName] = createSignal('');
@@ -293,6 +309,27 @@ function FileTree(props: {
     }
   };
 
+  /** What a right click in the tree offers: the moves of the buttons above and of each row. */
+  const menuDoes: TreeDoes = {
+    open: (path) => props.onOpen(path),
+    create: (kind, at) => startNaming({ kind, at }, ''),
+    rename: (entry) => startNaming({ kind: 'rename', at: entry.path }, entry.name),
+    askDelete: (path) => {
+      // The first of the two presses. The second one is the user's, on the button that now asks.
+      if (armed() !== path) void remove(path);
+      return treeEl?.querySelector<HTMLElement>('.tree-actions button.sure');
+    },
+    foldAll,
+    anyOpen,
+    keep: (path) => props.review.keep(path),
+    undo: (path) => props.review.undo(path),
+  };
+  const menuAbout = (path: string) => ({
+    cwd: props.task.info.cwd,
+    review: { agentLines: reviewed(path)?.agentLines ?? 0, dirty: props.review.dirty(path), agentName: agentName() },
+  });
+  const agentName = () => agentOf(props.task)?.name ?? 'the agent';
+
   /** The box a name is typed in. Enter applies, Escape gives up, leaving the box applies too. */
   const nameBox = (label: string, depth: number): JSX.Element => (
     <div class="tree-line" style={{ 'padding-left': indent(depth) }}>
@@ -348,7 +385,12 @@ function FileTree(props: {
                 <Show
                   when={naming()?.kind === 'rename' && naming()!.at === entry.path}
                   fallback={
-                    <div class="tree-line">
+                    <div
+                      class="tree-line"
+                      onContextMenu={(event) =>
+                        showMenu(event, treeItems(entry, menuAbout(entry.path), menuDoes), entry.path)
+                      }
+                    >
                       <button
                         type="button"
                         class="tree-row"
@@ -421,7 +463,11 @@ function FileTree(props: {
   );
 
   return (
-    <div class="tree">
+    <div
+      class="tree"
+      ref={treeEl}
+      onContextMenu={(event) => showMenu(event, groundItems(props.task.info.cwd, menuDoes), 'Files')}
+    >
       <div class="tree-tools">
         <span class="tree-root" title={projectName()}>
           {projectName()}
@@ -471,7 +517,22 @@ function ChangedList(props: {
   current: string | null;
   onOpen: (path: string) => void;
   onPutBack: (path: string) => void;
+  review: FileReviewing;
 }): JSX.Element {
+  const onMenu = (event: MouseEvent, file: FileReview) =>
+    showMenu(
+      event,
+      changedItems(
+        file,
+        {
+          cwd: props.task.info.cwd,
+          dirty: props.review.dirty(file.path),
+          agentName: agentOf(props.task)?.name ?? 'the agent',
+        },
+        { open: props.onOpen, keep: props.review.keep, undo: props.review.undo },
+      ),
+      file.path,
+    );
   return (
     <div class="tree">
       <Show when={props.task.changed.length === 0}>
@@ -482,7 +543,7 @@ function ChangedList(props: {
           <Show
             when={file.exists}
             fallback={
-              <div class="tree-row gone">
+              <div class="tree-row gone" onContextMenu={(event) => onMenu(event, file)}>
                 <FileIcon path={file.path} />
                 <span class="label" title={file.path}>
                   {file.path}
@@ -501,6 +562,7 @@ function ChangedList(props: {
               class="tree-row"
               aria-current={file.path === props.current ? 'true' : undefined}
               onClick={() => props.onOpen(file.path)}
+              onContextMenu={(event) => onMenu(event, file)}
             >
               <FileIcon path={file.path} />
               <span class="label" title={file.path}>
@@ -568,6 +630,15 @@ function BottomPanel(props: { task: Task; shown: boolean }): JSX.Element {
     setTab('terminal');
     setBottomOpen(true);
   };
+  /** With one shell and another tab in front, the shell's tab has no ×: the row reads "Terminal, Run, Problems". */
+  const closable = (key: number) => shellOn(key) || shells.tabs.length > 1;
+  /** What a right click on a terminal or on its tab offers besides the clipboard. */
+  const shellMenu = (key: number) =>
+    shellItems({
+      add: addShell,
+      close: () => shells.close(key),
+      show: shellOn(key) ? undefined : () => pickShell(key),
+    });
   // The same for what the project runs: it is read when the tab is first opened.
   const [runUsed, setRunUsed] = createSignal(false);
   createEffect(() => {
@@ -615,7 +686,13 @@ function BottomPanel(props: { task: Task; shown: boolean }): JSX.Element {
       <div class="bottom-tabs">
         <For each={shells.tabs}>
           {(shell) => (
-            <span class="bottom-shell" classList={{ on: shellOn(shell.key) }}>
+            <span
+              class="bottom-shell"
+              classList={{ on: shellOn(shell.key) }}
+              onContextMenu={(event) => showMenu(event, shellMenu(shell.key), shells.nameOf(shell))}
+              // The wheel closes what the × closes, where there is a ×.
+              {...middleClick(() => closable(shell.key) && void shells.close(shell.key))}
+            >
               <button
                 type="button"
                 class="bottom-tab"
@@ -626,7 +703,7 @@ function BottomPanel(props: { task: Task; shown: boolean }): JSX.Element {
                 {shells.nameOf(shell)}
               </button>
               {/* With one shell and another tab in front, the row reads "Terminal, Run, Problems" and no more. */}
-              <Show when={shellOn(shell.key) || shells.tabs.length > 1}>
+              <Show when={closable(shell.key)}>
                 <button
                   type="button"
                   class="bottom-close"
@@ -706,6 +783,7 @@ function BottomPanel(props: { task: Task; shown: boolean }): JSX.Element {
                       visible={shellOn(shell.key)}
                       shell={shell.termId}
                       onShell={(info) => shells.opened(shell.key, info)}
+                      menu={() => shellMenu(shell.key)}
                     />
                   </div>
                 </Show>
@@ -731,7 +809,7 @@ function BottomPanel(props: { task: Task; shown: boolean }): JSX.Element {
   );
 }
 
-function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
+function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task, so the id never changes under it
   const taskId = props.task.info.id;
   const agent = () => agentOf(props.task);
@@ -912,6 +990,14 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
       }
     });
 
+  /** Asks the agent about lines of a file: they go along with the next message. */
+  const ask = (path: string, fromLine: number, toLine: number, text: string) => {
+    setWork(taskId, { quote: { path, fromLine, toLine, text } });
+    document.getElementById(`msg-${taskId}`)?.focus();
+  };
+  /** What the lists of files and the tabs borrow for their menus. */
+  const reviewing: FileReviewing = { keep, undo, dirty: (path) => fileAt(path)?.dirty ?? false };
+
   onMount(() => {
     host = new EditorHost(editorEl!, {
       short: agent()?.short ?? 'Ag',
@@ -929,11 +1015,30 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
           void cancelTurn(taskId).catch(() => {});
         }
       },
-      onAsk: (path, fromLine, toLine, text) => {
-        setWork(taskId, { quote: { path, fromLine, toLine, text } });
-        document.getElementById(`msg-${taskId}`)?.focus();
-      },
+      onAsk: ask,
     });
+    // A right click in the code, and the keys that stand in for one.
+    const onCodeMenu = (event: MouseEvent) => {
+      const file = shown();
+      if (!file || !host || event.defaultPrevented) return;
+      // Only the code itself: the box "Find" types into keeps the system's menu, and a note that
+      // hangs over the code is a text like any other.
+      if (leftToSystem(event) || !(event.target instanceof Element && event.target.closest('.cm-scroller'))) return;
+      const { items, label, at } = codeMenu(event, {
+        view: host.view,
+        path: file.path,
+        dirty: file.dirty,
+        agentLines: file.agentLines,
+        agentName: agentName(),
+        ask,
+        save: (path) => void save(path),
+        keep,
+        undo,
+      });
+      // The editor gives itself the keyboard: that is what puts its caret back where it was.
+      showMenu(event, items, label, { plain: true, at, giveBack: () => host?.focus() });
+    };
+    editorEl!.addEventListener('contextmenu', onCodeMenu);
 
     const stopSaver = registerSaver(taskId, saveEverything);
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
@@ -1040,13 +1145,14 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
             Changed{props.task.changed.length > 0 ? ` ${props.task.changed.length}` : ''}
           </button>
         </div>
-        <div style={{ display: listing() === 'all' ? undefined : 'none' }}>
+        <div class="tree-fill" style={{ display: listing() === 'all' ? undefined : 'none' }}>
           <FileTree
             task={props.task}
             current={current()}
             onOpen={(path) => void open(path)}
             onMoved={(moved) => void follow(moved)}
             onGone={(paths) => void drop(paths)}
+            review={reviewing}
           />
         </div>
         <Show when={listing() === 'changed'}>
@@ -1055,6 +1161,7 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
             current={current()}
             onOpen={(path) => void open(path)}
             onPutBack={(path) => void undo(path)}
+            review={reviewing}
           />
         </Show>
       </section>
@@ -1075,7 +1182,27 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
             />
             <For each={files}>
               {(file, index) => (
-                <span class="tab" aria-current={file.path === current() ? 'true' : undefined}>
+                <span
+                  class="tab"
+                  aria-current={file.path === current() ? 'true' : undefined}
+                  onContextMenu={(event) =>
+                    showMenu(
+                      event,
+                      tabItems(
+                        file,
+                        {
+                          cwd: props.task.info.cwd,
+                          open: files,
+                          agentName: agentName(),
+                          uncommitted: Boolean(props.git.state()?.files.some((one) => one.path === file.path)),
+                        },
+                        { save, close, keep, undo, showChanges: (path) => showChangesOf(taskId, path) },
+                      ),
+                      file.path,
+                    )
+                  }
+                  {...middleClick(() => void close(file.path))}
+                >
                   <button
                     type="button"
                     class="open"
@@ -1246,7 +1373,7 @@ function TaskViews(props: { task: Task; view: View }): JSX.Element {
   return (
     <>
       {/* The code view stays alive under the other views, so open files and unsaved edits survive. */}
-      <CodeView task={props.task} shown={props.view === 'code' && !lookingBack()} />
+      <CodeView task={props.task} shown={props.view === 'code' && !lookingBack()} git={git} />
       <Show when={lookingBack()}>
         <LookBackView task={props.task} />
       </Show>
