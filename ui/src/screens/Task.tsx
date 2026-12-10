@@ -20,6 +20,7 @@ import { AgentPane } from '../components/AgentPane';
 import { FileIcon } from '../components/FileIcon';
 import { SideGrip } from '../components/SideGrip';
 import { sideWidth } from '../core/layout';
+import { middleClick } from '../core/middleClick';
 import { LspBadge, LspStatus } from '../components/LspStatus';
 import { ProblemsTab } from '../components/ProblemsTab';
 import { RunTab } from '../components/RunTab';
@@ -688,6 +689,8 @@ function BottomPanel(props: { task: Task; shown: boolean }): JSX.Element {
               class="bottom-shell"
               classList={{ on: shellOn(shell.key) }}
               onContextMenu={(event) => showMenu(event, shellMenu(shell.key), shells.nameOf(shell))}
+              // The wheel closes what the × closes, where there is a ×.
+              {...middleClick(() => closable(shell.key) && void shells.close(shell.key))}
             >
               <button
                 type="button"
@@ -1197,6 +1200,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                       file.path,
                     )
                   }
+                  {...middleClick(() => void close(file.path))}
                 >
                   <button
                     type="button"
