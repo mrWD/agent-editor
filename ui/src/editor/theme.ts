@@ -25,7 +25,7 @@ const frame = EditorView.theme(
       overflowX: 'hidden',
     },
     '.cm-content': { padding: '10px 0', caretColor: 'var(--accent)' },
-    '.cm-line': { padding: '0 16px 0 10px' },
+    '.cm-line': { padding: '0 16px 0 6px' },
     '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
     // The selection is drawn behind the text, and so behind the ground of every line: no line may have
     // a ground that lets nothing through. It is quieter while the editor does not have the keyboard.
@@ -42,10 +42,12 @@ const frame = EditorView.theme(
     '.cm-marks': { width: '34px' },
     '.cm-marks .cm-gutterElement': { display: 'flex', alignItems: 'center' },
     '.cm-lineNumbers .cm-gutterElement': { minWidth: '22px', padding: '0', textAlign: 'right' },
-    '.cm-activeLine': { backgroundColor: 'var(--veil-1)' },
-    '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--text)' },
-    '.cm-line-agent': { backgroundColor: 'var(--agent-tint)' },
-    '.cm-line-you': { backgroundColor: 'var(--you-tint)' },
+    // The ground of a line is one band with the columns left of it: a ground that began where the
+    // code begins left a strip in front of every line that read as a space.
+    '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'var(--veil-1)' },
+    '.cm-activeLineGutter': { color: 'var(--text)' },
+    '.cm-line-agent, .cm-gutter-agent': { backgroundColor: 'var(--agent-tint)' },
+    '.cm-line-you, .cm-gutter-you': { backgroundColor: 'var(--you-tint)' },
     '.cm-badge': {
       display: 'inline-block',
       borderRadius: '4px',
