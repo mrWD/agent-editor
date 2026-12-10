@@ -12,6 +12,12 @@
 //! fills in when the message is sent stays as it stands, and is listed. MJML
 //! is not HTML yet; it becomes HTML through the project's own `mjml`, when the
 //! project has it installed. Nothing else is run, and nothing is ever sent.
+//!
+//! Beside the template as it is written stands the message as a reader gets
+//! it: the same template with values put where it fills something in (see
+//! `fill`). The values are the user's, kept for the project.
+
+pub mod fill;
 
 use crate::gitops;
 use crate::server::AppState;
@@ -20,7 +26,7 @@ use anyhow::{Result, anyhow, bail};
 use base64::Engine;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
@@ -40,6 +46,9 @@ const MJML_LIMIT: Duration = Duration::from_secs(30);
 const CLIPPED_AT: usize = 102 * 1024;
 /// How many of the places a template fills in are listed.
 const MOST_PLACES: usize = 40;
+/// How long a value the user gives may be, and how many are kept for a project.
+const MAX_VALUE: usize = 20_000;
+const MOST_VALUES: usize = 500;
 
 /// The endings of the files a template of a message is written in, HTML first.
 const ENDINGS: [&str; 18] = [
@@ -443,6 +452,8 @@ pub struct Email {
     pub places: Vec<String>,
     /// Whether this is a part of a message: a layout is put around it when it is sent, and is not shown here.
     pub part: bool,
+    /// The message with values put in. `None` when the template fills nothing in, or there is no page.
+    pub filled: Option<fill::Filled>,
 }
 
 /// The project's own `mjml`, looked for from the folder of the template up to the folder of the task.
@@ -474,8 +485,46 @@ fn file_of(root: &Path, path: &str) -> Result<PathBuf> {
     Ok(real)
 }
 
-/// Reads one template: its page, what mail clients do to it, and what is filled in later.
-pub async fn read(root: &Path, path: &str) -> Result<Email> {
+/// A file of the project that a template names as its layout, or includes: looked for beside the
+/// template, then in each folder above it, then anywhere in the project under that name. Only a
+/// file written in a template language is read, and only inside the project.
+fn template_named(root: &Path, folder: &Path, name: &str) -> Option<(String, String)> {
+    let name = name.trim().replace('\\', "/");
+    let plain = name.trim_start_matches("./").trim_start_matches('/');
+    let lower = plain.to_lowercase();
+    if plain.is_empty() || !ENDINGS.iter().any(|ending| lower.ends_with(ending)) {
+        return None;
+    }
+    let inside = |place: PathBuf| {
+        let real = place.canonicalize().ok()?;
+        (real.starts_with(root) && real.is_file()).then_some(real)
+    };
+    let near =
+        folder.ancestors().take_while(|place| place.starts_with(root)).find_map(|place| inside(place.join(plain)));
+    let real = near.or_else(|| {
+        let ending = format!("/{lower}");
+        let walk = ignore::WalkBuilder::new(root).hidden(true).max_depth(Some(12)).build();
+        let mut found: Vec<PathBuf> = walk
+            .flatten()
+            .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+            .take(MOST_FILES)
+            .map(|entry| entry.into_path())
+            .filter(|file| file.to_string_lossy().replace('\\', "/").to_lowercase().ends_with(&ending))
+            .collect();
+        found.sort();
+        found.into_iter().find_map(inside)
+    })?;
+    if std::fs::metadata(&real).ok()?.len() > MAX_TEMPLATE {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&std::fs::read(&real).ok()?).into_owned();
+    let shown = real.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
+    Some((shown, text))
+}
+
+/// Reads one template: its page, what mail clients do to it, what is filled in later, and the page
+/// with the values of the user put in.
+pub async fn read(root: &Path, path: &str, values: &BTreeMap<String, String>) -> Result<Email> {
     let file = file_of(root, path)?;
     let folder = file.parent().unwrap_or(root).to_path_buf();
     let kind = kind_of(path);
@@ -491,6 +540,7 @@ pub async fn read(root: &Path, path: &str) -> Result<Email> {
         notes: Vec::new(),
         places: places.clone(),
         part: false,
+        filled: None,
     };
     let (html, made) = match kind {
         "mjml" => {
@@ -511,6 +561,13 @@ pub async fn read(root: &Path, path: &str) -> Result<Email> {
         }
         _ => (written.clone(), "as it is written"),
     };
+    let real_root = root.canonicalize()?;
+    let filled =
+        fill::fill(&html, values, &|name| template_named(&real_root, &folder, name)).map(|filled| fill::Filled {
+            part: !is_whole(&tags(&filled.html)),
+            html: with_pictures(&filled.html, root, &folder),
+            ..filled
+        });
     Ok(Email {
         path: path.to_string(),
         kind,
@@ -521,7 +578,18 @@ pub async fn read(root: &Path, path: &str) -> Result<Email> {
         made,
         places,
         part: !is_whole(&tags(&html)),
+        filled,
     })
+}
+
+fn values_key(project_id: &str) -> String {
+    format!("project.{project_id}.emails.values")
+}
+
+/// The values the user gave for the emails of a project, by the name a template has for each.
+fn values_of(manager: &crate::tasks::Manager, project_id: &str) -> BTreeMap<String, String> {
+    let kept = manager.store().setting(&values_key(project_id)).ok().flatten();
+    kept.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
 fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
@@ -534,12 +602,17 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
 /// - `emails.list { taskId }` gives `{ templates: [{ path, kind, change }], more, note }`: the templates,
 ///   the ones the task touched first; `more` is how many were left out of a very long list.
 /// - `emails.get { taskId, path }` gives one of them to be shown: `{ path, kind, html, needs, made,
-///   bytes, notes: [{ kind, text, danger }], places, part }`. `html` has the pictures of the project put
-///   in; `needs` says why there is no page when there is none.
+///   bytes, notes: [{ kind, text, danger }], places, part, filled }`. `html` has the pictures of the
+///   project put in; `needs` says why there is no page when there is none. `filled` is the same message
+///   with values put in: `{ html, asks: [{ key, kind, written, value }], layout, left, part }`, or
+///   null for a template that fills nothing in.
+/// - `emails.value { taskId, key, value }` keeps a value for the emails of the project, under the name a
+///   template has for it. No value, or an empty one, takes it away.
+/// - `emails.forget { taskId }` takes all of them away.
 pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<Value> {
     let manager = state.manager.clone();
     let task_id = text(params, "taskId")?.to_string();
-    let (place, _) = crate::runner::place_of(&manager, &task_id)?;
+    let (place, project_id) = crate::runner::place_of(&manager, &task_id)?;
     let root = place.root.clone();
     match method {
         "emails.has" => {
@@ -557,7 +630,35 @@ pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<V
             })
             .await?
         }
-        "emails.get" => Ok(serde_json::to_value(read(&root, text(params, "path")?).await?)?),
+        "emails.get" => {
+            let values = values_of(&manager, &project_id);
+            Ok(serde_json::to_value(read(&root, text(params, "path")?, &values).await?)?)
+        }
+        "emails.value" => {
+            let key = text(params, "key")?.trim();
+            if key.is_empty() || key.len() > 300 {
+                bail!("That is not the name of a place in a template");
+            }
+            let value = params.get("value").and_then(Value::as_str).filter(|value| !value.is_empty());
+            if value.is_some_and(|value| value.len() > MAX_VALUE) {
+                bail!("A value is at most 20,000 characters long");
+            }
+            let mut values = values_of(&manager, &project_id);
+            match value {
+                Some(value) => values.insert(key.to_string(), value.to_string()),
+                None => values.remove(key),
+            };
+            if values.len() > MOST_VALUES {
+                bail!("There are {MOST_VALUES} values for the emails of this project already. Take some away first.");
+            }
+            let kept = (!values.is_empty()).then(|| serde_json::to_string(&values)).transpose()?;
+            manager.store().set_setting(&values_key(&project_id), kept.as_deref())?;
+            Ok(json!({ "ok": true }))
+        }
+        "emails.forget" => {
+            manager.store().set_setting(&values_key(&project_id), None)?;
+            Ok(json!({ "ok": true }))
+        }
         other => bail!("Unknown method: {other}"),
     }
 }
