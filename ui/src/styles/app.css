@@ -799,6 +799,15 @@ textarea::placeholder {
   flex-direction: column;
   font-size: 13px;
 }
+/* The tree reaches to the foot of its pane: a right click under the last file is a click on the tree. */
+.tree-fill {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+.tree-fill > .tree {
+  flex: 1 0 auto;
+}
 /* Names are read, not lined up in columns: they are set in the interface's own face, as other editors do. */
 .tree-row {
   display: flex;
