@@ -5,6 +5,7 @@ import { core } from '../core/client';
 import {
   argsHint,
   argsProblem,
+  HERE_WORDS,
   isQueued,
   kindWord,
   matchingJobs,
@@ -41,6 +42,10 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
   /** The last run of each job that was looked at, and the command it was started with. */
   const [runs, setRuns] = createKept<Record<string, JobRun>>(`task:${taskId}:jobs.runs`, {});
   const [commands, setCommands] = createKept<Record<string, string>>(`task:${taskId}:jobs.commands`, {});
+  /** The jobs whose last run was made here, past their queue. */
+  const [ranHere, setRanHere] = createKept<Record<string, boolean>>(`task:${taskId}:jobs.here`, {});
+  /** The line of the kind on show for a run past the queue, as it is being typed. */
+  const [hereLine, setHereLine] = createSignal('');
   const [filter, setFilter] = createSignal('');
   const [problem, setProblem] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
@@ -151,7 +156,7 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
 
   const refusal = () => (job() ? argsProblem(job()!.kind, draft().args, draft().kwargs) : null);
 
-  const start = async () => {
+  const start = async (here = false) => {
     const one = job();
     if (!one || busy() || refusal()) return;
     setBusy(true);
@@ -159,8 +164,9 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
     setHanded(null);
     stopping.delete(one.id);
     try {
-      const started = await core.request<{ command: string }>('jobs.run', { taskId, id: one.id, ...draft() });
+      const started = await core.request<{ command: string }>('jobs.run', { taskId, id: one.id, ...draft(), here });
       setCommands((before) => ({ ...before, [one.id]: started.command }));
+      setRanHere((before) => ({ ...before, [one.id]: here }));
       await watch(one.id);
     } catch (error) {
       setProblem(said(error));
@@ -184,6 +190,7 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
 
   const openSettings = () => {
     setLine(found()?.settings[job()?.kind ?? ''] ?? '');
+    setHereLine(found()?.hereSettings?.[job()?.kind ?? ''] ?? '');
     setSetting(true);
   };
   const saveSettings = async () => {
@@ -192,6 +199,9 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
     setProblem(null);
     try {
       await core.request('jobs.set', { taskId, kind: one.kind, template: line() });
+      if (isQueued(one.kind)) {
+        await core.request('jobs.set', { taskId, kind: one.kind, template: hereLine(), here: true });
+      }
       setSetting(false);
       await load();
     } catch (error) {
@@ -331,6 +341,17 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
                         Stop
                       </button>
                     </Show>
+                    <Show when={isQueued(one().kind) && !run()?.running}>
+                      <button
+                        type="button"
+                        class="btn ghost"
+                        title="Calls the job itself in this terminal: no worker, no queue"
+                        disabled={busy() || refusal() !== null}
+                        onClick={() => void start(true)}
+                      >
+                        Run here, past the queue
+                      </button>
+                    </Show>
                     <Show when={refusal()}>
                       <span class="fine">{refusal()}.</span>
                     </Show>
@@ -370,6 +391,21 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
                           : 'It stands for the name of the job as {name} and for the rest of the command line as {tail}.'}{' '}
                         Leave it empty to use the line shown. Kept for the project.
                       </p>
+                      <Show when={isQueued(one().kind)}>
+                        <label for={`jobs-here-${taskId}`}>The command line that runs one here, past the queue</label>
+                        <input
+                          id={`jobs-here-${taskId}`}
+                          class="field mono"
+                          spellcheck={false}
+                          placeholder={found()?.hereTemplates?.[one().kind] ?? ''}
+                          value={hereLine()}
+                          onInput={(event) => setHereLine(event.currentTarget.value)}
+                        />
+                        <p class="fine">
+                          The same words stand for the same things; the arguments also reach it as AE_ARGS and AE_KWARGS
+                          in its environment.
+                        </p>
+                      </Show>
                       <span class="api-setup-end">
                         <button type="submit" class="btn small">
                           Save
@@ -381,7 +417,9 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
                     </form>
                   </Show>
                   <Show when={isQueued(one().kind)}>
-                    <p class="fine">{workerWords(worker())}</p>
+                    <p class="fine">
+                      {workerWords(worker())} {HERE_WORDS}
+                    </p>
                   </Show>
 
                   <Show when={run() && (run()!.running || run()!.exit !== null || run()!.stopped)}>
@@ -394,6 +432,9 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
                             </span>
                           )}
                         </Show>
+                        <Show when={ranHere()[one().id]}>
+                          <span class="tag">run here, past the queue</span>
+                        </Show>
                         <span class="grow" />
                         <Show when={handed()}>
                           <span class="fine">It goes along with your next message.</span>
@@ -402,7 +443,12 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
                           type="button"
                           class="btn small"
                           onClick={() => {
-                            const made = runForAgent(one(), commands()[one().id] ?? one().name, run()!);
+                            const made = runForAgent(
+                              one(),
+                              commands()[one().id] ?? one().name,
+                              run()!,
+                              ranHere()[one().id] === true,
+                            );
                             addShown(taskId, made.title, made.text);
                             setHanded(made.title);
                           }}
