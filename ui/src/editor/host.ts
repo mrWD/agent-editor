@@ -23,6 +23,7 @@ import {
 import { editing, onEditing, type Editing } from '../core/editing';
 import type { Run } from '../core/store';
 import { completionKeys } from './accept';
+import { folding } from './folding';
 import type { Language } from './languages';
 import { agentLineCount, authorsField, authorsFromRuns, fromOutside, marks, setAuthors } from './marks';
 import { graphite } from './theme';
@@ -82,6 +83,7 @@ export class EditorHost {
     this.base = [
       marks(options.short),
       lineNumbers(),
+      folding(),
       highlightActiveLineGutter(),
       history(),
       drawSelection(),
