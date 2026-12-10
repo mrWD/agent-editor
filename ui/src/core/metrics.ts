@@ -16,6 +16,8 @@ export type MetricRow = {
 export type MetricFile = {
   path: string;
   change: 'added' | 'modified' | 'deleted' | null;
+  /** Where the numbers of the base come from: git, or a run of the command on the base. */
+  before: 'git' | 'run' | null;
   /** The numbers that differ, or stand on one side only. */
   rows: MetricRow[];
   /** How many numbers are the same on both sides. */
@@ -53,7 +55,39 @@ export type TableFile = {
   head: string[][];
 };
 
-export type MetricsState = { metrics: MetricFile[]; tables: TableFile[]; note: string | null };
+/** One run of the command that writes the numbers, on one side. */
+export type MetricsRun = {
+  command: string;
+  /** When it was started, in milliseconds. */
+  at: number;
+  /** The code it ended with. `null` while it runs, and for one that was stopped. */
+  exit: number | null;
+};
+
+/** The command that writes the numbers, and its last run on each side. */
+export type MetricsCommand = {
+  /** The command that would run: the project's own, or the one found in it. `null` when there is none. */
+  command: string | null;
+  /** The one the project named itself, or "". */
+  own: string;
+  /** The one found in the project, with where. */
+  found: { command: string; from: string } | null;
+  task: MetricsRun | null;
+  base: MetricsRun | null;
+  /** Whether the numbers of the base are those a run on the base wrote. */
+  beforeFromRun: boolean;
+  /** The commit the base is, in short. `null` for a task without a base. */
+  commit: string | null;
+};
+
+export type MetricsState = {
+  metrics: MetricFile[];
+  tables: TableFile[];
+  note: string | null;
+  run: MetricsCommand;
+};
+
+export type Side = 'task' | 'base';
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 const maybe = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
@@ -84,6 +118,26 @@ function readShape(raw: unknown): Shape | null {
   return { rows: count(data.rows), columns: count(data.columns), cut: data.cut === true };
 }
 
+function readRun(raw: unknown): MetricsRun | null {
+  if (raw === null || typeof raw !== 'object') return null;
+  const data = raw as Record<string, unknown>;
+  return { command: text(data.command), at: count(data.at), exit: maybe(data.exit) };
+}
+
+function readCommand(raw: unknown): MetricsCommand {
+  const data = (raw ?? {}) as Record<string, unknown>;
+  const found = (data.found ?? null) as Record<string, unknown> | null;
+  return {
+    command: text(data.command) || null,
+    own: text(data.own),
+    found: found && text(found.command) ? { command: text(found.command), from: text(found.from) } : null,
+    task: readRun(data.task),
+    base: readRun(data.base),
+    beforeFromRun: data.beforeFromRun === true,
+    commit: text(data.commit) || null,
+  };
+}
+
 export function readMetrics(raw: unknown): MetricsState {
   const data = (raw ?? {}) as Record<string, unknown>;
   const metrics = list(data.metrics)
@@ -91,6 +145,7 @@ export function readMetrics(raw: unknown): MetricsState {
     .map((one): MetricFile => ({
       path: text(one.path),
       change: changeOf(one.change),
+      before: one.before === 'git' || one.before === 'run' ? one.before : null,
       rows: list(one.rows)
         .filter((row) => text(row.name))
         .map((row): MetricRow => ({
@@ -125,7 +180,7 @@ export function readMetrics(raw: unknown): MetricsState {
         .filter((row): row is unknown[] => Array.isArray(row))
         .map((row) => row.map((cell) => (typeof cell === 'string' ? cell : String(cell ?? '')))),
     }));
-  return { metrics, tables, note: text(data.note) || null };
+  return { metrics, tables, note: text(data.note) || null, run: readCommand(data.run) };
 }
 
 /** A number as it is read: whole when it is whole, otherwise with the four digits that say something. */
@@ -159,6 +214,31 @@ export const fileChangeWord: Record<NonNullable<MetricFile['change']>, string> =
   modified: 'changed by this task',
   deleted: 'removed by this task',
 };
+
+/** What is said of the command before it is run: which it is, and where it was found. */
+export function commandWords(run: MetricsCommand): string {
+  if (run.own) return 'The command this project names for it.';
+  if (run.found) return `Found in the project: ${run.found.from}. Name another to use that instead.`;
+  return 'No command was found in the project. Name the one that writes its numbers: what evaluates the model, or runs the query.';
+}
+
+/** How the last run on a side stands, in a few words. Empty when it never ran. */
+export function runSaid(run: MetricsRun | null, clock: (at: number) => string): string {
+  if (!run) return '';
+  if (run.exit === null) return `started at ${clock(run.at)}, and has no end that is known`;
+  return run.exit === 0
+    ? `ran at ${clock(run.at)} and ended well`
+    : `ran at ${clock(run.at)} and ended with code ${run.exit}`;
+}
+
+/** Where the numbers of the base come from, said once above the files. */
+export function beforeWords(state: MetricsState): string {
+  if (state.note) return state.note;
+  if (state.run.beforeFromRun) {
+    return 'The numbers of the base are those the command wrote when it ran on the base: a copy of the project as it was where this branch left it. The numbers of the task are what its folder holds now.';
+  }
+  return 'What the files hold where this branch left its base, and what they hold now. They are read as they are, so a number is as fresh as the run that wrote it. A file that is not kept in git has no base to stand beside until the command that writes it has run on the base.';
+}
 
 /** "3 of its numbers are the same": what is not listed of a file of metrics. */
 export function sameWords(file: MetricFile): string {
@@ -202,7 +282,9 @@ export function statsWords(stats: ColumnStats | null): string {
 /** The metrics of a file on both sides as text for the agent. */
 export function metricsForAgent(file: MetricFile): { title: string; text: string } {
   const lines = [
-    `The numbers in ${file.path}${file.change ? ` (${fileChangeWord[file.change]})` : ''}, where this branch left its base and now. Read from the file; nothing was run.`,
+    file.before === 'run'
+      ? `The numbers in ${file.path}, in the base and in the task. Those of the base are what the command that writes them wrote when it ran on a copy of the base.`
+      : `The numbers in ${file.path}${file.change ? ` (${fileChangeWord[file.change]})` : ''}, where this branch left its base and now. Read from the file; nothing was run.`,
     '',
   ];
   for (const row of file.rows) {
