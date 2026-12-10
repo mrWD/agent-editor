@@ -784,6 +784,25 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             manager.load_warns_new(&task.row.id);
             Ok(json!(task))
         }
+        "tasks.open" => {
+            // A task nobody but the user works on: no agent is started.
+            let place = match params.get("place").and_then(Value::as_str).unwrap_or("folder") {
+                "folder" => crate::byhand::Place::Folder,
+                "branch" => crate::byhand::Place::NewBranch(
+                    params
+                        .get("branch")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string),
+                ),
+                "worktree" => crate::byhand::Place::Worktree(text_param(params, "path")?.to_string()),
+                other => bail!("Unknown place to work in: {other}"),
+            };
+            let title = params.get("title").and_then(Value::as_str).unwrap_or_default();
+            Ok(json!(manager.open_by_hand(text_param(params, "projectId")?, title, place).await?))
+        }
+        "projects.places" => Ok(json!(manager.places(text_param(params, "projectId")?).await?)),
         "setup.start" => {
             // An agent sets the editor up: it is told to follow the guide, then what the user said about their team.
             let told = params.get("text").and_then(Value::as_str).unwrap_or_default().trim();

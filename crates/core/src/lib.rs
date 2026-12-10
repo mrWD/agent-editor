@@ -9,6 +9,7 @@ pub mod agents;
 pub mod api;
 pub mod automations;
 pub mod awake;
+pub mod byhand;
 pub mod changes;
 pub mod checkpoints;
 pub mod checks;

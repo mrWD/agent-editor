@@ -1133,6 +1133,9 @@ impl Manager {
             bail!("The message is empty");
         }
         let row = self.store.task(task_id)?;
+        if row.agent_id == crate::byhand::BY_HAND {
+            bail!("Nobody is working on this task. Hand it to an agent first, then say what it should do.");
+        }
         if self.in_terminal(&row) {
             if !pictures.is_empty() {
                 let name =
