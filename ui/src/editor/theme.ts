@@ -27,8 +27,12 @@ const frame = EditorView.theme(
     '.cm-content': { padding: '10px 0', caretColor: 'var(--accent)' },
     '.cm-line': { padding: '0 16px 0 10px' },
     '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
-    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection':
-      { backgroundColor: 'var(--selection)' },
+    // The selection is drawn behind the text, and so behind the ground of every line: no line may have
+    // a ground that lets nothing through. It is quieter while the editor does not have the keyboard.
+    '.cm-selectionBackground': { backgroundColor: 'var(--selection-idle)' },
+    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-content ::selection': {
+      backgroundColor: 'var(--selection)',
+    },
     '.cm-gutters': {
       backgroundColor: 'transparent',
       color: 'var(--text-3)',
@@ -41,7 +45,7 @@ const frame = EditorView.theme(
     '.cm-activeLine': { backgroundColor: 'var(--veil-1)' },
     '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--text)' },
     '.cm-line-agent': { backgroundColor: 'var(--agent-tint)' },
-    '.cm-line-you': { backgroundColor: 'var(--raised)' },
+    '.cm-line-you': { backgroundColor: 'var(--you-tint)' },
     '.cm-badge': {
       display: 'inline-block',
       borderRadius: '4px',

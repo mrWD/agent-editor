@@ -36,7 +36,11 @@
   --veil-2: rgba(255, 255, 255, 0.05);
   --veil-3: rgba(255, 255, 255, 0.08);
   --veil-4: rgba(255, 255, 255, 0.1);
-  --selection: rgba(245, 181, 68, 0.22);
+  /* Selected code, with the keyboard in the editor and without. Both are see-through, as are the
+     tints of lines: the selection is drawn behind the lines and has to show through them. */
+  --selection: rgba(245, 181, 68, 0.3);
+  --selection-idle: rgba(255, 255, 255, 0.15);
+  --you-tint: rgba(160, 180, 230, 0.09);
   --scrim: rgba(8, 10, 13, 0.68);
 
   /* Code: four colours and two greys. */
@@ -8257,7 +8261,9 @@ button.picked-source:hover {
   --veil-2: rgba(0, 0, 0, 0.04);
   --veil-3: rgba(0, 0, 0, 0.07);
   --veil-4: rgba(0, 0, 0, 0.1);
-  --selection: rgba(200, 130, 20, 0.26);
+  --selection: rgba(200, 130, 20, 0.3);
+  --selection-idle: rgba(0, 0, 0, 0.12);
+  --you-tint: rgba(0, 0, 0, 0.035);
   --scrim: rgba(40, 42, 46, 0.45);
 
   --syn-keyword: #a8327a;
