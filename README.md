@@ -213,11 +213,23 @@ wrote or changed a table.
   rows have nothing in it. A column the task added or dropped is marked.
   The first rows of the table, as the task left it, are a press away.
 
-Nothing is run, so a number is as fresh as the run that wrote it, and a file
-that is not kept in git has no base to stand beside: its numbers are shown
-for the task alone. **Show it to the agent** puts the numbers of a file, or
-a table with the columns that differ, before the agent with your next
-message.
+Nothing is run by reading, so a number is as fresh as the run that wrote
+it. And most of what a run writes is not kept in git, so a file of that kind
+has no base to stand beside. For that, the view has **the command that
+writes the numbers**: the one the project names there, or, until it names
+one, one found in the project (a script `eval`, `evaluate`, `metrics` or
+`score` of its `package.json`, or the command of the stage of its `dvc.yaml`
+that lists metrics). **Run on the task** runs it in the folder of the task,
+**Run on the base** in a copy of the project as it was where the branch left
+its base, the same copy Perf builds in; both in a terminal of the task,
+with what they print a press away. Once the command has run on the base,
+the numbers of the base are those that run wrote, for every file, and the
+files git is told to ignore are read as well. The copy of the base has no
+environment of its own: a command that needs one (a virtual environment,
+data that is not in git) has to make it, or be told where it is.
+
+**Show it to the agent** puts the numbers of a file, or a table with the
+columns that differ, before the agent with your next message.
 
 ## A service in Preview
 

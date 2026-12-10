@@ -4944,6 +4944,29 @@ button.api-change-op:hover {
 .metrics-says {
   max-width: 90ch;
 }
+/* The command, where it is named, and the two buttons that run it. */
+.metrics-command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.metrics-command .field {
+  flex: 1 1 260px;
+  max-width: 520px;
+  min-width: 0;
+}
+.metrics-run summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.metrics-run[open] summary {
+  margin-bottom: 6px;
+}
 .metrics-part {
   display: flex;
   flex-direction: column;

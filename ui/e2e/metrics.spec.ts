@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test, unique, writeIn, type App, type Project } from './support/fixtures';
 
@@ -134,6 +134,82 @@ test.describe('The numbers and the tables a task changes, beside those of the ba
     const card = app.conversation.getByRole('region', { name: 'From the preview: the table data/predictions.csv' });
     await expect(card).toContainText('Before: 3 rows, 3 columns.');
     await expect(card).toContainText('- model is new: 1 value');
+  });
+
+  test('MT-06 MT-07 the command that writes the numbers is run on the task and on a copy of the base, and numbers git does not keep get their "before"', async ({
+    app,
+    core,
+    project,
+  }) => {
+    // The "model" is a number in a file; the "evaluation" writes it into a folder git is told to ignore.
+    const shop = await project({ scripts: { eval: 'node eval.mjs' } });
+    shop.write(
+      'eval.mjs',
+      [
+        "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
+        "mkdirSync('out', { recursive: true });",
+        "const accuracy = Number(readFileSync('model.txt', 'utf8'));",
+        "writeFileSync('out/metrics.json', JSON.stringify({ accuracy, rows: 100 }));",
+        "console.log('evaluated at ' + accuracy);",
+        '',
+      ].join('\n'),
+    );
+    shop.write('model.txt', '0.9\n');
+    shop.write('.gitignore', 'node_modules/\nignored.log\nout/\n');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'An evaluation']);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    writeIn(folder, 'model.txt', '0.93\n');
+    await app.showView('Preview');
+    // The project has a command that writes numbers, so there is something to look at before any number is there.
+    await kinds(app).getByRole('button', { name: 'Metrics', exact: true }).click();
+    const view = app.page.getByRole('region', { name: 'Preview', exact: true });
+    const run = view.getByRole('region', { name: 'The command that writes the numbers' });
+    await expect(run).toContainText('Found in the project: the script eval of package.json.');
+    await expect(run).toContainText('It runs npm run eval when you press a button');
+    const metrics = view.getByRole('region', { name: 'Metrics' });
+    await expect(metrics).toContainText('No file of metrics was found');
+
+    // On the task: its numbers are there, with nothing to stand beside.
+    await run.getByRole('button', { name: 'Run on the task' }).click();
+    const file = metrics.locator('.metrics-list > li').filter({ hasText: 'out/metrics.json' });
+    const row = (name: string) => file.getByRole('row', { name: new RegExp(`^${name}`) }).getByRole('cell');
+    await expect(row('accuracy')).toHaveText(['', '0.93', '']);
+    await expect(run).toContainText(/On the task: ran at \d\d:\d\d and ended well/);
+    await expect(view).toContainText(
+      'has no base to stand beside until the command that writes it has run on the base',
+    );
+
+    // On the base: the same command in a copy of the project as it was, and its numbers are the "before".
+    await run.getByRole('button', { name: 'Run on the base' }).click();
+    await expect(row('accuracy')).toHaveText(['0.9', '0.93', '+0.03 (+3.3%) better']);
+    await expect(file).toContainText('1 more number is the same.');
+    await expect(view).toContainText('The numbers of the base are those the command wrote when it ran on the base');
+    const copy = path.join(core.dataDir, 'perf', taskId, 'base');
+    expect(readFileSync(path.join(copy, 'model.txt'), 'utf8')).toBe('0.9\n');
+    expect(JSON.parse(readFileSync(path.join(copy, 'out', 'metrics.json'), 'utf8'))).toEqual({
+      accuracy: 0.9,
+      rows: 100,
+    });
+
+    // What it printed is a press away, and the numbers go to the agent saying where the "before" is from.
+    await run.getByText(/^On the base: ran at/).click();
+    await expect(run.getByLabel('What the command printed on the base')).toContainText('evaluated at 0.9');
+    await file.getByRole('button', { name: 'Show it to the agent' }).click();
+    const card = app.conversation.getByRole('region', { name: 'From the preview: the numbers in out/metrics.json' });
+    await expect(card).toContainText(
+      'Those of the base are what the command that writes them wrote when it ran on a copy of the base.',
+    );
+    await expect(card).toContainText('- accuracy: 0.9 before, 0.93 now (+0.03 (+3.3%), better)');
+
+    // A command of the project's own takes the place of the one that was found.
+    const named = run.getByRole('textbox', { name: 'The command that writes the numbers' });
+    await named.fill('node eval.mjs');
+    await named.press('Enter');
+    await expect(run).toContainText('The command this project names for it.');
+    await expect(run).toContainText('It runs node eval.mjs when you press a button');
   });
 
   test('MT-05 a project with no numbers is offered the view once the task writes a table, and a removed file of metrics says what it held', async ({

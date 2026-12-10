@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  beforeWords,
+  commandWords,
   deltaWords,
   metricsForAgent,
   numberWords,
   readMetrics,
+  runSaid,
   sameWords,
   shapeWords,
   statsWords,
@@ -84,7 +87,50 @@ describe('the numbers and the tables of a task', () => {
       task: stats({ distinct: 1 }),
       change: 'added',
     });
-    expect(readMetrics(null)).toEqual({ metrics: [], tables: [], note: null });
+    const none = { command: null, own: '', found: null, task: null, base: null, beforeFromRun: false, commit: null };
+    expect(readMetrics(null)).toEqual({ metrics: [], tables: [], note: null, run: none });
+    expect(state.metrics[0]!.before).toBeNull();
+    expect(
+      readMetrics({
+        metrics: [
+          { path: 'a.json', before: 'run' },
+          { path: 'b.json', before: 'elsewhere' },
+        ],
+      }).metrics.map((file) => file.before),
+    ).toEqual(['run', null]);
+  });
+
+  it('reads the command that writes the numbers and says where it is from and how it ran', () => {
+    const clock = (at: number) => `t${at}`;
+    const state = readMetrics({
+      run: {
+        command: 'npm run eval',
+        own: '',
+        found: { command: 'npm run eval', from: 'the script eval of package.json' },
+        task: { command: 'npm run eval', at: 5, exit: 0 },
+        base: { command: 'npm run eval', at: 7, exit: null, commit: 'abc' },
+        beforeFromRun: false,
+        commit: 'abc1234',
+      },
+    });
+    expect(state.run.found).toEqual({ command: 'npm run eval', from: 'the script eval of package.json' });
+    expect(commandWords(state.run)).toBe(
+      'Found in the project: the script eval of package.json. Name another to use that instead.',
+    );
+    expect(commandWords({ ...state.run, own: 'sh eval.sh' })).toBe('The command this project names for it.');
+    expect(commandWords(readMetrics(null).run)).toContain('No command was found in the project.');
+    expect(runSaid(state.run.task, clock)).toBe('ran at t5 and ended well');
+    expect(runSaid({ ...state.run.task!, exit: 4 }, clock)).toBe('ran at t5 and ended with code 4');
+    expect(runSaid(state.run.base, clock)).toBe('started at t7, and has no end that is known');
+    expect(runSaid(null, clock)).toBe('');
+    // Where the "before" comes from is said once, above the files.
+    expect(beforeWords(state)).toContain(
+      'has no base to stand beside until the command that writes it has run on the base',
+    );
+    expect(beforeWords({ ...state, run: { ...state.run, beforeFromRun: true } })).toContain(
+      'those the command wrote when it ran on the base',
+    );
+    expect(beforeWords({ ...state, note: 'This task has no base branch.' })).toBe('This task has no base branch.');
   });
 
   it('says a number the way it is read', () => {
@@ -143,6 +189,9 @@ describe('the numbers and the tables of a task', () => {
       ].join('\n'),
     });
     expect(metricsForAgent(state.metrics[1]!).text).toContain('Its 2 numbers are the same as in the base.');
+    expect(metricsForAgent({ ...state.metrics[0]!, before: 'run' }).text).toContain(
+      'Those of the base are what the command that writes them wrote when it ran on a copy of the base.',
+    );
   });
 
   it('says a table to the agent by its shape and the columns that differ', () => {
