@@ -240,6 +240,26 @@ things to look at, next to Web and the two devices.
   task added or changed; "All" above it brings the whole API back, with what
   the task touched first.
 
+  A service that gives no such description may speak **GraphQL**. It is then
+  asked for its schema with the introspection query, at `/graphql` (or at the
+  path given under Set up, in the same field as the place of a description),
+  and every field of its query and mutation types is an operation. They all
+  go by `POST` to one path, so the list shows them by what they are, `query
+  orders` or `mutation placeOrder`. In place of the blanks of a path and a
+  body, the request is a **document**, written for you with the field's
+  arguments as variables and what it gives picked two levels down, and its
+  **variables** as JSON: the ones the field cannot do without start empty,
+  the others are left out. A service of GraphQL says "no" with status 200
+  and `errors` in the body; such an answer is shown as a failure, in the
+  service's own words. Contract compares the two schemas, the task's and the
+  one of a service that runs the base branch: a field or an argument that is
+  gone, an argument that is now needed, another type, a new value. A change
+  of a type is said once, under the type, and the operations that give or
+  take it are marked. In a set a request of GraphQL goes by what it asks, and
+  a query counts as a reading though it goes by `POST`. A service with
+  introspection turned off is said to have it off; a schema kept as a file
+  (`schema.graphql`) is not read, and neither are subscriptions.
+
   A change that makes a service faster has two things to show: that it is
   faster, and that it answers as before. For the first, **Send** can send a
   request 5, 10, 20 or 50 times and say the middle time and how far the times
@@ -897,7 +917,9 @@ was tried by hand: started with a message, its question about the folder
 answered in the terminal, a second message of two lines typed into it); the
 views for a service against a real project in FastAPI, Django or Rails (the
 API view is tested against a server of the tests' own that describes itself
-as FastAPI does; the reading of migrations and the finding of jobs, on files
+as FastAPI does, and against one that answers the introspection query with a
+schema written for the tests in the form the GraphQL specification gives: no
+real GraphQL server was asked; the reading of migrations and the finding of jobs, on files
 written for the tests; a job was never put on a real Celery queue); a
 database in a real container (Docker is off on this Mac; the tests use a
 stand-in that answers as `psql` in a container would) and MySQL at all (its
