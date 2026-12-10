@@ -107,6 +107,53 @@ test.describe('The background jobs of a task', () => {
     await expect(run.locator('.tag')).toHaveText('Ended with code 3');
   });
 
+  test('JB-05 a job of a queue is run here, past its queue, by a line of its own, and the run says so', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ worker: true });
+    withTasks(shop);
+    const view = await openJobs(app, shop);
+    await view
+      .getByRole('navigation', { name: 'The jobs of the project' })
+      .getByRole('button', { name: /^shop\.tasks\.send_receipt/ })
+      .click();
+    const job = view.getByRole('region', { name: 'Job', exact: true });
+    await job.getByLabel('Arguments, a JSON list').fill('[42]');
+    // What running it here means is said beside the button, before anything runs.
+    await expect(job).toContainText('Run here calls the job itself in this terminal, past its queue');
+    await expect(job).toContainText('What the queue would do for it, such as retries and delays, does not happen.');
+
+    // The line that runs one here is the function itself, called by Python; the project can name its own.
+    await job.getByRole('button', { name: 'How it is started' }).click();
+    const setup = job.getByRole('form', { name: 'How jobs of this kind are started' });
+    const here = setup.getByLabel('The command line that runs one here, past the queue');
+    await expect(here).toHaveAttribute(
+      'placeholder',
+      /from \{module\} import \{function\} as job; print\(job\.apply\(args=/,
+    );
+    await here.fill('echo "done here: {name} $AE_ARGS"');
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await expect(setup).toHaveCount(0);
+
+    await job.getByRole('button', { name: 'Run here, past the queue' }).click();
+    const run = job.getByRole('region', { name: 'The run' });
+    await expect(run.locator('.tag')).toHaveText(['Ended well', 'run here, past the queue']);
+    await expect(run).toContainText('$ echo "done here: shop.tasks.send_receipt $AE_ARGS"');
+    await expect(run.getByLabel('What the job printed')).toHaveText('done here: shop.tasks.send_receipt [42]');
+    // The line for the queue is still the queue's: naming one for here did not touch it.
+    await job.getByRole('button', { name: 'How it is started' }).click();
+    await expect(setup.getByLabel('The command line of every celery task')).toHaveValue('');
+    await expect(here).toHaveValue('echo "done here: {name} $AE_ARGS"');
+    await setup.getByRole('button', { name: 'Cancel' }).click();
+
+    // It goes to the agent saying that it was run past the queue.
+    await run.getByRole('button', { name: 'Show it to the agent' }).click();
+    const card = app.conversation.getByRole('region', { name: 'From the preview: shop.tasks.send_receipt ran' });
+    await expect(card).toContainText('Run here, past its queue: the job itself was called, with no worker.');
+    await expect(card).toContainText('done here: shop.tasks.send_receipt [42]');
+  });
+
   test('JB-03 a script that is a job takes the rest of its command line, and a run that goes on can be stopped', async ({
     app,
     project,
