@@ -59,6 +59,7 @@ import {
   watchFiles,
 } from '../core/store';
 import { filesToRead, foldersToRead, oneAtATime, type DiskBatch } from '../core/disk';
+import { foldersTo, landsIn, type TreeEntry } from '../core/treeMove';
 import {
   bottomHeight,
   bottomOpen,
@@ -183,6 +184,28 @@ function FileTree(props: {
   const [armed, setArmed] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   let nameEl: HTMLInputElement | undefined;
+  let treeEl: HTMLDivElement | undefined;
+  // The row that was pressed last, or the file that is open: what "New file" and "New folder" at
+  // the head of the tree make their entry next to. Nothing picked: they make it in the top folder.
+  const [picked, setPicked] = createSignal<TreeEntry | null>(null);
+  createEffect(() => {
+    const open = props.current;
+    if (open) setPicked({ path: open, isDir: false });
+  });
+  /** Where a new entry made from the head of the tree goes. */
+  const madeIn = () => {
+    const row = picked();
+    // What was picked may be gone since: then there is nothing to make it next to.
+    const listed = row && folders[parentOf(row.path)]?.entries.some((entry) => entry.path === row.path);
+    return landsIn(row && (listed || !folders[parentOf(row.path)]) ? row : null);
+  };
+  /** Opens a folder and every folder on the way to it. */
+  const openTo = (folder: string) => {
+    for (const path of foldersTo(folder)) {
+      if (!folders[path]) void load(path);
+      else setFolders(path, 'open', true);
+    }
+  };
 
   const load = async (path: string, quiet = false) => {
     if (!quiet) setFolders(path, { entries: [], open: true, loading: true, problem: null });
@@ -278,11 +301,8 @@ function FileTree(props: {
     setArmed(null);
     setName(value);
     setNaming(next);
-    // A new entry is typed inside its folder, so the folder has to be open.
-    if (next.kind !== 'rename' && next.at !== '') {
-      if (!folders[next.at]) void load(next.at);
-      else setFolders(next.at, 'open', true);
-    }
+    // A new entry is typed inside its folder, so the folder has to be open, and those it is in too.
+    if (next.kind !== 'rename') openTo(next.at);
   };
   const stopNaming = () => {
     setNaming(null);
@@ -399,10 +419,15 @@ function FileTree(props: {
                       <button
                         type="button"
                         class="tree-row"
+                        classList={{ picked: entry.isDir && picked()?.path === entry.path }}
                         style={{ 'padding-left': indent(depth) }}
                         aria-current={entry.path === props.current ? 'true' : undefined}
                         aria-expanded={entry.isDir ? Boolean(folders[entry.path]?.open) : undefined}
-                        onClick={() => (entry.isDir ? toggle(entry.path) : props.onOpen(entry.path))}
+                        onClick={() => {
+                          setPicked({ path: entry.path, isDir: entry.isDir });
+                          if (entry.isDir) toggle(entry.path);
+                          else props.onOpen(entry.path);
+                        }}
                       >
                         {/* A file keeps the twisty's room empty, so names of one level start on one line. */}
                         <Show when={entry.isDir} fallback={<span class="tree-twisty" />}>
@@ -425,6 +450,14 @@ function FileTree(props: {
                             onClick={() => startNaming({ kind: 'file', at: entry.path }, '')}
                           >
                             <Icon.Plus />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`New folder in ${entry.path}`}
+                            title="New folder in this folder"
+                            onClick={() => startNaming({ kind: 'folder', at: entry.path }, '')}
+                          >
+                            <Icon.FolderPlus />
                           </button>
                         </Show>
                         <button
@@ -455,7 +488,11 @@ function FileTree(props: {
                 </Show>
                 <Show when={entry.isDir && folders[entry.path]?.open}>
                   {/* The line down the side shows how far the folder reaches. */}
-                  <div class="tree-inside" style={{ '--guide': `${TREE_EDGE + depth * TREE_STEP + 7}px` }}>
+                  <div
+                    class="tree-inside"
+                    data-folder={entry.path}
+                    style={{ '--guide': `${TREE_EDGE + depth * TREE_STEP + 7}px` }}
+                  >
                     {level(entry.path, depth + 1)}
                   </div>
                 </Show>
@@ -468,7 +505,14 @@ function FileTree(props: {
   );
 
   return (
-    <div class="tree">
+    <div
+      class="tree"
+      ref={treeEl}
+      onClick={(event) => {
+        // A press on the empty ground of the tree picks nothing: what is made next goes to the top folder.
+        if (event.target === event.currentTarget) setPicked(null);
+      }}
+    >
       <div class="tree-tools">
         <span class="tree-root" title={projectName()}>
           {projectName()}
@@ -476,16 +520,16 @@ function FileTree(props: {
         <button
           type="button"
           aria-label="New file"
-          title="New file"
-          onClick={() => startNaming({ kind: 'file', at: '' }, '')}
+          title={madeIn() === '' ? 'New file' : `New file in ${madeIn()}`}
+          onClick={() => startNaming({ kind: 'file', at: madeIn() }, '')}
         >
           <Icon.FilePlus />
         </button>
         <button
           type="button"
           aria-label="New folder"
-          title="New folder"
-          onClick={() => startNaming({ kind: 'folder', at: '' }, '')}
+          title={madeIn() === '' ? 'New folder' : `New folder in ${madeIn()}`}
+          onClick={() => startNaming({ kind: 'folder', at: madeIn() }, '')}
         >
           <Icon.FolderPlus />
         </button>
@@ -1105,7 +1149,7 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
             <Icon.SideLeft />
           </button>
         </div>
-        <div style={{ display: listing() === 'all' ? undefined : 'none' }}>
+        <div class="tree-fill" style={{ display: listing() === 'all' ? undefined : 'none' }}>
           <FileTree
             task={props.task}
             current={current()}
