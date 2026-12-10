@@ -16,20 +16,24 @@
 //!   each with how many rows and which columns it has on both sides, what each
 //!   column holds, and its first rows (see [`table`]).
 //!
-//! Nothing is run. A file that is not kept in git has no "before" here: its
-//! numbers are shown for the task alone.
+//! Nothing is run by reading. A file that is not kept in git has no "before"
+//! in git: its numbers are shown for the task alone, until the command that
+//! writes them was run on the base as well (see [`run`]).
 
+pub mod run;
 pub mod table;
 
 use crate::gitops;
 use crate::runner;
 use crate::server::AppState;
 use crate::tasks::Manager;
+use crate::terminals::Terminals;
 use anyhow::{Result, anyhow, bail};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use table::Table;
 
 /// How many files of a project are looked at, and how many of each kind are read.
@@ -85,8 +89,21 @@ fn dvc_metrics(text: &str) -> Vec<String> {
 
 /// The files of a project that hold metrics, by name and by what its `dvc.yaml` says; and, apart,
 /// every file a `dvc.yaml` lists, there or not: one the task removed is still a file of metrics.
-fn metric_files(root: &Path) -> (Vec<String>, Vec<String>) {
-    let walk = ignore::WalkBuilder::new(root).hidden(true).max_depth(Some(10)).build();
+///
+/// With `ignored`, the files git is told to ignore are looked at as well: what a run writes is
+/// usually among them. What is installed, not written, is still passed over.
+fn metric_files(root: &Path, ignored: bool) -> (Vec<String>, Vec<String>) {
+    let installed = ["node_modules", "vendor", "venv", "env", "target", "__pycache__", "site-packages"];
+    let walk = ignore::WalkBuilder::new(root)
+        .hidden(true)
+        .max_depth(Some(10))
+        .git_ignore(!ignored)
+        .git_global(!ignored)
+        .git_exclude(!ignored)
+        .ignore(!ignored)
+        .parents(!ignored)
+        .filter_entry(move |entry| !installed.contains(&entry.file_name().to_string_lossy().as_ref()))
+        .build();
     let all: Vec<String> = walk
         .flatten()
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
@@ -148,6 +165,10 @@ pub fn numbers(path: &str, text: &str) -> Option<Vec<(String, f64)>> {
         }
     }
     walk(&whole, String::new(), &mut found);
+    // A file with that many numbers is a table of them, not a report: it is no file of metrics.
+    if found.len() > MOST_NUMBERS {
+        return None;
+    }
     Some(found)
 }
 
@@ -292,9 +313,18 @@ fn column_rows(base: Option<&Table>, task: Option<&Table>) -> Vec<Value> {
         .collect()
 }
 
+/// What the runs of the command that writes the numbers add to reading the files.
+#[derive(Debug, Default)]
+pub struct Ran {
+    /// The command was run from here, on either side: the files git ignores are read as well.
+    pub any: bool,
+    /// The copy of the base, when the command ran to its end there: its files are the "before".
+    pub base: Option<std::path::PathBuf>,
+}
+
 /// What the task did to the metrics and the tables of a project. `start` is where its branch left
 /// the base, when that is known.
-pub fn look(root: &Path, start: Option<&str>) -> Result<Value> {
+pub fn look(root: &Path, start: Option<&str>, ran: &Ran) -> Result<Value> {
     let touched = match start {
         Some(start) => gitops::changed_since(root, start)?,
         None => Vec::new(),
@@ -302,29 +332,46 @@ pub fn look(root: &Path, start: Option<&str>) -> Result<Value> {
     let change_of = |path: &str| touched.iter().find(|(one, _)| one == path).map(|(_, change)| *change);
 
     // The files of metrics: the ones in the folder, and the ones the task removed.
-    let (mut paths, listed) = metric_files(root);
+    let (mut paths, listed) = metric_files(root, ran.any);
     let gone =
         touched.iter().filter(|(path, change)| *change == "deleted" && (is_metrics(path) || listed.contains(path)));
     paths.extend(gone.map(|(path, _)| path.clone()));
+    // What the run on the base wrote and the task does not have is a file of metrics too.
+    if let Some(copy) = &ran.base {
+        let there = metric_files(copy, true).0;
+        paths.extend(there.into_iter().filter(|path| !paths.contains(path)).collect::<Vec<_>>());
+    }
     let mut metrics = Vec::new();
     for path in paths {
         let change = change_of(&path);
         let now = text_now(root, &path, MAX_METRICS).and_then(|text| numbers(&path, &text));
-        // A file the task did not touch is the same on both sides: it is not read twice.
-        let was = match change {
-            None => now.clone().filter(|_| start.is_some()),
-            Some("added") => None,
-            Some(_) => text_at(root, start, &path, MAX_METRICS).and_then(|text| numbers(&path, &text)),
+        let known = start.is_some_and(|start| gitops::bytes_at(root, start, &path).ok().flatten().is_some());
+        let was = match (&ran.base, change) {
+            // The command ran on the base: what it wrote there, or left there, is the "before".
+            (Some(copy), _) => text_now(copy, &path, MAX_METRICS).and_then(|text| numbers(&path, &text)),
+            // A file git keeps and the task did not touch is the same on both sides: it is not read twice.
+            (None, None) => now.clone().filter(|_| known),
+            (None, Some("added")) => None,
+            (None, Some(_)) => text_at(root, start, &path, MAX_METRICS).and_then(|text| numbers(&path, &text)),
+        };
+        // Where the "before" comes from, when there is one.
+        let before = match (&ran.base, &was) {
+            (_, None) => None,
+            (Some(_), Some(_)) => Some("run"),
+            (None, Some(_)) => Some("git"),
         };
         let none = now.as_ref().is_none_or(Vec::is_empty) && was.as_ref().is_none_or(Vec::is_empty);
         if none {
             continue;
         }
         let (rows, same) = compare(was.as_deref(), now.as_deref());
-        metrics.push(json!({ "path": path, "change": change, "rows": rows, "same": same }));
+        metrics.push(json!({ "path": path, "change": change, "before": before, "rows": rows, "same": same }));
     }
-    // The ones the task touched come first.
-    metrics.sort_by_key(|file| (file["change"].is_null(), file["path"].as_str().map(str::to_string)));
+    // The ones the task touched come first, then the ones whose numbers differ.
+    metrics.sort_by_key(|file| {
+        let differs = file["rows"].as_array().is_some_and(|rows| !rows.is_empty());
+        (file["change"].is_null(), !differs, file["path"].as_str().map(str::to_string))
+    });
 
     // The tables: only the ones the task wrote, changed or removed.
     let mut tables = Vec::new();
@@ -355,42 +402,135 @@ pub fn look(root: &Path, start: Option<&str>) -> Result<Value> {
     Ok(json!({ "metrics": metrics, "tables": tables, "note": note }))
 }
 
-/// Whether there is anything to show: the project keeps a file of metrics, or the task touched a table.
-pub fn has_any(root: &Path, start: Option<&str>) -> Result<bool> {
-    if !metric_files(root).0.is_empty() {
+/// Whether there is anything to show: the project keeps a file of metrics, the task touched a table,
+/// or the project has a command that writes its numbers.
+pub fn has_any(root: &Path, start: Option<&str>, command: bool) -> Result<bool> {
+    if command || !metric_files(root, false).0.is_empty() {
         return Ok(true);
     }
     let Some(start) = start else { return Ok(false) };
     Ok(gitops::changed_since(root, start)?.iter().any(|(path, _)| is_table(path) || is_metrics(path)))
 }
 
-fn handle(manager: &Manager, method: &str, params: &Value) -> Result<Value> {
-    let task_id = params.get("taskId").and_then(Value::as_str).ok_or_else(|| anyhow!("Missing parameter: taskId"))?;
-    let (place, _) = runner::place_of(manager, task_id)?;
+fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
+    params.get(name).and_then(Value::as_str).ok_or_else(|| anyhow!("Missing parameter: {name}"))
+}
+
+fn side_of(params: &Value) -> Result<&'static str> {
+    match params.get("side").and_then(Value::as_str) {
+        Some("task") => Ok("task"),
+        Some("base") => Ok("base"),
+        _ => bail!("Missing parameter: side (task or base)"),
+    }
+}
+
+fn purpose(side: &str) -> String {
+    format!("metrics:{side}")
+}
+
+fn command_key(project_id: &str) -> String {
+    format!("project.{project_id}.metrics.command")
+}
+
+const NO_COMMAND: &str = "Name the command that writes the numbers first.";
+const NO_BASE: &str = "This task has no base branch, so there is no base to run the command on.";
+
+fn handle(manager: &Manager, terminals: &Arc<Terminals>, method: &str, params: &Value) -> Result<Value> {
+    let task_id = text(params, "taskId")?;
+    let (place, project_id) = runner::place_of(manager, task_id)?;
     let root = place.root.as_path();
+    let data = manager.data_dir();
     let start = crate::infra::start_of(manager, task_id, root)?;
+    let own = manager.store().setting(&command_key(&project_id)).ok().flatten().unwrap_or_default();
+    let found = run::found(root);
+    // The command the project named, or the one found in it until it names one.
+    let command =
+        Some(own.trim().to_string()).filter(|own| !own.is_empty()).or(found.as_ref().map(|one| one.command.clone()));
     match method {
-        "metrics.has" => Ok(json!({ "has": has_any(root, start.as_deref())? })),
-        "metrics.get" => look(root, start.as_deref()),
+        "metrics.has" => Ok(json!({ "has": has_any(root, start.as_deref(), command.is_some())? })),
+        "metrics.get" => {
+            let runs = run::runs(data, task_id);
+            let ran =
+                Ran { any: runs.task.is_some() || runs.base.is_some(), base: run::base_that_ran(data, task_id, &runs) };
+            let mut found_here = look(root, start.as_deref(), &ran)?;
+            found_here["run"] = json!({
+                "command": command, "own": own, "found": found,
+                "task": runs.task, "base": runs.base, "beforeFromRun": ran.base.is_some(),
+                "commit": start.as_ref().map(|commit| commit.chars().take(7).collect::<String>()),
+            });
+            Ok(found_here)
+        }
+        "metrics.set" => {
+            let named = text(params, "command")?.trim();
+            manager.store().set_setting(&command_key(&project_id), (!named.is_empty()).then_some(named))?;
+            Ok(json!({}))
+        }
+        "metrics.run" => {
+            let side = side_of(params)?;
+            let command = command.ok_or_else(|| anyhow!(NO_COMMAND))?;
+            if terminals.find(task_id, &purpose(side)).is_some() {
+                bail!("It is running already. Stop it first, or wait for it to end.");
+            }
+            let (cwd, line, commit) = match side {
+                "base" => {
+                    let start = start.ok_or_else(|| anyhow!(NO_BASE))?;
+                    let base = crate::perf::copy_base(root, data, task_id, &start)?;
+                    // The copy is given its packages the way the Perf view gives them.
+                    let line = match crate::perf::packages_for_base(root, &base, "") {
+                        "installs" => format!("{} && {command}", runner::install_command(&base)),
+                        _ => command.clone(),
+                    };
+                    (base, line, Some(start))
+                }
+                _ => (root.to_path_buf(), command.clone(), None),
+            };
+            let info = terminals.run(task_id, &cwd, &line, &purpose(side), &place.env)?;
+            run::started(data, task_id, side, &line, commit)?;
+            Ok(json!({ "termId": info.term_id, "command": line }))
+        }
+        "metrics.state" => {
+            let side = side_of(params)?;
+            let state = crate::jobs::run_state(terminals, task_id, &purpose(side), &place.secrets);
+            if state["running"] == false
+                && let Some(exit) = state["exit"].as_u64()
+            {
+                run::ended(data, task_id, side, exit as u32)?;
+            }
+            Ok(state)
+        }
+        "metrics.stop" => {
+            if let Some(info) = terminals.find(task_id, &purpose(side_of(params)?)) {
+                terminals.stop(info.term_id)?;
+            }
+            Ok(json!({}))
+        }
         other => bail!("Unknown method: {other}"),
     }
 }
 
-/// The commands of the Metrics view.
+/// The commands of the Metrics view. `side` is "task" or "base".
 ///
 /// - `metrics.has { taskId }` says whether there is anything to show.
-/// - `metrics.get { taskId }` gives `{ metrics, tables, note }`. A file of metrics is
-///   `{ path, change, rows: [{ name, base, task, verdict }], same }`: `rows` are the numbers that
-///   differ or stand on one side only, `same` how many are the same on both. A table is
+/// - `metrics.get { taskId }` gives `{ metrics, tables, note, run }`. A file of metrics is
+///   `{ path, change, before, rows: [{ name, base, task, verdict }], same }`: `rows` are the numbers
+///   that differ or stand on one side only, `same` how many are the same on both, `before` says where
+///   the base's numbers come from ("git", or "run" once the command ran on the base). A table is
 ///   `{ path, change, base, task, columns, names, head }`: `base` and `task` say how many rows and
 ///   columns it has on each side, `columns` what each column holds on both, `names` and `head` are
-///   the first rows of the task's.
+///   the first rows of the task's. `run` is `{ command, own, found, task, base, beforeFromRun, commit }`:
+///   the command that writes the numbers (the project's own, or the one found in it), and the last
+///   run on each side.
+/// - `metrics.set { taskId, command }` keeps the project's own command; an empty one forgets it.
+/// - `metrics.run { taskId, side }` runs the command in a terminal of the task: in the folder of the
+///   task, or in the copy of the base, which is made first.
+/// - `metrics.state { taskId, side }` says whether it still runs, how it ended and what it printed.
+/// - `metrics.stop { taskId, side }` stops it.
 ///
 /// They read many files, so they run off the event loop.
 pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<Value> {
-    let manager = state.manager.clone();
+    let (manager, terminals) = (state.manager.clone(), state.terminals.clone());
     let (method, params) = (method.to_string(), params.clone());
-    tokio::task::spawn_blocking(move || handle(&manager, &method, &params)).await?
+    tokio::task::spawn_blocking(move || handle(&manager, &terminals, &method, &params)).await?
 }
 
 #[cfg(test)]

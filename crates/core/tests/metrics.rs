@@ -10,6 +10,7 @@ use ae_core::server::{AppState, dispatch};
 use common::*;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 async fn asked(state: &AppState, method: &str, params: Value) -> anyhow::Result<Value> {
     dispatch(state, method, &params).await
@@ -58,9 +59,9 @@ async fn the_metrics_a_task_changed_stand_beside_those_of_the_base_and_say_which
     assert_eq!(
         found["metrics"],
         json!([
-            { "path": "metrics.json", "change": null, "rows": [], "same": 4 },
-            { "path": "out/numbers.json", "change": null, "rows": [], "same": 1 },
-            { "path": "results/baseline.yaml", "change": null, "rows": [], "same": 2 },
+            { "path": "metrics.json", "change": null, "before": "git", "rows": [], "same": 4 },
+            { "path": "out/numbers.json", "change": null, "before": "git", "rows": [], "same": 1 },
+            { "path": "results/baseline.yaml", "change": null, "before": "git", "rows": [], "same": 2 },
         ]),
         "the one a dvc.yaml lists is a file of metrics, whatever it is called"
     );
@@ -175,7 +176,159 @@ async fn a_task_without_a_base_shows_the_numbers_as_they_stand() {
     );
     assert_eq!(
         found["metrics"],
-        json!([{ "path": "eval/summary.json", "change": null, "same": 0, "rows": [{ "name": "accuracy", "base": null, "task": 0.8, "verdict": null }] }])
+        json!([{ "path": "eval/summary.json", "change": null, "before": null, "same": 0, "rows": [{ "name": "accuracy", "base": null, "task": 0.8, "verdict": null }] }])
     );
+    state.manager.stop_all().await;
+}
+
+/// Runs the command that writes the numbers on one side and waits for its end. Gives how it stood then.
+async fn run(state: &AppState, task_id: &str, side: &str) -> Value {
+    asked(state, "metrics.run", json!({ "taskId": task_id, "side": side })).await.unwrap();
+    let mut last = Value::Null;
+    for _ in 0..600 {
+        last = asked(state, "metrics.state", json!({ "taskId": task_id, "side": side })).await.unwrap();
+        if last["running"] == false && last["exit"].is_number() {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("it never ended; it stands as {last}");
+}
+
+#[tokio::test]
+async fn numbers_git_does_not_keep_get_their_before_from_a_run_of_the_command_on_the_base() {
+    let sandbox = Sandbox::new("metrics-run");
+    // The "model" is a number in a file; the "evaluation" writes it, with one more, into a folder git ignores.
+    let (state, task_id, folder) = core_with(&sandbox, |project| {
+        write(project, "model.txt", "0.9\n");
+        write(project, "eval.sh", "mkdir -p out\necho \"{ \\\"accuracy\\\": $(cat model.txt), \\\"rows\\\": 100 }\" > out/metrics.json\necho evaluated\n");
+        write(project, ".gitignore", "out/\n");
+        write(project, "metrics.json", r#"{ "kept": 1 }"#);
+    })
+    .await;
+    let get = || async { asked(&state, "metrics.get", json!({ "taskId": task_id })).await.unwrap() };
+    let fork = git(&folder, &["rev-parse", "HEAD"]);
+
+    // No command is known yet, and nothing runs without one.
+    let found = get().await;
+    assert_eq!(found["run"]["command"], Value::Null);
+    assert_eq!(
+        (found["run"]["task"].clone(), found["run"]["base"].clone(), found["run"]["beforeFromRun"].as_bool()),
+        (Value::Null, Value::Null, Some(false))
+    );
+    let refused = asked(&state, "metrics.run", json!({ "taskId": task_id, "side": "task" })).await.unwrap_err();
+    assert_eq!(refused.to_string(), "Name the command that writes the numbers first.");
+
+    asked(&state, "metrics.set", json!({ "taskId": task_id, "command": " sh eval.sh " })).await.unwrap();
+    let found = get().await;
+    assert_eq!(
+        (found["run"]["command"].as_str(), found["run"]["own"].as_str(), found["run"]["commit"].as_str()),
+        (Some("sh eval.sh"), Some("sh eval.sh"), Some(&fork[..7]))
+    );
+    // Naming the command reads nothing new: what git ignores is not looked at until a run was made from here.
+    let paths = |found: &Value| -> Vec<String> {
+        found["metrics"].as_array().unwrap().iter().map(|file| file["path"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(paths(&found), vec!["metrics.json"]);
+
+    // The task makes the model better and evaluates it: its numbers are there, with nothing to stand beside.
+    write(&folder, "model.txt", "0.93\n");
+    let ended = run(&state, &task_id, "task").await;
+    assert_eq!((ended["exit"].as_u64(), ended["output"].as_str().map(str::trim)), (Some(0), Some("evaluated")));
+    let found = get().await;
+    assert_eq!(
+        paths(&found),
+        vec!["out/metrics.json", "metrics.json"],
+        "the one with numbers that stand alone comes first"
+    );
+    assert_eq!(
+        found["metrics"][0],
+        json!({ "path": "out/metrics.json", "change": null, "before": null, "same": 0, "rows": [
+            { "name": "accuracy", "base": null, "task": 0.93, "verdict": null },
+            { "name": "rows", "base": null, "task": 100.0, "verdict": null },
+        ] })
+    );
+    assert_eq!(
+        (found["run"]["task"]["exit"].as_u64(), found["run"]["task"]["command"].as_str()),
+        (Some(0), Some("sh eval.sh"))
+    );
+
+    // The same command on the copy of the base: what it wrote there is the "before".
+    let ended = run(&state, &task_id, "base").await;
+    assert_eq!(ended["exit"].as_u64(), Some(0));
+    let copy = sandbox.data().join("perf").join(&task_id).join("base");
+    assert_eq!(
+        std::fs::read_to_string(copy.join("out/metrics.json")).unwrap().trim(),
+        "{ \"accuracy\": 0.9, \"rows\": 100 }"
+    );
+    let found = get().await;
+    assert_eq!(found["run"]["beforeFromRun"], true);
+    assert_eq!(
+        (found["run"]["base"]["exit"].as_u64(), found["run"]["base"]["commit"].as_str()),
+        (Some(0), Some(fork.as_str()))
+    );
+    assert_eq!(
+        found["metrics"][0],
+        json!({ "path": "out/metrics.json", "change": null, "before": "run", "same": 1, "rows": [
+            { "name": "accuracy", "base": 0.9, "task": 0.93, "verdict": "better" },
+        ] })
+    );
+    // A file git keeps reads the same either way.
+    assert_eq!(
+        found["metrics"][1],
+        json!({ "path": "metrics.json", "change": null, "before": "run", "same": 1, "rows": [] })
+    );
+
+    // A run that fails is told with its code; what it left behind is read all the same.
+    write(
+        &folder,
+        "eval.sh",
+        "mkdir -p out\necho '{ \"accuracy\": 0.5 }' > out/metrics.json\necho broke >&2\nexit 4\n",
+    );
+    let ended = run(&state, &task_id, "task").await;
+    assert_eq!(ended["exit"].as_u64(), Some(4));
+    let found = get().await;
+    assert_eq!(found["run"]["task"]["exit"].as_u64(), Some(4));
+    assert_eq!(
+        found["metrics"][0]["rows"][0],
+        json!({ "name": "accuracy", "base": 0.9, "task": 0.5, "verdict": "worse" })
+    );
+
+    // The task is finished for good: the copy of the base and what was noted of the runs go with it.
+    asked(&state, "tasks.cleanUp", json!({ "taskId": task_id })).await.unwrap();
+    assert!(!sandbox.data().join("perf").join(&task_id).exists());
+    state.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn the_command_is_found_in_the_project_and_a_task_without_a_base_runs_it_on_itself_alone() {
+    let sandbox = Sandbox::new("metrics-run-none");
+    // A folder that is no git repository, with a dvc.yaml whose stage lists metrics.
+    write(&sandbox.project(), "write.sh", "echo '{\"f1\": 0.7}' > scores.json\n");
+    write(
+        &sandbox.project(),
+        "dvc.yaml",
+        "stages:\n  evaluate:\n    cmd: sh write.sh\n    metrics:\n      - scores.json\n",
+    );
+    let state = AppState::new(sandbox.manager());
+    let project = state.manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let mut events = state.manager.subscribe();
+    let task = state.manager.create(&project.id, "mock", "What is here?").await.unwrap();
+    until(&mut events, &task.row.id, |e| state_is(e, "idle")).await;
+    let task_id = task.row.id;
+
+    // A project with a command that writes numbers has something to show before any number is there.
+    assert_eq!(asked(&state, "metrics.has", json!({ "taskId": task_id })).await.unwrap(), json!({ "has": true }));
+    let found = asked(&state, "metrics.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(found["run"]["found"], json!({ "command": "sh write.sh", "from": "the stage evaluate of dvc.yaml" }));
+    assert_eq!((found["run"]["own"].as_str(), found["run"]["commit"].clone()), (Some(""), Value::Null));
+
+    run(&state, &task_id, "task").await;
+    let found = asked(&state, "metrics.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(found["metrics"][0]["rows"], json!([{ "name": "f1", "base": null, "task": 0.7, "verdict": null }]));
+    let refused = asked(&state, "metrics.run", json!({ "taskId": task_id, "side": "base" })).await.unwrap_err();
+    assert_eq!(refused.to_string(), "This task has no base branch, so there is no base to run the command on.");
+    let refused = asked(&state, "metrics.run", json!({ "taskId": task_id, "side": "both" })).await.unwrap_err();
+    assert_eq!(refused.to_string(), "Missing parameter: side (task or base)");
     state.manager.stop_all().await;
 }
