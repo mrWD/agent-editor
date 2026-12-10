@@ -354,6 +354,13 @@ things to look at, next to Web and the two devices.
   with its arguments (JSON for a queue, the rest of a command line for a
   command) and what it prints is shown as it comes. Each kind has a command
   line the project can replace, for workers that live in a container.
+  A job of a queue can also be **run here, past the queue**: the job itself
+  is called in the terminal (`task.apply()` for Celery, the actor's own
+  function for Dramatiq, `Worker.new.perform` for Sidekiq, `perform_now` for
+  Active Job), so no worker and no broker are needed and what it prints is
+  right there. What the queue would do for it, such as retries and delays,
+  does not happen then, and the run says that it went past the queue. That
+  line too can be replaced by the project.
 
 An answer, the rows of a query, a trial and a run can each be **shown to the
 agent**: the text goes along with your next message, with what you say is
