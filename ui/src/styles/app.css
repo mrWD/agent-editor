@@ -7240,14 +7240,28 @@ button.picked-source:hover {
   color: var(--text);
   font-weight: 600;
 }
+/* The number of a step is a box of its own, in front of the row. A list's own number is placed by
+   the first line of text in the step, and where a step begins with a button that line is inside
+   the button: the number was drawn over its edge. */
 .connect-steps {
   display: grid;
   gap: 10px;
   margin: 0;
-  padding-left: 22px;
+  padding: 0;
+  list-style: none;
+  counter-reset: connect-step;
 }
-.connect-steps li::marker {
+.connect-steps > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 8px;
+  counter-increment: connect-step;
+}
+.connect-steps > li::before {
+  content: counter(connect-step) '.';
   color: var(--text-2);
+  font-variant-numeric: tabular-nums;
 }
 .connect-more summary {
   width: fit-content;
