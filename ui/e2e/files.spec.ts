@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DEMO_FILE, DEMO_TEXT, expect, readIn, test, unique } from './support/fixtures';
 
@@ -189,5 +189,157 @@ test.describe('What the tree draws in front of a name', () => {
     const changed = tree.getByRole('button', { name: 'notes/plan.md', exact: true });
     await expect(changed.locator('.file-icon')).toHaveAttribute('data-tone', 'words');
     expect(taskId).toBeTruthy();
+  });
+});
+
+/** How soon the tree shows what happened on disk. The promise is "about a second". */
+const SOON = { timeout: 3000 };
+
+test.describe('The tree follows what happens on disk from outside the editor', () => {
+  test('FL-09 what a terminal or another program makes, renames and removes shows in the tree and in "Changed", and nothing folds', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    // A row is named by its entry, and by who changed it when somebody did: "made.ts Changed by you".
+    const row = (name: string) =>
+      app.files.getByRole('button', { name: new RegExp(`^${name.replaceAll('.', '\\.')}( Changed by you)?$`) });
+    const changed = app.files.getByRole('button', { name: /^Changed/ });
+
+    // Something to keep: two folders open, a file picked.
+    await app.openFile('README.md');
+    await row('src').click();
+    await row('middleware').click();
+    await expect(row('rateLimit.ts')).toBeVisible();
+    await expect(changed).toHaveText('Changed');
+
+    // Made in the task's terminal, as in the report: the folder is there without a click.
+    await app.openTerminal();
+    await app.runInTerminal('mkdir from-terminal');
+    await expect(row('from-terminal')).toBeVisible(SOON);
+
+    // Made by another program, in the top folder and in an open one. A new file counts as changed; an empty folder does not.
+    mkdirSync(path.join(folder, 'test2'));
+    writeFileSync(path.join(folder, 'src/middleware/made.ts'), 'export const made = 1;\n');
+    await expect(row('test2')).toBeVisible(SOON);
+    await expect(row('made.ts')).toBeVisible(SOON);
+    await expect(changed).toHaveText('Changed 1', SOON);
+    // What was open is open, what was picked is picked.
+    await expect(row('src')).toHaveAttribute('aria-expanded', 'true');
+    await expect(row('middleware')).toHaveAttribute('aria-expanded', 'true');
+    await expect(row('README.md')).toHaveAttribute('aria-current', 'true');
+
+    // Renamed and removed outside: the rows follow, and so does the count.
+    renameSync(path.join(folder, 'src/middleware/made.ts'), path.join(folder, 'src/middleware/renamed.ts'));
+    await expect(row('renamed.ts')).toBeVisible(SOON);
+    await expect(row('made.ts')).toHaveCount(0);
+    await expect(changed).toHaveText('Changed 1', SOON);
+    rmSync(path.join(folder, 'test2'), { recursive: true });
+    rmSync(path.join(folder, 'src/middleware/renamed.ts'));
+    await expect(row('test2')).toHaveCount(0, SOON);
+    await expect(row('renamed.ts')).toHaveCount(0, SOON);
+    await expect(changed).toHaveText('Changed', SOON);
+    await expect(row('rateLimit.ts')).toBeVisible();
+
+    // A folder that goes with what was open in it leaves nothing behind: made again, it is closed.
+    mkdirSync(path.join(folder, 'docs/api'), { recursive: true });
+    await row('docs').click();
+    await expect(row('api')).toBeVisible(SOON);
+    rmSync(path.join(folder, 'docs'), { recursive: true });
+    await expect(row('docs')).toHaveCount(0, SOON);
+    mkdirSync(path.join(folder, 'docs/other'), { recursive: true });
+    await expect(row('docs')).toHaveAttribute('aria-expanded', 'false', SOON);
+
+    // The open file was written by another program: the editor shows the new text.
+    writeFileSync(path.join(folder, 'README.md'), '# Written elsewhere\n');
+    await expect(app.editor).toContainText('Written elsewhere', SOON);
+  });
+
+  test('FL-10 in a folder without git a folder made in the terminal shows at once, and a name being typed is left alone', async ({
+    app,
+    project,
+  }) => {
+    const plain = await project({ git: false });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: plain.dir });
+    const row = (name: string) => app.files.getByRole('button', { name, exact: true });
+    await app.openTerminal();
+    await app.runInTerminal('mkdir test2 && touch test2/inside.txt');
+    await expect(row('test2')).toBeVisible(SOON);
+    await row('test2').click();
+    await expect(row('inside.txt')).toBeVisible();
+
+    // A name is being typed in the tree while files appear next to it: the box keeps the keyboard and its text.
+    await app.files.getByRole('button', { name: 'Rename README.md' }).click();
+    const box = app.files.getByRole('textbox', { name: 'New name of README.md' });
+    await box.fill('READ');
+    writeFileSync(path.join(plain.dir, 'appeared.txt'), 'x\n');
+    await expect(row('appeared.txt')).toBeVisible(SOON);
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue('READ');
+    await app.page.keyboard.press('Escape');
+    await expect(row('README.md')).toBeVisible();
+  });
+
+  test('FL-11 thousands of files at once, as an install makes them, do not flood the tree', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const row = (name: string) => app.files.getByRole('button', { name, exact: true });
+    await row('src').click();
+    await expect(row('middleware')).toBeVisible();
+
+    // What the page asks the core and what the core tells it, counted from here on.
+    const cdp = { reads: 0, batches: 0 };
+    const count = (payload: string | Buffer, sent: boolean) => {
+      if (typeof payload !== 'string') return;
+      if (sent && payload.includes('"files.list"')) cdp.reads += 1;
+      if (!sent && payload.includes('"files.disk"')) cdp.batches += 1;
+    };
+    // The page is loaded anew so that its connection is one this test listens to from its start.
+    app.page.on('websocket', (socket) => {
+      socket.on('framesent', (frame) => count(frame.payload, true));
+      socket.on('framereceived', (frame) => count(frame.payload, false));
+    });
+    await app.page.reload();
+    await expect(row('src')).toBeVisible();
+    await row('src').click();
+    await expect(row('middleware')).toBeVisible();
+    const before = { ...cdp };
+
+    // Three thousand files in sixty folders of packages, written as fast as the disk takes them.
+    for (let pack = 0; pack < 60; pack += 1) {
+      const dir = path.join(folder, 'node_modules', `pack-${pack}`, 'lib');
+      mkdirSync(dir, { recursive: true });
+      for (let file = 0; file < 50; file += 1) writeFileSync(path.join(dir, `f${file}.js`), 'module.exports = 1;\n');
+    }
+    await expect(row('node_modules')).toBeVisible(SOON);
+    // The flood has ended once the core has been quiet for a moment.
+    await expect
+      .poll(
+        async () => {
+          const seen = cdp.batches;
+          await app.page.waitForTimeout(1500);
+          return cdp.batches === seen;
+        },
+        { timeout: 20_000 },
+      )
+      .toBe(true);
+    // Told in a handful of batches, and the two folders on screen were read a few times each: not once for each file.
+    expect(cdp.batches - before.batches).toBeLessThanOrEqual(12);
+    expect(cdp.reads - before.reads).toBeLessThanOrEqual(24);
+    // The page still answers, and what was open is open.
+    await expect(row('middleware')).toBeVisible();
+    await row('node_modules').click();
+    await expect(row('pack-0')).toBeVisible();
+    // The packages are not source: nothing of them counts as changed.
+    await expect(app.files.getByRole('button', { name: /^Changed/ })).toHaveText('Changed');
   });
 });

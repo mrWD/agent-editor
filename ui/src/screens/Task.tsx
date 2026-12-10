@@ -14,7 +14,7 @@ import {
   Switch,
   type JSX,
 } from 'solid-js';
-import { createStore } from 'solid-js/store';
+import { createStore, reconcile } from 'solid-js/store';
 import { RACE_VIEW, taskHref, VIEWS, type View } from '../app/router';
 import { AgentPane } from '../components/AgentPane';
 import { FileIcon } from '../components/FileIcon';
@@ -55,7 +55,10 @@ import {
   createFile,
   deleteFile,
   renameFile,
+  unwatchFiles,
+  watchFiles,
 } from '../core/store';
+import { filesToRead, foldersToRead, oneAtATime, type DiskBatch } from '../core/disk';
 import {
   bottomHeight,
   bottomOpen,
@@ -185,15 +188,35 @@ function FileTree(props: {
     if (!quiet) setFolders(path, { entries: [], open: true, loading: true, problem: null });
     try {
       const result = await listFiles(taskId, path);
-      setFolders(path, { entries: result.entries, open: folders[path]?.open ?? true, loading: false, problem: null });
+      if (!folders[path]) return;
+      // Entries that are still there stay the rows they were: a name being typed in one of them,
+      // or a row under the pointer, is not made anew because a file appeared next to it.
+      setFolders(path, 'entries', reconcile(result.entries, { key: 'path' }));
+      setFolders(path, { loading: false, problem: null });
+      // A folder that is no longer listed is gone, or has another name: what was known of it goes too.
+      const listed = new Set(result.entries.filter((entry) => entry.isDir).map((entry) => entry.path));
+      for (const known of Object.keys(folders)) {
+        if (known !== '' && parentOf(known) === path && !listed.has(known)) forget(known);
+      }
     } catch (error) {
       if (!quiet) setFolders(path, { entries: [], open: true, loading: false, problem: message(error) });
+      // Read again because something changed, and the folder is gone: so is what was known of it.
+      else if (path !== '' && /^No such path|^Not a folder/.test(message(error))) forget(path);
     }
   };
-  const reloadAll = () => {
-    for (const [path, folder] of Object.entries(folders)) {
-      if (folder && !folder.loading) void load(path, true);
+  /** Drops what is known of a folder and of every folder inside it. */
+  const forget = (path: string) => {
+    for (const known of Object.keys(folders)) {
+      if (known === path || known.startsWith(`${path}/`)) setFolders(known, undefined!);
     }
+  };
+  // Changes may come faster than a folder is read: each folder is read once at a time, and once
+  // more when something changed meanwhile.
+  // eslint-disable-next-line solid/reactivity -- called later, when something changed: it reads what is current then
+  const reload = oneAtATime((path) => load(path, true));
+  const read = () => Object.keys(folders).filter((path) => folders[path] && !folders[path]!.loading);
+  const reloadAll = () => {
+    for (const path of read()) void reload(path);
   };
 
   const toggle = (path: string) => {
@@ -212,13 +235,37 @@ function FileTree(props: {
 
   onMount(() => {
     void load('');
-    // Files made, renamed or deleted in any window show here at once.
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
     const stop = core.onEvent((event) => {
+      // Files made, renamed or deleted in any window show here at once.
       if (event.event === 'files.changed' && event.data.taskId === taskId) reloadAll();
+      // So does what a terminal, an agent or another program did on disk: the folders that list
+      // other entries now are read again, and stay open or closed as they were.
+      if (event.event === 'files.disk' && event.data.taskId === taskId) {
+        for (const path of foldersToRead(event.data as DiskBatch, read())) void reload(path);
+      }
+      // The connection was gone for a while: the core has to be told again what is on show here,
+      // and what happened meanwhile was not heard.
+      if (event.event === 'link.open') {
+        void watchFiles(taskId, openOnes()).catch(() => {});
+        reloadAll();
+      }
     });
     onCleanup(stop);
+    // The core watches the task's folder for as long as its files are on show in some window.
+    onCleanup(() => void unwatchFiles(taskId).catch(() => {}));
   });
+  // The core is told which folders are open: where every folder needs a watch of its own, a
+  // folder of dependencies gets one only while it is looked into.
+  createEffect(
+    on(
+      () => openOnes().join('\n'),
+      () => {
+        const told = setTimeout(() => void watchFiles(taskId, openOnes()).catch(() => {}), 150);
+        onCleanup(() => clearTimeout(told));
+      },
+    ),
+  );
 
   // Files may appear and disappear when something changes: read the open folders again.
   const reviewed = (path: string) => props.task.changed.find((file) => file.path === path);
@@ -942,6 +989,11 @@ function CodeView(props: { task: Task; shown: boolean }): JSX.Element {
         for (const path of event.data.paths as string[]) {
           if (fileAt(path)) void refresh(path);
         }
+      }
+      // Something outside the editor wrote to the task's folder: the open files it touched are read again.
+      if (event.event === 'files.disk' && event.data.taskId === taskId) {
+        const open = files.map((file) => file.path);
+        for (const path of filesToRead(event.data as DiskBatch, open)) void refresh(path);
       }
     });
     // Coming back to the window: another program may have changed the files meanwhile.

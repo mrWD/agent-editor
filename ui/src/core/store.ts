@@ -1041,6 +1041,20 @@ export function listFiles(taskId: string, path: string) {
   return core.request<{ entries: FileEntry[] }>('files.list', { taskId, path });
 }
 
+/**
+ * Says that this window shows the files of a task, with these folders open in its tree. From then
+ * on the core tells what happens in the task's folder from outside the editor (`files.disk`).
+ * Said again whenever other folders are open, and after the connection came back.
+ */
+export function watchFiles(taskId: string, folders: string[]) {
+  return core.request('files.watch', { taskId, folders });
+}
+
+/** Says that this window no longer shows the files of a task. */
+export function unwatchFiles(taskId: string) {
+  return core.request('files.unwatch', { taskId });
+}
+
 export type FileText = { path: string; text: string; size: number; version: string };
 
 /** Reads a file and says which of its lines are waiting for review. */
