@@ -213,11 +213,23 @@ wrote or changed a table.
   rows have nothing in it. A column the task added or dropped is marked.
   The first rows of the table, as the task left it, are a press away.
 
-Nothing is run, so a number is as fresh as the run that wrote it, and a file
-that is not kept in git has no base to stand beside: its numbers are shown
-for the task alone. **Show it to the agent** puts the numbers of a file, or
-a table with the columns that differ, before the agent with your next
-message.
+Nothing is run by reading, so a number is as fresh as the run that wrote
+it. And most of what a run writes is not kept in git, so a file of that kind
+has no base to stand beside. For that, the view has **the command that
+writes the numbers**: the one the project names there, or, until it names
+one, one found in the project (a script `eval`, `evaluate`, `metrics` or
+`score` of its `package.json`, or the command of the stage of its `dvc.yaml`
+that lists metrics). **Run on the task** runs it in the folder of the task,
+**Run on the base** in a copy of the project as it was where the branch left
+its base, the same copy Perf builds in; both in a terminal of the task,
+with what they print a press away. Once the command has run on the base,
+the numbers of the base are those that run wrote, for every file, and the
+files git is told to ignore are read as well. The copy of the base has no
+environment of its own: a command that needs one (a virtual environment,
+data that is not in git) has to make it, or be told where it is.
+
+**Show it to the agent** puts the numbers of a file, or a table with the
+columns that differ, before the agent with your next message.
 
 ## A service in Preview
 
@@ -234,8 +246,14 @@ things to look at, next to Web and the two devices.
   (a key, usually) go with every request. **Contract** compares the
   description with the one of the base: the same file where the branch
   started, or a service that runs the base branch, whose address you give
-  under Set up. Each difference is weighed by what it does to a client written
-  against the base: it breaks clients, it is worth a look, or it is safe. Once
+  under Set up. A service that describes itself only in its code needs no
+  base running for that: **Describe the base** runs a command of the project
+  that prints the description (the one named under Set up; for a FastAPI app
+  the one that asks the app for it) in a copy of the project as it was where
+  the branch left its base, the copy Perf builds in, and reads what it
+  prints. No service is started. Each difference is weighed by what it does
+  to a client written against the base: it breaks clients, it is worth a
+  look, or it is safe. Once
   there is something to compare with, the list holds only the operations the
   task added or changed; "All" above it brings the whole API back, with what
   the task touched first.
@@ -374,6 +392,13 @@ things to look at, next to Web and the two devices.
   with its arguments (JSON for a queue, the rest of a command line for a
   command) and what it prints is shown as it comes. Each kind has a command
   line the project can replace, for workers that live in a container.
+  A job of a queue can also be **run here, past the queue**: the job itself
+  is called in the terminal (`task.apply()` for Celery, the actor's own
+  function for Dramatiq, `Worker.new.perform` for Sidekiq, `perform_now` for
+  Active Job), so no worker and no broker are needed and what it prints is
+  right there. What the queue would do for it, such as retries and delays,
+  does not happen then, and the run says that it went past the queue. That
+  line too can be replaced by the project.
 
 An answer, the rows of a query, a trial and a run can each be **shown to the
 agent**: the text goes along with your next message, with what you say is

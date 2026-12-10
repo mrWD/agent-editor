@@ -34,6 +34,8 @@ import {
   type ApiState,
   type ApiTrace,
   type ContractChange,
+  describeWords,
+  type DescribeRun,
 } from '../core/api';
 import { ApiSets } from './ApiSets';
 import { BaseSamplerHelp, Breakdown, ProfileAgainstBase, ProfileView, TraceHelp } from './ApiTrace';
@@ -136,6 +138,9 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
   const [sending, setSending] = createSignal(false);
   const [setting, setSetting] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  /** The last run of the command that prints the description of the base, as it was looked at. */
+  const [described, setDescribed] = createKept<DescribeRun | null>(`task:${taskId}:api.described`, null);
+  const [describing, setDescribing] = createSignal(false);
   /** The title of what was last put before the agent, to say so next to the button. */
   const [handed, setHanded] = createSignal<string | null>(null);
 
@@ -480,11 +485,13 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
 
   const [specAt, setSpecAt] = createSignal('');
   const [baseAt, setBaseAt] = createSignal('');
+  const [describeBy, setDescribeBy] = createSignal('');
   const [everyHeader, setEveryHeader] = createSignal('');
   const openSettings = () => {
     const now = api()?.settings;
     setSpecAt(now?.spec ?? '');
     setBaseAt(now?.base ?? '');
+    setDescribeBy(now?.describe ?? '');
     setEveryHeader(headersText(now?.headers ?? []));
     setSetting(true);
   };
@@ -495,10 +502,77 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
       return;
     }
     setSaving(true);
-    const kept = await keep({ spec: specAt(), base: baseAt(), headers: parsed.headers });
+    // Another command: what the one before said of itself is not left standing beside it.
+    const renamed = describeBy().trim() !== (api()?.settings.describe ?? '');
+    const kept = await keep({ spec: specAt(), base: baseAt(), describe: describeBy(), headers: parsed.headers });
+    if (kept && renamed && !described()?.running) setDescribed(null);
     setSaving(false);
     if (kept) setSetting(false);
   };
+
+  // ----- the base, described by a command of the project -----
+
+  let describeTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(describeTimer));
+  /** Asks how the command stands, and keeps asking while it runs. When it has ended, the contract is read anew. */
+  const watchDescribed = async () => {
+    clearTimeout(describeTimer);
+    try {
+      const now = await core.request<DescribeRun>('api.described', { taskId });
+      const before = described();
+      if (now.running || now.exit !== null) setDescribed(now);
+      if (now.running) describeTimer = setTimeout(() => void watchDescribed(), 700);
+      else if (before?.running) await load();
+    } catch {
+      // The task may be gone; the next look says so.
+    }
+  };
+  const describeBase = async () => {
+    if (describing()) return;
+    setDescribing(true);
+    setProblem(null);
+    try {
+      await core.request('api.describe', { taskId });
+      setDescribed({ running: true, exit: null, output: null });
+      await watchDescribed();
+    } catch (error) {
+      setProblem(said(error));
+    } finally {
+      setDescribing(false);
+    }
+  };
+  const stopDescribing = async () => {
+    await core.request('api.describeStop', { taskId }).catch(() => {});
+    await watchDescribed();
+  };
+
+  /** "Describe the base", with what it does and how its last run went. Only for a service that describes itself in code. */
+  const Describe = () => (
+    <Show when={api()?.canDescribe}>
+      <section class="api-describe" aria-label="The base, described by a command">
+        <div class="api-send">
+          <Show
+            when={described()?.running}
+            fallback={
+              <button type="button" class="btn small" disabled={describing()} onClick={() => void describeBase()}>
+                {describing() ? 'Starting' : api()?.describedBase ? 'Describe the base again' : 'Describe the base'}
+              </button>
+            }
+          >
+            <button type="button" class="btn small" onClick={() => void stopDescribing()}>
+              Stop
+            </button>
+          </Show>
+          <span class="fine">{describeWords(api()!, described())}</span>
+        </div>
+        <Show when={!described()?.running && described()?.problem && described()?.output}>
+          <pre class="api-body mono" tabindex="0" aria-label="What the command said">
+            {described()!.output}
+          </pre>
+        </Show>
+      </section>
+    </Show>
+  );
 
   const sourceWords = () => {
     const source = api()?.source;
@@ -552,7 +626,12 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     <section class="api-one" aria-label="What the task changes in the contract">
       <Show
         when={api()?.contract}
-        fallback={<p class="soft">{api()?.contractNote ?? 'There is no description of the API to compare.'}</p>}
+        fallback={
+          <>
+            <p class="soft">{api()?.contractNote ?? 'There is no description of the API to compare.'}</p>
+            <Describe />
+          </>
+        }
       >
         {(contract) => (
           <>
@@ -562,6 +641,9 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
             </h2>
             <Show when={contract().changes.length === 0}>
               <p class="soft">A client written against {contract().against} sees the same API in this task.</p>
+            </Show>
+            <Show when={api()?.describedBase}>
+              <Describe />
             </Show>
             <For each={['breaking', 'careful', 'safe'] as const}>
               {(level) => (
@@ -1063,6 +1145,18 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
             placeholder="localhost:8001 to compare times and answers too; https://staging.example.com for the contract alone"
             value={baseAt()}
             onInput={(event) => setBaseAt(event.currentTarget.value)}
+          />
+          <label for={`api-describe-${taskId}`}>A command that prints the description</label>
+          <input
+            id={`api-describe-${taskId}`}
+            class="field mono"
+            spellcheck={false}
+            placeholder={
+              api()?.settings.describeFound ??
+              'for a service that describes itself only in code: it is run in a copy of the base, to compare the contract with no base running'
+            }
+            value={describeBy()}
+            onInput={(event) => setDescribeBy(event.currentTarget.value)}
           />
           <label for={`api-every-${taskId}`}>Headers for every request</label>
           <textarea

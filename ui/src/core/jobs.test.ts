@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   argsHint,
   argsProblem,
+  HERE_WORDS,
   matchingJobs,
   runForAgent,
   runWords,
@@ -77,6 +78,17 @@ describe('a run of a job', () => {
     });
     expect(runForAgent(job(), 'x', run({ output: '' })).text).toContain('(it printed nothing)');
     expect(runForAgent(job(), 'x', run()).title).toBe('shop.tasks.send_receipt ran');
+    // A run past the queue says so: it is not the job as the queue would have done it.
+    expect(
+      runForAgent(job(), 'python -c …', run({ output: 'sent' }), true)
+        .text.split('\n')
+        .slice(0, 3),
+    ).toEqual([
+      'Celery task shop.tasks.send_receipt (shop/tasks.py:6)',
+      'Run here, past its queue: the job itself was called, with no worker.',
+      '$ python -c …',
+    ]);
+    expect(HERE_WORDS).toContain('retries and delays, does not happen');
   });
 });
 

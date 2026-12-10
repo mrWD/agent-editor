@@ -1486,3 +1486,139 @@ async fn a_service_with_the_sampler_in_it_has_a_request_profiled_by_the_function
     assert!(std::path::Path::new(folder).join("sitecustomize.py").is_file(), "{folder}");
     core.stop().await.unwrap();
 }
+
+/// Asks how the describing of the base stands until it has ended, and gives that answer.
+#[cfg(unix)]
+async fn described(state: &AppState, task_id: &str) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..600 {
+        last = asked(state, "api.described", json!({ "taskId": task_id })).await.unwrap();
+        if last["running"] == false && last["exit"].is_number() {
+            return last;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("it never ended; it stands as {last}");
+}
+
+/// A service that describes itself only in its code, and no base that runs: the description of the
+/// base is what a command of the project prints in the copy of the base.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_contract_is_compared_with_what_a_command_prints_in_a_copy_of_the_base() {
+    let sandbox = Sandbox::new("api-described");
+    // The "framework" here is a file the command prints: in the base it is the API as it was.
+    let project = git_project(&sandbox);
+    std::fs::write(project.join("api.json"), description(false).to_string()).unwrap();
+    std::fs::write(project.join("print_api.sh"), "echo 'reading the routes' >&2\ncat api.json\n").unwrap();
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "-q", "-m", "The API"]);
+    let state = AppState::new(sandbox.manager());
+    let added = state.manager.add_project(&project.to_string_lossy(), None).unwrap();
+    let task_id = idle_task(&state, &added.id).await;
+    let folder = state.manager.cwd(&task_id).unwrap();
+    let fork = git(&folder, &["rev-parse", "HEAD"]);
+    // The task's own service describes itself the way the task left it.
+    let branch = service(true).await;
+    asked(&state, "api.set", json!({ "taskId": task_id, "address": branch })).await.unwrap();
+
+    // With no base that runs there is nothing to compare with yet, and the view says what can be done.
+    let alone = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(
+        (alone["contract"].clone(), alone["canDescribe"].as_bool(), alone["describedBase"].as_bool()),
+        (Value::Null, Some(true), Some(false))
+    );
+    assert!(
+        alone["contractNote"].as_str().unwrap().contains("or press \"Describe the base\""),
+        "{}",
+        alone["contractNote"]
+    );
+    assert_eq!(
+        alone["settings"]["describeFound"],
+        Value::Null,
+        "this project has no framework that prints one by itself"
+    );
+    // Nothing is run for a project that names no command.
+    let refused = asked(&state, "api.describe", json!({ "taskId": task_id })).await.unwrap_err();
+    assert_eq!(refused.to_string(), "Name the command that prints the description of the API first, under Set up.");
+
+    // The project names it; it runs in the copy of the base, and what it printed is the description of the base.
+    asked(&state, "api.set", json!({ "taskId": task_id, "describe": " sh print_api.sh " })).await.unwrap();
+    let started = asked(&state, "api.describe", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(started["command"], "sh print_api.sh");
+    let ended = described(&state, &task_id).await;
+    assert_eq!((ended["exit"].as_u64(), ended["problem"].clone()), (Some(0), Value::Null), "{ended}");
+    // What it printed went to a file; what it complained about is what the terminal shows.
+    assert_eq!(ended["output"].as_str().map(str::trim), Some("reading the routes"));
+    let found = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(found["describedBase"], true);
+    assert_eq!(
+        found["contract"]["against"],
+        format!("the base at {}, as a command of the project prints it", &fork[..7])
+    );
+    assert_eq!(
+        found["contract"]["changes"],
+        json!([
+            { "operation": "POST /orders", "level": "breaking", "text": "The body now needs `count`" },
+            { "operation": "POST /orders", "level": "breaking", "text": "The 201 answer no longer has `total`" },
+            { "operation": "GET /gifts", "level": "safe", "text": "It is new" }
+        ])
+    );
+    assert_eq!(ids(&found), ["GET /gifts", "POST /orders", "GET /health"]);
+    assert_eq!(found["contractNote"], Value::Null);
+    // The copy is the base, not the task: what the task changed in the file is not in it. And a run
+    // nobody watched to its end is read by the next look at the API.
+    std::fs::write(folder.join("api.json"), description(true).to_string()).unwrap();
+    asked(&state, "api.describe", json!({ "taskId": task_id })).await.unwrap();
+    let mut again = Value::Null;
+    for _ in 0..600 {
+        again = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+        if again["describedBase"] == true {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(again["contract"]["changes"].as_array().map(Vec::len), Some(3), "{again}");
+
+    // A command that prints something else, and one that fails, leave nothing to compare with and say why.
+    asked(&state, "api.set", json!({ "taskId": task_id, "describe": "echo 'Loading settings'" })).await.unwrap();
+    asked(&state, "api.describe", json!({ "taskId": task_id })).await.unwrap();
+    let ended = described(&state, &task_id).await;
+    assert!(
+        ended["problem"].as_str().unwrap().starts_with("What the command printed is not a description of an API"),
+        "{ended}"
+    );
+    let none = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!((none["contract"].clone(), none["describedBase"].as_bool()), (Value::Null, Some(false)));
+    asked(&state, "api.set", json!({ "taskId": task_id, "describe": "echo 'no module named app' >&2; exit 2" }))
+        .await
+        .unwrap();
+    asked(&state, "api.describe", json!({ "taskId": task_id })).await.unwrap();
+    let ended = described(&state, &task_id).await;
+    assert_eq!(ended["problem"], "The command ended with code 2. What it said is in its terminal.");
+    assert!(ended["output"].as_str().unwrap().contains("no module named app"));
+
+    // A base that runs is still what is compared with, when one is given.
+    let base = service(false).await;
+    asked(&state, "api.set", json!({ "taskId": task_id, "base": base, "describe": "sh print_api.sh" })).await.unwrap();
+    let with_base = asked(&state, "api.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(
+        (with_base["contract"]["against"].as_str(), with_base["describedBase"].as_bool()),
+        (Some(base.as_str()), Some(false))
+    );
+    state.terminals.close_all();
+}
+
+/// A task without a base branch has no base to describe.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_task_without_a_base_has_no_base_to_describe() {
+    let sandbox = Sandbox::new("api-described-none");
+    let (state, task_id) = state_with_task(&sandbox).await;
+    asked(&state, "api.set", json!({ "taskId": task_id, "describe": "cat api.json" })).await.unwrap();
+    let refused = asked(&state, "api.describe", json!({ "taskId": task_id })).await.unwrap_err();
+    assert_eq!(refused.to_string(), "This task has no base branch, so there is no base to describe.");
+    let state_of = asked(&state, "api.described", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(state_of, json!({ "running": false, "termId": null, "exit": null, "output": null }));
+    assert!(asked(&state, "api.set", json!({ "taskId": task_id, "describe": "a\nb" })).await.is_err());
+}

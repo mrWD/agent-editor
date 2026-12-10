@@ -52,7 +52,20 @@ export type ApiState = {
    */
   contract: { against: string; changes: ContractChange[]; touches?: Record<string, string[]> } | null;
   contractNote: string | null;
-  settings: { address: string; spec: string; base: string; headers: [string, string][] };
+  /** Whether the base is described by what a command of the project printed in a copy of the base. */
+  describedBase?: boolean;
+  /** Whether the base can be described that way: the service describes itself in its code alone. */
+  canDescribe?: boolean;
+  settings: {
+    address: string;
+    spec: string;
+    base: string;
+    headers: [string, string][];
+    /** The command of the project that prints the description of the API, or "". */
+    describe?: string;
+    /** The one its framework has, when it has one. */
+    describeFound?: string | null;
+  };
   /** The requests kept together for the project. */
   sets: ApiSet[];
   /** The service that runs the base, when it runs on this computer: what a set can be compared with. */
@@ -66,6 +79,29 @@ export type ApiState = {
   /** The port containers reach the editor at, where it has a door of its own for them. */
   door?: number | null;
 };
+
+/** How the command that prints the description of the base stands. */
+export type DescribeRun = {
+  running: boolean;
+  exit: number | null;
+  /** What it complained about: what it printed went to the core. */
+  output: string | null;
+  /** Why what it printed is no description, when it is none. */
+  problem?: string | null;
+};
+
+/** What is said beside "Describe the base", before and after it was pressed. */
+export function describeWords(api: Pick<ApiState, 'settings' | 'describedBase'>, run: DescribeRun | null): string {
+  if (run?.running) return 'The command is running in a copy of the base.';
+  if (run && run.exit !== null && run.problem) return run.problem;
+  if (api.describedBase) {
+    return 'The base is described by what a command of the project printed in a copy of the base. Press again after the base has moved.';
+  }
+  const command = api.settings.describe || api.settings.describeFound;
+  return command
+    ? `It runs ${command} in a copy of the project as it was where this branch left its base, and reads what it prints. No service is started.`
+    : 'Name the command of the project that prints the description of its API, under Set up: it is run in a copy of the base, and no service is started.';
+}
 
 export type ApiAnswer = {
   status: number;
