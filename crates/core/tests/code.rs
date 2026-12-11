@@ -10,6 +10,7 @@ use ae_core::terminals::{TermEvent, Terminals};
 use common::*;
 use serde_json::{Value, json};
 use std::path::Path;
+#[cfg(unix)]
 use std::sync::Arc;
 use std::time::Duration;
 
