@@ -921,6 +921,11 @@ type OpenFile = FileMeta & {
   saveProblem: string | null;
   /** The file changed on disk while it has unsaved edits here. */
   stale: boolean;
+  /**
+   * The user chose their own text over what is on disk ("Keep mine"), and which version on disk
+   * that was, once it has been read. That same version is not asked about a second time.
+   */
+  keptOver: { version: string | null } | null;
 };
 
 const blank: Omit<OpenFile, 'path' | 'language'> = {
@@ -935,6 +940,7 @@ const blank: Omit<OpenFile, 'path' | 'language'> = {
   saving: false,
   saveProblem: null,
   stale: false,
+  keptOver: null,
 };
 
 type BottomTab = 'terminal' | 'run' | 'problems';
@@ -1231,7 +1237,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       await lsp.format(path);
       snapshot = host?.snapshot(path) ?? snapshot;
       const result = await writeFile(taskId, path, snapshot.text, file.version);
-      setFiles(byPath(path), { version: result.file.version, stale: false });
+      setFiles(byPath(path), { version: result.file.version, stale: false, keptOver: null });
       host?.markSaved(path, snapshot.doc, result.review.runs);
       lsp.saved(path);
     } catch (error) {
@@ -1295,9 +1301,14 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         host.setRuns(path, review.runs);
       } else if (!now.dirty || force) {
         host.replaceFromDisk(path, disk.text, review.runs);
-        setFiles(byPath(path), { version: disk.version, stale: false, saveProblem: null });
+        setFiles(byPath(path), { version: disk.version, stale: false, saveProblem: null, keptOver: null });
+      } else if (now.keptOver && (now.keptOver.version === null || now.keptOver.version === disk.version)) {
+        // What is on disk is what the user already said to write over. Word of that change may come
+        // after the answer (the watch gathers for a moment), and anything else that has the file read
+        // again finds the same: asking a second time would take the answer back.
+        setFiles(byPath(path), 'keptOver', { version: disk.version });
       } else {
-        setFiles(byPath(path), 'stale', true);
+        setFiles(byPath(path), { stale: true, keptOver: null });
       }
     } catch {
       // The file is gone. A tab without edits of its own goes with it.
@@ -1683,7 +1694,12 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                     type="button"
                     class="btn small ghost"
                     onClick={() => {
-                      setFiles(byPath(file().path), { stale: false, version: null, saveProblem: null });
+                      setFiles(byPath(file().path), {
+                        stale: false,
+                        version: null,
+                        saveProblem: null,
+                        keptOver: { version: null },
+                      });
                       // Back to the code, so the next key press, such as the one that saves, lands there.
                       host?.focus();
                     }}
