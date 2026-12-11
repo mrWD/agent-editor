@@ -1130,6 +1130,28 @@ test.describe('What was typed and not saved outlives the editor', () => {
     expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
   });
 
+  test('G-27 a file deleted from the tree takes its unsaved text with it: nothing of it comes back at the next start', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile(DEMO_FILE);
+    await app.typeAtEndOf('windowMs', ' // mine');
+    await expect.poll(() => copiesIn(app.core).length).toBe(1);
+
+    await app.files.getByRole('button', { name: `Delete ${DEMO_FILE}` }).click();
+    await app.files.getByRole('button', { name: `Really delete ${DEMO_FILE}?` }).click();
+    await expect(app.tab('rateLimit.ts')).toHaveCount(0);
+    await expect.poll(() => copiesIn(app.core)).toEqual([]);
+
+    const { again } = await closeAndOpenAgain(app, taskId, 'quit');
+    await expect(again.files.getByRole('button', { name: /^README\.md/ })).toBeVisible();
+    await expect(again.tab('rateLimit.ts')).toHaveCount(0);
+    await expect(again.page.getByRole('alert').filter({ hasText: 'not on disk any more' })).toHaveCount(0);
+  });
+
   test('G-29 the window of the app opens on the task and the view it was left on, not on Home', async ({
     app,
     project,

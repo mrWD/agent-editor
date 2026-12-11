@@ -1389,6 +1389,8 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     for (const file of files.filter((one) => gone.has(one.path))) host?.close(file.path);
     const rest = files.filter((file) => !gone.has(file.path));
     setFiles(rest);
+    // What was not saved in them goes too: it was taken away on purpose, it must not come back at the next start.
+    for (const path of gone) backups.touch(path);
     if (current() !== null && gone.has(current()!)) setCurrent(rest[Math.max(0, index - 1)]?.path ?? null);
     rememberTabs();
     publish();
@@ -1492,6 +1494,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         setFiles(files.filter((file) => file.path !== path));
         if (current() === path) setCurrent(files[0]?.path ?? null);
         rememberTabs();
+        backups.touch(path);
       }
     });
 
