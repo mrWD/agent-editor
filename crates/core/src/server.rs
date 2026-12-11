@@ -1149,6 +1149,55 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
                     .await??;
             Ok(json!(state))
         }
+        // Git for a folder that has none yet: what starting it would do, and doing it.
+        "git.beforeStart" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let manager = manager.clone();
+            Ok(json!(tokio::task::spawn_blocking(move || manager.git_before_start(&task_id)).await??))
+        }
+        "git.start" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let ignore: Vec<String> = params
+                .get("ignore")
+                .and_then(Value::as_array)
+                .map(|lines| lines.iter().filter_map(|line| line.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let manager = manager.clone();
+            Ok(json!(tokio::task::spawn_blocking(move || manager.git_start(&task_id, &ignore)).await??))
+        }
+        // The remote of a task's repository: where it is, whether an address answers, and connecting it.
+        // Named apart from `git.`, so they run in a lane of their own: asking a remote can take a
+        // while, and reading what changed must not wait behind it.
+        "remote.get" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.git_remote(&task_id)).await?
+        }
+        "remote.check" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let address = text_param(params, "address")?.to_string();
+            let manager = manager.clone();
+            Ok(json!(tokio::task::spawn_blocking(move || manager.git_check_remote(&task_id, &address)).await??))
+        }
+        "remote.connect" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let address = text_param(params, "address")?.to_string();
+            let replace = params.get("replace").and_then(Value::as_bool).unwrap_or(false);
+            let manager = manager.clone();
+            Ok(json!(
+                tokio::task::spawn_blocking(move || manager.git_connect_remote(&task_id, &address, replace)).await??
+            ))
+        }
+        "remote.createOnGithub" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let name = text_param(params, "name")?.to_string();
+            // Private unless the user chose otherwise: a repository is made public only on purpose.
+            let private = params.get("private").and_then(Value::as_bool).unwrap_or(true);
+            let manager = manager.clone();
+            Ok(json!(
+                tokio::task::spawn_blocking(move || manager.git_create_on_github(&task_id, &name, private)).await??
+            ))
+        }
         "git.push" | "git.update" | "git.undoCommit" | "git.revertCommit" | "git.revert" => {
             let task_id = text_param(params, "taskId")?.to_string();
             let hash = params.get("hash").and_then(Value::as_str).map(str::to_string);

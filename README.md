@@ -1047,6 +1047,31 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   shows any earlier moment and rewinds to it, keeping your own lines. Coming
   back to a task says where you stopped and what happened since. Two open
   tasks that change the same lines are shown to each other.
+  In a folder without git the Changes view offers **Start git here**: it says
+  what it will run (`git init`, on the branch your git is set to, `main` when
+  nothing is set) and offers a `.gitignore` made from what is in the folder
+  and does not belong in a commit (a Python environment, `node_modules`,
+  `__pycache__`, `.env` files, caches marked `CACHEDIR.TAG`), each line with
+  a tick. A `.gitignore` that is there is never touched, and no commit is
+  made: every file shows as not committed and the first commit is yours.
+  Every task that works in the folder has git from then on, without a
+  restart; `git init` typed in a terminal is noticed the same way. Until the
+  first commit nothing is marked as somebody's change and nothing can be
+  reverted. A folder inside another repository is refused, with the folder
+  that holds it named. Once there is a commit, new tasks of the project get
+  working copies on branches of their own, as in any git project; the task
+  that started git stays in the folder, on the folder's branch.
+  Where a push finds no remote, **Connect a remote repository** takes an
+  address (`https://…`, `ssh://…`, `git@host:owner/name.git`), checks its
+  shape, asks it with `git ls-remote` (no prompt of any kind, 20 seconds at
+  most) and says what it found: empty, with commits and what a push would
+  run into, not reachable, or asking for a sign-in the editor cannot give;
+  the last two can be connected all the same. An address with a password or
+  a token in it is refused, so no secret lands in `.git/config`. The address
+  is added as `origin`, and one that is there is changed only after asking
+  twice. With `gh` signed in, a repository can be made on GitHub from the
+  same form, private unless you choose otherwise. Nothing is pushed by any
+  of it: the push stays where it was.
 - **M5, checks and running.** The Checks view runs the project's own lint,
   tests and build, reads the places they name and stands in the way of a merge
   when one fails. Problems lists them. Language servers give completions

@@ -282,8 +282,9 @@ impl Manager {
         let task = self.store().task(task_id)?;
         let root = PathBuf::from(&task.cwd);
         let changed = match &task.branch {
-            Some(_) => changed_in_git(&root, task.base_branch.as_deref())?,
-            None => self.changed_by_marks(task_id)?,
+            // Before the first commit git has nothing to compare with: the marks say what changed.
+            Some(_) if gitops::head_commit(&root).is_some() => changed_in_git(&root, task.base_branch.as_deref())?,
+            _ => self.changed_by_marks(task_id)?,
         };
         let wanted = wanted.and_then(|value| {
             let path = value.get("path")?.as_str()?;

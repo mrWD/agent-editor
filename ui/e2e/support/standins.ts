@@ -64,6 +64,13 @@ case "$1 $2" in
   "issue list")
     if [ -f "$state/issues.json" ]; then cat "$state/issues.json"; else echo "[]"; fi ;;
   "auth token") echo "gho_stand_in_token" ;;
+  "repo create")
+    # A new repository "on GitHub" is a bare one on this machine, and git is told to use it for the address.
+    bare="$(dirname "$here")/remotes/$3.git"
+    mkdir -p "$bare" && git init -q --bare "$bare"
+    git config --global "url.$bare.insteadOf" "https://github.com/e2e/$3.git"
+    echo "https://github.com/e2e/$3" ;;
+  "config get") echo "https" ;;
   "issue view")
     # One issue, whole: what a test wrote for its number.
     if [ -f "$state/issue-$3.json" ]; then cat "$state/issue-$3.json"; else echo "GraphQL: Could not resolve to an Issue with the number of $3." >&2; exit 1; fi ;;

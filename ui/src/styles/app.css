@@ -9196,3 +9196,54 @@ button.issue-open:hover {
 .field.limit-own {
   width: 72px;
 }
+/* Git started in a folder that had none, and a remote connected: what will happen, said before the press. */
+.git-start {
+  max-width: 640px;
+}
+.git-start .btn {
+  margin-top: 6px;
+}
+.git-start-refusal {
+  color: var(--text);
+}
+.git-start-ignore label {
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.git-remote-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  overflow-wrap: anywhere;
+}
+.git-remote-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.git-remote-form .field {
+  width: 100%;
+  min-width: 0;
+  font-size: 12px;
+}
+.git-remote-found {
+  font-size: 13px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.git-remote-found.good {
+  color: var(--green);
+}
+.git-remote-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.git-remote-github {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+  gap: 6px;
+}
