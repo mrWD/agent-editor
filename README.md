@@ -753,6 +753,71 @@ asked for twice.
 **Show it to the agent** puts the list of differences, or an example with
 how it ended and what it printed, before the agent with your next message.
 
+## What goes with a message
+
+Under the conversation, **Attach** opens a menu of everything a message can
+carry besides its words. What was added waits above the box as a small card
+that says what it is and how much of it there is, with a × to leave it out.
+It stays there through a look at another task, and comes back, with the words,
+when a message did not go. A message that carries something needs no words.
+
+| What                              | How it is added                                                                                                                                                         | How it reaches the agent                                                                                                                                                                                                                              |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A file or a folder of the project | `@` in the message box and a part of its name; "A file or folder of the project…" in the menu; "Add to your message" on a row of the tree or on a tab; a row dragged from the tree onto the box | Nothing is copied: the agent gets a link to where it is in the task's folder (`resource_link` with a `file://` address). Every agent that speaks the protocol must take one                                                                           |
+| A picture                         | Pasted, dropped onto the box, or picked in "A file from your computer…"                                                                                                 | As before: the picture itself, to an agent that says it takes images; PNG, JPEG, GIF and WebP, five of up to 5 MB                                                                                                                                     |
+| Any other file from the computer  | "A file from your computer…", pasted, or dropped onto the box                                                                                                           | The core keeps a copy next to the pictures. Sound goes as sound, to an agent that says it takes it. Text up to 256 KB goes whole: as a resource beside the message to an agent that takes those (`embeddedContext`), else written into the message under its name. Anything else, and longer text, is a link to the kept copy |
+| Long text that is pasted          | A paste of more than 2,000 letters or 40 lines becomes "Pasted text · 60 lines" instead of filling the box. "Put it into the box" makes it plain text after all         | The way a text file goes                                                                                                                                                                                                                              |
+| The problems                      | "The problems of this file", "All the problems the editor shows"; `@problems`                                                                                           | As text: file, line, what is wrong and who says so, 200 of them at most                                                                                                                                                                               |
+| What a terminal printed           | "What Terminal printed" in the menu; `@terminal`; "Add the output to your message" in the terminal's own menu                                                           | As text: its last 200 lines, as they stand on its screen                                                                                                                                                                                              |
+| The changes so far                | "The changes so far"; `@changes`                                                                                                                                        | As text: one patch of everything the task changed since its branch left the one it started from, committed or not, with the new files git does not know yet. Cut at 64 KB, and says so with the command that shows the rest                            |
+| A commit                          | "A commit…" lists the twenty newest the task stands on                                                                                                                  | In words: its id and its first line. The agent has git and looks itself                                                                                                                                                                               |
+
+What the editor knows is gathered at the moment it is added, not when the
+message is sent: the card says how much there is, and what goes is what was on
+screen then. A program in a terminal is typed to, so it gets words only: a
+file of the project by its path, a kept file by where its copy is, text up to
+4 KB typed in and longer text as a kept file. Pictures and sound are refused
+for it in words, as before.
+
+`@` opens a list over the box: the files of the project by a part of their
+name (the search over files), the folders on the way to them, and "Problems",
+"Terminal" and "Changes". Before anything is typed after it, the list holds the
+open files. The keyboard stays in the box: the arrows move, Enter or Tab takes
+a line and takes the `@word` out of the text, Escape closes the list and leaves
+the text alone, and the list then stays closed for that word. Enter does not
+send while the list is open. An `@` inside a word or an address opens nothing.
+
+`/` in an empty box lists the commands the agent says it knows, each with
+what it does and what it wants after it; taking one puts `/name ` into the
+box. A message that begins with such a command reaches the agent with the
+command in front, as it was typed: what the editor adds to a message (the
+project's rules, the plan, what was said before) follows it as a part of its
+own instead of standing before it.
+
+A message in the conversation shows what went with it. A file of the project
+opens in the editor, a commit in Changes. A kept file opens in a new tab, and
+nothing in it can run there: text is served as plain text whatever it holds (a
+page of HTML and an SVG are text here), everything else only as a file to
+save. The history holds names and sizes, never the files; a new agent that is
+told the conversation again is told what went with each message by name. Kept
+files go with the task when it is archived.
+
+The core checks all of it again, and before anything is kept or sent: a path
+must be inside the task's folder once links and `..` are followed, and be
+there; a file must arrive whole and not be empty; 20 things in a message,
+pictures aside; a file up to 5 MB and all of them 10 MB; 512 KB of text that
+goes whole with one message. What the agent cannot take is refused with the agent's name
+and what to do instead. One thing that cannot go holds back the whole message,
+and nothing of it is left behind.
+
+In the desktop app a file dragged from the Finder reaches the page because the
+app's own handler for drops is turned off; a file let go anywhere but on the
+message box is refused for the whole window. Not checked: the drop in the
+desktop app itself (tried in Chromium and WebKit, where the drop is made up by
+the test), and any real agent. What Claude, Codex or Gemini do with a link, a
+resource or sound has not been tried; "Try it" in Settings says what each of
+them says it takes.
+
 ## Context menus
 
 A right click opens a menu of the editor's own, about the thing under the
@@ -781,17 +846,18 @@ an edge it opens to the other side of the pointer.
 
 | Where                                  | What the menu offers                                                                                                                                                                                                                              |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| File tree: a file                      | Open · New file…, New folder… (next to it) · Rename…, Keep what the agent wrote · Copy the path, Copy the path from the project · Fold every folder · Undo what the agent wrote, Delete…                                                          |
-| File tree: a folder                    | New file…, New folder… (inside it) · Rename… · Copy the path, Copy the path from the project · Fold every folder · Delete…                                                                                                                        |
+| File tree: a file                      | Open · New file…, New folder… (next to it) · Rename…, Keep what the agent wrote · Copy the path, Copy the path from the project · Add to your message · Fold every folder · Undo what the agent wrote, Delete…                                    |
+| File tree: a folder                    | New file…, New folder… (inside it) · Rename… · Copy the path, Copy the path from the project · Add to your message · Fold every folder · Delete…                                                                                                  |
 | File tree: the ground                  | New file…, New folder… · Copy the path of the folder · Fold every folder                                                                                                                                                                          |
 | "Changed" list: a file                 | Open · Keep what the agent wrote · the two paths · Undo what the agent wrote. A deleted file: Put back · the two paths                                                                                                                            |
-| The tab of an open file                | Show its changes (when it is not committed) · Save, Keep what the agent wrote · the two paths · Close, Close the others, Close the ones to the right, Close the saved ones, Close all · Undo what the agent wrote                                 |
+| The tab of an open file                | Show its changes (when it is not committed) · Save, Keep what the agent wrote · the two paths · Add to your message · Close, Close the others, Close the ones to the right, Close the saved ones, Close all · Undo what the agent wrote           |
 | The code                               | Go to definition (where a language server answers) · Save, Keep what the agent wrote in this file (on a line of the agent) · Cut, Copy, Paste, Select all · Ask the agent about the selection, or about this line · Find… · Undo what the agent wrote in this file |
 | Conversation: what you said            | Copy the message                                                                                                                                                                                                                                  |
 | Conversation: an answer, a note        | Copy the answer (as written, with its Markdown), Copy the note; on a file it names: Open the file · the two paths                                                                                                                                 |
 | Conversation: a step, "You edited …"   | Open the file · the two paths; for a command: Copy the command                                                                                                                                                                                    |
 | The message box, any box to type into  | The system's own menu                                                                                                                                                                                                                             |
-| A terminal                             | New terminal · Copy, Paste, Select all · Clear · Close this terminal                                                                                                                                                                              |
+| "Attach" under the conversation        | A file or folder of the project…, A file from your computer… · The problems of the file in front, All the problems the editor shows, What a terminal printed · The changes so far, A commit… (see "What goes with a message")                    |
+| A terminal                             | New terminal · Copy, Paste, Select all · Add the output to your message · Clear · Close this terminal                                                                                                                                             |
 | The tab of a terminal                  | Show this terminal · New terminal · Close this terminal                                                                                                                                                                                           |
 | Plan: a block                          | Add a step after it · Rename…, I will do it myself or Give it back, Add it to the plan and Not needed for a proposed one · Copy its name · Build this block · Remove                                                                              |
 | Plan: the ground                       | Add a step, Add a question, Add a note · Tidy up                                                                                                                                                                                                  |
@@ -807,6 +873,9 @@ an edge it opens to the other side of the pointer.
 | Health: a finding                      | Start a task that fixes it · Ignore · Copy what is missing                                                                                                                                                                                        |
 | Automations: an automation             | Turn on or Turn off · Remove (one of your own)                                                                                                                                                                                                    |
 | Anywhere else                          | Copy for selected text · Open the link in the browser, Copy the link for a link out of the app · Copy the code block · and nothing where there is nothing of these                                                                                |
+
+"Add to your message" and "Add the output to your message" are not offered in
+a task that is worked on by hand: there is nobody to write to.
 
 Every item calls what a button or a key already does; the menu is another way
 to it. The tabs of the open files are the one place with moves of their own:
@@ -894,8 +963,13 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   thought is inside the folds. A question that waits for you is never
   folded. **All steps** in the head shows everything one under another.
   Answers in Markdown are shown as meant. A picture is attached, pasted or
-  dropped into a message and goes to agents that take images. Checked with the
-  real Claude on its cheapest model; Codex and Gemini have not been started.
+  dropped into a message and goes to agents that take images; files and
+  folders of the project, any file from the computer, long pasted text, the
+  problems, what a terminal printed, the changes so far and a commit go along
+  too, each in the form the agent takes (see "What goes with a message").
+  `@` finds a file, `/` lists the agent's commands. Pictures were checked with
+  the real Claude on its cheapest model; everything else that goes with a
+  message only with the practice agent. Codex and Gemini have not been started.
 - **M3, code.** Files open in an editor (CodeMirror) and are saved with
   Cmd/Ctrl+S. The tree draws what each entry is: a folder open or closed, and
   a file by what is written in it, coloured by its language. Lines are marked
@@ -1134,7 +1208,8 @@ as with any agent. Such a program races like any agent and builds for a team;
 it cannot plan or review for one, because the editor cannot read its answer.
 There are no tool calls in the conversation, no
 questions to answer there, no settings in the head, no pictures, no cost, and
-none of the editor's own tools. A program started again is told what was said
+none of the editor's own tools. What goes with a message is typed to it in
+words: a file by its path, text as it is. A program started again is told what was said
 before as one long message.
 
 Not checked: anything on Windows or Linux (the CI is written and has never
