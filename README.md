@@ -1028,7 +1028,13 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   does; the menu of a tab has it too. A file of SQLite (told by how the file
   begins, whatever its name) opens like any other file and shows its tables
   and the first 200 rows of the one picked; it is only read there, and
-  queries of your own are asked in Preview. The names in the tree have the
+  queries of your own are asked in Preview. A module of Python that the file
+  does not import yet is offered by its first letters, marked "Auto-import",
+  also right after `@`: taking it writes the name and puts `import` under the
+  imports the file has. (The language server offers a module only once some
+  open file imports it; the editor lists what is installed in the project's
+  environment, the project's own packages and the usual modules of Python
+  itself.) The names in the tree have the
   colour of what git says of them since the last commit, with a letter for
   who does not tell colours apart: N for a new file, M for a changed one, !
   for one a merge left in conflict; a folder has the colour of what it

@@ -238,6 +238,136 @@ fn shown_name(place: &Path, folder: &Path) -> String {
     shown.to_string_lossy().replace('\\', "/")
 }
 
+/// The folders an environment keeps its packages in: `Lib/site-packages` on Windows,
+/// `lib/python3.12/site-packages` everywhere else.
+fn packages_folders(folder: &Path) -> Vec<PathBuf> {
+    let mut found = vec![folder.join("Lib").join("site-packages")];
+    if let Ok(entries) = std::fs::read_dir(folder.join("lib")) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("python") {
+                found.push(entry.path().join("site-packages"));
+            }
+        }
+    }
+    found.retain(|path| path.is_dir());
+    found
+}
+
+/// Modules that come with Python itself and are imported often enough to be worth offering.
+/// Not all of the standard library: its long tail is rarely typed, and would crowd the list.
+const STANDARD: &[&str] = &[
+    "abc",
+    "argparse",
+    "asyncio",
+    "base64",
+    "collections",
+    "contextlib",
+    "copy",
+    "csv",
+    "dataclasses",
+    "datetime",
+    "decimal",
+    "enum",
+    "functools",
+    "glob",
+    "hashlib",
+    "heapq",
+    "http",
+    "importlib",
+    "inspect",
+    "io",
+    "itertools",
+    "json",
+    "logging",
+    "math",
+    "operator",
+    "os",
+    "pathlib",
+    "pickle",
+    "platform",
+    "pprint",
+    "queue",
+    "random",
+    "re",
+    "secrets",
+    "shutil",
+    "signal",
+    "socket",
+    "sqlite3",
+    "statistics",
+    "string",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "textwrap",
+    "threading",
+    "time",
+    "timeit",
+    "traceback",
+    "types",
+    "typing",
+    "unittest",
+    "urllib",
+    "uuid",
+    "warnings",
+    "weakref",
+    "zipfile",
+    "zoneinfo",
+];
+
+/// Whether a name can stand after `import`: letters, digits and underscores, not starting with a digit.
+fn importable(name: &str) -> bool {
+    let mut letters = name.chars();
+    letters.next().is_some_and(|first| first.is_alphabetic() || first == '_')
+        && letters.all(|letter| letter.is_alphanumeric() || letter == '_')
+}
+
+/// The modules one folder offers to `import`: its packages (folders with Python in them) and its
+/// single-file modules. Names that begin with an underscore are someone's own business.
+fn modules_in(folder: &Path, found: &mut std::collections::BTreeSet<String>) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        let module = if path.is_dir() {
+            // A package has `__init__.py`; one without it still imports when it holds modules.
+            let holds_python = path.join("__init__.py").is_file()
+                || std::fs::read_dir(&path)
+                    .map(|inside| inside.flatten().any(|one| one.path().extension().is_some_and(|end| end == "py")))
+                    .unwrap_or(false);
+            holds_python.then_some(name)
+        } else {
+            // `module.py`, or a compiled one: `module.cpython-312-darwin.so`, `module.pyd`.
+            let (stem, ends) = name.split_once('.').unwrap_or((name.as_str(), ""));
+            (ends == "py" || ends.ends_with("so") || ends.ends_with("pyd")).then(|| stem.to_string())
+        };
+        if let Some(module) = module.filter(|module| importable(module) && !module.starts_with('_')) {
+            found.insert(module);
+        }
+    }
+}
+
+/// What can be imported by name in a task: the packages installed in its environment, the
+/// packages and modules at the top of its own folder, and the usual ones of Python itself.
+///
+/// The language server offers a module to import only once it has read it, which is after some
+/// open file imports it. The first `@pytest` of a project is typed before that; the editor offers
+/// these names itself.
+pub fn modules(environment: Option<&Path>, task_folder: &Path) -> Vec<String> {
+    let mut found: std::collections::BTreeSet<String> = STANDARD.iter().map(|name| name.to_string()).collect();
+    for folder in environment.into_iter().flat_map(packages_folders) {
+        modules_in(&folder, &mut found);
+    }
+    modules_in(task_folder, &mut found);
+    // The environment itself lies in the folder and is no module of the project.
+    if let Some(inside) = environment.and_then(|folder| folder.strip_prefix(task_folder).ok())
+        && let Some(first) = inside.components().next()
+    {
+        found.remove(&*first.as_os_str().to_string_lossy());
+    }
+    found.into_iter().collect()
+}
+
 /// When an environment's packages last changed: the newest of its `site-packages` folders.
 fn packages_changed(folder: &Path) -> Option<SystemTime> {
     let changed = |path: PathBuf| std::fs::metadata(path).and_then(|meta| meta.modified()).ok();
@@ -295,6 +425,56 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_modules_a_task_can_import_are_those_installed_those_of_its_own_and_the_usual_ones() {
+        let root = std::env::temp_dir().join(format!("ae-python-modules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let packages =
+            root.join("venv").join(if cfg!(windows) { "Lib/site-packages" } else { "lib/python3.12/site-packages" });
+        for made in ["pytest", "sqlalchemy/orm", "pytest-9.0.dist-info", "_pytest", "namespace_only/inner", "empty"] {
+            std::fs::create_dir_all(packages.join(made)).unwrap();
+        }
+        for file in [
+            "pytest/__init__.py",
+            "sqlalchemy/__init__.py",
+            "_pytest/__init__.py",
+            "namespace_only/part.py",
+            "six.py",
+            "fast.cpython-312-darwin.so",
+            "not-a-name.py",
+            "README.txt",
+        ] {
+            std::fs::write(packages.join(file), "").unwrap();
+        }
+        std::fs::write(root.join("venv").join("pyvenv.cfg"), "version = 3.12.1\n").unwrap();
+        // The project's own: a package, a module, and a folder that is neither.
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("app").join("__init__.py"), "").unwrap();
+        std::fs::write(root.join("main.py"), "").unwrap();
+        std::fs::write(root.join("docs").join("notes.md"), "").unwrap();
+
+        let found = modules(Some(&root.join("venv")), &root);
+        for wanted in ["pytest", "sqlalchemy", "six", "fast", "namespace_only", "app", "main", "json", "os"] {
+            assert!(found.contains(&wanted.to_string()), "{wanted} is missing from {found:?}");
+        }
+        for unwanted in ["_pytest", "pytest-9", "empty", "docs", "venv", "README", "not-a-name", "not"] {
+            assert!(!found.contains(&unwanted.to_string()), "{unwanted} must not be offered: {found:?}");
+        }
+        let mut sorted = found.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(found, sorted, "each once, in order");
+        // Without an environment the usual ones and the project's own are still there.
+        let bare = modules(None, &root);
+        assert!(
+            bare.contains(&"json".to_string())
+                && bare.contains(&"app".to_string())
+                && !bare.contains(&"pytest".to_string())
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

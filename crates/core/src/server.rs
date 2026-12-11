@@ -1648,7 +1648,9 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             crate::runner::command(state, method, params).await
         }
 
-        "lsp.start" | "lsp.send" | "lsp.setFormatOnSave" => state.lsp.command(method, params).await,
+        "lsp.start" | "lsp.send" | "lsp.setFormatOnSave" | "lsp.pythonModules" => {
+            state.lsp.command(method, params).await
+        }
         "preview.state" | "preview.open" | "preview.close" | "preview.remember" => {
             crate::preview::command(&state.previews, manager, method, params).await
         }
