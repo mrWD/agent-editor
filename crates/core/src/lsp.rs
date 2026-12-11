@@ -320,6 +320,20 @@ fn find_program(program: &str, cwd: &Path, project: Option<&Path>) -> Option<Pat
     which::which_in(program, Some(joined), cwd).ok()
 }
 
+/// The kinds of change the protocol knows for a file.
+const CREATED: u8 = 1;
+const CHANGED: u8 = 2;
+const DELETED: u8 = 3;
+
+/// What happened to a path, from whether it is there now and whether something came or went in its folder.
+fn change_kind(there: bool, came_or_went: bool) -> u8 {
+    match (there, came_or_went) {
+        (false, _) => DELETED,
+        (true, true) => CREATED,
+        (true, false) => CHANGED,
+    }
+}
+
 // ----- one running server -----
 
 /// A file a server has open.
@@ -872,6 +886,8 @@ pub struct Lsp {
     next_run: AtomicU64,
     /// Set when the core is stopping: nothing is started after that.
     closed: AtomicBool,
+    /// Set once the servers are being told of what happens to the files of their tasks.
+    following: AtomicBool,
 }
 
 /// One connected interface, as the language servers know it. When it is
@@ -920,6 +936,101 @@ impl Lsp {
             next_window: AtomicU64::new(1),
             next_run: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            following: AtomicBool::new(false),
+        }
+    }
+
+    /// Has the servers told of files that are made, changed or removed in the folders of their tasks.
+    ///
+    /// A server does not watch the disk itself: it knows the files the editor has open, and of the
+    /// rest only what it found when it started. A module made a minute ago, a file an agent wrote:
+    /// without a word from here they "could not be resolved" until the server was started again.
+    /// The word is the protocol's own, `workspace/didChangeWatchedFiles`. (Packages that are installed
+    /// are heard of another way: a server of Python is started again when its environment changes.)
+    ///
+    /// What happened is heard where everybody hears it: the events the core sends about the files
+    /// of a task, from its own doing (`files.changed`) and from the watch on the folder (`files.disk`).
+    fn follow_files(self: &Arc<Self>) {
+        if self.following.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            self.following.store(false, Ordering::SeqCst);
+            return;
+        };
+        let mut events = self.manager.subscribe();
+        let lsp = Arc::downgrade(self);
+        runtime.spawn(async move {
+            loop {
+                let message = match events.recv().await {
+                    Ok(message) => message,
+                    // Too many events at once to keep up with: the next one is as good.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return,
+                };
+                let Some(lsp) = lsp.upgrade() else { return };
+                let disk = match message.get("event").and_then(Value::as_str) {
+                    Some("files.disk") => true,
+                    Some("files.changed") => false,
+                    _ => continue,
+                };
+                let data = &message["data"];
+                let Some(task_id) = data.get("taskId").and_then(Value::as_str) else { continue };
+                let words = |name: &str| -> Vec<String> {
+                    let listed = data.get(name).and_then(Value::as_array);
+                    listed.into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+                };
+                // The editor's own doing names what was made, renamed or removed. The watch says
+                // which folders have other entries now: a path in one of them came or went.
+                let other_entries: Option<Vec<String>> = disk.then(|| words("folders"));
+                let much = data.get("all").and_then(Value::as_bool).unwrap_or(false);
+                lsp.tell_of_files(task_id, &words("paths"), other_entries.as_deref(), much);
+            }
+        });
+    }
+
+    /// Tells the servers of a task which of its files were made, changed or removed.
+    /// `other_entries`: the folders in which something came or went, where that is known apart
+    /// from the paths; without it every path is one that came or went. `much`: more happened than
+    /// is named, as when packages are installed.
+    fn tell_of_files(&self, task_id: &str, paths: &[String], other_entries: Option<&[String]>, much: bool) {
+        let servers: Vec<Arc<Server>> = self
+            .servers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((task, _), server)| task == task_id && server.alive())
+            .map(|(_, server)| server.clone())
+            .collect();
+        if servers.is_empty() {
+            return;
+        }
+        let Ok(cwd) = self.manager.cwd(task_id) else { return };
+        let mut changes: Vec<Value> = Vec::new();
+        for path in paths {
+            let full = cwd.join(path);
+            let parent = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+            let came_or_went = other_entries.is_none_or(|folders| folders.iter().any(|folder| folder == parent));
+            let kind = change_kind(full.exists(), came_or_went);
+            changes.push(json!({ "uri": file_uri(&full), "type": kind }));
+            // The watch cannot always tell a file that was made from one that was written again: some
+            // systems report both the same way. A file the watch calls new is named as changed too,
+            // so a server that knows the file reads it again, and one that does not learns of it.
+            if kind == CREATED && other_entries.is_some() && full.is_file() {
+                changes.push(json!({ "uri": file_uri(&full), "type": CHANGED }));
+            }
+        }
+        if much {
+            // Nobody counted what changed. The folder itself is named as new, and the server looks
+            // through it again. Packages that were installed are another matter: a server of Python
+            // is started again when its environment changes.
+            changes.push(json!({ "uri": file_uri(&cwd), "type": CREATED }));
+        }
+        if changes.is_empty() {
+            return;
+        }
+        for server in servers {
+            server.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
         }
     }
 
@@ -1017,6 +1128,8 @@ impl Lsp {
                         }
                         tracing::info!("Started the {} server of task {task_id}: {}", def.language, program.display());
                         self.servers.lock().unwrap().insert(key, server.clone());
+                        // From the first server on, servers are told what happens to the files of their tasks.
+                        self.follow_files();
                         self.stop_when_idle(server.clone());
                         if server.python.is_some() {
                             self.follow_python(server.clone(), cwd.clone(), project);
