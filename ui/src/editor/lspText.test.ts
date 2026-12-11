@@ -12,9 +12,11 @@ import {
   offsetAt,
   pathInRoot,
   positionAt,
+  pythonWords,
   sameAddress,
   severityOf,
   uriOf,
+  type PythonUse,
 } from './lspText';
 
 const doc = Text.of(['const a = 1;', '', '  return a;']);
@@ -285,5 +287,45 @@ describe('quick fixes', () => {
         isThisFile,
       ),
     ).toEqual([]);
+  });
+});
+
+describe('pythonWords', () => {
+  const venv: PythonUse = {
+    environment: 'venv',
+    interpreter: '/work/shop/venv/bin/python',
+    version: '3.12.11',
+    chosenBy: 'found',
+    inProject: false,
+    missing: null,
+  };
+
+  it('names the environment, and says where its interpreter is and who chose it', () => {
+    expect(pythonWords(venv)).toEqual({
+      short: 'venv',
+      sentence: 'It uses the Python of venv, 3.12.11: /work/shop/venv/bin/python.',
+    });
+    expect(pythonWords({ ...venv, environment: '.venv', chosenBy: 'pyrightconfig.json', inProject: true })).toEqual({
+      short: '.venv',
+      sentence:
+        'It uses the Python of .venv in the project’s folder, 3.12.11, as pyrightconfig.json says: /work/shop/venv/bin/python.',
+    });
+    expect(pythonWords({ ...venv, version: null }).sentence).toBe(
+      'It uses the Python of venv: /work/shop/venv/bin/python.',
+    );
+  });
+
+  it('says that without an environment the first Python on PATH is used, and what a config names in vain', () => {
+    const plain = { ...venv, environment: null, version: null, chosenBy: 'path', interpreter: '/usr/bin/python3' };
+    expect(pythonWords(plain)).toEqual({
+      short: 'Python on PATH',
+      sentence:
+        'The project has no environment (.venv or venv), so it uses the first Python on PATH: /usr/bin/python3. Packages installed only in an environment are not known to it.',
+    });
+    expect(pythonWords({ ...plain, interpreter: null, missing: { file: 'pyproject.toml', name: 'env' } })).toEqual({
+      short: 'no Python found',
+      sentence:
+        'The project has no environment (.venv or venv), and there is no Python on PATH. pyproject.toml names the environment env, which is not there.',
+    });
   });
 });

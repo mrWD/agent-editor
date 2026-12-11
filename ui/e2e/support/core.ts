@@ -48,6 +48,8 @@ export type CoreOptions = {
   twoAgents?: boolean;
   /** Let the practice language server stand in for the TypeScript one, which the tests never have. */
   practiceLspForTs?: boolean;
+  /** Let the practice language server stand in for the Python one (Pyright or pylsp), which the tests never have. */
+  practiceLspForPy?: boolean;
   /** Leave the first run ahead, so the editor greets the user with its setup. */
   firstRun?: boolean;
 };
@@ -139,6 +141,7 @@ export class Core {
     if (options.practiceCost) this.env.AE_MOCK_COST = String(options.practiceCost);
     if (options.twoAgents) this.env.AE_MOCK_TWIN = '1';
     if (options.practiceLspForTs) this.env.AE_MOCK_LSP_TS = '1';
+    if (options.practiceLspForPy) this.env.AE_MOCK_LSP_PY = '1';
   }
 
   static async start(options: CoreOptions = {}): Promise<Core> {

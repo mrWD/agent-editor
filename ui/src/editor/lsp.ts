@@ -36,11 +36,13 @@ import {
   offsetAt,
   pathInRoot,
   positionAt,
+  pythonWords,
   sameAddress,
   severityOf,
   uriOf,
   type Change,
   type Fix,
+  type PythonUse,
 } from './lspText';
 import { fixesElement, fixMenu, type FixLoader, type OfferedFix } from './quickfix';
 
@@ -94,9 +96,12 @@ export type LspOptions = {
 
 /** Where a file stands with its language server, for the few words shown about it. */
 export type LspStatus = {
-  state: 'running' | 'missing' | 'failed' | 'stopped';
+  /** `restarting`: the server stopped to start again at once, with the project's Python as it is now. */
+  state: 'running' | 'missing' | 'failed' | 'stopped' | 'restarting';
   /** The language as the user reads it: "TypeScript and JavaScript". */
   name: string;
+  /** A word or two more about the server, said next to its state: the Python a server of Python uses. */
+  detail?: string;
   /** Whether the server can format the file. */
   formats: boolean;
   /** One more sentence for whoever wants to know: where the help comes from, or how to get it. */
@@ -120,6 +125,8 @@ type StartAnswer =
       root: string;
       capabilities: any;
       formatOnSave: boolean;
+      /** For a server of Python: which Python it uses. */
+      python?: PythonUse;
     };
 
 /** A language server of the task as this window knows it. */
@@ -134,6 +141,7 @@ type Server = {
   alive: boolean;
   /** The problems of each open file, by its path. */
   problems: Map<string, Problem[]>;
+  python?: PythonUse;
 };
 
 /** An open file of the task. */
@@ -437,6 +445,7 @@ export class LspSession {
         capabilities: answer.capabilities ?? {},
         alive: true,
         problems: new Map(),
+        python: answer.python,
       };
       this.servers.set(answer.language, server);
       // A server that was started again knows none of the files: the other open ones of its language are given to it too.
@@ -465,16 +474,21 @@ export class LspSession {
       effects: file.armed ? this.part.reconfigure(added) : StateEffect.appendConfig.of(this.part.of(added)),
     });
     file.armed = true;
+    const python = server.python ? pythonWords(server.python) : null;
     this.setStatuses(file.path, {
       state: 'running',
       name: server.name,
+      detail: python?.short,
       formats: Boolean(server.capabilities?.documentFormattingProvider),
-      hint: `Errors and completions come from the ${server.name} language server.`,
+      hint: `Errors and completions come from the ${server.name} language server.${python ? ` ${python.sentence}` : ''}`,
     });
   }
 
-  /** A server is gone: its files are edited as files without a server. */
-  private ended(server: Server) {
+  /**
+   * A server is gone: its files are edited as files without a server. One that
+   * stopped to start again (`restarting`) is said to be on its way back.
+   */
+  private ended(server: Server, restarting = false) {
     if (!server.alive) return;
     server.alive = false;
     const host = this.options.host();
@@ -485,12 +499,22 @@ export class LspSession {
       file.synced = null;
       // Taking the server's part out of the editor takes its marks and popups with it.
       if (file.armed && host?.stateOf(file.path)) host.change(file.path, { effects: this.part.reconfigure([]) });
-      this.setStatuses(file.path, {
-        state: 'stopped',
-        name: server.name,
-        formats: false,
-        hint: `The ${server.name} language server stopped. It starts again with the next file you open.`,
-      });
+      this.setStatuses(
+        file.path,
+        restarting
+          ? {
+              state: 'restarting',
+              name: server.name,
+              formats: false,
+              hint: `The project’s Python changed, so the ${server.name} language server starts again with it.`,
+            }
+          : {
+              state: 'stopped',
+              name: server.name,
+              formats: false,
+              hint: `The ${server.name} language server stopped. It starts again with the next file you open.`,
+            },
+      );
     }
     for (const [id, waiter] of this.waiting) {
       if (waiter.server !== server) continue;
@@ -516,9 +540,16 @@ export class LspSession {
         this.endedRuns.add(Number(event.data.run));
         const server = this.servers.get(event.data.language);
         if (!server || server.run !== event.data.run || !server.alive) return;
-        const held = [...this.files.values()].some((file) => file.server === server);
+        const held = [...this.files.values()].filter((file) => file.server === server);
+        // The core stopped it because the project's Python changed (a venv made or taken away,
+        // packages installed): its files go to a new one at once, which uses the Python as it is now.
+        if (event.data.reason === 'environment') {
+          this.ended(server, true);
+          for (const file of held) void this.attach(file);
+          return;
+        }
         this.ended(server);
-        if (event.data.reason === 'crashed' && held) {
+        if (event.data.reason === 'crashed' && held.length > 0) {
           this.sayOnce(`stopped:${server.language}:${server.run}`, false, {
             text: `The ${server.name} language server stopped. It starts again with the next file you open.`,
           });

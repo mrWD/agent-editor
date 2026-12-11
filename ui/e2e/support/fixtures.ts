@@ -30,6 +30,8 @@ type Options = {
   twoAgents: boolean;
   /** A core where the practice language server stands in for the TypeScript one. */
   practiceLspForTs: boolean;
+  /** A core where the practice language server stands in for the Python one. */
+  practiceLspForPy: boolean;
   /** A core of the test's own that has not been through the first run. */
   firstRun: boolean;
 };
@@ -55,6 +57,7 @@ export const test = base.extend<Options & PerTest, PerWorker>({
   practiceCost: [0, { option: true }],
   twoAgents: [false, { option: true }],
   practiceLspForTs: [false, { option: true }],
+  practiceLspForPy: [false, { option: true }],
   firstRun: [false, { option: true }],
 
   workerCore: [
@@ -68,7 +71,17 @@ export const test = base.extend<Options & PerTest, PerWorker>({
   ],
 
   core: async (
-    { workerCore, freshCore, mockDelayMs, brokenAgent, practiceCost, twoAgents, practiceLspForTs, firstRun },
+    {
+      workerCore,
+      freshCore,
+      mockDelayMs,
+      brokenAgent,
+      practiceCost,
+      twoAgents,
+      practiceLspForTs,
+      practiceLspForPy,
+      firstRun,
+    },
     use,
     testInfo,
   ) => {
@@ -77,11 +90,20 @@ export const test = base.extend<Options & PerTest, PerWorker>({
       firstRun ||
       brokenAgent ||
       practiceLspForTs ||
+      practiceLspForPy ||
       mockDelayMs !== DEFAULT_DELAY ||
       practiceCost > 0 ||
       twoAgents;
     const core = own
-      ? await Core.start({ mockDelayMs, brokenAgent, practiceCost, twoAgents, practiceLspForTs, firstRun })
+      ? await Core.start({
+          mockDelayMs,
+          brokenAgent,
+          practiceCost,
+          twoAgents,
+          practiceLspForTs,
+          practiceLspForPy,
+          firstRun,
+        })
       : await workerCore.get();
     const logFrom = core.log.length;
     await use(core);

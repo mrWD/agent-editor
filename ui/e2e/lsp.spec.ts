@@ -675,3 +675,51 @@ test.describe('Language servers: the practice server in place of the TypeScript 
     await expect(app.page.getByText('Line 1, column 14', { exact: true })).toBeVisible();
   });
 });
+
+test.describe('Language servers: the practice server in place of the Python one', () => {
+  test.use({ practiceLspForPy: true });
+
+  test('LS-19 a Python file is checked with the project’s environment, and one made while the file is open is used at once', async ({
+    app,
+    project,
+  }) => {
+    // A project with no environment yet, as one is before `python -m venv venv`. Environments stay out of git,
+    // so the task's own copy never has one: it is looked for in the project's folder too.
+    const shop = await project();
+    shop.write('.gitignore', 'node_modules/\nignored.log\nvenv/\n');
+    shop.write('main.py', 'from sqlalchemy import create_engine\n\nengine = create_engine("sqlite://")\n');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'The app']);
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the app'), folder: shop.dir });
+    await app.openFile('main.py');
+
+    // The first Python on PATH knows nothing of the package, and the note next to the file says which Python it is.
+    const note = app.page.locator('.tabs .lsp-state');
+    await expect(note).toHaveText(/^Language server on · (Python on PATH|no Python found)$/);
+    await expect(note).toHaveAttribute('title', /The project has no environment \(\.venv or venv\)/);
+    await expect(underlines(app)).toHaveText('sqlalchemy');
+    await problemsTab(app).click();
+    await expect(problems(app)).toContainText('Import "sqlalchemy" could not be resolved');
+
+    // `python -m venv venv` and `pip install sqlalchemy`, outside the editor, while the file is open.
+    shop.write('venv/pyvenv.cfg', 'home = /usr/bin\nversion = 3.12.11\n');
+    shop.write('venv/lib/python3.12/site-packages/sqlalchemy/__init__.py', 'def create_engine(url): ...\n');
+    const python = path.join(shop.dir, 'venv', 'bin', 'python');
+    mkdirSync(path.dirname(python), { recursive: true });
+    writeFileSync(python, '#!/bin/sh\nexit 0\n');
+    chmodSync(python, 0o755);
+
+    // Within seconds the server works with it, with no reload and no press: the import is found.
+    await expect(note).toHaveText('Language server on · venv', { timeout: 15_000 });
+    await expect(note).toHaveAttribute(
+      'title',
+      `Errors and completions come from the Python language server. It uses the Python of venv in the project’s folder, 3.12.11: ${python}.`,
+    );
+    await expect(underlines(app)).toHaveCount(0);
+    await expect(problemsTab(app)).toHaveText('Problems');
+    // The file is still edited with the server: a problem typed now is underlined.
+    await app.typeAtEndOf('engine = create_engine("sqlite://")', '\nimport fastapi');
+    await expect(underlines(app)).toHaveText('fastapi');
+  });
+});
