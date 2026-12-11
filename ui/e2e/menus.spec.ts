@@ -239,8 +239,24 @@ test.describe('The context menu itself', () => {
     await answer.selectText();
     await rightClick(answer);
     await expect(item(app, 'Copy')).toBeVisible();
+    // The text stays marked while the menu is open and has the keyboard, also after the pointer went over an item.
+    const marked = () => app.page.evaluate(() => window.getSelection()?.toString() ?? '');
+    expect(await marked()).toContain(PLAIN_ANSWER);
+    await item(app, 'Copy').hover();
+    expect(await marked()).toContain(PLAIN_ANSWER);
     await item(app, 'Copy').click();
     expect(await copied(app)).toContain(PLAIN_ANSWER);
+
+    // Also while a button has the keyboard. A press on text then takes the keyboard from the button, and
+    // WebKit takes the selection away with it before it asks for a menu: on Linux a click alone gives a
+    // button the keyboard, so there this is every right click that follows one.
+    await app.page.keyboard.press('Escape');
+    await app.page.getByRole('button', { name: 'Hide the conversation' }).focus();
+    await answer.selectText();
+    await rightClick(answer);
+    await expect(item(app, 'Copy')).toBeVisible();
+    expect(await marked()).toContain(PLAIN_ANSWER);
+    await app.page.keyboard.press('Escape');
   });
 });
 
