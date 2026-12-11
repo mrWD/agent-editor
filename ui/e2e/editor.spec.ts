@@ -125,17 +125,70 @@ test.describe('Files and the editor', () => {
     await expect.poll(() => readIn(folder, DEMO_FILE)).toContain('1000, // kept on close');
   });
 
-  test('G-06 leaving the task saves what was typed', async ({ app, project }) => {
+  test('G-06 leaving the task writes no file: what was typed is there again, not saved, and is undone step by step', async ({
+    app,
+    project,
+  }) => {
     const shop = await project();
     await app.openHome();
     const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
     const folder = await app.folderOf(taskId);
+    /** The files the core keeps an unsaved copy of. */
+    const copies = async () =>
+      (await app.core.request<{ files: { path: string }[] }>('unsaved.read', { taskId })).files.map(
+        (file) => file.path,
+      );
     await app.openFile(DEMO_FILE);
-    await app.typeAtEndOf('windowMs', ' // kept on leaving');
+    await app.typeAtEndOf('windowMs', ' // first');
+    // Two steps for undo: a pause between them makes them two.
+    await app.page.waitForTimeout(700);
+    await app.page.keyboard.type(' second');
     await expect(app.notSaved).toBeVisible();
+    await expect.poll(copies).toEqual([DEMO_FILE]);
 
+    // Home and back: the file on disk is as it was, and the editor has what was typed, not saved.
     await app.goHome();
-    await expect.poll(() => readIn(folder, DEMO_FILE)).toContain('1000, // kept on leaving');
+    await app.page.waitForTimeout(500);
+    expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
+    await app.openTask(taskId);
+    await expect(app.tab('rateLimit.ts')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.editor).toContainText('1000, // first second');
+    await expect(app.notSaved).toBeVisible();
+    expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
+
+    // Undo goes back through what was typed before the task was left, one step at a time.
+    await app.editor.getByText('// first second').click();
+    await app.page.keyboard.press('ControlOrMeta+z');
+    await expect(app.editor).toContainText('1000, // first');
+    await expect(app.editor).not.toContainText('second');
+    await app.page.keyboard.press('ControlOrMeta+z');
+    await expect(app.editor).not.toContainText('// first');
+    // The text is what is saved again: nothing is unsaved, and the copy is gone.
+    await expect(app.notSaved).toBeHidden();
+    await expect.poll(copies).toEqual([]);
+    // And forward again.
+    await app.page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect(app.editor).toContainText('1000, // first');
+    await expect(app.notSaved).toBeVisible();
+    await expect.poll(copies).toEqual([DEMO_FILE]);
+
+    // A page that is loaded anew, as after a crash, has the text and its steps too.
+    await app.page.reload();
+    await expect(app.editor).toContainText('1000, // first');
+    await expect(app.notSaved).toBeVisible();
+    expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
+    await app.editor.getByText('// first').click();
+    await app.page.keyboard.press('ControlOrMeta+z');
+    await expect(app.editor).not.toContainText('// first');
+    await expect(app.notSaved).toBeHidden();
+    await app.page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect(app.editor).toContainText('1000, // first');
+
+    // Saved by the user, it is in the file, and the copy has ended.
+    await app.page.keyboard.press('ControlOrMeta+s');
+    await expect(app.notSaved).toBeHidden();
+    await expect.poll(() => readIn(folder, DEMO_FILE)).toContain('1000, // first');
+    await expect.poll(copies).toEqual([]);
   });
 
   test('G-07 the same files are open after the page is loaded again', async ({ app, project }) => {
@@ -350,6 +403,11 @@ test.describe('Reading and getting around in the editor', () => {
       const places: { x: number; y: number }[] = [];
       for (const number of [1, 2, 3, 4]) places.push(await emptyPartOf(app, number));
       const colours = async () => {
+        // What was just done is on screen first: the selection is drawn a frame after the editor knows of it,
+        // and a colour read before that is the colour of the line as it was.
+        await app.page.evaluate(
+          () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+        );
         const found: Colour[] = [];
         for (const place of places) found.push(await colourAt(app.page, place.x, place.y));
         return found;
@@ -788,6 +846,174 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     expect(await colourOf('wallet')).toBe(plain);
   });
 
+  test('G-32 a file that is only looked at gives its tab to the next one; typing, or two presses, keep it open', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const tabs = app.page.getByRole('group', { name: 'Open files' }).getByRole('tab');
+    const row = (name: string) =>
+      app.files.getByRole('button', { name: new RegExp(`^${name.replace(/[.]/g, '\\.')}`) });
+    const looked = (name: string) => expect(app.tab(name)).toHaveClass(/passing/);
+    const kept = (name: string) => expect(app.tab(name)).not.toHaveClass(/passing/);
+
+    // One press on a file after another: one tab, for the file pressed last.
+    await row('README.md').click();
+    await expect(tabs).toHaveText(['README.md']);
+    await looked('README.md');
+    await expect(app.tab('README.md')).toHaveAccessibleDescription(/^Only looked at/);
+    await row('package.json').click();
+    await expect(tabs).toHaveText(['package.json']);
+    await row('compose.yaml').click();
+    await expect(tabs).toHaveText(['compose.yaml']);
+    await expect(app.editor).toContainText('services');
+
+    // Two presses on a row open the file to stay; the next one looked at gets a tab of its own.
+    await row('README.md').dblclick();
+    await expect(tabs).toHaveText(['README.md']);
+    await kept('README.md');
+    await row('package.json').click();
+    await expect(tabs).toHaveText(['README.md', 'package.json']);
+    await looked('package.json');
+    // Two presses on the tab keep it too.
+    await app.tab('package.json').dblclick();
+    await kept('package.json');
+    await row('compose.yaml').click();
+    await expect(tabs).toHaveText(['README.md', 'package.json', 'compose.yaml']);
+
+    // A key typed into a file that is only looked at keeps it open.
+    await looked('compose.yaml');
+    await app.editor.getByText('services').first().click();
+    await app.page.keyboard.press('End');
+    await app.page.keyboard.type(' # mine');
+    await kept('compose.yaml');
+    await row('logo.bin')
+      .click()
+      .catch(() => {});
+    await app.files.getByRole('button', { name: 'src', exact: true }).click();
+    await app.files.getByRole('button', { name: /^app\.ts/ }).click();
+    await expect(app.tab('compose.yaml')).toBeVisible();
+    await expect(app.tab('app.ts')).toBeVisible();
+    await looked('app.ts');
+
+    // A file that is open already is shown, and stays what it was.
+    await row('README.md').click();
+    await expect(app.tab('README.md')).toHaveAttribute('aria-selected', 'true');
+    await kept('README.md');
+    await looked('app.ts');
+
+    // After the page is loaded anew the tabs are the same, the looked-at one still looked at.
+    const before = await tabs.allTextContents();
+    await app.page.reload();
+    await expect(tabs).toHaveText(before);
+    await looked('app.ts');
+    await kept('README.md');
+  });
+
+  test('G-33 the changed files are shown as one list or as a tree of their folders, which fold; the choice is kept', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    for (const file of ['app/api/v1/operations.py', 'app/api/v1/wallets.py', 'app/schemas.py', 'main.py']) {
+      mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
+      writeIn(folder, file, 'x = 1\n');
+    }
+    await app.files.getByRole('button', { name: /^Changed/ }).click();
+    // The rows of the list that is shown: the tree of all files stays behind it, out of sight.
+    const rows = app.files.locator('.tree-row:visible .label');
+    const as = app.files.getByRole('group', { name: 'Show the changed files as' });
+
+    // As it comes: one list, each file with its whole path.
+    await expect(as.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(rows).toHaveText(['app/api/v1/operations.py', 'app/api/v1/wallets.py', 'app/schemas.py', 'main.py']);
+
+    // As a tree: folders first, a folder with one folder in it on one row, files by their names.
+    await as.getByRole('button', { name: 'Tree' }).click();
+    await expect(rows).toHaveText(['app', 'api/v1', 'operations.py', 'wallets.py', 'schemas.py', 'main.py']);
+    // A folder folds, and with it what is in it; the files beside it stay.
+    const inner = app.files.getByRole('button', { name: 'api/v1', exact: true });
+    await expect(inner).toHaveAttribute('aria-expanded', 'true');
+    await inner.click();
+    await expect(inner).toHaveAttribute('aria-expanded', 'false');
+    await expect(rows).toHaveText(['app', 'api/v1', 'schemas.py', 'main.py']);
+    // A file opens from the tree as it does from the list.
+    await app.files.getByRole('button', { name: /^schemas\.py/ }).click();
+    await expect(app.tab('schemas.py')).toHaveAttribute('aria-selected', 'true');
+
+    // The choice is kept, and so is what was folded, when the list is left and come back to.
+    await app.files.getByRole('button', { name: 'All', exact: true }).click();
+    await app.files.getByRole('button', { name: /^Changed/ }).click();
+    await expect(as.getByRole('button', { name: 'Tree' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(rows).toHaveText(['app', 'api/v1', 'schemas.py', 'main.py']);
+    await app.page.reload();
+    await app.files.getByRole('button', { name: /^Changed/ }).click();
+    await expect(as.getByRole('button', { name: 'Tree' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(rows.first()).toHaveText('app');
+
+    // Back to the list.
+    await as.getByRole('button', { name: 'List' }).click();
+    await expect(rows.first()).toHaveText('app/api/v1/operations.py');
+  });
+
+  test('G-34 whole blocks of try are suggested by the first letters of their words, and Tab goes from gap to gap', async ({
+    app,
+    project,
+  }) => {
+    const shop = withFiles(await project(), {
+      'Wallet.java': 'class Wallet {\n  void pay() {\n\n  }\n  void close() {\n\n  }\n}\n',
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile('Wallet.java');
+    const offered = app.page.locator('.cm-tooltip-autocomplete li');
+    const typeOn = async (number: number, text: string) => {
+      await app.editor
+        .locator('.cm-line')
+        .nth(number - 1)
+        .click();
+      await app.page.keyboard.type(text);
+    };
+
+    // The first letters of "try", "catch" and "finally" find the block with all three, and nothing else.
+    await typeOn(3, 'trcfin');
+    await expect(offered).toHaveText([/^try \/ catch \/ finally/]);
+    // Taken, it is written out whole, indented as the file is. (The editor ignores a key that comes
+    // in the instant the list appears.)
+    await app.page.waitForTimeout(200);
+    await app.page.keyboard.press('Tab');
+    await expect(offered).toHaveCount(0);
+    await expect(app.editor).toContainText('} catch (Exception e) {');
+    await expect(app.editor).toContainText('} finally {');
+    // The caret stands in the first gap, and Tab goes on to the next: the kind of error, then its name.
+    await app.page.keyboard.type('pay();');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('IllegalStateException');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('refused');
+    await expect(app.editor).toContainText('pay();');
+    await expect(app.editor).toContainText('} catch (IllegalStateException refused) {');
+    await app.page.keyboard.press('Escape');
+
+    // "tryca" finds the blocks that catch; "trfin" the ones that end with finally.
+    await typeOn(13, 'tryca');
+    await expect(offered).toHaveText([/^try \/ catch/, /^try \/ catch \/ finally/]);
+    await app.page.keyboard.press('Escape');
+    for (let back = 0; back < 5; back++) await app.page.keyboard.press('Backspace');
+    await app.page.keyboard.type('trfin');
+    // The one that only ends comes first; the one with all three has those letters too.
+    await expect(offered).toHaveText([/^try \/ finally/, /^try \/ catch \/ finally/]);
+    await app.page.waitForTimeout(200);
+    await app.page.keyboard.press('Tab');
+    await expect(app.editor).toContainText('} finally {');
+    await expect(app.editor.getByText('} finally {')).toHaveCount(2);
+  });
+
   test('G-22 tabs of files with one name write their folder in front, and a tab says its whole path in a tip of its own', async ({
     app,
     project,
@@ -814,7 +1040,7 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await app.files
       .locator('[data-folder="app/service"]')
       .getByRole('button', { name: /^wallets\.py/ })
-      .click();
+      .dblclick();
     await app.openFile('README.md');
     await expect(tabs).toHaveText(['v1/wallets.py', 'service/wallets.py', 'README.md']);
     await expect(app.page.getByRole('button', { name: 'Close app/service/wallets.py' })).toBeVisible();

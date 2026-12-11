@@ -470,6 +470,10 @@ impl Server {
                     "params": { "items": [{ "section": "practice" }, { "section": "python" }] }
                 }));
             }
+            ("workspace/didChangeWatchedFiles", _) => {
+                // Said back as it was heard, so a test can tell what the editor told its servers.
+                self.notify("practice/files", json!({ "changes": params.get("changes") }));
+            }
             ("textDocument/didOpen", _) => {
                 let text = params.pointer("/textDocument/text").and_then(Value::as_str).unwrap_or_default();
                 if let Some(uri) = text_uri() {

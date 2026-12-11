@@ -977,7 +977,28 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   a file by what is written in it, coloured by its language. Lines are marked
   by who wrote them since the last review, the agent or you; "Keep" accepts
   the agent's lines, "Undo" takes them back and leaves yours. The agent is told what you changed by hand, and its turn stops
-  when you start typing in the code. Files and folders are made, renamed and
+  when you start typing in the code. A file opened by one press in the tree is only looked
+  at: its name leans in its tab, and the next file looked at takes that tab,
+  so going through files leaves one tab and not a row of them. A key typed
+  into it, or two presses on its row or on its tab, keep it open.
+  The code can be cut into panes, side by side or one over the other, two,
+  three, four or more, each with tabs of its own. The button at the end of
+  the tabs, "Split to the right" and "Split down" in the menu of a tab, and
+  Cmd+\ (with Option: down) cut the pane and show the file in both halves:
+  it is one file, so what is typed in one is in the other at once, a save
+  saves it for both, and undo takes back its last change whichever pane made
+  it; each pane has a caret and a scroll of its own. A tab dragged near an
+  edge of a pane lights the half a new pane would take there, and dropped it
+  opens in that pane and leaves the one it came from; dropped in the middle
+  or on the tabs of another pane it joins them. A file dragged from the tree
+  onto the code opens the same way. The line between two panes is dragged to
+  give one more room (two presses share it evenly, the arrow keys move it);
+  a pane whose last tab is closed is gone. The panes, their tabs and their
+  sizes are kept with the tabs and come back with them. The
+  "Changed" list shows the changed files as one list with their whole paths
+  or, by the switch in its head, as a tree of their folders, which fold; a
+  folder that holds one folder and nothing else stands on one row with it.
+  Files and folders are made, renamed and
   deleted from the tree; a deleted one can be put back. A new file or folder
   goes where it was asked for: the row of a folder has a button for each,
   and the two buttons at the head of the tree make theirs next to what is
@@ -1086,7 +1107,15 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   until it is answered; a file that is gone shows the text with "Save it
   again" (the folders it was in are made again) and "Discard it". A save
   throws the copy away, and so does "Discard unsaved edits" in the menu of a
-  tab. The copies of an archived task are kept for 30 days, like a deleted
+  tab. Leaving a task writes no file either: only Cmd+S, closing the tab, a
+  message to the agent, a rename, and the views that read the disk (Changes,
+  Plan, Map) save. What was typed is kept as that copy and is there again,
+  not saved, when the task is come back to. The steps of undo are kept with
+  the copy (2 MB a file at most; past that the text alone is kept), so after
+  coming back, after a reload and after a crash Cmd+Z goes back through what
+  was typed, one step at a time, and Cmd+Shift+Z forward again; undone down
+  to what is on disk, the file is not unsaved any more and its copy goes.
+  The copies of an archived task are kept for 30 days, like a deleted
   file, then thrown away. The window of the app opens where it was left, on
   the same task and view, unless that task was archived meanwhile; in a
   browser the address does that by itself.
@@ -1293,6 +1322,17 @@ Typing in the editor:
   once. It only shows: nothing is wrapped, cut or refused because of it. The
   editor wraps lines, so where it is narrower than that many characters the
   lines turn before they reach the line and it is not drawn.
+- **Whole blocks among the suggestions.** `try` with what catches an error,
+  with what runs at the end, and with both are suggested as whole blocks, in
+  Python, JavaScript and TypeScript, Java, PHP and C++. A block is found by
+  the first letters of its words ("tryca", "trfin", "trcfin"), is written
+  out with the indentation of the file, and Tab goes from one of its gaps to
+  the next.
+- **The note over a name.** With a language server, the pointer over a name
+  shows what the server knows about it, under the name, with the code in it
+  in the colours of the editor. Below that it says where the name is
+  defined: the file and the line, which is a link there, and the line
+  itself, so a value is read without going anywhere.
 - **Colours of the code.** Besides the words of the language, text, numbers
   and comments, names are told apart by what they name: what is called (a
   function where it is defined and where it is used), a type or a class, and

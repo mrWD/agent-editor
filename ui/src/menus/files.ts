@@ -167,6 +167,8 @@ export type TabDoes = {
   copy?: (text: string) => unknown;
   /** Adds the file to the message that is being written. Left out where there is nobody to write to. */
   attach?: (path: string) => unknown;
+  /** Cuts the code in two and shows the file in the new pane as well. Left out where the code is not cut. */
+  split?: (path: string, side: 'right' | 'down') => unknown;
 };
 
 /** An open file, as far as the menu of its tab goes. */
@@ -246,6 +248,17 @@ export function tabItems(
     ...reviewItems(file.path, { agentLines: file.agentLines, dirty: file.dirty, agentName: about.agentName }, does),
     ...pathItems(about.cwd, file.path, copy),
     ...attachItem(does.attach && (() => does.attach!(file.path))),
+    ...(does.split
+      ? [
+          {
+            group: 'view',
+            label: 'Split to the right',
+            keys: 'Mod+\\',
+            run: () => does.split!(file.path, 'right'),
+          } satisfies MenuItem,
+          { group: 'view', label: 'Split down', run: () => does.split!(file.path, 'down') } satisfies MenuItem,
+        ]
+      : []),
     closing('Close', 'this'),
     closing('Close the others', 'others', 'No other file is open'),
     closing('Close the ones to the right', 'right', 'No file is open to the right'),

@@ -981,8 +981,12 @@ textarea::placeholder {
   font-family: var(--mono);
   font-size: 13px;
 }
+/* A file that is only looked at: its name leans, as in other editors, until the file is kept open. */
+.tab button.open.passing {
+  font-style: italic;
+}
 /* The folder of a file whose name another open file has too, in front of the name. */
-.tab .tab-where {
+.tab-where {
   color: var(--text-3);
 }
 /* The tip of a tab: the whole path, under the tab, over everything else. */
@@ -1799,6 +1803,138 @@ button.what.cut:hover {
   padding: 8px 10px;
 }
 
+/* The code, in one pane or cut into several. Each pane has its place by numbers and never moves
+   in the page, so cutting a pane or closing one leaves every other editor as it was. */
+.panes {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+.pane {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+/* With more than one pane, the tab in front of a pane the user is not in is quieter. */
+.panes.split .pane:not(.front) .tab[aria-current='true'] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+  color: var(--text-2);
+}
+/* The button at the end of the tabs that cuts the pane in two. */
+.pane-split {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.pane-split:hover,
+.pane-split:focus-visible {
+  background: var(--raised);
+  color: var(--text);
+}
+/* The line between two panes. Wider than the line it draws, so it is easy to catch. */
+.pane-sash {
+  position: absolute;
+  z-index: 3;
+  touch-action: none;
+}
+.pane-sash.row {
+  /* Where an upright line meets one that lies across, the upright one is the one that is caught. */
+  z-index: 4;
+  width: 9px;
+  margin-left: -4px;
+  cursor: col-resize;
+}
+.pane-sash.column {
+  height: 9px;
+  margin-top: -4px;
+  cursor: row-resize;
+}
+.pane-sash::before,
+.pane-sash::after {
+  content: '';
+  position: absolute;
+}
+.pane-sash.row::before,
+.pane-sash.row::after {
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+}
+.pane-sash.column::before,
+.pane-sash.column::after {
+  left: 0;
+  right: 0;
+  top: 4px;
+  height: 1px;
+}
+.pane-sash::before {
+  background: var(--line-soft);
+}
+.pane-sash::after {
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.pane-sash.row::after {
+  left: 3px;
+  width: 3px;
+}
+.pane-sash.column::after {
+  top: 3px;
+  height: 3px;
+}
+.pane-sash:hover::after,
+.pane-sash:focus-visible::after,
+body.pane-resizing .pane-sash:active::after {
+  opacity: 1;
+}
+.pane-sash:hover::after {
+  transition-delay: 0.15s;
+}
+.pane-sash:focus-visible {
+  outline: none;
+}
+/* While a line between panes is dragged the pointer shows it everywhere, and no text is selected on the way. */
+body.pane-resizing,
+body.pane-resizing * {
+  cursor: col-resize !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+body.pane-resizing.rows,
+body.pane-resizing.rows * {
+  cursor: row-resize !important;
+}
+/* Where a file that is being dragged would open: the whole pane, or the half a new pane would take. */
+.pane-drop {
+  position: absolute;
+  z-index: 5;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  pointer-events: none;
+  transition:
+    left 0.08s,
+    top 0.08s,
+    width 0.08s,
+    height 0.08s;
+}
 .editor {
   flex: 1 1 0;
   min-height: 0;
@@ -3404,6 +3540,20 @@ body.tree-dragging .tree-actions {
   margin: 0 0 0 7px;
   accent-color: var(--accent);
 }
+/* The choice between a list and a tree of the changed files: small, at the right of the head of the list. */
+.switcher.changed-as {
+  flex-wrap: nowrap;
+  padding: 1px;
+  border-radius: 6px;
+}
+/* Named through the head it stands in, whose own buttons are small squares. */
+.tree-tools .switcher.changed-as button {
+  width: auto;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+}
 .tree-problem {
   display: flex;
   align-items: center;
@@ -4247,6 +4397,40 @@ button.map-step:hover {
   font-family: var(--sans);
   font-size: 12.5px;
   line-height: 1.5;
+}
+/* What a server calls a name ("variable", "function"), in front of its signature: said quietly. */
+.editor-popups .cm-lsp-kind {
+  color: var(--text-3);
+}
+/* Where the name is defined: the place, which is a link, and under it the line that defines it. */
+.editor-popups .cm-lsp-defined {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+}
+.editor-popups .cm-lsp-place {
+  align-self: flex-start;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.editor-popups a.cm-lsp-place {
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 2px;
+}
+.editor-popups a.cm-lsp-place:hover {
+  color: var(--text);
+}
+.editor-popups .cm-lsp-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  font-family: var(--mono);
+  font-size: 12px;
 }
 .editor-popups .cm-lsp-hover > :first-child,
 .editor-popups .cm-lsp-info > :first-child {

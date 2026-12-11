@@ -1,5 +1,6 @@
 import { syntaxTree } from '@codemirror/language';
 import { RangeSetBuilder, type Extension } from '@codemirror/state';
+import type { Tree } from '@lezer/common';
 import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from '@codemirror/view';
 
 /**
@@ -18,40 +19,51 @@ import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewU
 const type = Decoration.mark({ class: 'cm-name-type' });
 const given = Decoration.mark({ class: 'cm-name-given' });
 
+/** A name the editor tells apart in Python, and what it is. */
+export type PythonName = { from: number; to: number; kind: 'type' | 'given' };
+
+/** The types and the names of passed arguments in a piece of a tree, in the order they stand. */
+export function pythonNames(tree: Tree, from: number, to: number): PythonName[] {
+  const found: PythonName[] = [];
+  // How many annotations the walk is inside of. A string or a call inside one is not a type.
+  let annotations = 0;
+  let apart = 0;
+  tree.iterate({
+    from,
+    to,
+    enter(node) {
+      if (node.name === 'TypeDef') annotations++;
+      else if (annotations > 0 && (node.name === 'ArgList' || node.name === 'String')) apart++;
+      else if (node.name === 'VariableName' || node.name === 'PropertyName') {
+        if (annotations > 0 && apart === 0) found.push({ from: node.from, to: node.to, kind: 'type' });
+        else if (node.name === 'VariableName') {
+          const here = node.node;
+          if (here.parent?.name === 'ArgList' && here.nextSibling?.name === 'AssignOp') {
+            found.push({ from: node.from, to: node.to, kind: 'given' });
+          }
+        }
+      }
+    },
+    leave(node) {
+      if (node.name === 'TypeDef') annotations--;
+      else if (annotations > 0 && (node.name === 'ArgList' || node.name === 'String')) apart--;
+    },
+  });
+  return found;
+}
+
 function build(view: EditorView): DecorationSet {
   const builder = new RangeSetBuilder<Decoration>();
   const tree = syntaxTree(view.state);
   for (const { from, to } of view.visibleRanges) {
-    // How many annotations the walk is inside of. A string or a call inside one is not a type.
-    let annotations = 0;
-    let apart = 0;
-    tree.iterate({
-      from,
-      to,
-      enter(node) {
-        if (node.name === 'TypeDef') annotations++;
-        else if (annotations > 0 && (node.name === 'ArgList' || node.name === 'String')) apart++;
-        else if (node.name === 'VariableName' || node.name === 'PropertyName') {
-          if (annotations > 0 && apart === 0) builder.add(node.from, node.to, type);
-          else if (node.name === 'VariableName') {
-            const here = node.node;
-            if (here.parent?.name === 'ArgList' && here.nextSibling?.name === 'AssignOp') {
-              builder.add(node.from, node.to, given);
-            }
-          }
-        }
-      },
-      leave(node) {
-        if (node.name === 'TypeDef') annotations--;
-        else if (annotations > 0 && (node.name === 'ArgList' || node.name === 'String')) apart--;
-      },
-    });
+    for (const name of pythonNames(tree, from, to))
+      builder.add(name.from, name.to, name.kind === 'type' ? type : given);
   }
   return builder.finish();
 }
 
 /** Colours the types and the names of passed arguments in Python. Goes with the language. */
-export function pythonNames(): Extension {
+export function pythonNameMarks(): Extension {
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;

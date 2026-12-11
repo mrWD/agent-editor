@@ -250,6 +250,13 @@ export const Icon = {
       <path d="M4 10l4-4 4 4" />
     </svg>
   ),
+  /** A window cut in two, side by side: the code in two panes. */
+  Split: () => (
+    <svg width="14" height="14" viewBox="0 0 16 16" {...stroke} stroke-width="1.4" aria-hidden="true">
+      <rect x="2.5" y="3" width="11" height="10" rx="1.5" />
+      <path d="M8 3v10" />
+    </svg>
+  ),
   /** A window with its left side marked off: the files of a task. */
   SideLeft: () => (
     <svg width="16" height="16" viewBox="0 0 16 16" {...stroke} stroke-width="1.4" aria-hidden="true">

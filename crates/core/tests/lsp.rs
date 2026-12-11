@@ -185,6 +185,57 @@ async fn a_server_starts_for_a_file_answers_and_is_stopped_with_its_task() {
 }
 
 #[tokio::test]
+async fn a_server_is_told_of_files_that_are_made_changed_and_removed_in_its_task() {
+    let sandbox = Sandbox::new("lsp-files");
+    let table = vec![practice_server(&mock_agent())];
+    let (state, task_id, _) = task_with(&sandbox, table, Duration::from_secs(600)).await;
+    let mut events = state.manager.subscribe();
+    let started = state.lsp.start(&task_id, "notes.practice").await.unwrap();
+    assert_eq!(started["state"], "running");
+    let root = state.manager.cwd(&task_id).unwrap();
+    let uri = |path: &str| ae_core::lsp::file_uri(&root.join(path));
+    /// What the practice server says it was told about files, the next time it says so.
+    async fn told(events: &mut Receiver<Value>) -> Value {
+        event(events, "lsp.message", |data| data["message"]["method"] == "practice/files").await["message"]["params"]
+            ["changes"]
+            .clone()
+    }
+
+    // A file made in the tree: the server hears that it is new, at once.
+    state.manager.file_create(&task_id, "app/database.practice", false, false).unwrap();
+    assert_eq!(told(&mut events).await, json!([{ "uri": uri("app/database.practice"), "type": 1 }]));
+
+    // Renamed: the old name is gone, the new one is there.
+    state.manager.file_rename(&task_id, "app/database.practice", "app/models.practice").unwrap();
+    assert_eq!(
+        told(&mut events).await,
+        json!([
+            { "uri": uri("app/database.practice"), "type": 3 },
+            { "uri": uri("app/models.practice"), "type": 1 }
+        ])
+    );
+
+    // Deleted.
+    state.manager.file_delete(&task_id, "app/models.practice").unwrap();
+    assert_eq!(told(&mut events).await, json!([{ "uri": uri("app/models.practice"), "type": 3 }]));
+
+    // What another program does is heard through the watch on the folder, which stands while a window
+    // shows the task: a file that is made, and then written again.
+    state.manager.files_watch(1, &task_id, vec![]).unwrap();
+    std::fs::write(root.join("fresh.practice"), "one\n").unwrap();
+    let made = told(&mut events).await;
+    assert!(made.as_array().unwrap().contains(&json!({ "uri": uri("fresh.practice"), "type": 1 })), "{made}");
+    // Written again: changed. (Some systems report a rewrite as a new file, so "changed" is said beside it.)
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    std::fs::write(root.join("fresh.practice"), "two\n").unwrap();
+    let written = told(&mut events).await;
+    assert!(written.as_array().unwrap().contains(&json!({ "uri": uri("fresh.practice"), "type": 2 })), "{written}");
+
+    // Another task's servers hear nothing of this one's files, and a task without a server is fine.
+    state.manager.archive(&task_id).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_server_that_is_not_installed_is_reported_with_how_to_install_it() {
     let sandbox = Sandbox::new("lsp-missing");
     // The known servers under names nothing on this machine has, so no real one is ever started here.

@@ -13,6 +13,37 @@ export type GitWatch = {
 };
 
 /**
+ * A read that may be asked for again before it is done. Only the newest answer is taken, and
+ * whoever asked for an older one waits until the newest is in: after `await ask()` what is shown
+ * is never older than the question. (Before, an older question came back at once when a newer one
+ * had been asked, and its asker went on with what was read before either.)
+ */
+export function newestOnly<T>(read: () => Promise<T>, take: (answer: T) => void, fail: (error: unknown) => void) {
+  let asked = 0;
+  let newest: { id: number; done: Promise<void> } | null = null;
+  const ask = (): Promise<void> => {
+    const mine = ++asked;
+    const done: Promise<void> = read()
+      .then(
+        (answer) => {
+          if (mine === asked) take(answer);
+        },
+        (error: unknown) => {
+          if (mine === asked) fail(error);
+        },
+      )
+      .then(() => (newest && newest.id > mine ? newest.done : undefined));
+    newest = { id: mine, done };
+    return done;
+  };
+  /** What is being read now is not to be taken: something newer than it is shown already. */
+  const skip = () => {
+    asked++;
+  };
+  return { ask, skip };
+}
+
+/**
  * Keeps the git state of one task current while a component is on screen.
  * It is read again whenever the core says the files or the branch changed.
  */
@@ -20,21 +51,18 @@ export function watchGit(taskId: string): GitWatch {
   // What was read last time is there at once when the task is opened again; it is read anew behind that.
   const [state, setState] = createKept<GitState | null>(`task:${taskId}:git`, null);
   const [problem, setProblem] = createSignal<string | null>(null);
-  let asked = 0;
-
-  const reload = async () => {
-    const mine = ++asked;
-    try {
-      const next = await gitState(taskId);
-      if (mine !== asked) return;
+  const reads = newestOnly(
+    () => gitState(taskId),
+    (next) => {
       setState(next);
       setProblem(null);
-    } catch (error) {
-      if (mine !== asked) return;
+    },
+    (error) => {
       setState(null);
       setProblem(error instanceof Error ? error.message : String(error));
-    }
-  };
+    },
+  );
+  const reload = reads.ask;
 
   // Several events often arrive together; one read a moment later covers them all.
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -60,7 +88,7 @@ export function watchGit(taskId: string): GitWatch {
     problem,
     reload,
     show: (next) => {
-      asked++;
+      reads.skip();
       setState(next);
       setProblem(null);
     },

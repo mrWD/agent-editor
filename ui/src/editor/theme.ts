@@ -176,7 +176,8 @@ const frame = EditorView.theme(
   { dark: true },
 );
 
-const syntax = HighlightStyle.define([
+/** The colours of code. Exported for code that is shown outside the text of a file, such as in a note over it. */
+export const syntax = HighlightStyle.define([
   {
     tag: [t.keyword, t.operatorKeyword, t.modifier, t.controlKeyword, t.definitionKeyword, t.moduleKeyword],
     color: 'var(--syn-keyword)',

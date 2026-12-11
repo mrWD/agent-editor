@@ -28,6 +28,8 @@ use std::time::{Duration, SystemTime};
 
 /// The largest file a copy is kept of: the largest the editor opens.
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+/// The most room the steps of undo of one file may take. Past it they are left out, and undo starts anew.
+pub const MAX_UNDO_BYTES: usize = 2 * 1024 * 1024;
 /// All copies of one project together.
 pub const MAX_PROJECT_BYTES: u64 = 64 * 1024 * 1024;
 /// What the tabs of a task with their places may take.
@@ -54,6 +56,11 @@ pub struct FileCopy {
     pub version: Option<String>,
     #[serde(default)]
     pub kept_over: Option<KeptOver>,
+    /// The steps the editor goes back through with undo, as the editor wrote them down for this
+    /// very text. The core keeps them and does not look into them. Left out when there are none,
+    /// and when they would take more room than `MAX_UNDO_BYTES`: the text is kept all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<Value>,
     /// When the copy was written, in milliseconds since 1970. Set by the core.
     #[serde(default)]
     pub at: u64,
@@ -232,9 +239,18 @@ impl Copies {
                 });
                 continue;
             }
+            // The steps of undo go with the text while they are of a reasonable size. They are a help,
+            // not the text: too large, they are left out and nothing is refused.
+            let undo_bytes = copy.undo.as_ref().map_or(0, |undo| undo.to_string().len());
+            if undo_bytes > MAX_UNDO_BYTES {
+                copy.undo = None;
+            }
+            let undo_bytes = if copy.undo.is_some() { undo_bytes } else { 0 };
             // What the project's copies would take with this one in place of the one it replaces.
             let replaced = std::fs::metadata(&place).map(|meta| meta.len()).unwrap_or(0);
-            let total = size_of(&self.project_folder(project_id)).saturating_sub(replaced) + copy.text.len() as u64;
+            let total = size_of(&self.project_folder(project_id)).saturating_sub(replaced)
+                + copy.text.len() as u64
+                + undo_bytes as u64;
             if total > MAX_PROJECT_BYTES {
                 problems.push(Problem {
                     path: Some(copy.path.clone()),
@@ -448,11 +464,41 @@ mod tests {
     }
 
     fn copy(path: &str, text: &str) -> FileCopy {
-        FileCopy { path: path.into(), text: text.into(), version: Some("v1".into()), kept_over: None, at: 0 }
+        FileCopy {
+            path: path.into(),
+            text: text.into(),
+            version: Some("v1".into()),
+            kept_over: None,
+            undo: None,
+            at: 0,
+        }
     }
 
     fn put(files: Vec<FileCopy>) -> Put {
         Put { files, ..Put::default() }
+    }
+
+    #[test]
+    fn the_steps_of_undo_go_with_the_text_and_are_left_out_when_they_are_too_many() {
+        let data = sandbox("undo");
+        let store = Copies::new(&data);
+        let steps = json!({ "history": { "done": [{ "changes": [3, [0, "abc"]] }], "undone": [] } });
+        let mut with_steps = copy("src/a.ts", "let a = 1;\n");
+        with_steps.undo = Some(steps.clone());
+        // Far more than is kept: the text stays, the steps go, and nothing is called a problem.
+        let mut with_too_many = copy("src/b.ts", "let b = 2;\n");
+        with_too_many.undo = Some(json!({ "history": "x".repeat(MAX_UNDO_BYTES + 1) }));
+        assert_eq!(store.put("p1", "t1", put(vec![with_steps, with_too_many, copy("src/c.ts", "c")])), vec![]);
+
+        let kept = store.read("p1", "t1");
+        let of = |path: &str| kept.files.iter().find(|file| file.path == path).unwrap();
+        assert_eq!(of("src/a.ts").undo, Some(steps));
+        assert_eq!((of("src/b.ts").text.as_str(), &of("src/b.ts").undo), ("let b = 2;\n", &None));
+        assert_eq!(of("src/c.ts").undo, None);
+        // A copy without steps is written as before: an older editor reads it the same.
+        let written = std::fs::read_to_string(store.copy_file("p1", "t1", "src/c.ts")).unwrap();
+        assert!(!written.contains("undo"), "{written}");
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

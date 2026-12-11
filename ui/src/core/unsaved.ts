@@ -14,6 +14,11 @@ export type FileCopy = {
   version: string | null;
   /** "Keep mine" was pressed over this version on disk. */
   keptOver: { version: string | null } | null;
+  /**
+   * The steps undo goes back through, as the editor wrote them down for this very text. Kept by the
+   * core beside the text and given back with it; not there for a file that has none.
+   */
+  undo?: unknown;
   /** When the core wrote it down. */
   at?: number;
 };
@@ -29,6 +34,13 @@ export type Layout = {
   current: string | null;
   /** The tab of the panel under the code. */
   bottom?: BottomTab;
+  /**
+   * The panes the code was cut into, with the tabs of each, when there was more than one: a tree
+   * as `core/panes` makes it. Read back with `gridFrom`, which trusts nothing in it.
+   */
+  panes?: unknown;
+  /** The pane the user was in. */
+  front?: string;
   /** When it was taken, in milliseconds since 1970. */
   at?: number;
 };
@@ -63,7 +75,16 @@ export function layoutFrom(kept: unknown): Layout {
   const bottom =
     given.bottom === 'terminal' || given.bottom === 'run' || given.bottom === 'problems' ? given.bottom : undefined;
   const at = typeof given.at === 'number' && Number.isFinite(given.at) ? given.at : undefined;
-  return { tabs, current: typeof given.current === 'string' ? given.current : null, bottom, ...(at ? { at } : {}) };
+  const panes = given.panes && typeof given.panes === 'object' ? { panes: given.panes } : {};
+  const front = typeof given.front === 'string' ? { front: given.front } : {};
+  return {
+    tabs,
+    current: typeof given.current === 'string' ? given.current : null,
+    bottom,
+    ...panes,
+    ...front,
+    ...(at ? { at } : {}),
+  };
 }
 
 /**
