@@ -7,7 +7,6 @@ mod common;
 
 use ae_core::byhand::Place;
 use ae_core::gitops::Pick;
-use ae_core::hosts::Hosts;
 use common::*;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -272,7 +271,8 @@ async fn a_remote_is_connected_and_the_first_push_goes_the_usual_way() {
 }
 
 #[cfg(unix)]
-fn hosts_with_gh(sandbox: &Sandbox, script: &str) -> Hosts {
+fn hosts_with_gh(sandbox: &Sandbox, script: &str) -> ae_core::hosts::Hosts {
+    use ae_core::hosts::Hosts;
     let missing = PathBuf::from("/nonexistent/ae-test/tool");
     let gh = fake_tool(&sandbox.0.join("tools"), "gh", script);
     Hosts::with(gh, missing.clone(), missing, "http://127.0.0.1:9/graphql".into())

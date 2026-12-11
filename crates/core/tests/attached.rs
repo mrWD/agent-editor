@@ -3,7 +3,7 @@
 
 mod common;
 
-use ae_core::attached::{Attached, MAX_ATTACHED, MAX_FILE_BYTES, MAX_TEXT_BYTES, MAX_TYPED_BYTES, What};
+use ae_core::attached::{Attached, MAX_ATTACHED, MAX_FILE_BYTES, MAX_TEXT_BYTES, What};
 use ae_core::server::{AppState, dispatch};
 use ae_core::tasks::Manager;
 use base64::Engine;
@@ -441,6 +441,8 @@ async fn a_message_that_begins_with_a_command_of_the_agent_reaches_it_as_one() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_program_in_a_terminal_is_told_in_words_where_the_files_are() {
+    // Named here and not at the top: this is the one test that types into a terminal, and it runs on Unix only.
+    use ae_core::attached::MAX_TYPED_BYTES;
     let sandbox = Sandbox::new("attached-terminal");
     let state = AppState::new(sandbox.manager());
     state.manager.set_terminal_quiet(std::time::Duration::from_millis(300));
