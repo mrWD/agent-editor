@@ -1181,6 +1181,10 @@ export type GitState = {
   base: string | null;
   baseAhead: number;
   remote: string | null;
+  /** Where that remote is, without a name or password. */
+  remoteAddress?: string | null;
+  /** True before the first commit of a repository. */
+  noCommits?: boolean;
   notPushed: number;
   files: GitFile[];
   commits: GitCommit[];

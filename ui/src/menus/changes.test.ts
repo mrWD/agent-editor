@@ -44,6 +44,19 @@ describe('the menus of Changes', () => {
     );
     expect(shape(items)).toBe('Put it into the commit | Copy the path Copy the path from the project | Revert…');
     expect(byName(items, 'Revert…').disabled).toBe('Wait until what is under way has ended');
+    // Before the first commit of a repository there is nothing to put a file back to, and the menu says so.
+    const noRevert = 'There is no commit yet to put it back to';
+    const early = changedFileItems(
+      { path: 'a.ts', kind: 'added' },
+      { cwd: '/w', selected: true, ticked: true, busy: false, noRevert },
+      does,
+    );
+    expect(byName(early, 'Revert…').disabled).toBe(noRevert);
+    const change = changeItems(
+      { ticked: true, busy: false, agentName: 'Claude', opens: true, line: null, noRevert },
+      { tick: noop, openInEditor: noop, ask: noop, askRevert: () => null },
+    );
+    expect(byName(change, 'Revert this change…').disabled).toBe(noRevert);
   });
 
   it('list a change, and a line of it when the click was on a line', () => {

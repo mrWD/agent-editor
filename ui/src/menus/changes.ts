@@ -31,7 +31,14 @@ const busyWith = (busy: boolean): string | undefined => (busy ? 'Wait until what
 /** A file that is not committed. */
 export function changedFileItems(
   file: { path: string; kind: string },
-  about: { cwd: string; selected: boolean; ticked: boolean; busy: boolean },
+  about: {
+    cwd: string;
+    selected: boolean;
+    ticked: boolean;
+    busy: boolean;
+    /** Why nothing can be reverted at all, such as a repository without a first commit. */
+    noRevert?: string;
+  },
   does: {
     show: () => void;
     openInEditor: () => void;
@@ -52,7 +59,12 @@ export function changedFileItems(
   });
   items.push({ group: 'clipboard', label: 'Copy the path', run: () => copy(fullPath(about.cwd, file.path)) });
   items.push({ group: 'clipboard', label: 'Copy the path from the project', run: () => copy(file.path) });
-  items.push({ group: 'danger', label: 'Revert…', disabled: busyWith(about.busy), run: does.askRevert });
+  items.push({
+    group: 'danger',
+    label: 'Revert…',
+    disabled: about.noRevert ?? busyWith(about.busy),
+    run: does.askRevert,
+  });
   return items;
 }
 
@@ -68,6 +80,8 @@ export function changeItems(
     line: { text: string; deleted: boolean } | null;
     /** The file is still there to open. */
     opens: boolean;
+    /** Why nothing can be reverted at all, such as a repository without a first commit. */
+    noRevert?: string;
   },
   does: {
     tick: () => void;
@@ -99,7 +113,12 @@ export function changeItems(
       items.push({ group: 'agent', label: `Ask ${about.agentName} about this line`, run: does.ask });
     }
   }
-  items.push({ group: 'danger', label: 'Revert this change…', disabled: busyWith(about.busy), run: does.askRevert });
+  items.push({
+    group: 'danger',
+    label: 'Revert this change…',
+    disabled: about.noRevert ?? busyWith(about.busy),
+    run: does.askRevert,
+  });
   return items;
 }
 
