@@ -175,7 +175,8 @@ test.describe('The panes at the sides of a task', () => {
     expect(await widthOf(middle)).toBe(before);
 
     // Folded and unfolded from the keyboard, the tree and the box are as they were left.
-    await app.files.getByRole('button', { name: 'src', exact: true }).click();
+    // The folder opened before the reload is open again (FL-21): a click on it now would close it.
+    await expect(app.files.getByRole('button', { name: 'src', exact: true })).toHaveAttribute('aria-expanded', 'true');
     await app.messageBox.fill('half a thought');
     await page.keyboard.press(`${mod}+b`);
     await expect(files).toBeHidden();
