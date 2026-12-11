@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import {
   AGENT_LINE,
@@ -672,6 +672,73 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await expect(indentation(app)).toHaveText('Indentation: 4 spaces, as the file is written');
     await app.tab('old.py').click();
     await expect(indentation(app)).toHaveText('Indentation: 2 spaces, as the file is written');
+  });
+
+  test('G-22 tabs of files with one name write their folder in front, and a tab says its whole path in a tip of its own', async ({
+    app,
+    project,
+    browserName,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    for (const [file, text] of [
+      ['app/api/v1/wallets.py', 'ROUTES = []\n'],
+      ['app/service/wallets.py', 'BALANCE = {}\n'],
+    ]) {
+      mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
+      writeIn(folder, file, text);
+    }
+    const tabs = app.page.getByRole('tab');
+
+    // One file of that name: its tab says the name and nothing else.
+    await app.openFile('app/api/v1/wallets.py');
+    await expect(tabs).toHaveText(['wallets.py']);
+    // A second one: both say the folder, as little of it as tells them apart; other tabs stay as they are.
+    await app.files.getByRole('button', { name: 'service', exact: true }).click();
+    await app.files
+      .locator('[data-folder="app/service"]')
+      .getByRole('button', { name: /^wallets\.py/ })
+      .click();
+    await app.openFile('README.md');
+    await expect(tabs).toHaveText(['v1/wallets.py', 'service/wallets.py', 'README.md']);
+    await expect(app.page.getByRole('button', { name: 'Close app/service/wallets.py' })).toBeVisible();
+
+    // The icon and the name stand in one row, in the middle of the tab.
+    const row = await tabs.first().evaluate((tab) => {
+      const middle = (el: Element) => {
+        const box = el.getBoundingClientRect();
+        return box.top + box.height / 2;
+      };
+      const [icon, name] = [tab.querySelector('.file-icon')!, tab.querySelector(':scope > span:not(.file-icon-wrap)')!];
+      return {
+        apart: Math.abs(middle(icon) - middle(name)),
+        gap: name.getBoundingClientRect().left - icon.getBoundingClientRect().right,
+      };
+    });
+    expect(row.apart).toBeLessThanOrEqual(1.5);
+    expect(row.gap).toBeGreaterThanOrEqual(4);
+
+    // The pointer rests on a tab: the whole path shows under it, in letters larger than the tab's, and goes with the pointer.
+    const tip = app.page.getByRole('tooltip');
+    await expect(tip).toHaveCount(0);
+    await tabs.nth(1).hover();
+    await expect(tip).toHaveText('app/service/wallets.py');
+    expect(await tip.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(14);
+    const [under, tab] = [await tip.boundingBox(), await tabs.nth(1).boundingBox()];
+    expect(under!.y).toBeGreaterThanOrEqual(tab!.y + tab!.height);
+    await app.page.mouse.move(700, 500);
+    await expect(tip).toHaveCount(0);
+    // Reached with the keyboard, a tab says it at once; one of the two closed, the other needs no folder.
+    // Safari goes from button to button with Option held.
+    const next = browserName === 'webkit' ? 'Alt+Tab' : 'Tab';
+    await tabs.first().focus();
+    await app.page.keyboard.press(`Shift+${next}`);
+    await app.page.keyboard.press(next);
+    await expect(tip).toHaveText('app/api/v1/wallets.py');
+    await app.page.getByRole('button', { name: 'Close app/service/wallets.py' }).click();
+    await expect(tabs).toHaveText(['wallets.py', 'README.md']);
   });
 });
 
