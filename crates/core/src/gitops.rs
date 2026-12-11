@@ -1035,6 +1035,74 @@ pub fn show_commit(root: &Path, remembered_base: Option<&str>, id: &str) -> Resu
     Ok(ShownCommit { commit, body, files })
 }
 
+/// A commit in a few words, for naming it to an agent: its whole id, the short one and its first line.
+pub fn commit_brief(root: &Path, id: &str) -> Result<(String, String, String)> {
+    let hash = commit_named(root, id)?;
+    let text = git(root, &["log", "-1", "--format=%h%x1f%s", &hash, "--"])?;
+    let (short, subject) =
+        text.lines().next().and_then(|line| line.split_once('\x1f')).context("The commit cannot be read")?;
+    Ok((hash, short.to_string(), subject.to_string()))
+}
+
+/// Everything a task changed so far, as text to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchSoFar {
+    pub text: String,
+    /// How many files it is about.
+    pub files: usize,
+    /// True when the end was left out to keep within the size asked for.
+    pub cut: bool,
+}
+
+/// What the working copy holds that the branch it started from does not: the commits of the task's own
+/// branch and what is not committed, as one patch, with the new files git does not know yet after it.
+/// Without a branch to compare with, it is what differs from the last commit. Longer than `limit` bytes,
+/// it is cut at the end of a line and says so, with the command that shows all of it.
+pub fn patch_so_far(root: &Path, remembered_base: Option<&str>, limit: usize) -> Result<PatchSoFar> {
+    let from = resolve_base(root, remembered_base)
+        .and_then(|base| fork_point(root, &base))
+        .unwrap_or_else(|| "HEAD".to_string());
+    let mut text = git(root, &["diff", &from, "--no-color", "--no-ext-diff", "-U3", "--"])?;
+    let mut files = text.lines().filter(|line| line.starts_with("diff --git ")).count();
+    for (path, untracked) in status_paths(root)? {
+        if !untracked {
+            continue;
+        }
+        files += 1;
+        let diff = untracked_diff(root, &path);
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!("new file, not added to git yet: {path}\n"));
+        if diff.binary {
+            text.push_str("(not text, or too large to show)\n");
+        }
+        for line in diff.hunks.iter().flat_map(|hunk| &hunk.lines) {
+            text.push('+');
+            text.push_str(&line.text);
+            text.push('\n');
+        }
+    }
+    let whole = text.len();
+    let cut = whole > limit;
+    if cut {
+        let mut end = limit;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        // The last line that is whole.
+        let end = text[..end].rfind('\n').map_or(end, |at| at + 1);
+        text.truncate(end);
+        let short: String = from.chars().take(12).collect();
+        text.push_str(&format!(
+            "\n(The rest is left out: the changes are {} KB and {} KB of them are here. `git diff {short}` shows all of them.)\n",
+            whole.div_ceil(1024),
+            end.div_ceil(1024)
+        ));
+    }
+    Ok(PatchSoFar { text, files, cut })
+}
+
 /// What one commit changed in one file, line by line.
 pub fn commit_file_diff(root: &Path, id: &str, path: &str) -> Result<FileDiff> {
     let hash = commit_named(root, id)?;

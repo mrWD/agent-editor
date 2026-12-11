@@ -257,6 +257,7 @@ pub fn router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/mcp/{key}", axum::routing::post(mcp))
         .merge(sent_by_services())
         .route("/api/picture/{task}/{id}", get(picture))
+        .route("/api/attached/{task}/{id}", get(attached))
         .route("/api/tracker/picture", get(tracker_picture))
         .with_state(state);
     match ui_dir {
@@ -388,6 +389,62 @@ async fn picture(
     }
 }
 
+/// A file or a text the user sent along with a message, for the conversation to open.
+///
+/// What is kept came from anywhere, so nothing of it may run in the page: text is given as plain
+/// text whatever it holds (a page of HTML and an SVG are text here), and everything else is only
+/// ever saved as a file, never shown.
+async fn attached(
+    State(state): State<AppState>,
+    axum::extract::Path((task, id)): axum::extract::Path<(String, String)>,
+) -> axum::response::Response {
+    let manager = state.manager.clone();
+    let found = tokio::task::spawn_blocking(move || manager.attached(&task, &id)).await.ok().flatten();
+    let Some((path, name, text)) = found else {
+        return (axum::http::StatusCode::NOT_FOUND, "No such file").into_response();
+    };
+    let Ok(bytes) = tokio::fs::read(path).await else {
+        return (axum::http::StatusCode::NOT_FOUND, "No such file").into_response();
+    };
+    let (kind, how) = if text {
+        ("text/plain; charset=utf-8", "inline".to_string())
+    } else {
+        ("application/octet-stream", format!("attachment; filename*=UTF-8''{}", name_for_header(&name)))
+    };
+    let Ok(how) = axum::http::HeaderValue::from_str(&how) else {
+        return (axum::http::StatusCode::NOT_FOUND, "No such file").into_response();
+    };
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static(kind)),
+            (axum::http::header::CONTENT_DISPOSITION, how),
+            // A kept file never changes; it is nobody's but this browser's.
+            (
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("private, max-age=31536000, immutable"),
+            ),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, axum::http::HeaderValue::from_static("nosniff")),
+            // Should a browser show it after all, nothing in it runs and it reaches nothing.
+            (
+                axum::http::header::CONTENT_SECURITY_POLICY,
+                axum::http::HeaderValue::from_static("sandbox; default-src 'none'"),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+/// The name of a file as a header carries it: every byte that is not a plain letter, digit, dot or dash written out.
+fn name_for_header(name: &str) -> String {
+    name.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' => (byte as char).to_string(),
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
 /// What names a picture of a tracker: the project it belongs to and the address the text gave.
 #[derive(serde::Deserialize)]
 struct TrackerPicture {
@@ -422,8 +479,15 @@ async fn health() -> Json<Value> {
     Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
 }
 
+/// The largest message an interface can send: room for everything one message to an agent may carry.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
 async fn upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| connection(socket, state))
+    // A message may carry files in it: five pictures and ten megabytes of other files, written as text,
+    // are more than the sixteen megabytes one frame holds unless told otherwise.
+    ws.max_frame_size(MAX_MESSAGE_BYTES)
+        .max_message_size(MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| connection(socket, state))
 }
 
 async fn connection(socket: WebSocket, state: AppState) {
@@ -819,9 +883,11 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             // A message of pictures alone has no words.
             let text = params.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
             let pictures = crate::pictures::Picture::list_from(params)?;
+            // Everything else that goes with it: files, text, a commit.
+            let attached = crate::attached::Attached::list_from(params)?;
             // A task the user writes to is the one they work with: it is not held back for the load.
             manager.load_user_wrote(text_param(params, "taskId")?);
-            manager.prompt_with_pictures(text_param(params, "taskId")?, text, pictures).await?;
+            manager.prompt_with(text_param(params, "taskId")?, text, pictures, attached).await?;
             Ok(json!({}))
         }
         "tasks.permission" => {
@@ -999,6 +1065,12 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
                 None => manager.git_diff(&task_id, &path),
             })
             .await?
+        }
+        // Everything the task changed so far, as text that can go along with a message.
+        "git.patch" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.changes_so_far(&task_id)).await?
         }
         "git.files" => {
             let task_id = text_param(params, "taskId")?.to_string();

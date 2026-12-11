@@ -44,8 +44,9 @@ pub fn mock_agent() -> PathBuf {
     .clone()
 }
 
-/// The practice agent three ways: as it is, able to pick an earlier session up
-/// again ("mock-load"), and offering its settings the older way ("mock-modes").
+/// The practice agent four ways: as it is, able to pick an earlier session up
+/// again ("mock-load"), offering its settings the older way ("mock-modes"), and
+/// taking everything a message can carry ("mock-takes-all").
 pub fn registry() -> Registry {
     let practice = |id: &str, switch: Option<&str>| {
         // No pauses between chunks: tests should be fast.
@@ -108,6 +109,12 @@ pub fn registry() -> Registry {
         practice("mock", None),
         practice("mock-load", Some("AE_MOCK_LOAD")),
         practice("mock-modes", Some("AE_MOCK_MODES")),
+        // One that takes everything a message can carry: sound, and text as a resource beside the message.
+        {
+            let mut agent = practice("mock-takes-all", Some("AE_MOCK_EMBEDDED"));
+            agent.env.push(("AE_MOCK_AUDIO".into(), "1".into()));
+            agent
+        },
         wrapped,
     ])
 }

@@ -7,6 +7,7 @@
 pub mod acp;
 pub mod agents;
 pub mod api;
+pub mod attached;
 pub mod automations;
 pub mod awake;
 pub mod byhand;
