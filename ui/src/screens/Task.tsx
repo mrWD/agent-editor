@@ -93,6 +93,7 @@ import { watchGit, type GitWatch } from '../core/gitstate';
 import { EditorHost, type FileMeta } from '../editor/host';
 import {
   createBackups,
+  layoutFrom,
   layoutToRestore,
   readUnsaved,
   putUnsaved,
@@ -1246,8 +1247,24 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     });
   };
 
+  // What the browser noted of this task's tabs the last time, read at once: the tab of the panel
+  // under the code is there from the first moment, so it never changes under a click.
+  const tabsKey = `ae.tabs.${taskId}`;
+  const noted = ((): unknown => {
+    try {
+      return JSON.parse(localStorage.getItem(tabsKey) ?? 'null');
+    } catch {
+      return null;
+    }
+  })();
   /** The tab of the panel under the code that is in front. */
-  const [bottomTab, setBottomTab] = createSignal<BottomTab>('terminal');
+  const [bottomTab, setBottomTab] = createSignal<BottomTab>(layoutFrom(noted).bottom ?? 'terminal');
+  // A tab the user picks while the task is still being opened again is not taken back by what was kept.
+  let bottomPicked = false;
+  const pickBottomTab = (tab: BottomTab) => {
+    bottomPicked = true;
+    setBottomTab(tab);
+  };
 
   // The tabs, where each was left, and the text of every file not saved are kept by the core, so the
   // task opens as it was left: after another task, a reload, a quit of the app or a crash.
@@ -1285,13 +1302,12 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
   let tabsBack = false;
   // The list of tabs is also noted by the browser, at once: a reload right after a change finds it
   // there even if the core has not had it yet. Places in the files go to the core only.
-  const tabsKey = `ae.tabs.${taskId}`;
-  /** The tabs changed: which are open, or which is in front. */
+  /** The tabs changed: which are open, which is in front, or the tab of the panel under the code. */
   const rememberTabs = () => {
     if (!tabsBack) return;
     try {
-      const noted = { paths: files.map((file) => file.path), current: current(), at: Date.now() };
-      localStorage.setItem(tabsKey, JSON.stringify(noted));
+      const note = { paths: files.map((file) => file.path), current: current(), bottom: bottomTab(), at: Date.now() };
+      localStorage.setItem(tabsKey, JSON.stringify(note));
     } catch {
       // Storage may be refused; the core keeps the tabs anyway.
     }
@@ -1627,12 +1643,6 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       } catch {
         // The core did not answer: the tabs the browser kept, if any.
       }
-      let noted: unknown = null;
-      try {
-        noted = JSON.parse(localStorage.getItem(tabsKey) ?? 'null');
-      } catch {
-        // Nothing the browser noted.
-      }
       const layout = layoutToRestore(kept?.layout, noted);
       const copies = new Map((kept?.files ?? []).map((copy) => [copy.path, copy]));
       for (const path of tabsToOpen(layout, copies.keys())) await open(path, copies.get(path));
@@ -1644,7 +1654,8 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       }
       const wanted = layout.current;
       setCurrent(wanted && fileAt(wanted) ? wanted : (files[0]?.path ?? null));
-      if (layout.bottom) setBottomTab(layout.bottom);
+      // The browser's note gave the panel its tab at once; the core's is for when the browser has none.
+      if (layout.bottom && !layoutFrom(noted).bottom && !bottomPicked) setBottomTab(layout.bottom);
     })()
       .catch(() => {})
       .finally(() => {
@@ -1682,7 +1693,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     if (file && !file.loading && !file.problem) host?.show(file.path);
     rememberTabs();
   });
-  createEffect(on(bottomTab, rememberPlace, { defer: true }));
+  createEffect(on(bottomTab, rememberTabs, { defer: true }));
 
   // Something elsewhere asked to see a file: a search hit, a file named in the conversation.
   createEffect(
@@ -2043,7 +2054,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
           )}
         </Show>
 
-        <BottomPanel task={props.task} shown={props.shown} tab={bottomTab} setTab={setBottomTab} />
+        <BottomPanel task={props.task} shown={props.shown} tab={bottomTab} setTab={pickBottomTab} />
       </section>
     </>
   );
