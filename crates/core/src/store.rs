@@ -46,6 +46,27 @@ pub struct TaskRow {
     pub seen_seq: i64,
 }
 
+/// A chat beside a task's own conversation, as stored. The task's own conversation is not one of
+/// these: it is the task itself, as it always was. See `tasks::chats`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatRow {
+    pub id: String,
+    pub task_id: String,
+    /// "Chat 2" until the first message, then the first line of that message.
+    pub title: String,
+    /// True once the title was taken from a message.
+    #[serde(skip)]
+    pub named: bool,
+    pub agent_id: String,
+    /// The id the agent gave its session, so the same session can be picked up after a restart.
+    #[serde(skip)]
+    pub agent_session: Option<String>,
+    /// True when the user let this chat's agent change files. A chat only reads until then.
+    pub writes: bool,
+    pub created_at: u64,
+}
+
 /// What the core knows about one changed file of a task. See `marks`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarksRow {
@@ -125,6 +146,24 @@ CREATE TABLE IF NOT EXISTS checkpoints (
     hid_from  INTEGER,
     hid_to    INTEGER,
     PRIMARY KEY (task_id, n)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS chats (
+    id            TEXT PRIMARY KEY,
+    task_id       TEXT NOT NULL REFERENCES tasks(id),
+    title         TEXT NOT NULL,
+    named         INTEGER NOT NULL DEFAULT 0,
+    agent_id      TEXT NOT NULL,
+    agent_session TEXT,
+    writes        INTEGER NOT NULL DEFAULT 0,
+    created_at    INTEGER NOT NULL,
+    closed_at     INTEGER
+);
+CREATE TABLE IF NOT EXISTS chat_events (
+    chat_id TEXT NOT NULL REFERENCES chats(id),
+    seq     INTEGER NOT NULL,
+    at      INTEGER NOT NULL,
+    body    TEXT NOT NULL,
+    PRIMARY KEY (chat_id, seq)
 ) WITHOUT ROWID;
 ";
 
@@ -242,6 +281,15 @@ impl Store {
         conn.execute_batch("BEGIN")?;
         let removed = (|| -> rusqlite::Result<()> {
             let of_project = "(SELECT id FROM tasks WHERE project_id = ?1)";
+            // The chats beside its tasks first: their events, what was chosen for them, then the chats.
+            let chats = format!("(SELECT id FROM chats WHERE task_id IN {of_project})");
+            conn.execute(&format!("DELETE FROM chat_events WHERE chat_id IN {chats}"), [id])?;
+            conn.execute(
+                "DELETE FROM settings WHERE EXISTS (SELECT 1 FROM chats JOIN tasks ON tasks.id = chats.task_id \
+                 WHERE tasks.project_id = ?1 AND settings.key LIKE 'task.' || chats.id || '.%')",
+                [id],
+            )?;
+            conn.execute(&format!("DELETE FROM chats WHERE task_id IN {of_project}"), [id])?;
             conn.execute(&format!("DELETE FROM events WHERE task_id IN {of_project}"), [id])?;
             conn.execute(&format!("DELETE FROM file_marks WHERE task_id IN {of_project}"), [id])?;
             conn.execute(&format!("DELETE FROM checkpoints WHERE task_id IN {of_project}"), [id])?;
@@ -393,7 +441,10 @@ impl Store {
 #[derive(Debug, Clone)]
 pub struct UsageRow {
     pub task_id: String,
-    /// The task's agent now. Who it was at the time is read from the events themselves.
+    /// The chat beside the task's own conversation the event is from, if it is from one. Each
+    /// chat has sessions of its own, so its cost is counted apart and added to the task's.
+    pub chat_id: Option<String>,
+    /// The agent of the task, or of the chat, now. Who it was at the time is read from the events themselves.
     pub agent_id: String,
     pub project_id: String,
     pub title: String,
@@ -513,30 +564,36 @@ impl Store {
 
     /// Every note an agent left about cost and limits, and every start of an
     /// agent, for all tasks ever, archived ones too: task by task, in order.
+    /// The chats beside a task come after the task's own conversation, each in its own order.
     pub fn usage_events(&self) -> Result<Vec<UsageRow>> {
         let conn = self.conn.lock().unwrap();
         let mut statement = conn.prepare(
-            "SELECT e.task_id, t.agent_id, t.project_id, t.title, t.archived_at IS NOT NULL, e.at, e.body
+            "SELECT e.task_id, NULL, t.agent_id, t.project_id, t.title, t.archived_at IS NOT NULL, e.at, e.body, e.seq
              FROM events e JOIN tasks t ON t.id = e.task_id
              WHERE e.body LIKE '%\"usage_update\"%' OR e.body LIKE '%\"agent_started\"%'
-             ORDER BY e.task_id, e.seq",
+             UNION ALL
+             SELECT c.task_id, c.id, c.agent_id, t.project_id, t.title, t.archived_at IS NOT NULL, e.at, e.body, e.seq
+             FROM chat_events e JOIN chats c ON c.id = e.chat_id JOIN tasks t ON t.id = c.task_id
+             WHERE e.body LIKE '%\"usage_update\"%' OR e.body LIKE '%\"agent_started\"%'
+             ORDER BY 1, 2, 9",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
-                row.get::<_, bool>(4)?,
-                row.get::<_, i64>(5)?,
-                row.get::<_, String>(6)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, bool>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, String>(7)?,
             ))
         })?;
         let mut found = Vec::new();
         for row in rows {
-            let (task_id, agent_id, project_id, title, archived, at, body) = row?;
+            let (task_id, chat_id, agent_id, project_id, title, archived, at, body) = row?;
             let Ok(body) = serde_json::from_str(&body) else { continue };
-            found.push(UsageRow { task_id, agent_id, project_id, title, archived, at: at as u64, body });
+            found.push(UsageRow { task_id, chat_id, agent_id, project_id, title, archived, at: at as u64, body });
         }
         Ok(found)
     }
@@ -547,6 +604,155 @@ impl Store {
         conn.execute("UPDATE tasks SET agent_session = NULL WHERE id = ?1", [id])?;
         Ok(())
     }
+}
+
+impl Store {
+    // ----- chats beside a task's own conversation -----
+
+    /// The chats of a task that were not closed, oldest first.
+    pub fn chats(&self, task_id: &str) -> Result<Vec<ChatRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut statement = conn.prepare(&format!(
+            "SELECT {CHAT_COLUMNS} FROM chats WHERE task_id = ?1 AND closed_at IS NULL ORDER BY created_at, rowid"
+        ))?;
+        let rows = statement.query_map([task_id], chat_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Every open chat of every task that is not archived, oldest first.
+    pub fn all_chats(&self) -> Result<Vec<ChatRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut statement = conn.prepare(&format!(
+            "SELECT {CHAT_COLUMNS} FROM chats WHERE closed_at IS NULL \
+             AND task_id IN (SELECT id FROM tasks WHERE archived_at IS NULL) ORDER BY created_at, rowid"
+        ))?;
+        let rows = statement.query_map([], chat_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// One chat that was not closed, of a task that is not archived.
+    pub fn chat(&self, id: &str) -> Result<ChatRow> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!(
+                "SELECT {CHAT_COLUMNS} FROM chats WHERE id = ?1 AND closed_at IS NULL \
+                 AND task_id IN (SELECT id FROM tasks WHERE archived_at IS NULL)"
+            ),
+            [id],
+            chat_from_row,
+        )
+        .optional()?
+        .ok_or_else(|| anyhow!("No such chat"))
+    }
+
+    /// How many chats a task was ever given, closed ones too: the next one is named after this number.
+    pub fn chats_made(&self, task_id: &str) -> Result<u64> {
+        let conn = self.conn.lock().unwrap();
+        let made: i64 = conn.query_row("SELECT COUNT(*) FROM chats WHERE task_id = ?1", [task_id], |row| row.get(0))?;
+        Ok(made as u64)
+    }
+
+    pub fn insert_chat(&self, chat: &ChatRow) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO chats (id, task_id, title, named, agent_id, agent_session, writes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                chat.id,
+                chat.task_id,
+                chat.title,
+                chat.named,
+                chat.agent_id,
+                chat.agent_session,
+                chat.writes,
+                chat.created_at as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Names a chat after its first message.
+    pub fn name_chat(&self, id: &str, title: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE chats SET title = ?2, named = 1 WHERE id = ?1", params![id, title])?;
+        Ok(())
+    }
+
+    /// Remembers the id of the agent's session of a chat; `None` forgets it, so the next agent is told the chat instead.
+    pub fn set_chat_session(&self, id: &str, session: Option<&str>) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE chats SET agent_session = ?2 WHERE id = ?1", params![id, session])?;
+        Ok(())
+    }
+
+    /// Gives a chat to another agent. The old agent's session means nothing to the new one.
+    pub fn set_chat_agent(&self, id: &str, agent_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE chats SET agent_id = ?2, agent_session = NULL WHERE id = ?1", params![id, agent_id])?;
+        Ok(())
+    }
+
+    /// Says whether a chat's agent may change files.
+    pub fn set_chat_writes(&self, id: &str, writes: bool) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE chats SET writes = ?2 WHERE id = ?1", params![id, writes])?;
+        Ok(())
+    }
+
+    /// Takes a chat off its task. What was said in it stays stored.
+    pub fn close_chat(&self, id: &str, at: u64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn
+            .execute("UPDATE chats SET closed_at = ?2 WHERE id = ?1 AND closed_at IS NULL", params![id, at as i64])?;
+        if changed == 0 {
+            bail!("No such chat");
+        }
+        Ok(())
+    }
+
+    pub fn insert_chat_event(&self, chat_id: &str, seq: u64, at: u64, body: &Value) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO chat_events (chat_id, seq, at, body) VALUES (?1, ?2, ?3, ?4)",
+            params![chat_id, seq as i64, at as i64, body.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Every event of a chat, oldest first.
+    pub fn chat_events(&self, chat_id: &str) -> Result<Vec<Value>> {
+        let conn = self.conn.lock().unwrap();
+        let mut statement = conn.prepare("SELECT body FROM chat_events WHERE chat_id = ?1 ORDER BY seq")?;
+        let rows = statement.query_map([chat_id], |row| row.get::<_, String>(0))?;
+        let mut events = Vec::new();
+        for body in rows {
+            events.push(serde_json::from_str(&body?)?);
+        }
+        Ok(events)
+    }
+
+    /// The number the next event of a chat gets.
+    pub fn next_chat_seq(&self, chat_id: &str) -> Result<u64> {
+        let conn = self.conn.lock().unwrap();
+        let last: Option<i64> =
+            conn.query_row("SELECT MAX(seq) FROM chat_events WHERE chat_id = ?1", [chat_id], |row| row.get(0))?;
+        Ok(last.map(|n| n as u64 + 1).unwrap_or(0))
+    }
+}
+
+const CHAT_COLUMNS: &str = "id, task_id, title, named, agent_id, agent_session, writes, created_at";
+
+fn chat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatRow> {
+    Ok(ChatRow {
+        id: row.get(0)?,
+        task_id: row.get(1)?,
+        title: row.get(2)?,
+        named: row.get(3)?,
+        agent_id: row.get(4)?,
+        agent_session: row.get(5)?,
+        writes: row.get(6)?,
+        created_at: row.get::<_, i64>(7)? as u64,
+    })
 }
 
 impl Store {
@@ -705,6 +911,101 @@ mod tests {
         assert_eq!(store.tasks().unwrap()[0].title, "A task");
     }
 
+    fn chat(id: &str, task_id: &str, at: u64) -> ChatRow {
+        ChatRow {
+            id: id.into(),
+            task_id: task_id.into(),
+            title: "Chat 2".into(),
+            named: false,
+            agent_id: "mock".into(),
+            agent_session: None,
+            writes: false,
+            created_at: at,
+        }
+    }
+
+    #[test]
+    fn chats_are_kept_beside_their_task_with_events_of_their_own() {
+        let store = Store::in_memory().unwrap();
+        store.insert_project(&project("p1", "/code/app")).unwrap();
+        store.insert_task(&task("t1", "p1")).unwrap();
+        store.insert_task(&task("t2", "p1")).unwrap();
+        assert!(store.chats("t1").unwrap().is_empty(), "a task has no chats beside its own conversation at first");
+
+        store.insert_chat(&chat("c1", "t1", 5)).unwrap();
+        store.insert_chat(&chat("c2", "t1", 6)).unwrap();
+        store.insert_chat(&chat("c3", "t2", 7)).unwrap();
+        let ids = |rows: Vec<ChatRow>| rows.into_iter().map(|row| row.id).collect::<Vec<_>>();
+        assert_eq!(ids(store.chats("t1").unwrap()), ["c1", "c2"]);
+        assert_eq!(ids(store.all_chats().unwrap()), ["c1", "c2", "c3"]);
+
+        // A chat's events are numbered apart from its task's and from other chats'.
+        store.insert_event("t1", 0, 1, &json!({ "type": "user_message", "text": "main" })).unwrap();
+        assert_eq!(store.next_chat_seq("c1").unwrap(), 0);
+        store.insert_chat_event("c1", 0, 2, &json!({ "type": "user_message", "text": "beside" })).unwrap();
+        store.insert_chat_event("c2", 0, 3, &json!({ "type": "user_message", "text": "another" })).unwrap();
+        assert_eq!(store.next_chat_seq("c1").unwrap(), 1);
+        assert_eq!(store.chat_events("c1").unwrap()[0]["text"], "beside");
+        assert_eq!(store.events("t1").unwrap().len(), 1, "the task's own conversation holds nothing of its chats");
+
+        // What can change about a chat: its name, its agent and session, whether it may change files.
+        store.name_chat("c1", "Explain the limiter").unwrap();
+        store.set_chat_session("c1", Some("s-1")).unwrap();
+        store.set_chat_writes("c1", true).unwrap();
+        let now = store.chat("c1").unwrap();
+        assert_eq!(
+            (now.title.as_str(), now.named, now.agent_session.as_deref(), now.writes),
+            ("Explain the limiter", true, Some("s-1"), true)
+        );
+        store.set_chat_agent("c1", "mock-2").unwrap();
+        let now = store.chat("c1").unwrap();
+        assert_eq!(
+            (now.agent_id.as_str(), now.agent_session),
+            ("mock-2", None),
+            "another agent, no session of the old one"
+        );
+
+        // A closed chat leaves the lists and keeps its events; its number is not given out again.
+        store.close_chat("c1", 9).unwrap();
+        assert!(store.chat("c1").is_err() && store.close_chat("c1", 10).is_err());
+        assert_eq!(ids(store.chats("t1").unwrap()), ["c2"]);
+        assert_eq!(store.chat_events("c1").unwrap().len(), 1);
+        assert_eq!(store.chats_made("t1").unwrap(), 2);
+
+        // The chats of an archived task are not found any more; removing the project takes all of it away.
+        store.set_setting("task.c2.model", Some("fast")).unwrap();
+        store.archive_task("t1", 11).unwrap();
+        assert!(store.chat("c2").is_err());
+        assert_eq!(ids(store.all_chats().unwrap()), ["c3"]);
+        store.archive_task("t2", 12).unwrap();
+        store.remove_project("p1").unwrap();
+        assert_eq!(store.setting("task.c2.model").unwrap(), None);
+        assert!(store.chat_events("c2").unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_agents_said_about_cost_is_read_from_tasks_and_their_chats() {
+        let store = Store::in_memory().unwrap();
+        store.insert_project(&project("p1", "/code/app")).unwrap();
+        store.insert_task(&task("t1", "p1")).unwrap();
+        let mut beside = chat("c1", "t1", 5);
+        beside.agent_id = "mock-paid".into();
+        store.insert_chat(&beside).unwrap();
+        let usage =
+            json!({ "type": "update", "update": { "sessionUpdate": "usage_update", "cost": { "amount": 0.25 } } });
+        store.insert_chat_event("c1", 0, 2, &json!({ "type": "agent_started", "agentId": "mock-paid" })).unwrap();
+        store.insert_chat_event("c1", 1, 3, &usage).unwrap();
+        store.insert_chat_event("c1", 2, 4, &json!({ "type": "user_message", "text": "no cost in this one" })).unwrap();
+        store.insert_event("t1", 0, 1, &usage).unwrap();
+
+        let rows = store.usage_events().unwrap();
+        let seen: Vec<(Option<&str>, &str, u64)> =
+            rows.iter().map(|row| (row.chat_id.as_deref(), row.agent_id.as_str(), row.at)).collect();
+        // The task's own events first, then the chat's in their order, each with its own agent.
+        assert_eq!(seen, [(None, "mock", 1), (Some("c1"), "mock-paid", 2), (Some("c1"), "mock-paid", 3)]);
+        assert!(rows.iter().all(|row| row.task_id == "t1"));
+    }
+
     #[test]
     fn a_project_path_is_stored_once() {
         let store = Store::in_memory().unwrap();
@@ -769,6 +1070,22 @@ mod tests {
         store
             .put_marks("t1", "a.txt", &MarksRow { base: None, seen: Some("x\n".into()), authors: "a".into() })
             .unwrap();
+        // So can chats beside its own conversation: it had none, and what it had is as it was.
+        assert!(store.chats("t1").unwrap().is_empty());
+        store
+            .insert_chat(&ChatRow {
+                id: "c1".into(),
+                task_id: "t1".into(),
+                title: "Chat 2".into(),
+                named: false,
+                agent_id: "mock".into(),
+                agent_session: None,
+                writes: false,
+                created_at: 3,
+            })
+            .unwrap();
+        assert_eq!(store.chats("t1").unwrap().len(), 1);
+        assert!(store.events("t1").unwrap().is_empty());
         // Opening it a second time changes nothing and does not fail.
         drop(store);
         assert_eq!(Store::open(&path).unwrap().task("t1").unwrap().title, "An old task");

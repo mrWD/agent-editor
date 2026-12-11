@@ -941,6 +941,35 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   first message; the mode is never picked ahead of a task. An agent that can load a session
   picks its own up after sleep or a restart; one that cannot is told what was
   said. The head shows how full the context is and what the task has cost.
+  A task can have several chats. They stand in a row over the conversation:
+  the main chat first (the task's own conversation, as it always was), then
+  the others, then "+". "+" adds a chat with the task's agent; the head of a
+  chat gives it to any other installed agent that speaks the protocol, and
+  its model is its own. Each chat has its own agent process and session and
+  its own history, and they work at the same time; the row says what each is
+  doing (working, asks you, your turn, asleep). The box, what is typed in
+  it, the plan for the turn and the agent's questions are those of the chat
+  in front; picked code (Cmd+K), pictures and files that wait over the box
+  go with the next message to that chat. A chat only reads until "Let it
+  change files" is switched on, which first warns that two agents writing in
+  one folder can overwrite each other's work: nothing keeps them apart yet.
+  Reading is held as far as the editor can hold it. The agent is told so; its
+  session is kept in the mode that reads ("read-only" or "plan" where the
+  agent has one, else the mode it opened in) and the mode cannot be picked;
+  a permission it asks for to edit, delete or move a file is refused at
+  once, and the chat says so; an edit it reports as done without having
+  asked is said in the chat and stops its turn. An agent that writes without
+  asking and without reporting it, or through a command it runs, is not
+  caught: the editor does not carry out an agent's tool calls. Chats are
+  kept with the task: they are there after a reload and after a restart of
+  the core (an agent that is started again is told what was said in its
+  chat), and they leave with the task when it is archived. Closing a chat
+  whose agent works asks first; the main chat cannot be closed. Home, the
+  team, the race, checkpoints and looking back, the note about what you
+  changed by hand and the pause when you type in a file are about the main
+  chat only. The agents of the other chats are counted in the task's load
+  and in what it costs, and are not given the editor's own tools. Tried with
+  the practice agent only.
   Every pane at a side or at the bottom has an edge to drag: the files, the
   conversation, the box a message is typed in (by its top edge), the panel
   with the terminal, the open projects panel, the column of Changes, the

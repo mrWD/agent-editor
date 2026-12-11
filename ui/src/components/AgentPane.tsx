@@ -15,22 +15,29 @@ import {
 import { foldSide, sideOpen, sideWidth } from '../core/layout';
 import { go, route, taskHref } from '../app/router';
 import {
+  addChat,
   agentOf,
   answerPermission,
+  chatsOf,
+  closeChat,
   isByHand,
   cancelTurn,
   sendPrompt,
   restoreFile,
   rewindTo,
+  setChatAgent,
+  setChatWrites,
   setTaskOption,
   spentOn,
   state,
   switchAgent,
+  type Chat,
   type ConfigOption,
   type Diff,
   type FeedItem,
   type Task,
 } from '../core/store';
+import { agentForNewChat, chatAgents, frontChat, showChat, stateWord } from '../core/chats';
 import { openInEditor, saveAll, setWork, workOf, type Quote } from '../core/work';
 import { teamOf, watchTeam } from '../core/team';
 import { createKept } from '../core/kept';
@@ -189,19 +196,38 @@ function OptionSelect(props: {
 }
 
 export function AgentPane(props: { task: Task }): JSX.Element {
-  const agent = () => agentOf(props.task);
+  const taskId = () => props.task.info.id;
+  // ----- the chats of this task -----
+  // The first is the main chat: the task's own conversation, as it always was. The others are kept
+  // beside it, each with an agent of its own. One of them is in front, and what the pane shows
+  // under the row of chats (the agent, the conversation, the box) is that one's.
+  const chats = createMemo(() => chatsOf(taskId()));
+  /** The chat in front, when it is not the main one. */
+  const side = (): Chat | null => {
+    const id = frontChat(
+      taskId(),
+      chats().map((chat) => chat.chat.id),
+    );
+    return id ? (state.chats[id] ?? null) : null;
+  };
+  const chatId = () => side()?.chat.id ?? null;
+  /** The conversation in front: the task itself, or a chat, which is held in the shape of a task. */
+  const talk = (): Task => side() ?? props.task;
+  /** What the pane keeps for a conversation is kept under this: the chat's id, and the task's for the main chat. */
+  const talkId = () => chatId() ?? taskId();
+
+  const agent = () => agentOf(talk());
   // A task that is worked on by hand has no agent: nobody was started for it, and nobody is until
   // it is handed to one. The pane then says so, offers that, and shows what was done by hand.
-  const byHand = () => isByHand(props.task);
-  const name = () => agent()?.name ?? (byHand() ? 'nobody' : props.task.info.agentId);
+  const byHand = () => isByHand(talk());
+  const name = () => agent()?.name ?? (byHand() ? 'nobody' : talk().info.agentId);
   const short = () => agent()?.short ?? '··';
-  const agentId = () => props.task.info.agentId;
-  const sessionState = () => props.task.info.state;
+  const agentId = () => talk().info.agentId;
+  const sessionState = () => talk().info.state;
   // An agent that speaks no protocol runs in a terminal: that terminal is shown in place of what it would say.
   const inTerminal = () => agent()?.speaks === 'terminal';
-  const agentTerminal = () => props.task.info.config?.terminal ?? null;
+  const agentTerminal = () => talk().info.config?.terminal ?? null;
   const canSend = () => sessionState() === 'idle' || sessionState() === 'asleep';
-  const taskId = () => props.task.info.id;
   const work = () => workOf(taskId());
 
   /** Shows a file of this task in the editor. Paths outside the task's folder are not links. */
@@ -213,29 +239,30 @@ export function AgentPane(props: { task: Task }): JSX.Element {
 
   // What the running agent offers to set: its mode by the Send button, its
   // model in the head, everything else behind "More".
-  const options = () => props.task.info.config?.options ?? [];
+  const options = () => talk().info.config?.options ?? [];
   const modeOption = () => options().find(isMode);
   const modelOption = () => options().find((option) => isModel(option) && !isMode(option));
   const otherOptions = () => options().filter((option) => !isMode(option) && !isModel(option));
   const [moreOpen, setMoreOpen] = createSignal(false);
   /**
-   * A piece of the pane's state that belongs to one task. The pane stays while the task on screen
-   * changes, so what was typed for one task, what is still being done for it and what went wrong
-   * there must not show under another: each task reads its own, and what ends later for a task that
-   * is no longer on screen is written to that task.
+   * A piece of the pane's state that belongs to one conversation: a task's own, or a chat beside
+   * it. The pane stays while the task on screen and the chat in front change, so what was typed in
+   * one conversation, what is still being done for it and what went wrong there must not show
+   * under another: each reads its own, and what ends later for a conversation that is no longer in
+   * front is written to that conversation.
    */
   function ofTask<T>(start: T) {
     const [all, setAll] = createSignal<Record<string, T>>({});
-    const get = (id: string = taskId()) => all()[id] ?? start;
-    const set = (value: T, id: string = taskId()) => setAll((before) => ({ ...before, [id]: value }));
+    const get = (id: string = talkId()) => all()[id] ?? start;
+    const set = (value: T, id: string = talkId()) => setAll((before) => ({ ...before, [id]: value }));
     return [get, set] as const;
   }
   const [setting, setSetting] = ofTask(false);
   const pick = (option: ConfigOption, value: string) => {
     if (value === option.currentValue) return;
     setSetting(true);
-    const id = taskId();
-    void act(() => setTaskOption(id, option.id, value)).finally(() => setSetting(false, id));
+    const [id, task, chat] = [talkId(), taskId(), chatId()];
+    void act(() => setTaskOption(task, option.id, value, chat)).finally(() => setSetting(false, id));
   };
 
   const lookingBack = () => work().lookBack !== null;
@@ -254,8 +281,12 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   );
   const since = () => sinceOf(taskId());
 
-  // Any other agent that is installed can take the task over.
-  const others = () => state.agents.filter((one) => one.available && one.id !== agentId());
+  // Any other agent that is installed can take the task over. A chat beside the main one goes to
+  // those the editor talks to directly: an agent in a terminal is a task's own.
+  const others = () =>
+    (side() ? chatAgents(state.agents) : state.agents.filter((one) => one.available)).filter(
+      (one) => one.id !== agentId(),
+    );
   // The practice agent calls no model. With a real agent installed, a task it was given by
   // mistake is one press away from an agent that can do it.
   const isPractice = () => agent()?.spendsTokens === false;
@@ -263,17 +294,19 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   const hand = (to: string) => {
     if (to === agentId()) return;
     setSetting(true);
-    const id = taskId();
-    void act(() => switchAgent(id, to)).finally(() => setSetting(false, id));
+    const [id, task, chat] = [talkId(), taskId(), chatId()];
+    void act(() => (chat ? setChatAgent(chat, to) : switchAgent(task, to))).finally(() => setSetting(false, id));
   };
 
-  const usage = () => props.task.usage;
+  const usage = () => talk().usage;
   const contextShare = () => Math.min(100, Math.round((usage()!.used / usage()!.size) * 100));
   const usageTitle = () => {
     const now = usage()!;
-    const spent = spentOn(props.task);
+    const spent = spentOn(talk());
     const tokens = `${now.used.toLocaleString('en-US')} of ${now.size.toLocaleString('en-US')} tokens of context are in use.`;
-    return spent > 0 ? `${tokens} This task has cost ${money(spent, now.currency)} so far.` : tokens;
+    return spent > 0
+      ? `${tokens} This ${side() ? 'chat' : 'task'} has cost ${money(spent, now.currency)} so far.`
+      : tokens;
   };
   const inFolder = (path: string | null): path is string => Boolean(path) && !/^([a-zA-Z]:)?[\\/]/.test(path!);
 
@@ -292,10 +325,24 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   };
   createEffect(
     on(
-      () => [props.task.lastSeq, props.task.info.id, Boolean(workOf(props.task.info.id).editing)],
+      () => [talk().lastSeq, talkId(), Boolean(workOf(props.task.info.id).editing)],
       () => {
         if (feedEl && pinnedToEnd) feedEl.scrollTop = feedEl.scrollHeight;
       },
+    ),
+  );
+  // Another chat of the same task opens at the end of its conversation too.
+  createEffect(
+    on(
+      talkId,
+      () => {
+        pinnedToEnd = true;
+        setLetting(false);
+        queueMicrotask(() => {
+          if (feedEl) feedEl.scrollTop = feedEl.scrollHeight;
+        });
+      },
+      { defer: true },
     ),
   );
 
@@ -312,8 +359,8 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   );
 
   const act = async (work: () => Promise<unknown>) => {
-    // What goes wrong is said under the task it was asked for, also when another is on screen by then.
-    const id = taskId();
+    // What goes wrong is said in the conversation it was asked for, also when another is in front by then.
+    const id = talkId();
     setProblem(null, id);
     try {
       await work();
@@ -323,12 +370,12 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   };
 
   // A sleeping task has no agent to ask; the core says so if the one that wakes takes none.
-  const takesPictures = () => props.task.info.config?.images !== false;
+  const takesPictures = () => talk().info.config?.images !== false;
   /** What the agent takes of the files that are put into a message. */
   const takes = (): TakesFiles => ({
     name: name(),
     pictures: takesPictures(),
-    audio: props.task.info.config?.audio !== false,
+    audio: talk().info.config?.audio !== false,
   });
 
   // "Send a screenshot too": there while the Preview shows a page, and on when the user said so and one can be taken.
@@ -345,7 +392,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
     // The page is photographed first, as it is at this moment; the message goes once the pictures are in it.
     const camera = instead === undefined && !shotTaken && shotToo() ? shooter() : null;
     if (camera) {
-      const id = taskId();
+      const id = talkId();
       setShooting(true);
       setProblem(null);
       void camera
@@ -359,7 +406,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
         })
         .then((taken) => {
           setShooting(false, id);
-          if (taken && taskId() === id) send(undefined, true);
+          if (taken && talkId() === id) send(undefined, true);
         });
       return;
     }
@@ -374,29 +421,63 @@ export function AgentPane(props: { task: Task }): JSX.Element {
     const about = planAboutText(taskId());
     const text = [about, pointed, said].filter((part) => part).join('\n\n');
     if (instead === undefined) setDraft('');
-    setWork(taskId(), { quote: null, pausedByTyping: false });
-    clearPointed(taskId());
-    hideSince(taskId());
+    // What waits over the box (picked code, pictures, files) is the task's, and goes with this
+    // message to the chat in front. The pause "you started typing" and "where you stopped" are
+    // about the main chat alone: a message to another chat leaves them as they are.
+    const [id, task, chat] = [talkId(), taskId(), chatId()];
+    setWork(task, chat ? { quote: null } : { quote: null, pausedByTyping: false });
+    clearPointed(task);
+    if (!chat) hideSince(task);
     pinnedToEnd = true;
     // Waking a sleeping task starts an agent first, which can take a while.
     setStarting(sessionState() === 'asleep');
-    const id = taskId();
     void act(async () => {
       // What was typed in the code is saved first, so the agent works on what the user sees.
-      await saveAll(id);
-      const shown = pictures > 0 ? takePictures(id) : [];
-      const along = things > 0 ? takeAttached(id) : [];
+      await saveAll(task);
+      const shown = pictures > 0 ? takePictures(task) : [];
+      const along = things > 0 ? takeAttached(task) : [];
       try {
-        await sendPrompt(id, text, shown, along.map(toSend));
+        await sendPrompt(task, text, shown, along.map(toSend), chat);
       } catch (error) {
         // A message that did not go leaves its pictures, and everything else that went with it, in the box.
-        putBack(id, shown);
-        putBackAttached(id, along);
+        putBack(task, shown);
+        putBackAttached(task, along);
         // So are its words, unless something else was typed there meanwhile.
         if (instead === undefined && draft(id) === '') setDraft(typed, id);
         throw error;
       }
     }).finally(() => setStarting(false, id));
+  };
+
+  // ----- the row of chats: adding one, closing one, letting one change files -----
+  /** The chat the user asked to close while its agent was at work: closing it waits for a second word. */
+  const [closing, setClosing] = createSignal<string | null>(null);
+  /** True while the user is asked whether the chat in front may really change files. */
+  const [letting, setLetting] = createSignal(false);
+  const said = (chat: Task) => chat.feed.length > 0;
+  const newChat = () => {
+    const task = taskId();
+    const withAgent = agentForNewChat(props.task.info.agentId, state.agents);
+    void act(async () => {
+      if (!withAgent) throw new Error('No agent is installed that a chat can have. Connect one in Settings.');
+      showChat(task, await addChat(task, withAgent));
+      boxEl?.focus();
+    });
+  };
+  const close = (chat: Chat, sure = false) => {
+    const busy = chat.info.state === 'running' || chat.info.state === 'waiting_permission';
+    if (busy && !sure) {
+      // The question is asked over the chat it is about.
+      showChat(taskId(), chat.chat.id);
+      setClosing(chat.chat.id);
+      return;
+    }
+    setClosing(null);
+    void act(() => closeChat(chat.chat.id));
+  };
+  const letWrite = (chat: Chat, writes: boolean) => {
+    setLetting(false);
+    void act(() => setChatWrites(chat.chat.id, writes));
   };
 
   // ----- what goes with a message: "@" and "/" in the box, things pasted and dropped -----
@@ -414,7 +495,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
     taskId,
     box: () => boxEl,
     setText: (text) => setDraft(text),
-    commands: () => props.task.info.config?.commands ?? [],
+    commands: () => talk().info.config?.commands ?? [],
     open: () => {
       const { shown, open } = work();
       return shown ? [shown, ...open.filter((path) => path !== shown)] : open;
@@ -422,8 +503,8 @@ export function AgentPane(props: { task: Task }): JSX.Element {
     take: takeEntry,
     agentName: name,
   });
-  // Another task has another box: a list that was open for the last one is not this one's.
-  createEffect(on(taskId, () => picker.close(), { defer: true }));
+  // Another conversation has another box: a list that was open for the last one is not this one's.
+  createEffect(on(talkId, () => picker.close(), { defer: true }));
 
   /** "A file or folder of the project…" in the menu of the button: an "@" in the box opens the list. */
   const askForFile = () => {
@@ -495,11 +576,11 @@ export function AgentPane(props: { task: Task }): JSX.Element {
 
   /** The folds the user opened, by the task they are in. Kept while the window lives: a fold stays open when the task is left and come back to. */
   const [allOpened, setAllOpened] = createKept<Record<string, Record<string, boolean>>>('feed.opened', {});
-  const opened = () => allOpened()[taskId()] ?? {};
-  const setOpened = (next: Record<string, boolean>) => setAllOpened({ ...allOpened(), [taskId()]: next });
+  const opened = () => allOpened()[talkId()] ?? {};
+  const setOpened = (next: Record<string, boolean>) => setAllOpened({ ...allOpened(), [talkId()]: next });
   const working = () => sessionState() === 'running' || sessionState() === 'waiting_permission';
   /** The conversation as it is read: the work of a turn folded, what was said left open (see `feed`). */
-  const rows = createMemo<Row[]>((before) => keepRows(before, rowsOf(props.task.feed, working(), allSteps())), []);
+  const rows = createMemo<Row[]>((before) => keepRows(before, rowsOf(talk().feed, working(), allSteps())), []);
 
   // ----- what a right click offers on the entries of the conversation -----
   const cwd = () => props.task.info.cwd;
@@ -770,7 +851,10 @@ export function AgentPane(props: { task: Task }): JSX.Element {
                       type="button"
                       class="btn tall"
                       classList={{ primary: index() === 0 && option.kind.startsWith('allow') }}
-                      onClick={() => act(() => answerPermission(props.task.info.id, ask().requestId, option.optionId))}
+                      onClick={() => {
+                        const [task, chat] = [taskId(), chatId()];
+                        void act(() => answerPermission(task, ask().requestId, option.optionId, chat));
+                      }}
                     >
                       {option.name}
                     </button>
@@ -835,6 +919,74 @@ export function AgentPane(props: { task: Task }): JSX.Element {
       <Show when={props.task.info.race}>
         <TalkingTo task={props.task} />
       </Show>
+      {/* An entrant of a race works alone: it has its one conversation and no row of chats. */}
+      <Show when={!props.task.info.race}>
+        <div class="chat-tabs" role="group" aria-label="Chats of this task">
+          <span class="chat-tab" classList={{ on: !side() }}>
+            {/* A chat is called by what its button shows: its name, then what it is doing. */}
+            <button
+              type="button"
+              class="chat-open"
+              aria-pressed={!side()}
+              title="The task’s own conversation"
+              onClick={() => showChat(taskId(), null)}
+            >
+              <span class="chat-name">Main chat</span>{' '}
+              <span class="chat-state">
+                {isByHand(props.task) ? 'by hand' : stateWord(props.task.info.state, true)}
+              </span>
+            </button>
+          </span>
+          <For each={chats()}>
+            {(chat) => (
+              <span class="chat-tab" classList={{ on: chat.chat.id === chatId() }}>
+                <button
+                  type="button"
+                  class="chat-open"
+                  aria-pressed={chat.chat.id === chatId()}
+                  title={chat.info.title}
+                  onClick={() => showChat(taskId(), chat.chat.id)}
+                >
+                  <span class="chat-name">{chat.info.title}</span>{' '}
+                  <span class="chat-state">{stateWord(chat.info.state, said(chat))}</span>
+                </button>
+                <button
+                  type="button"
+                  class="chat-close"
+                  aria-label={`Close ${chat.info.title}`}
+                  title="Close this chat"
+                  onClick={() => close(chat)}
+                >
+                  <Icon.Close />
+                </button>
+              </span>
+            )}
+          </For>
+          <button
+            type="button"
+            class="chat-add"
+            aria-label="New chat"
+            title="Another chat in this task, with an agent of its own. It only reads, unless you let it change files."
+            onClick={newChat}
+          >
+            <Icon.Plus />
+          </button>
+        </div>
+      </Show>
+      {/* Closing a chat whose agent is at work stops that agent: it is asked first, over the chat itself. */}
+      <Show when={closing() !== null && closing() === chatId() ? side() : null}>
+        {(chat) => (
+          <div class="chat-note" role="group" aria-label="Close this chat?">
+            <span class="grow">{name()} is still working in this chat. Closing the chat stops it.</span>
+            <button type="button" class="btn small" onClick={() => close(chat(), true)}>
+              Close and stop it
+            </button>
+            <button type="button" class="btn small ghost" onClick={() => setClosing(null)}>
+              Keep it open
+            </button>
+          </div>
+        )}
+      </Show>
       <div class="agent-head">
         <span class="agent-name">
           <Show when={!byHand()}>
@@ -843,8 +995,12 @@ export function AgentPane(props: { task: Task }): JSX.Element {
           <Show when={others().length > 0} fallback={byHand() ? 'No agent' : name()}>
             <select
               class="pick agent-pick"
-              aria-label="The agent of this task"
-              title="Hand this task to another agent. It is told what was said so far."
+              aria-label={side() ? 'The agent of this chat' : 'The agent of this task'}
+              title={
+                side()
+                  ? 'Give this chat to another agent. It is told what was said in this chat so far.'
+                  : 'Hand this task to another agent. It is told what was said so far.'
+              }
               disabled={setting() || !canSend()}
               value={agentId()}
               onChange={(event) => hand(event.currentTarget.value)}
@@ -878,7 +1034,8 @@ export function AgentPane(props: { task: Task }): JSX.Element {
           </button>
         </Show>
         {/* An entrant of a race works alone: a team on it would be a race inside a race. By hand there is nobody to team up. */}
-        <Show when={!props.task.info.race && !byHand()}>
+        {/* A team, and looking back at the code, are the task's: they stand with the main chat. */}
+        <Show when={!props.task.info.race && !byHand() && !side()}>
           <button
             type="button"
             class="btn small ghost"
@@ -889,7 +1046,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             {team() ? (team()!.running ? 'Team at work' : 'Team') : 'Solo'}
           </button>
         </Show>
-        <Show when={props.task.info.branch}>
+        <Show when={props.task.info.branch && !side()}>
           <button
             type="button"
             class="btn small ghost"
@@ -915,7 +1072,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
         <Show when={usage()}>
           <span class="meta" title={usageTitle()}>
             Context {contextShare()}%
-            <Show when={spentOn(props.task) > 0}> · {money(spentOn(props.task), usage()!.currency)}</Show>
+            <Show when={spentOn(talk()) > 0}> · {money(spentOn(talk()), usage()!.currency)}</Show>
           </span>
         </Show>
         <span class="meta">
@@ -955,19 +1112,75 @@ export function AgentPane(props: { task: Task }): JSX.Element {
               </label>
             )}
           </For>
-          <span class="fine">These go with {name()} to your next tasks. The mode stays with this task.</span>
+          <span class="fine">
+            These go with {name()} to your next tasks. The mode stays with this {side() ? 'chat' : 'task'}.
+          </span>
         </section>
       </Show>
 
       <Show
-        when={!lookingBack()}
+        // Looking back is at the task's code and its main chat: another chat in front stays as it is.
+        when={!lookingBack() || side()}
         fallback={
           <Show when={taskId()} keyed>
             <Timeline task={props.task} />
           </Show>
         }
       >
-        <Show when={isPractice() && !props.task.info.race}>
+        {/* What a chat beside the main one may do, said plainly, with the switch that changes it. */}
+        <Show when={side()}>
+          {(chat) => (
+            <section class="chat-reads" aria-label="What this chat may do">
+              <div class="chat-reads-row">
+                <span class="grow">
+                  <Show
+                    when={chat().chat.writes}
+                    fallback={
+                      <>
+                        <strong>This chat only reads.</strong> {name()} is told not to change files, and the editor
+                        refuses the edits it asks for.
+                      </>
+                    }
+                  >
+                    <strong>This chat may change files.</strong> Two agents that write in one folder can overwrite each
+                    other’s work.
+                  </Show>
+                </span>
+                <label class="chat-writes">
+                  <input
+                    type="checkbox"
+                    checked={chat().chat.writes}
+                    disabled={setting()}
+                    onChange={(event) => {
+                      // Letting it write is asked about first; taking that back needs no second word.
+                      if (event.currentTarget.checked) {
+                        event.currentTarget.checked = false;
+                        setLetting(true);
+                      } else letWrite(chat(), false);
+                    }}
+                  />
+                  Let it change files
+                </label>
+              </div>
+              <Show when={letting()}>
+                <div class="chat-note" role="group" aria-label="Let this chat change files?">
+                  <span class="grow">
+                    The main chat’s agent works in the same folder, and so does every other chat that may write. Two
+                    agents that write in one folder can overwrite each other’s work, and the editor does not keep them
+                    apart.
+                  </span>
+                  <button type="button" class="btn small" onClick={() => letWrite(chat(), true)}>
+                    Let it change files
+                  </button>
+                  <button type="button" class="btn small ghost" onClick={() => setLetting(false)}>
+                    Keep it reading
+                  </button>
+                </div>
+              </Show>
+            </section>
+          )}
+        </Show>
+        <Show when={isPractice() && !props.task.info.race && !side()}>
           <section class="practice-note" aria-label="About the practice agent">
             <p>
               <strong>This is the practice agent.</strong> It calls no model: its answers are written beforehand, and it
@@ -1025,15 +1238,18 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             </Show>
           </section>
         </Show>
-        <Show when={teamOpen() || team()}>
-          <TeamPanel task={props.task} onClose={() => setTeamOpen(false)} />
+        {/* The team, where the user stopped, a rule to keep and the plan belong to the task: they stand with its main chat. */}
+        <Show when={!side()}>
+          <Show when={teamOpen() || team()}>
+            <TeamPanel task={props.task} onClose={() => setTeamOpen(false)} />
+          </Show>
+          <Show when={since()}>
+            {(told) => <WhereStopped task={props.task} since={told()} onHide={() => hideSince(taskId())} />}
+          </Show>
+          <RuleOffer task={props.task} />
+          {/* A block the agent thinks is missing from the plan waits here for a yes or a no. */}
+          <PlanProposals task={props.task} />
         </Show>
-        <Show when={since()}>
-          {(told) => <WhereStopped task={props.task} since={told()} onHide={() => hideSince(taskId())} />}
-        </Show>
-        <RuleOffer task={props.task} />
-        {/* A block the agent thinks is missing from the plan waits here for a yes or a no. */}
-        <PlanProposals task={props.task} />
         <Switch>
           {/* By hand it is nobody's turn and nobody sleeps: none of the cards below is true of such a task. */}
           <Match when={byHand()}>{null}</Match>
@@ -1043,7 +1259,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
               <p>It asked before doing something. The question is at the end of the conversation.</p>
             </section>
           </Match>
-          <Match when={sessionState() === 'idle' && work().pausedByTyping}>
+          <Match when={sessionState() === 'idle' && work().pausedByTyping && !side()}>
             <section class="card pinned">
               <h2>Your turn</h2>
               <p>{name()} paused when you started typing. It will see your edits when it continues.</p>
@@ -1055,9 +1271,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             </section>
           </Match>
           {/* An agent in a terminal says this in the line over its terminal: a card would take the terminal's room. */}
-          <Match
-            when={sessionState() === 'idle' && !inTerminal() && props.task.feed.length > 0 && !props.task.info.race}
-          >
+          <Match when={sessionState() === 'idle' && !inTerminal() && talk().feed.length > 0 && !props.task.info.race}>
             <section class="card pinned slim">
               <h2>Your turn</h2>
               <p>{name()} finished this turn. Say what to do next.</p>
@@ -1067,6 +1281,16 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             <section class="card pinned slim">
               <h2>Starting {name()}</h2>
               <p>It is told what was said so far, then gets your message.</p>
+            </section>
+          </Match>
+          {/* A chat nothing was said in yet has no agent, and none that stopped: it has not begun. */}
+          <Match when={side() && sessionState() === 'asleep' && talk().feed.length === 0}>
+            <section class="card pinned slim">
+              <h2>A chat beside the main one</h2>
+              <p>
+                {name()} starts with your first message. It knows nothing of what was said in the main chat: say what it
+                should look at.
+              </p>
             </section>
           </Match>
           <Match when={sessionState() === 'asleep' && inTerminal() && !props.task.info.race}>
@@ -1113,7 +1337,8 @@ export function AgentPane(props: { task: Task }): JSX.Element {
 
         <div class="feed" classList={{ beside: inTerminal() }} ref={feedEl} onScroll={onScroll}>
           <For each={rows()}>{(row) => (row.kind === 'fold' ? <Fold row={row} /> : item(row.entry, row.lead))}</For>
-          <Show when={work().editing}>
+          {/* What the user is typing in the code is said in the main chat, whose agent it stops. */}
+          <Show when={!side() && work().editing}>
             {(editing) => (
               <div class="activity live">
                 <Chip agentId="you" short="You" flat />
@@ -1213,11 +1438,19 @@ export function AgentPane(props: { task: Task }): JSX.Element {
           </Show>
           <div class="composer-row">
             <Show when={sessionState() === 'running' || sessionState() === 'waiting_permission'}>
-              <button type="button" class="btn ghost" onClick={() => act(() => cancelTurn(props.task.info.id))}>
+              <button
+                type="button"
+                class="btn ghost"
+                onClick={() => {
+                  const [task, chat] = [taskId(), chatId()];
+                  void act(() => cancelTurn(task, chat));
+                }}
+              >
                 Stop this turn
               </button>
             </Show>
-            <Show when={modeOption()}>
+            {/* While a chat only reads, its mode is the editor's to hold: there is nothing to pick. */}
+            <Show when={!side() || side()!.chat.writes ? modeOption() : undefined}>
               {(option) => (
                 <OptionSelect
                   option={option()}

@@ -1105,6 +1105,132 @@ textarea::placeholder {
   flex-direction: column;
   background: var(--ground-deep);
 }
+/* The chats of the task, in a row over the conversation: the main one first, then the others, then "+". */
+.chat-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 8px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.chat-tab {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  /* A long first message is cut, so that three chats fit a pane of the usual width in one row or two. */
+  max-width: 180px;
+  height: 30px;
+  border-radius: 8px 8px 0 0;
+  color: var(--text-2);
+}
+.chat-tab.on {
+  background: var(--raised);
+  color: var(--text);
+}
+.chat-open {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+}
+.chat-open:hover {
+  color: var(--text);
+}
+.chat-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* What the chat is doing, in a word, after its name. */
+.chat-state {
+  flex: none;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+.chat-close,
+.chat-add {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+}
+.chat-close:hover,
+.chat-add:hover {
+  color: var(--text);
+  background: var(--pressed);
+}
+.chat-close {
+  width: 20px;
+  height: 20px;
+  margin: 0 6px 0 -4px;
+}
+.chat-add {
+  width: 28px;
+  height: 28px;
+  color: var(--text-2);
+}
+/* A question about the chat in front: close it while its agent works, let it change files. */
+.chat-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.chat-note .grow {
+  flex: 1 1 200px;
+}
+/* What a chat beside the main one may do, with the switch that changes it. */
+.chat-reads {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.chat-reads-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.chat-reads-row .grow {
+  flex: 1 1 200px;
+}
+.chat-reads strong {
+  color: var(--text);
+  font-weight: 500;
+}
+.chat-reads .chat-note {
+  border-top: 1px solid var(--line-soft);
+  border-bottom: 0;
+}
+.chat-writes {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  white-space: nowrap;
+}
 .agent-head {
   display: flex;
   flex-wrap: wrap;
