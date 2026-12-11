@@ -292,6 +292,8 @@ async fn a_runner_that_cannot_tell_is_said_so_and_a_file_without_one_is_refused(
     std::fs::write(root.join("notes.test.js"), "it('is not run by anything', () => {});\n").unwrap();
     let refused = manager.tests_run(&id, Some("notes.test.js"), None, false, false).unwrap_err();
     assert_eq!(format!("{refused:#}"), "No runner of tests is known for notes.test.js");
+    let missing = manager.tests_run(&id, Some("tests/test_none.py"), None, false, false).unwrap_err();
+    assert_eq!(format!("{missing:#}"), "tests/test_none.py is not there to run. Save it first.");
     let outside = manager.tests_run(&id, Some("../elsewhere/test_x.py"), None, false, false).unwrap_err();
     assert_eq!(format!("{outside:#}"), "That path is outside the task's folder");
 }
@@ -321,9 +323,11 @@ async fn the_check_of_unit_tests_is_found_without_pyproject_and_runs_in_the_envi
 }
 
 /// The real runners, where this machine has them: a test to run by hand, since a machine that
-/// builds the editor need not have any of them. `cargo test --test testrun -- --ignored`.
+/// builds the editor need not have any of them. `cargo test -p ae-core --test testrun -- --ignored`.
+/// The runners are started in a login shell, as for the user: what that shell finds is what is
+/// tested. Vitest is the one of the interface's own packages, and needs a Node it starts under.
 #[tokio::test]
-#[ignore = "needs pytest for python3, cargo and go on this machine"]
+#[ignore = "needs pytest for a Python on PATH, cargo and go, and for vitest a Node that the login shell finds and vitest starts under"]
 async fn real_runners_tell_how_real_tests_went() {
     let sandbox = Sandbox::new("testrun-real");
     let project_dir = sandbox.project();

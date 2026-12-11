@@ -93,7 +93,7 @@ export function TestsTab(props: { taskId: string; onOpen: (path: string, line: n
           Run the failed ones
         </button>
         <Show when={running()}>
-          <button type="button" class="btn tiny" onClick={() => void stopTests(props.taskId)}>
+          <button type="button" class="btn tiny" onClick={() => void stopTests(props.taskId).catch(() => {})}>
             Stop
           </button>
         </Show>

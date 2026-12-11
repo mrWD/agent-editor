@@ -296,7 +296,10 @@ impl Manager {
             && let Some(verdicts) = self.tests.verdicts.lock().unwrap().get_mut(task_id)
         {
             for key in &gone {
-                verdicts.remove(key);
+                // A run that ended meanwhile may have said something new of the same test: that stays.
+                if verdicts.get(key).map(|now| now.at) == known.get(key).map(|then| then.at) {
+                    verdicts.remove(key);
+                }
             }
         }
         // Failed ones first; then as the files and the lines go.
@@ -343,6 +346,10 @@ impl Manager {
             let Some(path) = crate::review::relative_to(&root, path) else {
                 bail!("That path is outside the task's folder")
             };
+            // What is run is on the disk: a name that is no file of the task is not handed to any program.
+            if !root.join(&path).is_file() {
+                bail!("{path} is not there to run. Save it first.");
+            }
             wanted.push(Wanted { path, name: name.map(str::to_string), group });
         }
 
