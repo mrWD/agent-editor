@@ -15,6 +15,8 @@ export {
   standInNote,
   writeBuiltApk,
   writeBuiltApp,
+  writePythonEnv,
+  writeVitest,
 } from './standins';
 
 type Options = {

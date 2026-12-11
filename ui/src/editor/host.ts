@@ -37,6 +37,7 @@ import { indentInUse, type IndentInUse } from './indent';
 import type { Language } from './languages';
 import { agentLineCount, authorsField, authorsFromRuns, fromOutside, marks, setAuthors } from './marks';
 import { ruler } from './ruler';
+import { onTestMark, setTestMarks, testAtCaret, testsBase, testsColumn, type TestMark } from './tests';
 import { graphite } from './theme';
 
 /** What the rest of the interface wants to know about an open file as it changes. */
@@ -83,6 +84,8 @@ export type HostOptions = {
   onPlace?: (path: string) => void;
   /** The key that cuts the code into two panes was pressed in a pane. */
   onSplit?: (side: 'right' | 'down') => void;
+  /** The mark of a test was pressed, or the key that runs the test the caret is in. */
+  onTest?: (path: string, mark: TestMark) => void;
 };
 
 /**
@@ -122,6 +125,10 @@ export class EditorHost {
   private indent = new Compartment();
   /** The line that shows where a line of code gets too long, as Settings say. The same for every file. */
   private ruler = new Compartment();
+  /** The column with the marks of the tests: only a file that holds tests has it. */
+  private tests = new Compartment();
+  /** The marks each file was last given, to tell a change from the same again. */
+  private testMarks = new Map<string, string>();
   private base: Extension;
   /** What Settings say about typing, as last heard. */
   private editing: Editing = editing();
@@ -142,6 +149,11 @@ export class EditorHost {
     this.base = [
       marks(options.short),
       lineNumbers(),
+      testsBase,
+      onTestMark.of((view, mark) => {
+        const path = this.byView.get(view)?.current;
+        if (path) this.options.onTest?.(path, mark);
+      }),
       folding(),
       highlightActiveLineGutter(),
       history(),
@@ -186,6 +198,18 @@ export class EditorHost {
             const toLine =
               end.from === range.to && end.number > doc.lineAt(range.from).number ? end.number - 1 : end.number;
             this.options.onAsk(path, doc.lineAt(range.from).number, toLine, doc.sliceString(range.from, range.to));
+            return true;
+          },
+        },
+        {
+          // Runs the test the caret is in: what a press on its mark does, for who keeps to the keys.
+          key: 'Mod-Shift-Enter',
+          preventDefault: true,
+          run: (view) => {
+            const path = this.byView.get(view)?.current;
+            const mark = testAtCaret(view.state);
+            if (!path || !mark) return false;
+            this.options.onTest?.(path, mark);
             return true;
           },
         },
@@ -485,6 +509,7 @@ export class EditorHost {
       this.keys.of(completionKeys(this.editing.acceptWith)),
       this.indent.of(this.indentOf(path, text.split(/\r\n?|\n/))),
       this.ruler.of(ruler(this.editing.ruler)),
+      this.tests.of([]),
       guides(isOffside(path)),
       authorsField.init((created) => authorsFromRuns(created.doc.lines, runs)),
     ];
@@ -649,6 +674,8 @@ export class EditorHost {
     next = next.update({ effects, annotations: [restoring.of(true), Transaction.addToHistory.of(false)] }).state;
     this.states.set(path, next);
     for (const shown of this.shown.values()) if (shown.current === path) shown.view.setState(next);
+    // A state made anew holds no marks of tests: whoever gives them is to give them again.
+    this.testMarks.delete(path);
     this.options.onMeta(path, this.metaOf(path, next));
     return true;
   }
@@ -664,6 +691,7 @@ export class EditorHost {
     this.states.delete(path);
     this.saved.delete(path);
     this.made.delete(path);
+    this.testMarks.delete(path);
     this.scrolls.delete(path);
     this.tops.delete(path);
     this.placeTops.delete(path);
@@ -729,6 +757,23 @@ export class EditorHost {
     if (!state) return;
     const authors = state.field(authorsField).map((author) => (author === 'a' ? 'b' : author));
     this.change(path, { effects: setAuthors.of(authors) });
+  }
+
+  /**
+   * Says where the tests of a file are and how each stands. Every pane that shows the file gets
+   * the marks. The same marks given again change nothing.
+   */
+  setTests(path: string, marks: TestMark[]) {
+    const state = this.stateOf(path);
+    if (!state) return;
+    const written = JSON.stringify(marks);
+    if ((this.testMarks.get(path) ?? '[]') === written) return;
+    this.testMarks.set(path, written);
+    const effects: StateEffect<unknown>[] = [setTestMarks.of(marks)];
+    // The column is there while there is a mark to show in it.
+    const shown = this.tests.get(state) === testsColumn;
+    if (shown !== marks.length > 0) effects.push(this.tests.reconfigure(marks.length > 0 ? testsColumn : []));
+    this.change(path, { effects });
   }
 
   /** Moves the caret to a place in the file the user's pane shows and brings it into view. */

@@ -39,6 +39,7 @@ import { middleClick } from '../core/middleClick';
 import { onboardingOpen } from '../core/onboarding';
 import { LspBadge, LspStatus } from '../components/LspStatus';
 import { ProblemsTab } from '../components/ProblemsTab';
+import { TestSign, TestsTab } from '../components/TestsTab';
 import { RunTab } from '../components/RunTab';
 import { runCount } from '../core/run';
 import { Chip, Icon, modKey, onMac, sideKeys } from '../components/bits';
@@ -51,6 +52,21 @@ import { checksOf, watchChecks } from '../core/checks';
 import { commitShown } from '../core/commits';
 import { planOf, watchPlan } from '../core/plan';
 import { problemCount } from '../core/problems';
+import {
+  failingIn,
+  failingWords,
+  forgetTests,
+  foundIn,
+  lookForTests,
+  markLabel,
+  mayHoldTests,
+  runTests,
+  separatorOf,
+  standing,
+  testsOf,
+  watchTests,
+  type Failing,
+} from '../core/tests';
 import { watchShells } from '../core/shells';
 import { arrive, leave } from '../core/visits';
 import {
@@ -262,10 +278,13 @@ function FileTree(props: {
   onFindIn: (folder: string) => void;
   /** What git says of the files since the last commit: new, changed, in conflict. */
   marks: GitMarks;
+  /** The files with a failing test, and the folders that hold them. */
+  failing: Failing;
 }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
   const taskId = props.task.info.id;
   const markOf = (entry: TreeEntry) => (entry.isDir ? props.marks.folders : props.marks.files).get(entry.path);
+  const failingOf = (entry: TreeEntry) => (entry.isDir ? props.failing.folders : props.failing.files).get(entry.path);
   let treeEl: HTMLDivElement | undefined;
   const [folders, setFolders] = createStore<Record<string, Folder>>({});
   const [naming, setNaming] = createSignal<Naming | null>(null);
@@ -941,6 +960,7 @@ function FileTree(props: {
                           lifted: dragged()?.entry.path === entry.path,
                         }}
                         data-git={markOf(entry)}
+                        data-tests={failingOf(entry)}
                         style={{ 'padding-left': indent(depth) }}
                         data-path={entry.path}
                         data-dir={entry.isDir}
@@ -966,6 +986,20 @@ function FileTree(props: {
                         <span class="label" title={entry.path}>
                           {entry.name}
                         </span>
+                        {/* A failing test in the file, or under the folder: a drawing of its own beside what git says. */}
+                        <Show when={failingOf(entry)}>
+                          {(mark) => (
+                            <span
+                              class="test-letter"
+                              classList={{ stale: mark() === 'stale' }}
+                              role="img"
+                              aria-label={failingWords(mark(), entry.isDir)}
+                              title={failingWords(mark(), entry.isDir)}
+                            >
+                              <TestSign state="failed" />
+                            </span>
+                          )}
+                        </Show>
                         {/* What git says of the file is in the colour of its name; the letter says it without colour. */}
                         <Show when={!entry.isDir && markOf(entry)}>
                           {(mark) => (
@@ -1333,7 +1367,7 @@ const blank: Omit<OpenFile, 'path' | 'language'> = {
 };
 
 /**
- * The panel under the views of a task: its terminals, what the project runs, and its problems.
+ * The panel under the views of a task: its terminals, what the project runs, its tests and its problems.
  * There is one for the task, whatever view is on show.
  */
 function BottomPanel(props: {
@@ -1365,7 +1399,7 @@ function BottomPanel(props: {
     setTab('terminal');
     setBottomOpen(true);
   };
-  /** With one shell and another tab in front, the shell's tab has no ×: the row reads "Terminal, Run, Problems". */
+  /** With one shell and another tab in front, the shell's tab has no ×: the row reads "Terminal, Run, Tests, Problems". */
   const closable = (key: number) => shellOn(key) || shells.tabs.length > 1;
   /** What a right click on a terminal or on its tab offers besides the clipboard. */
   const shellMenu = (key: number) =>
@@ -1408,7 +1442,7 @@ function BottomPanel(props: {
   );
 
   return (
-    <section class="bottom" aria-label="Terminal, run and problems">
+    <section class="bottom" aria-label="Terminal, run, tests and problems">
       <Show when={bottomOpen()}>
         <div
           class="bottom-grip"
@@ -1437,7 +1471,7 @@ function BottomPanel(props: {
               >
                 {shells.nameOf(shell)}
               </button>
-              {/* With one shell and another tab in front, the row reads "Terminal, Run, Problems" and no more. */}
+              {/* With one shell and another tab in front, the row reads "Terminal, Run, Tests, Problems" and no more. */}
               <Show when={closable(shell.key)}>
                 <button
                   type="button"
@@ -1472,6 +1506,11 @@ function BottomPanel(props: {
               )}
             </Show>
           </>,
+        )}
+        {/* The number is how many tests are failing, as far as the last runs know. */}
+        {tabButton(
+          'tests',
+          (testsOf(props.task.info.id)?.failed ?? 0) > 0 ? `Tests ${testsOf(props.task.info.id)!.failed}` : 'Tests',
         )}
         {tabButton(
           'problems',
@@ -1531,6 +1570,14 @@ function BottomPanel(props: {
         <Show when={runUsed()}>
           <div class="bottom-fill scroll" style={{ display: tab() === 'run' ? 'flex' : 'none' }}>
             <RunTab task={props.task} visible={props.shown && bottomOpen() && tab() === 'run'} />
+          </div>
+        </Show>
+        <Show when={tab() === 'tests'}>
+          <div class="bottom-fill scroll">
+            <TestsTab
+              taskId={props.task.info.id}
+              onOpen={(path, line) => openInEditor(props.task.info.id, path, line)}
+            />
           </div>
         </Show>
         <Show when={tab() === 'problems'}>
@@ -1612,6 +1659,66 @@ function CodeView(props: {
 
   const byPath = (path: string) => (file: OpenFile) => file.path === path;
   const fileAt = (path: string | null) => (path ? files.find((file) => file.path === path) : undefined);
+
+  // The tests of the open files: where they are is asked of the core a moment after the text
+  // stops changing, with the text as the editor has it.
+  const testLooks = new Map<string, number>();
+  const lookForTestsIn = (path: string, wait = 250) => {
+    if (!mayHoldTests(path)) return;
+    window.clearTimeout(testLooks.get(path));
+    testLooks.set(
+      path,
+      window.setTimeout(() => {
+        testLooks.delete(path);
+        const text = host?.snapshot(path)?.text;
+        if (text !== undefined) void lookForTests(taskId, path, text);
+      }, wait),
+    );
+  };
+  onCleanup(() => {
+    for (const timer of testLooks.values()) window.clearTimeout(timer);
+  });
+  // Each mark is where its test is, and says how the test stands: asked for, running, or as it last went.
+  createEffect(() => {
+    const known = testsOf(taskId);
+    for (const file of files) {
+      const found = file.loading ? undefined : foundIn(taskId, file.path);
+      const separator = found?.separator ?? separatorOf(file.path);
+      host?.setTests(
+        file.path,
+        (found?.tests ?? []).map((test) => {
+          const stands = standing(known, file.path, test, separator);
+          return {
+            line: test.line,
+            endLine: test.endLine,
+            name: test.name,
+            group: test.group,
+            state: stands.state,
+            stale: stands.stale,
+            label: markLabel(test.title, stands),
+            message: stands.message,
+          };
+        }),
+      );
+    }
+  });
+  /** Runs a test from the code. What cannot be started is said above the code, where it was asked for. */
+  const runTest = (path: string, name: string, group: boolean) => {
+    askedAfter = testsOf(taskId)?.run?.at ?? 0;
+    void runTests(taskId, { path, name, group }).catch((error: unknown) => {
+      askedAfter = null;
+      setProblem(message(error));
+    });
+  };
+  // A run asked for from the code that could not tell how the tests went leaves the marks as they
+  // were, which says nothing. So the Tests tab comes to the front: what the runner printed is there.
+  let askedAfter: number | null = null;
+  createEffect(() => {
+    const run = testsOf(taskId)?.run;
+    if (askedAfter === null || !run || run.at === askedAfter || run.state === 'running') return;
+    askedAfter = null;
+    if (run.problem) showTestsTab();
+  });
   const shown = createMemo(() => fileAt(current()));
 
   // The message box offers the open files first, and the problems of the one in front.
@@ -1643,6 +1750,10 @@ function CodeView(props: {
   const pickBottomTab = (tab: BottomTab) => {
     bottomPicked = true;
     setBottomTab(tab);
+  };
+  const showTestsTab = () => {
+    pickBottomTab('tests');
+    setBottomOpen(true);
   };
 
   /** Every file with a tab, in the order the tabs are read: pane after pane, each named once. */
@@ -1771,6 +1882,7 @@ function CodeView(props: {
       host.restoreText(path, copy.text);
       host.restoreUndo(path, copy.text, copy.undo);
       lsp.opened(path);
+      lookForTestsIn(path, 0);
       setFiles(byPath(path), { loading: false, version: null, gone: message(error) });
       return true;
     }
@@ -1796,6 +1908,7 @@ function CodeView(props: {
       }
     }
     lsp.opened(path);
+    lookForTestsIn(path, 0);
     setFiles(byPath(path), { loading: false, agentLines: review.agentLines, ...brought });
     return true;
   };
@@ -2173,6 +2286,8 @@ function CodeView(props: {
 
   /** What git says of each file and folder, for the tree: read anew whenever git is. */
   const treeMarks = createMemo(() => gitMarks(props.git.state()?.files ?? []));
+  /** The files with a failing test, for the tree: known anew after every run and every change. */
+  const failing = createMemo(() => failingIn(testsOf(taskId)?.tests ?? []));
 
   /** What the lists of files and the tabs borrow for their menus. */
   const reviewing: FileReviewing = { keep, undo, dirty: (path) => fileAt(path)?.dirty ?? false };
@@ -2190,8 +2305,15 @@ function CodeView(props: {
         publish();
         lsp.changed(path);
       },
-      onClosed: (path) => lsp.closed(path),
-      onText: (path) => backups.touch(path),
+      onClosed: (path) => {
+        lsp.closed(path);
+        forgetTests(taskId, path);
+      },
+      onText: (path) => {
+        backups.touch(path);
+        lookForTestsIn(path);
+      },
+      onTest: (path, mark) => runTest(path, mark.name, mark.group),
       onPlace: rememberPlace,
       onSave: (path) => void save(path),
       onUserEdit: () => {
@@ -2832,6 +2954,7 @@ function CodeView(props: {
             task={props.task}
             current={current()}
             marks={treeMarks()}
+            failing={failing()}
             onOpen={(path) => void open(path)}
             onLook={(path) => void open(path, undefined, true)}
             onMoved={(moved) => void follow(moved)}
@@ -2959,6 +3082,9 @@ function TaskViews(props: { task: Task; view: View }): JSX.Element {
   // The checks are kept current for as long as the task is on screen: their count is in the switcher.
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
   onCleanup(watchChecks(props.task.info.id));
+  // And the tests that were run from the code: the tree and the tab under the views show how they stand.
+  // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
+  onCleanup(watchTests(props.task.info.id));
   // The plan too: its count is in the switcher, and what an agent proposes shows in the conversation.
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
   onCleanup(watchPlan(props.task.info.id));

@@ -54,6 +54,8 @@ describe('the tabs that were left', () => {
     });
     expect(layoutFrom(null)).toEqual({ tabs: [], current: null, bottom: undefined });
     expect(layoutFrom({ tabs: 'no', bottom: 'elsewhere' })).toEqual({ tabs: [], current: null, bottom: undefined });
+    // Every tab of the panel under the views may be the one in front.
+    for (const bottom of ['terminal', 'run', 'tests', 'problems']) expect(layoutFrom({ bottom }).bottom).toBe(bottom);
   });
 
   it('come from the core, unless the browser noted a newer list; places come from the core all the same', () => {

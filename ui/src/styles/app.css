@@ -3794,6 +3794,113 @@ body.tree-dragging .tree-actions {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* ---------- Tests ---------- */
+
+.tests {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 4px 8px;
+}
+.tests-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 2px 6px 8px;
+}
+.test-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+.test-row {
+  flex: 1 1 0;
+  min-width: 0;
+}
+/* How a test went, drawn: a tick, a cross, a dash, a ring that is not closed. The shape says it; the colour only helps. */
+.test-sign {
+  flex: none;
+  align-self: center;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--text-3);
+}
+.test-sign.passed {
+  color: var(--green);
+}
+.test-sign.failed {
+  color: var(--red);
+}
+.test-sign.running {
+  color: var(--accent);
+  animation: test-turn 0.9s linear infinite;
+}
+@keyframes test-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .test-sign.running {
+    animation: none;
+  }
+}
+/* A verdict from before the last change: its ring is broken, as its word is. */
+.test-row.stale .test-sign circle {
+  stroke-dasharray: 2.4 2;
+}
+.test-said {
+  color: var(--text-2);
+}
+.test-again {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+}
+.test-again:hover:not(:disabled) {
+  background: var(--panel);
+  color: var(--text);
+}
+.test-again:disabled {
+  opacity: 0.4;
+}
+.test-again svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+.tests-output {
+  margin: 8px 6px 4px;
+}
+.tests-output summary {
+  margin-bottom: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+/* In the tree: a file with a failing test, and the folders it is in. It stands beside what git says. */
+.test-letter {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+.test-letter.stale .test-sign circle {
+  stroke-dasharray: 2.4 2;
+}
 .sr-only {
   position: absolute;
   width: 1px;
