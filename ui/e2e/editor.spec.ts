@@ -908,6 +908,59 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await expect(rows.first()).toHaveText('app/api/v1/operations.py');
   });
 
+  test('G-34 whole blocks of try are suggested by the first letters of their words, and Tab goes from gap to gap', async ({
+    app,
+    project,
+  }) => {
+    const shop = withFiles(await project(), {
+      'Wallet.java': 'class Wallet {\n  void pay() {\n\n  }\n  void close() {\n\n  }\n}\n',
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile('Wallet.java');
+    const offered = app.page.locator('.cm-tooltip-autocomplete li');
+    const typeOn = async (number: number, text: string) => {
+      await app.editor
+        .locator('.cm-line')
+        .nth(number - 1)
+        .click();
+      await app.page.keyboard.type(text);
+    };
+
+    // The first letters of "try", "catch" and "finally" find the block with all three, and nothing else.
+    await typeOn(3, 'trcfin');
+    await expect(offered).toHaveText([/^try \/ catch \/ finally/]);
+    // Taken, it is written out whole, indented as the file is. (The editor ignores a key that comes
+    // in the instant the list appears.)
+    await app.page.waitForTimeout(200);
+    await app.page.keyboard.press('Tab');
+    await expect(offered).toHaveCount(0);
+    await expect(app.editor).toContainText('} catch (Exception e) {');
+    await expect(app.editor).toContainText('} finally {');
+    // The caret stands in the first gap, and Tab goes on to the next: the kind of error, then its name.
+    await app.page.keyboard.type('pay();');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('IllegalStateException');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('refused');
+    await expect(app.editor).toContainText('pay();');
+    await expect(app.editor).toContainText('} catch (IllegalStateException refused) {');
+    await app.page.keyboard.press('Escape');
+
+    // "tryca" finds the blocks that catch; "trfin" the ones that end with finally.
+    await typeOn(13, 'tryca');
+    await expect(offered).toHaveText([/^try \/ catch/, /^try \/ catch \/ finally/]);
+    await app.page.keyboard.press('Escape');
+    for (let back = 0; back < 5; back++) await app.page.keyboard.press('Backspace');
+    await app.page.keyboard.type('trfin');
+    // The one that only ends comes first; the one with all three has those letters too.
+    await expect(offered).toHaveText([/^try \/ finally/, /^try \/ catch \/ finally/]);
+    await app.page.waitForTimeout(200);
+    await app.page.keyboard.press('Tab');
+    await expect(app.editor).toContainText('} finally {');
+    await expect(app.editor.getByText('} finally {')).toHaveCount(2);
+  });
+
   test('G-22 tabs of files with one name write their folder in front, and a tab says its whole path in a tip of its own', async ({
     app,
     project,

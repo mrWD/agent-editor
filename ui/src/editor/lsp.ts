@@ -22,6 +22,7 @@ import { EditorView, hoverTooltip, keymap, type Tooltip } from '@codemirror/view
 import { createSignal, type Accessor } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { toHtml } from '../components/Markdown';
+import { blocksOf } from './blocks';
 import { colourBlocks, coloured } from './coloured';
 import { core, type CoreEvent } from '../core/client';
 import { setProblems, type Problem } from '../core/problems';
@@ -750,7 +751,12 @@ export class LspSession {
   private async complete(file: FileLink, server: Server, context: CompletionContext): Promise<CompletionResult | null> {
     const fromServer = await this.completeFromServer(file, server, context).catch(() => null);
     if (context.aborted) return null;
-    return fromServer ?? completeAsBefore(context);
+    if (!fromServer) return completeAsBefore(context);
+    // Whole blocks (`try` with its `except`) stand beside what the server suggests for a word of its own.
+    const word = context.matchBefore(/[\w$]+/);
+    const alone = word && (word.from === 0 || !/[.\w$]/.test(context.state.sliceDoc(word.from - 1, word.from)));
+    if (!alone || word.from !== fromServer.from) return fromServer;
+    return { ...fromServer, options: [...fromServer.options, ...blocksOf(context.state, true)] };
   }
 
   private async completeFromServer(

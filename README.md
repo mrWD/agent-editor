@@ -1300,6 +1300,12 @@ Typing in the editor:
   once. It only shows: nothing is wrapped, cut or refused because of it. The
   editor wraps lines, so where it is narrower than that many characters the
   lines turn before they reach the line and it is not drawn.
+- **Whole blocks among the suggestions.** `try` with what catches an error,
+  with what runs at the end, and with both are suggested as whole blocks, in
+  Python, JavaScript and TypeScript, Java, PHP and C++. A block is found by
+  the first letters of its words ("tryca", "trfin", "trcfin"), is written
+  out with the indentation of the file, and Tab goes from one of its gaps to
+  the next.
 - **The note over a name.** With a language server, the pointer over a name
   shows what the server knows about it, under the name, with the code in it
   in the colours of the editor. Below that it says where the name is

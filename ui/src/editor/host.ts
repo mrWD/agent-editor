@@ -27,6 +27,7 @@ import { editing, onEditing, type Editing } from '../core/editing';
 import type { Run } from '../core/store';
 import { lineChanges } from '../core/unsaved';
 import { completionKeys } from './accept';
+import { blockSource } from './blocks';
 import { folding } from './folding';
 import { guides, isOffside } from './guides';
 import { indentInUse, type IndentInUse } from './indent';
@@ -128,6 +129,8 @@ export class EditorHost {
       closeBrackets(),
       // Which key takes a suggestion is the user's choice: see `keys`.
       autocompletion({ defaultKeymap: false }),
+      // Whole blocks, such as `try` with what catches an error, are suggested in every file whose language has them.
+      EditorState.languageData.of(() => [{ autocomplete: blockSource }]),
       // Placed from the corner of the window in every browser: left to itself, the editor does so in
       // some and falls back to its own frame in others, where the frame then cuts the popups off.
       tooltips({ parent: this.popups, position: 'absolute' }),
