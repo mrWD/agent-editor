@@ -349,7 +349,7 @@ async fn a_folder_without_git_is_opened_by_hand_with_no_agent_and_handed_to_one_
     assert!(refused.to_string().contains("not a git repository"), "{refused}");
 
     // What needs no agent works: a file is made by hand.
-    manager.file_create(&task.row.id, "made.txt", false).unwrap();
+    manager.file_create(&task.row.id, "made.txt", false, false).unwrap();
     assert!(sandbox.project().join("made.txt").is_file());
     // A message has nobody to go to, and starts nobody.
     let refused = manager.prompt(&task.row.id, "Do it".into()).await.unwrap_err().to_string();

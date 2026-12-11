@@ -91,7 +91,7 @@ async fn checks_are_found_run_and_their_problems_read() {
     assert!(told >= 3, "once at the start and once as each ends: {told}");
 
     // A change to the files makes the verdicts old: they count for nothing until run again.
-    manager.file_create(&id, "src/new.ts", false).unwrap();
+    manager.file_create(&id, "src/new.ts", false, false).unwrap();
     let state = manager.checks_state(&id).unwrap();
     assert_eq!(check(&state, "lint")["stale"], true);
     assert_eq!((state["done"].as_u64(), state["failed"].as_u64()), (Some(0), Some(0)));

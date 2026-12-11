@@ -72,9 +72,12 @@ import {
   createFile,
   deleteFile,
   renameFile,
+  searchFiles,
   unwatchFiles,
   watchFiles,
 } from '../core/store';
+import { NAME_AFTER, namesElsewhere, suggestion, usualEnding } from '../core/newName';
+import { keepOpenFolders, openFoldersOf } from '../core/treeOpen';
 import { filesToRead, foldersToRead, oneAtATime, type DiskBatch } from '../core/disk';
 import { canMoveInto, foldersTo, inFolder, landsIn, nameOf, type TreeEntry } from '../core/treeMove';
 import {
@@ -222,6 +225,16 @@ function FileTree(props: {
   const [armed, setArmed] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   let nameEl: HTMLInputElement | undefined;
+  const hintId = createUniqueId();
+  // While the name of a new file is typed: the names other folders use that begin the way it does,
+  // whether the user said no to what is suggested, and whether the caret stands where a suggestion
+  // can follow it, after the last letter with all of the name in view.
+  const [elsewhere, setElsewhere] = createSignal<string[]>([]);
+  const [turnedDown, setTurnedDown] = createSignal(false);
+  const [caretLast, setCaretLast] = createSignal(true);
+  // A folder made inside a package of Python is a package too, unless the user says otherwise.
+  const [withInit, setWithInit] = createSignal(true);
+  let initEl: HTMLInputElement | undefined;
   // The row that was pressed last, or the file that is open: what "New file" and "New folder" at
   // the head of the tree make their entry next to. Nothing picked: they make it in the top folder.
   const [picked, setPicked] = createSignal<TreeEntry | null>(null);
@@ -294,6 +307,14 @@ function FileTree(props: {
   // The top level has no row of its own and stays open.
   const openOnes = () => Object.keys(folders).filter((path) => path !== '' && folders[path]?.open);
   const anyOpen = () => openOnes().length > 0;
+  // The tree is remembered as it is left: which folders are open, also inside a folder that is closed.
+  createEffect(
+    on(
+      () => openOnes().join('\n'),
+      () => keepOpenFolders(taskId, openOnes()),
+      { defer: true },
+    ),
+  );
   const foldAll = () => {
     for (const path of openOnes()) setFolders(path, 'open', false);
   };
@@ -313,6 +334,9 @@ function FileTree(props: {
 
   onMount(() => {
     void load('');
+    // The folders that were open when the task was left are open again. One that is gone meanwhile is
+    // dropped when the folder it was in is read and does not list it.
+    for (const path of openFoldersOf(taskId)) void load(path);
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
     const stop = core.onEvent((event) => {
       // Files made, renamed or deleted in any window show here at once.
@@ -351,22 +375,104 @@ function FileTree(props: {
     on(() => props.task.changed.map((file) => `${file.path}:${file.exists}`).join('|'), reloadAll, { defer: true }),
   );
 
+  /** The names of the files of a folder that is read already. */
+  const fileNames = (folder: string) =>
+    (folders[folder]?.entries ?? []).filter((entry) => !entry.isDir).map((entry) => entry.name);
+  /** The ending the files of a folder usually have. An empty folder takes it from the folder it is in. */
+  const endingIn = (folder: string): string | null => {
+    for (let at: string | null = folder; at !== null; at = at === '' ? null : parentOf(at)) {
+      const usual = usualEnding(fileNames(at));
+      if (usual) return usual;
+    }
+    return null;
+  };
+  /** True while a folder is being named inside a package of Python: one whose folder has an `__init__.py`. */
+  const inPackage = createMemo(() => {
+    const what = naming();
+    return what?.kind === 'folder' && fileNames(what.at).includes('__init__.py');
+  });
+  /** What is shown after the typed name of a new file: the rest of a name, or an ending. "" for nothing. */
+  const suggested = createMemo(() => {
+    const what = naming();
+    if (what?.kind !== 'file' || turnedDown() || !caretLast()) return '';
+    return suggestion(
+      name(),
+      (folders[what.at]?.entries ?? []).map((entry) => entry.name),
+      endingIn(what.at),
+      elsewhere(),
+    );
+  });
+  // The names of other folders are asked for as the name is typed. An answer that comes after
+  // more was typed is still about a beginning of the name, and is sifted again by `suggestion`.
+  let asking: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(asking));
+  createEffect(() => {
+    const what = naming();
+    const typed = name();
+    clearTimeout(asking);
+    if (what?.kind !== 'file' || typed.length < NAME_AFTER || /[./\s]/.test(typed)) {
+      setElsewhere([]);
+      return;
+    }
+    asking = setTimeout(() => {
+      void searchFiles(taskId, typed, 200)
+        .then(({ hits }) => {
+          if (naming() === what && name().startsWith(typed)) {
+            setElsewhere(
+              namesElsewhere(
+                hits.map((hit) => hit.path),
+                what.at,
+              ),
+            );
+          }
+        })
+        .catch(() => {
+          // Without the names of other folders the ending of this one is still suggested.
+        });
+    }, 80);
+  });
+
+  /**
+   * Puts the keyboard on the row of a file or folder. After a rename the row is not there yet: the
+   * folder is read anew first, so the row is looked for until it shows, for a moment and no longer.
+   */
+  let seeking: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(seeking));
+  const toRow = (path: string, tries = 40) => {
+    clearTimeout(seeking);
+    seeking = setTimeout(() => {
+      const row = treeEl?.querySelector<HTMLElement>(`.tree-row[data-path="${CSS.escape(path)}"]`);
+      // Not while another name is being typed, and not away from a box the user went to meanwhile.
+      if (naming() || document.activeElement instanceof HTMLInputElement) return;
+      if (row) row.focus();
+      else if (tries > 0) toRow(path, tries - 1);
+    }, 25);
+  };
+
   const startNaming = (next: Naming, value: string) => {
     setProblem(null);
     setArmed(null);
     setName(value);
+    setElsewhere([]);
+    setTurnedDown(false);
+    setCaretLast(true);
+    setWithInit(true);
     setNaming(next);
     // A new entry is typed inside its folder, so the folder has to be open, and those it is in too.
     if (next.kind !== 'rename') openTo(next.at);
   };
   const stopNaming = () => {
+    const what = naming();
     setNaming(null);
     setProblem(null);
+    // A rename that was given up leaves the keyboard on the row it was started from.
+    if (what?.kind === 'rename') toRow(what.at);
   };
 
   const apply = async () => {
     const what = naming();
-    const typed = name().trim();
+    // The file is made under the name the box shows: what was typed and what is suggested after it.
+    const typed = (name() + suggested()).trim();
     if (!what || busy()) return;
     if (typed === '') return stopNaming();
     setBusy(true);
@@ -379,12 +485,14 @@ function FileTree(props: {
           await saveAll(taskId);
           props.onMoved((await renameFile(taskId, what.at, to)).moved);
         }
+        toRow(to);
       } else {
         const path = [what.at, typed].filter(Boolean).join('/');
-        const made = await createFile(taskId, path, what.kind === 'folder');
+        const made = await createFile(taskId, path, what.kind === 'folder', inPackage() && withInit());
         if (what.kind === 'file') props.onOpen(made);
       }
-      setNaming(null);
+      // Only the naming that was applied is over: another one may have been started while the core was asked.
+      if (naming() === what) setNaming(null);
       reloadAll();
     } catch (error) {
       setProblem(message(error));
@@ -590,8 +698,16 @@ function FileTree(props: {
       setCut(null);
       return;
     }
-    if (!(onMac ? event.metaKey : event.ctrlKey) || event.altKey || event.shiftKey) return;
     const entry = { path: row.dataset.path!, isDir: row.dataset.dir === 'true' };
+    // Enter on a row names it anew, as in the file manager of a Mac, and so does F2. Space still
+    // presses the row: it opens the file or the folder.
+    if ((event.key === 'Enter' || event.key === 'F2') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      if (naming() || busy() || event.shiftKey) return;
+      event.preventDefault();
+      startNaming({ kind: 'rename', at: entry.path }, nameOf(entry.path));
+      return;
+    }
+    if (!(onMac ? event.metaKey : event.ctrlKey) || event.altKey || event.shiftKey) return;
     const letter = event.key.toLowerCase();
     if (letter === 'x' || event.code === 'KeyX') {
       event.preventDefault();
@@ -605,31 +721,117 @@ function FileTree(props: {
     }
   };
 
-  /** The box a name is typed in. Enter applies, Escape gives up, leaving the box applies too. */
+  /** Looks whether a suggestion can follow the caret: it stands after the last letter, and the whole name is in view. */
+  const lookAtCaret = (el: HTMLInputElement) =>
+    setCaretLast(
+      el.selectionStart === el.value.length &&
+        el.selectionEnd === el.value.length &&
+        el.scrollWidth <= el.clientWidth + 1,
+    );
+
+  /**
+   * The box a name is typed in. Enter applies, Escape gives up, leaving the box applies too.
+   *
+   * For a new file the rest of the name is suggested after what was typed. Tab takes it into
+   * the box and the name can be typed on; Escape says no to it, and a second Escape gives up.
+   *
+   * Under the name of a new folder inside a package of Python stands the choice to make it a
+   * package too. It belongs to the naming: going to it does not apply the name, leaving both does.
+   */
   const nameBox = (label: string, depth: number): JSX.Element => (
-    <div class="tree-line" style={{ 'padding-left': indent(depth) }}>
-      <input
-        class="tree-name"
-        aria-label={label}
-        value={name()}
-        disabled={busy()}
-        ref={(el) => {
-          nameEl = el;
-          setTimeout(() => {
-            el.focus();
-            // In a rename the name without its ending is what is usually changed.
-            const dot = el.value.lastIndexOf('.');
-            el.setSelectionRange(0, naming()?.kind === 'rename' && dot > 0 ? dot : el.value.length);
-          }, 0);
-        }}
-        onInput={(event) => setName(event.currentTarget.value)}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') void apply();
-          if (event.key === 'Escape') stopNaming();
-        }}
-        onBlur={() => (problem() ? undefined : void apply())}
-      />
-    </div>
+    <>
+      <div class="tree-line" style={{ 'padding-left': indent(depth) }}>
+        <span class="tree-name-box">
+          <input
+            class="tree-name"
+            aria-label={label}
+            aria-describedby={suggested() ? hintId : undefined}
+            spellcheck={false}
+            autocomplete="off"
+            value={name()}
+            disabled={busy()}
+            ref={(el) => {
+              nameEl = el;
+              setTimeout(() => {
+                // The box takes the keyboard as it appears, a moment after it is drawn. Whoever was quicker
+                // and went on to the choice under it already is left there.
+                if (document.activeElement === initEl) return;
+                el.focus();
+                // In a rename the name without its ending is what is usually changed.
+                const dot = el.value.lastIndexOf('.');
+                el.setSelectionRange(0, naming()?.kind === 'rename' && dot > 0 ? dot : el.value.length);
+              }, 0);
+            }}
+            onInput={(event) => {
+              setTurnedDown(false);
+              setName(event.currentTarget.value);
+              lookAtCaret(event.currentTarget);
+            }}
+            onKeyUp={(event) => lookAtCaret(event.currentTarget)}
+            onPointerUp={(event) => lookAtCaret(event.currentTarget)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') void apply();
+              else if (event.key === 'Tab' && !event.shiftKey && suggested()) {
+                // The suggestion is taken into the box, and the box stays: the name can be typed on.
+                event.preventDefault();
+                const whole = name() + suggested();
+                setName(whole);
+                event.currentTarget.value = whole;
+                event.currentTarget.setSelectionRange(whole.length, whole.length);
+              } else if (event.key === 'Escape') {
+                if (suggested()) setTurnedDown(true);
+                else stopNaming();
+              }
+            }}
+            onBlur={(event) => {
+              // The keyboard went to the choice that belongs to this name: the naming is not over.
+              if (event.relatedTarget === initEl || problem()) return;
+              void apply();
+            }}
+          />
+          <Show when={suggested()}>
+            {/* Drawn over the box: the typed letters are there only to push the rest to its place. */}
+            <span class="tree-name-rest" aria-hidden="true">
+              <span class="typed">{name()}</span>
+              <span class="rest">{suggested()}</span>
+            </span>
+            <span id={hintId} class="sr-only" role="status">
+              {`Suggested: ${name()}${suggested()}. Tab takes it, Escape leaves it out.`}
+            </span>
+          </Show>
+        </span>
+      </div>
+      <Show when={inPackage()}>
+        <label
+          class="tree-line tree-with"
+          style={{ 'padding-left': indent(depth) }}
+          title="The folder it is made in is a package of Python. With an __init__.py the new folder is one too."
+          // A press here must not take the keyboard from the name: leaving the name applies it.
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <input
+            type="checkbox"
+            ref={(el) => (initEl = el)}
+            checked={withInit()}
+            disabled={busy()}
+            onChange={(event) => setWithInit(event.currentTarget.checked)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                void apply();
+              } else if (event.key === 'Escape') stopNaming();
+            }}
+            onBlur={(event) => {
+              if (event.relatedTarget === nameEl || problem()) return;
+              void apply();
+            }}
+          />
+          <span>
+            With <span class="mono">__init__.py</span>
+          </span>
+        </label>
+      </Show>
+    </>
   );
 
   const level = (path: string, depth: number): JSX.Element => (
@@ -690,7 +892,10 @@ function FileTree(props: {
                         aria-current={entry.path === props.current ? 'true' : undefined}
                         aria-expanded={entry.isDir ? Boolean(folders[entry.path]?.open) : undefined}
                         onPointerDown={(event) => press(event, entry)}
-                        onClick={() => {
+                        onClick={(event) => {
+                          // WebKit gives a pressed button no keyboard: the row takes it, so Enter and the
+                          // other keys of the tree are about the row that was just pressed.
+                          event.currentTarget.focus();
                           setPicked({ path: entry.path, isDir: entry.isDir });
                           if (entry.isDir) toggle(entry.path);
                           else props.onOpen(entry.path);

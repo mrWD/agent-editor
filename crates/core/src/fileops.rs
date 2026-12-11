@@ -35,17 +35,33 @@ impl Manager {
         self.broadcast("git.changed", json!({ "taskId": task_id }));
     }
 
-    /// Makes an empty file or a folder in a task.
-    pub fn file_create(&self, task_id: &str, path: &str, folder: bool) -> Result<Value> {
+    /// Makes a file or a folder in a task.
+    ///
+    /// A file starts with what its place says it starts with (see `starter`), and is empty
+    /// where its place says nothing. `with_init`: the folder is a package of Python, and gets the
+    /// `__init__.py` that makes it one. The interface offers that for a folder made inside a package.
+    pub fn file_create(&self, task_id: &str, path: &str, folder: bool, with_init: bool) -> Result<Value> {
         let root = self.cwd(task_id)?;
         self.checkpoint_before_edit(task_id);
         let made = files::create(&root, path, folder)?;
+        let mut all = vec![made.clone()];
+        let mut started = false;
         if !folder {
+            if let Some(text) = crate::starter::text_for(&root, &made) {
+                files::start_with(&root, &made, &text)?;
+                started = true;
+            }
             self.note_manual_quietly(task_id, &made);
         }
         self.emit(task_id, json!({ "type": "user_file", "action": "created", "path": made, "folder": folder }));
-        self.after_file_change(task_id, std::slice::from_ref(&made));
-        Ok(json!({ "path": made }))
+        if folder && with_init {
+            let init = files::create(&root, &format!("{made}/__init__.py"), false)?;
+            self.note_manual_quietly(task_id, &init);
+            self.emit(task_id, json!({ "type": "user_file", "action": "created", "path": init, "folder": false }));
+            all.push(init);
+        }
+        self.after_file_change(task_id, &all);
+        Ok(json!({ "path": made, "started": started }))
     }
 
     /// Gives a file or folder of a task a new name or place.

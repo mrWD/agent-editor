@@ -30,7 +30,7 @@ function Menu(props: { menu: OpenMenu }): JSX.Element {
     return at === undefined ? null : Number(at);
   };
   const focusRow = (index: number | null) => {
-    if (index !== null) rowEl(index)?.focus();
+    if (index !== null) giveKeyboard(rowEl(index));
   };
 
   const choose = (item: MenuItem) => {
@@ -104,7 +104,7 @@ function Menu(props: { menu: OpenMenu }): JSX.Element {
     queueMicrotask(() => {
       if (!el.isConnected) return;
       if (props.menu.byKeys) focusRow(edge(props.menu.rows, 'first'));
-      else el.focus();
+      else giveKeyboard(el);
     });
     // Heard on the window, on the way down: before anything in the page that listens for the same keys.
     window.addEventListener('keydown', onKeyDown, true);
@@ -130,7 +130,7 @@ function Menu(props: { menu: OpenMenu }): JSX.Element {
         // The keyboard went somewhere else, or the window lost it: the menu is over.
         if (!(event.relatedTarget instanceof Node) || !root?.contains(event.relatedTarget)) closeMenu(false);
       }}
-      onPointerLeave={() => root?.focus()}
+      onPointerLeave={() => giveKeyboard(root)}
     >
       <For each={props.menu.rows}>
         {(row, index) =>
@@ -149,7 +149,9 @@ function Menu(props: { menu: OpenMenu }): JSX.Element {
               aria-keyshortcuts={row.item.keys ? keysSpoken(row.item.keys, mac) : undefined}
               onClick={() => choose(row.item)}
               // One item is marked at a time, whether the pointer or the keyboard got there.
-              onPointerMove={(event) => event.currentTarget !== document.activeElement && event.currentTarget.focus()}
+              onPointerMove={(event) =>
+                event.currentTarget !== document.activeElement && giveKeyboard(event.currentTarget)
+              }
             >
               <span class="menu-label">{row.item.label}</span>
               <Show when={row.item.keys}>
@@ -179,6 +181,27 @@ function Menu(props: { menu: OpenMenu }): JSX.Element {
  * and Shift+F10 open the menu of what has the keyboard, and an open menu
  * closes when the user turns to anything else. Drawn once, by the app.
  */
+/**
+ * Gives a part of the menu the keyboard, and leaves what is selected on the page selected.
+ *
+ * WebKit takes a selection away whenever the keyboard goes to something outside it, the menu
+ * included. The text a menu was opened on would lose its mark the moment the menu shows, and
+ * "Copy" would stand next to text that no longer looks selected. So what was selected before the
+ * keyboard moved is selected again after it.
+ */
+function giveKeyboard(el: HTMLElement | null | undefined) {
+  if (!el) return;
+  const selection = window.getSelection();
+  const ranges: Range[] = [];
+  if (selection && !selection.isCollapsed) {
+    for (let at = 0; at < selection.rangeCount; at++) ranges.push(selection.getRangeAt(at).cloneRange());
+  }
+  el.focus();
+  if (!selection || ranges.length === 0 || !selection.isCollapsed) return;
+  selection.removeAllRanges();
+  for (const range of ranges) selection.addRange(range);
+}
+
 export function ContextMenu(): JSX.Element {
   onMount(() => {
     // On the window, after everything in the page: a part of the interface with a menu of its own answers first.

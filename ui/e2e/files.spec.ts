@@ -206,6 +206,284 @@ test.describe('What the tree draws in front of a name', () => {
 /** How soon the tree shows what happened on disk. The promise is "about a second". */
 const SOON = { timeout: 3000 };
 
+test.describe('Naming files in the tree', () => {
+  test('FL-17 the name of a new file is suggested as it is typed: the ending of the folder, then a name used elsewhere; Tab takes it, Enter makes the file', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    for (const file of ['app/api/operations.py', 'app/service/operations.py', 'app/service/wallets.py']) {
+      shop.write(file, '');
+    }
+    for (const file of ['app/repository/__init__.py', 'app/repository/wallet.py']) shop.write(file, '');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'A small Python app']);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const box = app.files.getByRole('textbox', { name: 'Name of the new file' });
+    const rest = app.files.locator('.tree-name-rest .rest');
+    const newIn = async (name: string) => {
+      await app.files.getByRole('button', { name: `New file in ${name}`, exact: true }).click();
+      await expect(box).toBeFocused();
+    };
+    await app.files.getByRole('button', { name: 'app', exact: true }).click();
+    await app.files.getByRole('button', { name: 'repository', exact: true }).click();
+
+    // The first letters get the ending the files of the folder have.
+    await newIn('app/repository');
+    await expect(rest).toHaveCount(0);
+    await box.pressSequentially('tr');
+    await expect(rest).toHaveText('.py');
+    await expect(box).toHaveAccessibleDescription('Suggested: tr.py. Tab takes it, Escape leaves it out.');
+    // Enter makes the file under the name the box shows.
+    await box.pressSequentially('ansfer');
+    await expect(rest).toHaveText('.py');
+    await box.press('Enter');
+    await expect(app.tab('transfer.py')).toHaveAttribute('aria-selected', 'true');
+    expect(existsSync(path.join(folder, 'app/repository/transfer.py'))).toBe(true);
+
+    // From the third letter a name that other folders use is suggested whole. A name the folder has is not.
+    await newIn('app/repository');
+    await box.pressSequentially('ope');
+    await expect(rest).toHaveText('rations.py');
+    // Tab takes it into the box, and the box stays: the name can be typed on.
+    await box.press('Tab');
+    await expect(box).toHaveValue('operations.py');
+    await expect(box).toBeFocused();
+    await expect(rest).toHaveCount(0);
+    // With a dot typed the ending is the user's own, and nothing is suggested.
+    await box.fill('operation.j');
+    await expect(rest).toHaveCount(0);
+    await box.fill('operation');
+    await expect(rest).toHaveText('s.py');
+    await box.fill('wal');
+    await expect(rest).toHaveText('lets.py');
+
+    // Escape says no to what is suggested and leaves the box; the file gets the name as typed.
+    await box.fill('Notes');
+    await expect(rest).toHaveText('.py');
+    await box.press('Escape');
+    await expect(rest).toHaveCount(0);
+    await expect(box).toBeFocused();
+    await box.press('Enter');
+    await expect(app.tab('Notes')).toHaveAttribute('aria-selected', 'true');
+    expect(existsSync(path.join(folder, 'app/repository/Notes'))).toBe(true);
+    expect(existsSync(path.join(folder, 'app/repository/Notes.py'))).toBe(false);
+
+    // A name that is whole without an ending gets none, and a folder is named as typed.
+    await newIn('app/repository');
+    await box.pressSequentially('Makefile');
+    await expect(rest).toHaveCount(0);
+    await box.press('Escape');
+    await app.files.getByRole('button', { name: 'New folder in app/repository', exact: true }).click();
+    await app.files.getByRole('textbox', { name: 'Name of the new folder' }).pressSequentially('ope');
+    await expect(rest).toHaveCount(0);
+    await app.page.keyboard.press('Escape');
+  });
+
+  test('FL-18 Enter on a row of the tree names it anew, and so does F2; Space opens it', async ({ app, project }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const row = (name: string) =>
+      app.files.getByRole('button', { name: new RegExp(`^${name.replace(/[.]/g, '\\.')}`) });
+    const box = app.files.getByRole('textbox', { name: /^(Rename|New name)/ });
+
+    // A press on a file opens it and leaves the keyboard on its row; Enter then asks for its new name.
+    await row('README.md').click();
+    await expect(app.tab('README.md')).toHaveAttribute('aria-selected', 'true');
+    await expect(row('README.md')).toBeFocused();
+    await app.page.keyboard.press('Enter');
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue('README.md');
+    await box.fill('GUIDE.md');
+    await box.press('Enter');
+    await expect(app.tab('GUIDE.md')).toBeVisible();
+    expect(existsSync(path.join(folder, 'GUIDE.md'))).toBe(true);
+    expect(existsSync(path.join(folder, 'README.md'))).toBe(false);
+    // The keyboard is on the row under its new name: F2 does the same, and Escape gives up and stays there.
+    await expect(row('GUIDE.md')).toBeFocused();
+    await app.page.keyboard.press('F2');
+    await expect(box).toHaveValue('GUIDE.md');
+    await box.press('Escape');
+    await expect(box).toHaveCount(0);
+    await expect(row('GUIDE.md')).toBeFocused();
+    expect(existsSync(path.join(folder, 'GUIDE.md'))).toBe(true);
+
+    // A folder is named anew the same way; Space opens it.
+    await row('src').focus();
+    await app.page.keyboard.press('Space');
+    await expect(row('src')).toHaveAttribute('aria-expanded', 'true');
+    await app.page.keyboard.press('Enter');
+    await expect(box).toHaveValue('src');
+    await box.press('Escape');
+  });
+
+  test('FL-19 a new Java or Kotlin file starts with its package and its class, read off the files beside it or the layout', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    shop.write('odd/Seen.kt', 'package org.example.seen\n');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'A Kotlin file']);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const box = app.files.getByRole('textbox', { name: 'Name of the new file' });
+    const code = app.page.locator('.editor .cm-content');
+
+    // With no file to read, the layout of the folders says the package.
+    await pressGround(app);
+    await app.files.getByRole('button', { name: 'New file', exact: true }).click();
+    await box.fill('app/src/main/java/com/shop/Wallet.java');
+    await box.press('Enter');
+    await expect(app.tab('Wallet.java')).toHaveAttribute('aria-selected', 'true');
+    await expect(code).toContainText('package com.shop;');
+    await expect(code).toContainText('public class Wallet {');
+    expect(readIn(folder, 'app/src/main/java/com/shop/Wallet.java')).toBe(
+      'package com.shop;\n\npublic class Wallet {\n}\n',
+    );
+
+    // Next to a file that names its package, the new one is in the same.
+    await app.files.getByRole('button', { name: 'New file in odd', exact: true }).click();
+    await box.fill('Entry.kt');
+    await box.press('Enter');
+    await expect(app.tab('Entry.kt')).toHaveAttribute('aria-selected', 'true');
+    await expect(code).toContainText('package org.example.seen');
+    expect(readIn(folder, 'odd/Entry.kt')).toBe('package org.example.seen\n\nclass Entry\n');
+
+    // A file of another kind starts empty.
+    await app.files.getByRole('button', { name: 'New file in odd', exact: true }).click();
+    await box.fill('notes.md');
+    await box.press('Enter');
+    await expect(app.tab('notes.md')).toHaveAttribute('aria-selected', 'true');
+    expect(readIn(folder, 'odd/notes.md')).toBe('');
+  });
+
+  test('FL-20 a new folder inside a package of Python is offered its __init__.py, and gets it unless the tick is taken away', async ({
+    app,
+    project,
+    browserName,
+  }) => {
+    const shop = await project();
+    shop.write('app/__init__.py', '');
+    shop.write('app/main.py', '');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'A package']);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const box = app.files.getByRole('textbox', { name: 'Name of the new folder' });
+    const tick = app.files.getByRole('checkbox', { name: 'With __init__.py' });
+    await app.files.getByRole('button', { name: 'app', exact: true }).click();
+
+    // Inside the package the choice is there and ticked: the folder is made with the file.
+    await app.files.getByRole('button', { name: 'New folder in app', exact: true }).click();
+    await expect(tick).toBeChecked();
+    await box.fill('repository');
+    await box.press('Enter');
+    await expect(app.files.getByRole('button', { name: 'repository', exact: true })).toBeVisible();
+    await expect.poll(() => existsSync(path.join(folder, 'app/repository/__init__.py'))).toBe(true);
+
+    // A press on the tick takes it away and does not apply the name; the folder is then made bare.
+    await app.files.getByRole('button', { name: 'New folder in app', exact: true }).click();
+    await box.fill('assets');
+    await tick.click();
+    await expect(tick).not.toBeChecked();
+    await expect(box).toBeFocused();
+    expect(existsSync(path.join(folder, 'app/assets'))).toBe(false);
+    await box.press('Enter');
+    await expect(app.files.getByRole('button', { name: 'assets', exact: true })).toBeVisible();
+    expect(existsSync(path.join(folder, 'app/assets/__init__.py'))).toBe(false);
+
+    // From the keyboard: Tab goes to the tick without applying, Space ticks, Enter makes the folder.
+    await app.files.getByRole('button', { name: 'New folder in app', exact: true }).click();
+    await box.fill('service');
+    // WebKit on a Mac passes over a tick with Tab alone, as the system is set; with Option it stops at it.
+    await box.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
+    await expect(tick).toBeFocused();
+    expect(existsSync(path.join(folder, 'app/service'))).toBe(false);
+    await app.page.keyboard.press('Space');
+    await expect(tick).not.toBeChecked();
+    await app.page.keyboard.press('Space');
+    await expect(tick).toBeChecked();
+    await app.page.keyboard.press('Enter');
+    await expect.poll(() => existsSync(path.join(folder, 'app/service/__init__.py'))).toBe(true);
+
+    // Outside of a package nothing is offered.
+    await pressGround(app);
+    await app.files.getByRole('button', { name: 'New folder', exact: true }).click();
+    await expect(box).toBeFocused();
+    await expect(tick).toHaveCount(0);
+    await app.page.keyboard.press('Escape');
+  });
+
+  test('FL-21 the tree is as it was left: open folders are open again after Home, after Settings and after a reload', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    for (const file of ['app/api/v1/routes.py', 'app/service/wallets.py', 'docs/notes.md']) shop.write(file, '');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'Folders']);
+    await app.openHome();
+    const title = unique('Describe the limiter');
+    const taskId = await app.createTask({ text: title, folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const row = (name: string) => app.files.getByRole('button', { name, exact: true });
+    const open = (name: string) => expect(row(name)).toHaveAttribute('aria-expanded', 'true');
+    const closed = (name: string) => expect(row(name)).toHaveAttribute('aria-expanded', 'false');
+
+    // Some folders are opened, one inside another, and one is left closed.
+    await row('app').click();
+    await row('api').click();
+    await row('docs').click();
+    await open('api');
+    await closed('service');
+
+    // To Home and back: the tree is as it was.
+    await app.openHome();
+    await app.openTask(taskId);
+    await open('app');
+    await open('api');
+    await open('docs');
+    await closed('service');
+    await closed('v1');
+    await expect(app.files.getByRole('button', { name: /^notes\.md/ })).toBeVisible();
+
+    // A folder that is closed keeps what was open inside it: opened again, the inner one is open.
+    await row('app').click();
+    await expect(row('api')).toHaveCount(0);
+    await app.openHome();
+    await app.openTask(taskId);
+    await closed('app');
+    await row('app').click();
+    await open('api');
+
+    // From Settings there is a way straight back to the task, and the tree is as it was there too.
+    await app.page.goto(`${app.core.url}/#/settings`);
+    const back = app.page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: `Back to ${title}` });
+    await back.click();
+    await expect(app.page.getByRole('heading', { level: 1, name: title })).toBeVisible();
+    await open('app');
+    await open('docs');
+
+    // A reload keeps it, and a folder that is gone meanwhile is simply not there.
+    rmSync(path.join(folder, 'docs'), { recursive: true });
+    await app.page.reload();
+    await open('app');
+    await open('api');
+    await expect(row('docs')).toHaveCount(0);
+    // On a task's own page there is nowhere to go back to.
+    await expect(
+      app.page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: /^Back to/ }),
+    ).toHaveCount(0);
+  });
+});
+
 test.describe('The tree follows what happens on disk from outside the editor', () => {
   test('FL-09 what a terminal or another program makes, renames and removes shows in the tree and in "Changed", and nothing folds', async ({
     app,
@@ -320,8 +598,8 @@ test.describe('The tree follows what happens on disk from outside the editor', (
       socket.on('framereceived', (frame) => count(frame.payload, false));
     });
     await app.page.reload();
-    await expect(row('src')).toBeVisible();
-    await row('src').click();
+    // The tree is as it was left: `src` is open again without a press.
+    await expect(row('src')).toHaveAttribute('aria-expanded', 'true');
     await expect(row('middleware')).toBeVisible();
     const before = { ...cdp };
 
