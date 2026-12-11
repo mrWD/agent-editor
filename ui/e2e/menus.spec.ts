@@ -818,7 +818,11 @@ test.describe('The menus of Changes, the Plan and the lists of tasks', () => {
 
     // An issue: read here, started, its link copied. A link to a task has the task's menu.
     await app.page.goto(`${app.core.url}/#/issues`);
-    const issue = app.page.locator('.issue-row', { hasText: 'Login allows unlimited attempts' }).first();
+    // The issue of this test's own project: every project of the core has one of that name, and another
+    // test may have started a task on its own, which takes "Start a task on it" out of the menu.
+    const issue = app.page
+      .locator('section', { has: app.page.getByRole('heading', { level: 2, name: shop.name }) })
+      .locator('.issue-row', { hasText: 'Login allows unlimited attempts' });
     await rightClick(issue.locator('.issue-state'));
     await expect(menu(app)).toHaveAccessibleName('#12 Login allows unlimited attempts');
     expect(await shape(app)).toBe(
