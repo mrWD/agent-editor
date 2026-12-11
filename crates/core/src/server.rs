@@ -134,7 +134,12 @@ impl AppState {
         if let Some(port) = port {
             manager.set_mcp_base(format!("http://127.0.0.1:{port}"));
         }
-        let terminals = Arc::new(Terminals::without(own));
+        let terminals = Terminals::without(own);
+        // Tests keep their shells out of the user's own settings and history.
+        let terminals = Arc::new(match manager.shells_apart() {
+            Some(dir) => terminals.remembering_in(&dir),
+            None => terminals,
+        });
         // An agent that does not speak the protocol runs in one of them.
         manager.lend_terminals(terminals.clone());
         let runner = Arc::new(Runner::new(terminals.clone(), manager.docker_path(), manager.data_dir().to_path_buf()));
