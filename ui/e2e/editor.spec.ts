@@ -674,6 +674,73 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await expect(indentation(app)).toHaveText('Indentation: 2 spaces, as the file is written');
   });
 
+  test('G-24 names in code are told apart by colour: what is called, a type, and the name an argument is passed under', async ({
+    app,
+    project,
+  }) => {
+    const shop = withFiles(await project(), {
+      'wallets.py': [
+        'def is_wallet_exist(wallet_name: str) -> bool:',
+        '    return lookup(wallet_name, status_code=404)',
+        '',
+        'def add(operation: Optional[typing.Any] = None):',
+        '    pass',
+        '',
+      ].join('\n'),
+      'wallets.ts': [
+        'export function addIncome(wallet: Wallet): Wallet {',
+        '  return save(wallet, { statusCode: 200 });',
+        '}',
+        '',
+      ].join('\n'),
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    /**
+     * The colour a word of the code is drawn in: the first place it stands at, or the place numbered `at`.
+     * Words in a colour of their own are pieces of their own; plain ones run on with what is around them.
+     */
+    const colourOf = (word: string, at = 0) =>
+      app.page.locator('.editor .cm-content').evaluate(
+        (content, [wanted, place]) => {
+          const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+          let seen = 0;
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const text = node.textContent ?? '';
+            for (let from = text.indexOf(wanted); from >= 0; from = text.indexOf(wanted, from + wanted.length)) {
+              if (seen++ === place) return getComputedStyle(node.parentElement!).color;
+            }
+          }
+          throw new Error(`"${wanted}" is not in the code ${place + 1} times`);
+        },
+        [word, at] as const,
+      );
+
+    // Python: the grammar knows what is called; the editor adds the types and the names of passed arguments.
+    await app.openFile('wallets.py');
+    await expect(app.editor.locator('.cm-name-given')).toHaveText(['status_code']);
+    const plain = await colourOf('wallet_name');
+    const called = await colourOf('is_wallet_exist');
+    const type = await colourOf('str');
+    const given = await colourOf('status_code');
+    expect(new Set([plain, called, type, given]).size).toBe(4);
+    expect(await colourOf('lookup')).toBe(called);
+    for (const name of ['bool', 'Optional', 'typing', 'Any']) expect(await colourOf(name)).toBe(type);
+    // The same name as a value is a variable like any other.
+    expect(await colourOf('wallet_name', 1)).toBe(plain);
+    expect(await colourOf('operation')).toBe(plain);
+
+    // TypeScript says all of it in its grammar, and gets the same three colours.
+    await app.openFile('wallets.ts');
+    await expect(app.page.locator('.editor .cm-content')).toContainText('addIncome');
+    // The language is fetched in the background: its colours come a moment after the text.
+    await expect.poll(() => colourOf('addIncome')).toBe(called);
+    expect(await colourOf('save')).toBe(called);
+    expect(await colourOf('Wallet')).toBe(type);
+    expect(await colourOf('statusCode')).toBe(given);
+    expect(await colourOf('wallet')).toBe(plain);
+  });
+
   test('G-22 tabs of files with one name write their folder in front, and a tab says its whole path in a tip of its own', async ({
     app,
     project,
