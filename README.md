@@ -980,7 +980,21 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   when you start typing in the code. A file opened by one press in the tree is only looked
   at: its name leans in its tab, and the next file looked at takes that tab,
   so going through files leaves one tab and not a row of them. A key typed
-  into it, or two presses on its row or on its tab, keep it open. The
+  into it, or two presses on its row or on its tab, keep it open.
+  The code can be cut into panes, side by side or one over the other, two,
+  three, four or more, each with tabs of its own. The button at the end of
+  the tabs, "Split to the right" and "Split down" in the menu of a tab, and
+  Cmd+\ (with Option: down) cut the pane and show the file in both halves:
+  it is one file, so what is typed in one is in the other at once, a save
+  saves it for both, and undo takes back its last change whichever pane made
+  it; each pane has a caret and a scroll of its own. A tab dragged near an
+  edge of a pane lights the half a new pane would take there, and dropped it
+  opens in that pane and leaves the one it came from; dropped in the middle
+  or on the tabs of another pane it joins them. A file dragged from the tree
+  onto the code opens the same way. The line between two panes is dragged to
+  give one more room (two presses share it evenly, the arrow keys move it);
+  a pane whose last tab is closed is gone. The panes, their tabs and their
+  sizes are kept with the tabs and come back with them. The
   "Changed" list shows the changed files as one list with their whole paths
   or, by the switch in its head, as a tree of their folders, which fold; a
   folder that holds one folder and nothing else stands on one row with it.

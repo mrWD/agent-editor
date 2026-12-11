@@ -125,6 +125,31 @@ import { changedItems, groundItems, tabItems, treeItems, type TreeDoes } from '.
 import { leftToSystem, showMenu } from '../menus/show';
 import { shellItems } from '../menus/terminal';
 import { addWaiting, aimAt, aimedAt } from '../components/Attached';
+import { codeDropOf, registerCodeDrop } from '../core/codeDrop';
+import {
+  evenSash,
+  gridFrom,
+  mapPane,
+  mapPanes,
+  moveSash,
+  pane,
+  paneOf,
+  panesOf,
+  panesWith,
+  rectsOf,
+  sashesOf,
+  split,
+  withTab,
+  withTabInstead,
+  withoutEmpty,
+  withoutTab,
+  zoneAt,
+  zoneRect,
+  type Grid,
+  type Pane,
+  type Side,
+  type Zone,
+} from '../core/panes';
 
 // The terminal is fetched the first time it is opened.
 const TerminalView = lazy(() => import('../components/Terminal').then((module) => ({ default: module.TerminalView })));
@@ -640,7 +665,10 @@ function FileTree(props: {
       // Held over the message box, the drop adds the row to the message: nothing is moved.
       const onMessage = overMessageBox(moved.clientX, moved.clientY);
       aimAt(onMessage ? taskId : null);
-      if (onMessage) {
+      // Held over the code, a file is opened where it is dropped: in a pane, or in a new one beside it.
+      const code = entry.isDir ? undefined : codeDropOf(taskId);
+      const onCode = onMessage ? (code?.clear(), false) : (code?.aim(moved.clientX, moved.clientY) ?? false);
+      if (onMessage || onCode) {
         clearTimeout(opens);
         waitsOn = null;
         setDropAt(null);
@@ -676,6 +704,7 @@ function FileTree(props: {
       setDragged(null);
       setDropAt(null);
       aimAt(null);
+      codeDropOf(taskId)?.clear();
       stopDrag = undefined;
     };
     const drop = () => {
@@ -690,6 +719,7 @@ function FileTree(props: {
       window.addEventListener('click', swallow, { capture: true, once: true });
       setTimeout(() => window.removeEventListener('click', swallow, true), 0);
       if (onMessage) toMessage(was.entry);
+      else if (!was.entry.isDir && codeDropOf(taskId)?.drop(was.x, was.y, was.entry.path)) return;
       else if (lands !== null) void moveInto(was.entry, lands);
     };
     const key = (pressed: KeyboardEvent) => {
@@ -1504,12 +1534,30 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
   const [files, setFiles] = createStore<OpenFile[]>([]);
   const tabFolders = createMemo(() => foldersToName(files.map((file) => file.path)));
   const tabTip = createTabTip();
-  const tipOf = (file: OpenFile, index: number) => ({
-    id: `${tabsId}-tip-${index}`,
-    path: file.path,
-    dirty: file.dirty,
-  });
-  const [current, setCurrent] = createSignal<string | null>(null);
+  // The code is shown in panes: one to start with, and more when the user cuts it. Every pane has
+  // tabs of its own; `files` holds every file that is open in any of them.
+  let paneCount = 1;
+  const newPaneId = () => `p${++paneCount}`;
+  const [grid, setGrid] = createSignal<Grid>(pane('p1'));
+  /** The pane the user is in: a file opened from elsewhere opens there. */
+  const [frontId, setFrontId] = createSignal('p1');
+  const frontPane = () => paneOf(grid(), frontId()) ?? panesOf(grid())[0]!;
+  /** The file in front in the pane the user is in. */
+  const current = () => frontPane().current;
+  const tabsOf = (id: string) => paneOf(grid(), id)?.tabs ?? [];
+  const inPane = (id: string, change: (one: Pane) => Pane) => setGrid(mapPane(grid(), id, change));
+  /**
+   * Takes a new tree of panes after tabs went: a pane left without tabs goes too, and the user is
+   * never left in a pane that is gone.
+   */
+  const settle = (next: Grid) => {
+    const before = panesOf(grid()).map((one) => one.id);
+    const tidy = withoutEmpty(next);
+    setGrid(tidy);
+    if (paneOf(tidy, frontId())) return;
+    const earlier = before.slice(0, Math.max(0, before.indexOf(frontId()))).reverse();
+    setFrontId(earlier.find((id) => paneOf(tidy, id)) ?? panesOf(tidy)[0]!.id);
+  };
   // A search that was left open is open again when the user comes back to the task.
   const [listing, setListing] = createSignal<'all' | 'changed' | 'search'>(findOf(taskId).open ? 'search' : 'all');
   const pickListing = (next: 'all' | 'changed' | 'search') => {
@@ -1519,7 +1567,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
   /** Counts up each time the search is asked for, so its box takes the keyboard each time. */
   const [findAsked, setFindAsked] = createSignal(0);
   const [problem, setProblem] = createSignal<string | null>(null);
-  let editorEl: HTMLDivElement | undefined;
+  let panesEl: HTMLDivElement | undefined;
   let host: EditorHost | undefined;
   // Done once the files that were open the last time are open again.
   let restored: Promise<void> = Promise.resolve();
@@ -1568,16 +1616,23 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     setBottomTab(tab);
   };
 
+  /** Every file with a tab, in the order the tabs are read: pane after pane, each named once. */
+  const openTabs = () => [...new Set(panesOf(grid()).flatMap((one) => one.tabs))];
+  /** The panes and the one the user is in, to be kept. With one pane there is nothing to keep but its tabs. */
+  const panesKept = (): { panes?: Grid; front?: string } =>
+    panesOf(grid()).length > 1 ? { panes: grid(), front: frontId() } : {};
+
   // The tabs, where each was left, and the text of every file not saved are kept by the core, so the
   // task opens as it was left: after another task, a reload, a quit of the app or a crash.
   const backups = createBackups({
     send: (put) => putUnsaved(taskId, put),
     layout: (): Layout => ({
-      tabs: files
-        .filter((file) => !file.problem)
-        .map((file) => ({ path: file.path, ...(host?.placeOf(file.path) ?? { anchor: 0, head: 0, top: 1 }) })),
+      tabs: openTabs()
+        .filter((path) => !fileAt(path)?.problem)
+        .map((path) => ({ path, ...(host?.placeOf(path) ?? { anchor: 0, head: 0, top: 1 }) })),
       current: current(),
       bottom: bottomTab(),
+      ...panesKept(),
       at: Date.now(),
     }),
     copy: (path) => {
@@ -1610,9 +1665,10 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     if (!tabsBack) return;
     try {
       const note = {
-        paths: files.map((file) => file.path),
+        paths: openTabs(),
         current: current(),
         bottom: bottomTab(),
+        ...panesKept(),
         // The tab of the file that is only looked at: a note of this window, like the list itself.
         passing: files.find((file) => file.passing)?.path ?? null,
         at: Date.now(),
@@ -1638,24 +1694,40 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
    * before it, so that going through files by one press each leaves one tab and not a row of them.
    * Opened without it, a file stays, and one that was only looked at stays from then on.
    */
-  const open = async (path: string, copy?: FileCopy, passing = false): Promise<boolean> => {
-    setCurrent(path);
+  const open = async (path: string, copy?: FileCopy, passing = false, into?: string): Promise<boolean> => {
+    const named = into !== undefined && paneOf(grid(), into) ? into : undefined;
     const known = fileAt(path);
     if (known) {
+      // Open already. With no pane named, the pane that has it comes to the front: the user's own
+      // when it has it. A pane that is named gets a tab of it too, beside the one it has elsewhere.
+      const has = panesWith(grid(), path).map((one) => one.id);
+      const target = named ?? (has.includes(frontId()) ? frontId() : (has[0] ?? frontId()));
+      inPane(target, (one) => withTab(one, path));
+      setFrontId(target);
       if (!passing && known.passing) {
         setFiles(byPath(path), 'passing', false);
         rememberTabs();
       }
       return !known.loading && !known.problem;
     }
-    const before = passing ? files.findIndex((file) => file.passing && !file.dirty && !file.saving) : -1;
-    if (before >= 0) {
+    const target = named ?? frontId();
+    // The file that is only looked at in this pane, when nothing was typed into it and no other pane has it.
+    const before = passing
+      ? tabsOf(target).find((tab) => {
+          const file = fileAt(tab);
+          return Boolean(file?.passing && !file.dirty && !file.saving && panesWith(grid(), tab).length === 1);
+        })
+      : undefined;
+    if (before !== undefined) {
       // The same tab, for another file: nothing of the one before is kept, for nothing was typed into it.
-      host?.close(files[before]!.path);
-      setFiles(before, { ...blank, path, language: languageOf(path).name, passing: true });
+      host?.close(before);
+      setFiles(byPath(before), { ...blank, path, language: languageOf(path).name, passing: true });
+      inPane(target, (one) => withTabInstead(one, before, path));
     } else {
       setFiles(files.length, { ...blank, path, language: languageOf(path).name, passing });
+      inPane(target, (one) => withTab(one, path));
     }
+    setFrontId(target);
     rememberTabs();
     let read: Awaited<ReturnType<typeof readFile>>;
     try {
@@ -1728,43 +1800,73 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     await Promise.all(files.filter((file) => file.dirty).map((file) => save(file.path)));
   };
 
-  /** Closes the tabs of files that are gone. There is nothing left to save them to. */
-  const drop = (paths: string[]) => {
+  /**
+   * Closes the tabs of files that are gone, in every pane. There is nothing left to save them to.
+   * `keepPanes`: a pane left without tabs stays for now, because tabs are about to be put into it.
+   */
+  const drop = (paths: string[], keepPanes = false) => {
     const gone = new Set(paths);
     if (!files.some((file) => gone.has(file.path))) return;
-    const index = files.findIndex((file) => file.path === current());
     for (const file of files.filter((one) => gone.has(one.path))) host?.close(file.path);
-    const rest = files.filter((file) => !gone.has(file.path));
-    setFiles(rest);
+    setFiles(files.filter((file) => !gone.has(file.path)));
     // What was not saved in them goes too: it was taken away on purpose, it must not come back at the next start.
     for (const path of gone) backups.touch(path);
-    if (current() !== null && gone.has(current()!)) setCurrent(rest[Math.max(0, index - 1)]?.path ?? null);
+    const next = mapPanes(grid(), (one) => paths.reduce<Pane>((left, path) => withoutTab(left, path), one));
+    if (keepPanes) setGrid(next);
+    else settle(next);
     rememberTabs();
     publish();
   };
 
-  /** Files got new names: their tabs are opened again under them. */
+  /** Files got new names: their tabs are opened again under them, in the panes they were in. */
   const follow = async (moved: { from: string; to: string }[]) => {
-    const shown = current();
     const open_ = moved.filter((one) => fileAt(one.from));
-    drop(open_.map((one) => one.from));
-    for (const one of open_) await open(one.to);
-    const next = moved.find((one) => one.from === shown);
-    if (next) setCurrent(next.to);
-    else if (shown !== null && fileAt(shown)) setCurrent(shown);
+    if (open_.length === 0) return;
+    const front = frontId();
+    const were = panesOf(grid());
+    const to = new Map(open_.map((one) => [one.from, one.to]));
+    drop([...to.keys()], true);
+    for (const was of were) {
+      for (const tab of was.tabs) {
+        const name = to.get(tab);
+        if (name !== undefined) await open(name, undefined, false, was.id);
+      }
+    }
+    // Every pane has in front what it had, under its new name if it got one.
+    let next = grid();
+    for (const was of were) {
+      const wanted = was.current === null ? null : (to.get(was.current) ?? was.current);
+      next = mapPane(next, was.id, (one) =>
+        wanted !== null && one.tabs.includes(wanted) ? withTab(one, wanted) : one,
+      );
+    }
+    settle(next);
+    if (paneOf(grid(), front)) setFrontId(front);
   };
 
-  const close = async (path: string) => {
+  /** A file leaves the editor altogether: every tab of it goes, and nothing of it is kept. */
+  const forget = (path: string) => {
+    host?.close(path);
+    setFiles(files.filter((file) => file.path !== path));
+    settle(mapPanes(grid(), (one) => withoutTab(one, path)));
+    rememberTabs();
+    publish();
+  };
+
+  /**
+   * Closes a tab. With a pane named, and the file open in another pane as well, only that pane's
+   * tab goes. The last tab of a file closes the file: what was typed is saved first.
+   */
+  const close = async (path: string, from?: string) => {
+    if (from !== undefined && panesWith(grid(), path).some((one) => one.id !== from)) {
+      settle(mapPane(grid(), from, (one) => withoutTab(one, path)));
+      rememberTabs();
+      return;
+    }
     // What was typed is never thrown away: closing a tab saves it first.
     if (fileAt(path)?.dirty) await save(path);
     if (fileAt(path)?.dirty) return; // the save was refused; the tab stays so nothing is lost
-    const index = files.findIndex((file) => file.path === path);
-    const rest = files.filter((file) => file.path !== path);
-    host?.close(path);
-    setFiles(rest);
-    if (current() === path) setCurrent(rest[Math.max(0, index - 1)]?.path ?? null);
-    rememberTabs();
-    publish();
+    forget(path);
   };
 
   /** Looks at a file on disk again and brings the editor in line with it. */
@@ -1803,13 +1905,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     const file = fileAt(path);
     if (!file) return;
     if (file.gone) {
-      const index = files.findIndex((one) => one.path === path);
-      const rest = files.filter((one) => one.path !== path);
-      host?.close(path);
-      setFiles(rest);
-      if (current() === path) setCurrent(rest[Math.max(0, index - 1)]?.path ?? null);
-      rememberTabs();
-      publish();
+      forget(path);
     } else {
       await refresh(path, true);
     }
@@ -1837,10 +1933,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       const result = await undoFile(taskId, path);
       if (result.review.exists) await refresh(path, true);
       else if (fileAt(path)) {
-        host?.close(path);
-        setFiles(files.filter((file) => file.path !== path));
-        if (current() === path) setCurrent(files[0]?.path ?? null);
-        rememberTabs();
+        forget(path);
         backups.touch(path);
       }
     });
@@ -1868,11 +1961,170 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       const request = takeFindRequest(taskId);
       if (!request) return;
       // What is selected on one line is what to look for: in the code when the caret is there, else on the page.
-      const range = host?.view.hasFocus ? host.view.state.selection.main : null;
-      const selected = range
-        ? host!.view.state.sliceDoc(range.from, range.to)
-        : (window.getSelection()?.toString() ?? '');
+      const view = host?.view;
+      const range = view?.hasFocus ? view.state.selection.main : null;
+      const selected =
+        range && view ? view.state.sliceDoc(range.from, range.to) : (window.getSelection()?.toString() ?? '');
       openFind({ query: request.query ?? seedOf(selected) ?? undefined, include: request.include });
+    }),
+  );
+
+  /** A file that was only looked at stays from now on. */
+  const pin = (path: string) => {
+    if (fileAt(path)?.passing) setFiles(byPath(path), 'passing', false);
+  };
+  /** The keyboard goes to the editor of the pane the user is in, once that editor is on the page. */
+  const focusSoon = () => requestAnimationFrame(() => host?.focus());
+
+  /** Cuts a pane in two: the file in front, or the one named, is shown in the new pane as well. */
+  const splitOff = (id: string, side: Side, path?: string) => {
+    const from = paneOf(grid(), id);
+    const file = path ?? from?.current;
+    if (!from || !file || !fileAt(file)) return;
+    const added = pane(newPaneId(), [file]);
+    setGrid(split(grid(), id, side, added));
+    setFrontId(added.id);
+    pin(file);
+    focusSoon();
+  };
+
+  /** Where each pane is, in shares of the room the code has. */
+  const rects = createMemo(() => rectsOf(grid()));
+  const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((one, index) => one === b[index]);
+  // In an order that never changes while a pane lives: an editor moved in the page loses its scroll.
+  const paneIds = createMemo(
+    () =>
+      panesOf(grid())
+        .map((one) => one.id)
+        .sort(),
+    undefined,
+    { equals: sameList },
+  );
+  const sashes = createMemo(() => new Map(sashesOf(grid()).map((sash) => [sash.key, sash])));
+  const sashKeys = createMemo(() => [...sashes().keys()], undefined, { equals: sameList });
+  const share = (value: number) => `${value * 100}%`;
+
+  /** A tab, or a file of the tree, held over the code: where it is, and what a drop there would do. */
+  const [carried, setCarried] = createSignal<{ path: string; x: number; y: number } | null>(null);
+  const [aim, setAim] = createSignal<{ id: string; zone: Zone } | null>(null);
+  /** How far the pointer moves with the button down before a press on a tab becomes a drag. */
+  const CARRY_AFTER = 5;
+  let stopCarry: (() => void) | undefined;
+  onCleanup(() => stopCarry?.());
+
+  /** What a drop at a point of the screen would do: in which pane, and on which side of it. */
+  const aimAtPoint = (x: number, y: number): { id: string; zone: Zone } | null => {
+    if (!props.shown) return null;
+    const under = document.elementFromPoint(x, y);
+    if (!under || !panesEl?.contains(under)) return null;
+    const box = under.closest<HTMLElement>('[data-pane]');
+    const id = box?.dataset.pane;
+    if (!box || !id) return null;
+    // Over the tabs of a pane the drop lands among them.
+    if (under.closest('.tabs')) return { id, zone: 'middle' };
+    const at = box.getBoundingClientRect();
+    return { id, zone: zoneAt((x - at.left) / at.width, (y - at.top) / at.height) };
+  };
+
+  /**
+   * A file is dropped on a pane. In the middle it joins the tabs of that pane; near an edge a new
+   * pane is cut on that side for it. A tab that was dragged moves; a file from the tree is opened.
+   */
+  const land = (path: string, from: string | null, at: { id: string; zone: Zone }) => {
+    if (at.zone === 'middle') {
+      if (from === null) void open(path, undefined, false, at.id).then(focusSoon);
+      if (from === null || from === at.id) return;
+      const joined = mapPane(grid(), at.id, (one) => withTab(one, path));
+      settle(mapPane(joined, from, (one) => withoutTab(one, path)));
+      setFrontId(at.id);
+    } else {
+      // The only tab of a pane, dropped at an edge of that pane: it is alone in a pane already.
+      if (from === at.id && tabsOf(from).length === 1) return;
+      const added = pane(newPaneId(), from === null ? [] : [path]);
+      const cut = split(grid(), at.id, at.zone, added);
+      if (from === null) {
+        setGrid(cut);
+        void open(path, undefined, false, added.id).then(focusSoon);
+        return;
+      }
+      settle(mapPane(cut, from, (one) => withoutTab(one, path)));
+      setFrontId(added.id);
+    }
+    pin(path);
+    rememberTabs();
+    focusSoon();
+  };
+
+  /** A tab was pressed: if the pointer goes on with the button down, the tab is dragged. */
+  const pressTab = (event: PointerEvent, path: string, from: string) => {
+    if (event.button !== 0 || event.pointerType === 'touch') return;
+    if (event.target instanceof Element && event.target.closest('.close')) return;
+    const start = { x: event.clientX, y: event.clientY };
+    const move = (moved: PointerEvent) => {
+      if (!carried() && Math.hypot(moved.clientX - start.x, moved.clientY - start.y) < CARRY_AFTER) return;
+      if (!carried()) {
+        document.body.classList.add('tree-dragging');
+        window.getSelection()?.removeAllRanges();
+        tabTip.hide();
+      }
+      setCarried({ path, x: moved.clientX, y: moved.clientY });
+      setAim(aimAtPoint(moved.clientX, moved.clientY));
+    };
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', dropped);
+      window.removeEventListener('pointercancel', end);
+      window.removeEventListener('blur', end);
+      window.removeEventListener('keydown', key, true);
+      document.body.classList.remove('tree-dragging');
+      setCarried(null);
+      setAim(null);
+      stopCarry = undefined;
+    };
+    const dropped = () => {
+      const [was, at] = [carried(), aim()];
+      end();
+      if (!was) return;
+      // The press that ends a drag is not a click on the tab it started from.
+      const swallow = (click: MouseEvent) => {
+        click.stopPropagation();
+        click.preventDefault();
+      };
+      window.addEventListener('click', swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', swallow, true), 0);
+      if (at) land(path, from, at);
+    };
+    const key = (pressed: KeyboardEvent) => {
+      if (pressed.key !== 'Escape' || !carried()) return;
+      pressed.preventDefault();
+      pressed.stopPropagation();
+      end();
+    };
+    stopCarry?.();
+    stopCarry = end;
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', dropped);
+    window.addEventListener('pointercancel', end);
+    window.addEventListener('blur', end);
+    window.addEventListener('keydown', key, true);
+  };
+
+  // A file dragged from the tree is dropped the same way.
+  onCleanup(
+    registerCodeDrop(taskId, {
+      aim: (x, y) => {
+        const at = aimAtPoint(x, y);
+        setAim(at);
+        return at !== null;
+      },
+      drop: (x, y, path) => {
+        const at = aimAtPoint(x, y);
+        setAim(null);
+        if (!at) return false;
+        land(path, null, at);
+        return true;
+      },
+      clear: () => setAim(null),
     }),
   );
 
@@ -1880,7 +2132,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
   const reviewing: FileReviewing = { keep, undo, dirty: (path) => fileAt(path)?.dirty ?? false };
 
   onMount(() => {
-    host = new EditorHost(editorEl!, {
+    host = new EditorHost({
       short: agent()?.short ?? 'Ag',
       onMeta: (path, meta) => {
         setFiles(byPath(path), meta);
@@ -1904,16 +2156,21 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         }
       },
       onAsk: ask,
+      onSplit: (side) => splitOff(frontId(), side),
     });
     // A right click in the code, and the keys that stand in for one.
     const onCodeMenu = (event: MouseEvent) => {
-      const file = shown();
-      if (!file || !host || event.defaultPrevented) return;
+      const id =
+        event.target instanceof Element ? event.target.closest<HTMLElement>('[data-pane]')?.dataset.pane : undefined;
+      const view = id === undefined ? undefined : host?.viewOf(id);
+      const file = id === undefined ? undefined : fileAt(paneOf(grid(), id)?.current ?? null);
+      if (!file || !host || !view || event.defaultPrevented) return;
       // Only the code itself: the box "Find" types into keeps the system's menu, and a note that
       // hangs over the code is a text like any other.
       if (leftToSystem(event) || !(event.target instanceof Element && event.target.closest('.cm-scroller'))) return;
+      setFrontId(id!);
       const { items, label, at } = codeMenu(event, {
-        view: host.view,
+        view,
         path: file.path,
         dirty: file.dirty,
         agentLines: file.agentLines,
@@ -1928,7 +2185,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       // The editor gives itself the keyboard: that is what puts its caret back where it was.
       showMenu(event, items, label, { plain: true, at, giveBack: () => host?.focus() });
     };
-    editorEl!.addEventListener('contextmenu', onCodeMenu);
+    panesEl!.addEventListener('contextmenu', onCodeMenu);
 
     const stopSaver = registerSaver(taskId, saveEverything);
     // Asked for when the app is about to close.
@@ -1983,7 +2240,9 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       const copies = new Map((kept?.files ?? []).map((copy) => [copy.path, copy]));
       for (const path of tabsToOpen(layout, copies.keys())) await open(path, copies.get(path));
       // A file that is gone meanwhile leaves no dead tab behind, unless it held text of the user's.
+      const dead = files.filter((file) => file.problem).map((file) => file.path);
       setFiles(files.filter((file) => !file.problem));
+      let next = mapPanes(grid(), (one) => dead.reduce<Pane>((left, path) => withoutTab(left, path), one));
       for (const tab of layout.tabs) {
         const file = fileAt(tab.path);
         if (file && !file.loading) host?.place(tab.path, tab);
@@ -1993,8 +2252,30 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       if (typeof looked === 'string' && !copies.has(looked) && fileAt(looked) && !fileAt(looked)!.dirty) {
         setFiles(byPath(looked), 'passing', true);
       }
-      const wanted = layout.current;
-      setCurrent(wanted && fileAt(wanted) ? wanted : (files[0]?.path ?? null));
+      // The panes as they were left. A file none of them names goes to the first.
+      const back = gridFrom(
+        layout.panes,
+        files.map((file) => file.path),
+      );
+      if (back) {
+        const named = new Set(panesOf(back).flatMap((one) => one.tabs));
+        const first = panesOf(back)[0]!.id;
+        const rest = files.map((file) => file.path).filter((path) => !named.has(path));
+        next = mapPane(back, first, (one) => ({
+          ...one,
+          tabs: [...one.tabs, ...rest],
+          current: one.current ?? rest[0] ?? null,
+        }));
+        // A new pane never takes the name of one that came back.
+        paneCount = Math.max(paneCount, ...panesOf(next).map((one) => Number(/^p(\d+)$/.exec(one.id)?.[1] ?? 0)));
+      } else {
+        const wanted = layout.current;
+        next = mapPane(next, frontId(), (one) =>
+          wanted && one.tabs.includes(wanted) ? { ...one, current: wanted } : { ...one, current: one.tabs[0] ?? null },
+        );
+      }
+      settle(next);
+      if (back && layout.front !== undefined && paneOf(grid(), layout.front)) setFrontId(layout.front);
       // The browser's note gave the panel its tab at once; the core's is for when the browser has none.
       if (layout.bottom && !layoutFrom(noted).bottom && !bottomPicked) setBottomTab(layout.bottom);
     })()
@@ -2025,10 +2306,11 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     });
   });
 
-  // The file picked in the tabs is the one in the editor.
+  // Which tabs each pane has, which is in front, where the panes are and which the user is in: all of it is kept.
   createEffect(() => {
-    const file = shown();
-    if (file && !file.loading && !file.problem) host?.show(file.path);
+    grid();
+    frontId();
+    shown();
     rememberTabs();
   });
   createEffect(on(bottomTab, rememberTabs, { defer: true }));
@@ -2043,12 +2325,374 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       const asked = restored.then(() => open(request.path));
       void asked.then((ready) => {
         if (!ready || current() !== request.path) return;
-        host?.show(request.path);
+        host?.show(request.path, frontId());
         if (request.line) host?.reveal(request.line, request.column ?? 1, request.length ?? 0);
         else host?.focus();
       });
     }),
   );
+
+  /** One pane of the code: its tabs, what is to be said of the file in front, and its editor. */
+  const PaneBox = (p: { id: string }): JSX.Element => {
+    let el: HTMLDivElement | undefined;
+    const me = () => paneOf(grid(), p.id);
+    const here = () => me()?.current ?? null;
+    const mine = createMemo(() =>
+      (me()?.tabs ?? []).map((path) => fileAt(path)).filter((file): file is OpenFile => file !== undefined),
+    );
+    const showing = createMemo(() => fileAt(here()));
+    const visible = () => {
+      const file = showing();
+      return Boolean(file && !file.loading && !file.problem);
+    };
+    const tip = (file: OpenFile, index: number) => ({
+      id: `${tabsId}-tip-${p.id}-${index}`,
+      path: file.path,
+      dirty: file.dirty,
+    });
+    /** Which pane this is of how many, as one reads them: said only when there is more than one. */
+    const place = () => {
+      const all = panesOf(grid());
+      return all.length > 1 ? `Pane ${all.findIndex((one) => one.id === p.id) + 1} of ${all.length}` : undefined;
+    };
+    // The file in front in the tabs of this pane is the one in its editor.
+    createEffect(() => {
+      if (!host || !el) return;
+      host.addView(p.id, el);
+      const file = showing();
+      if (file && !file.loading && !file.problem) host.show(file.path, p.id);
+      else host.hide(p.id);
+    });
+    createEffect(() => {
+      if (frontId() === p.id) host?.front(p.id);
+    });
+    onCleanup(() => host?.removeView(p.id));
+    const rect = () => rects().get(p.id) ?? { left: 0, top: 0, width: 1, height: 1 };
+    return (
+      <div
+        class="pane"
+        classList={{ front: frontId() === p.id }}
+        data-pane={p.id}
+        role={place() ? 'group' : undefined}
+        aria-label={place()}
+        style={{
+          left: share(rect().left),
+          top: share(rect().top),
+          width: share(rect().width),
+          height: share(rect().height),
+        }}
+        onPointerDown={() => setFrontId(p.id)}
+        onFocusIn={() => setFrontId(p.id)}
+      >
+        <Show when={mine().length > 0}>
+          <div class="tabs" role="group" aria-label="Open files">
+            {/* A list of tabs may hold nothing but tabs, and each tab here has a Close button next to it.
+                So the list is an element of its own that owns the tabs by their ids. */}
+            <span
+              role="tablist"
+              aria-label="Open files"
+              aria-owns={mine()
+                .map((_, index) => `${tabsId}-${p.id}-${index}`)
+                .join(' ')}
+            />
+            <For each={mine()}>
+              {(file, index) => (
+                <span
+                  class="tab"
+                  aria-current={file.path === here() ? 'true' : undefined}
+                  onContextMenu={(event) =>
+                    showMenu(
+                      event,
+                      tabItems(
+                        file,
+                        {
+                          cwd: props.task.info.cwd,
+                          open: mine(),
+                          agentName: agentName(),
+                          uncommitted: Boolean(props.git.state()?.files.some((one) => one.path === file.path)),
+                        },
+                        {
+                          save,
+                          close: (path) => close(path, p.id),
+                          split: (path, side) => splitOff(p.id, side, path),
+                          discard: (path) => void discard(path),
+                          keep,
+                          undo,
+                          showChanges: (path) => showChangesOf(taskId, path),
+                          // By hand there is nobody to write to.
+                          attach: isByHand(props.task)
+                            ? undefined
+                            : (path) => void addWaiting(taskId, { kind: 'path', path, folder: false }),
+                        },
+                      ),
+                      file.path,
+                    )
+                  }
+                  {...middleClick(() => void close(file.path, p.id))}
+                  onPointerEnter={(event) =>
+                    event.pointerType === 'mouse' && tabTip.show(event.currentTarget, tip(file, index()))
+                  }
+                  onPointerLeave={tabTip.hide}
+                  onPointerDown={(event) => {
+                    tabTip.hide();
+                    pressTab(event, file.path, p.id);
+                  }}
+                >
+                  <button
+                    type="button"
+                    class="open"
+                    role="tab"
+                    id={`${tabsId}-${p.id}-${index()}`}
+                    aria-selected={file.path === here()}
+                    aria-describedby={tabTip.shown()?.id === tip(file, index()).id ? tip(file, index()).id : undefined}
+                    classList={{ passing: file.passing }}
+                    aria-description={
+                      file.passing
+                        ? 'Only looked at: the next file you look at takes this tab. Press it twice to keep it open.'
+                        : undefined
+                    }
+                    onClick={() => {
+                      inPane(p.id, (one) => withTab(one, file.path));
+                      setFrontId(p.id);
+                    }}
+                    onDblClick={() => {
+                      // Pressed twice, a file that was only looked at stays.
+                      setFiles(byPath(file.path), 'passing', false);
+                      rememberTabs();
+                    }}
+                    onFocus={(event) =>
+                      // Reached with the keyboard, the tab says its path at once; a click needs no telling.
+                      event.currentTarget.matches(':focus-visible') &&
+                      tabTip.show(event.currentTarget.parentElement!, tip(file, index()), 0)
+                    }
+                    onBlur={tabTip.hide}
+                    onKeyDown={(event) => event.key === 'Escape' && tabTip.hide()}
+                  >
+                    <FileIcon path={file.path} />
+                    <span>
+                      {/* Two open files of one name: each tab writes the folder of its file in front. */}
+                      <Show when={tabFolders()[file.path]}>
+                        {(folder) => <span class="tab-where">{folder()}</span>}
+                      </Show>
+                      {baseName(file.path)}
+                    </span>
+                    <Show when={file.dirty}>
+                      <span class="unsaved-dot" role="img" aria-label="not saved" />
+                    </Show>
+                  </button>
+                  <button
+                    type="button"
+                    class="close"
+                    aria-label={`Close ${tabFolders()[file.path] ? file.path : baseName(file.path)}`}
+                    onClick={() => void close(file.path, p.id)}
+                  >
+                    <Icon.Close />
+                  </button>
+                </span>
+              )}
+            </For>
+            <span class="grow" />
+            <Show when={showing()}>
+              {(file) => (
+                <>
+                  <LspBadge lsp={lsp} path={file().path} />
+                  <span class="tab-note">{file().language}</span>
+                  <button
+                    type="button"
+                    class="pane-split"
+                    aria-label="Split to the right"
+                    title={`Split to the right (${modKey}\\). With ${onMac ? 'Option' : 'Alt'} held: down`}
+                    onClick={(event) => splitOff(p.id, event.altKey ? 'down' : 'right')}
+                  >
+                    <Icon.Split />
+                  </button>
+                </>
+              )}
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={showing()}>
+          {(file) => (
+            <>
+              <Show when={file().agentLines > 0}>
+                <div class="banner review">
+                  <Chip agentId={props.task.info.agentId} short={agent()?.short ?? 'Ag'} />
+                  <span class="grow">{agentName()} wrote the highlighted lines. You have not reviewed them yet.</span>
+                  <button type="button" class="btn small" onClick={() => void keep(file().path)}>
+                    Keep
+                  </button>
+                  <button
+                    type="button"
+                    class="btn small ghost"
+                    disabled={file().dirty}
+                    title={file().dirty ? 'Save your own edits first' : undefined}
+                    onClick={() => void undo(file().path)}
+                  >
+                    Undo
+                  </button>
+                </div>
+              </Show>
+              <Show when={file().stale}>
+                <div class="banner warn" role="alert">
+                  <span class="grow">{baseName(file().path)} changed on disk while you were editing it.</span>
+                  <button
+                    type="button"
+                    class="btn small"
+                    onClick={() => void refresh(file().path, true).then(() => host?.focus())}
+                  >
+                    Load the version on disk
+                  </button>
+                  <button
+                    type="button"
+                    class="btn small ghost"
+                    onClick={() => {
+                      setFiles(byPath(file().path), {
+                        stale: false,
+                        version: null,
+                        saveProblem: null,
+                        keptOver: { version: null },
+                      });
+                      backups.touch(file().path);
+                      // Back to the code, so the next key press, such as the one that saves, lands there.
+                      host?.focus();
+                    }}
+                  >
+                    Keep mine
+                  </button>
+                </div>
+              </Show>
+              <Show when={file().gone && !file().stale}>
+                <div class="banner warn" role="alert" title={file().gone ?? undefined}>
+                  <span class="grow">
+                    {baseName(file().path)} is not on disk any more. What you typed in it is still here.
+                  </span>
+                  <button type="button" class="btn small" onClick={() => void save(file().path)}>
+                    Save it again
+                  </button>
+                  <button
+                    type="button"
+                    class="btn small ghost"
+                    onClick={() => void discard(file().path).then(() => host?.focus())}
+                  >
+                    Discard it
+                  </button>
+                </div>
+              </Show>
+              <Show when={file().saveProblem && !file().stale}>
+                <p class="banner danger" role="alert">
+                  <span class="grow">Not saved: {file().saveProblem}</span>
+                </p>
+              </Show>
+            </>
+          )}
+        </Show>
+
+        <Switch>
+          <Match when={mine().length === 0}>
+            <div class="center-note">
+              <h2>Pick a file on the left</h2>
+              <Show
+                when={!isByHand(props.task)}
+                fallback={<p>It opens here. Edit it like in any editor; {modKey}S saves.</p>}
+              >
+                <p>
+                  It opens here, next to the conversation. Edit it like in any editor; {modKey}S saves, and{' '}
+                  {agentName()} is told what you changed.
+                </p>
+              </Show>
+              {/* With the files folded away there is nothing on the left to pick from. */}
+              <Show when={!sideOpen('files')}>
+                <button type="button" class="btn small" onClick={() => setSideOpen('files', true)}>
+                  Show the files
+                </button>
+              </Show>
+            </div>
+          </Match>
+          <Match when={showing()?.problem}>
+            <div class="center-note">
+              <h2>This file cannot be shown</h2>
+              <p>{showing()?.problem}</p>
+            </div>
+          </Match>
+          <Match when={showing()?.loading}>
+            <div class="center-note">
+              <p>Reading the file</p>
+            </div>
+          </Match>
+        </Switch>
+
+        <div class="editor" ref={el} style={{ display: visible() ? undefined : 'none' }} />
+      </div>
+    );
+  };
+
+  /** The line between two panes: dragged, it gives one more room and the other less. */
+  const SashBar = (p: { name: string }): JSX.Element => {
+    const sash = () => sashes().get(p.name);
+    const moveTo = (to: number) => {
+      const one = sash();
+      if (one) setGrid(moveSash(grid(), one.path, one.index, to));
+    };
+    const start = (event: PointerEvent) => {
+      const first = sash();
+      if (event.button !== 0 || !first) return;
+      event.preventDefault();
+      const rows = first.dir === 'column';
+      const move = (moved: PointerEvent) => {
+        const box = panesEl!.getBoundingClientRect();
+        moveTo(rows ? (moved.clientY - box.top) / box.height : (moved.clientX - box.left) / box.width);
+      };
+      const end = () => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', end);
+        window.removeEventListener('pointercancel', end);
+        window.removeEventListener('blur', end);
+        document.body.classList.remove('pane-resizing', 'rows');
+      };
+      document.body.classList.add('pane-resizing');
+      if (rows) document.body.classList.add('rows');
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', end);
+      window.addEventListener('pointercancel', end);
+      window.addEventListener('blur', end);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      const one = sash();
+      if (!one) return;
+      const [less, more] = one.dir === 'row' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
+      if (event.key !== less && event.key !== more) return;
+      event.preventDefault();
+      const at = one.dir === 'row' ? one.rect.left : one.rect.top;
+      moveTo(at + (event.key === more ? 0.02 : -0.02));
+    };
+    return (
+      <Show when={sash()}>
+        {(one) => (
+          <div
+            class={`pane-sash ${one().dir}`}
+            role="separator"
+            tabindex="0"
+            aria-orientation={one().dir === 'row' ? 'vertical' : 'horizontal'}
+            aria-label="Drag to give one pane more room and the other less"
+            aria-valuenow={Math.round(one().share * 100)}
+            aria-valuemin="0"
+            aria-valuemax="100"
+            title="Drag to resize. Press twice to share the room evenly"
+            style={{
+              left: share(one().rect.left),
+              top: share(one().rect.top),
+              width: one().dir === 'row' ? undefined : share(one().rect.width),
+              height: one().dir === 'row' ? share(one().rect.height) : undefined,
+            }}
+            onPointerDown={start}
+            onDblClick={() => setGrid(evenSash(grid(), one().path, one().index))}
+            onKeyDown={onKey}
+          />
+        )}
+      </Show>
+    );
+  };
 
   const editorVisible = () => {
     const file = shown();
@@ -2142,119 +2786,6 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         class={`center ${toneOf(props.task.info.agentId)}`}
         style={{ display: props.shown ? undefined : 'none' }}
       >
-        <Show when={files.length > 0}>
-          <tabTip.Tip />
-          <div class="tabs" role="group" aria-label="Open files">
-            {/* A list of tabs may hold nothing but tabs, and each tab here has a Close button next to it.
-                So the list is an element of its own that owns the tabs by their ids. */}
-            <span
-              role="tablist"
-              aria-label="Open files"
-              aria-owns={files.map((_, index) => `${tabsId}-${index}`).join(' ')}
-            />
-            <For each={files}>
-              {(file, index) => (
-                <span
-                  class="tab"
-                  aria-current={file.path === current() ? 'true' : undefined}
-                  onContextMenu={(event) =>
-                    showMenu(
-                      event,
-                      tabItems(
-                        file,
-                        {
-                          cwd: props.task.info.cwd,
-                          open: files,
-                          agentName: agentName(),
-                          uncommitted: Boolean(props.git.state()?.files.some((one) => one.path === file.path)),
-                        },
-                        {
-                          save,
-                          close,
-                          discard: (path) => void discard(path),
-                          keep,
-                          undo,
-                          showChanges: (path) => showChangesOf(taskId, path),
-                          // By hand there is nobody to write to.
-                          attach: isByHand(props.task)
-                            ? undefined
-                            : (path) => void addWaiting(taskId, { kind: 'path', path, folder: false }),
-                        },
-                      ),
-                      file.path,
-                    )
-                  }
-                  {...middleClick(() => void close(file.path))}
-                  onPointerEnter={(event) =>
-                    event.pointerType === 'mouse' && tabTip.show(event.currentTarget, tipOf(file, index()))
-                  }
-                  onPointerLeave={tabTip.hide}
-                  onPointerDown={tabTip.hide}
-                >
-                  <button
-                    type="button"
-                    class="open"
-                    role="tab"
-                    id={`${tabsId}-${index()}`}
-                    aria-selected={file.path === current()}
-                    aria-describedby={
-                      tabTip.shown()?.id === `${tabsId}-tip-${index()}` ? `${tabsId}-tip-${index()}` : undefined
-                    }
-                    classList={{ passing: file.passing }}
-                    aria-description={
-                      file.passing
-                        ? 'Only looked at: the next file you look at takes this tab. Press it twice to keep it open.'
-                        : undefined
-                    }
-                    onClick={() => setCurrent(file.path)}
-                    onDblClick={() => {
-                      // Pressed twice, a file that was only looked at stays.
-                      setFiles(byPath(file.path), 'passing', false);
-                      rememberTabs();
-                    }}
-                    onFocus={(event) =>
-                      // Reached with the keyboard, the tab says its path at once; a click needs no telling.
-                      event.currentTarget.matches(':focus-visible') &&
-                      tabTip.show(event.currentTarget.parentElement!, tipOf(file, index()), 0)
-                    }
-                    onBlur={tabTip.hide}
-                    onKeyDown={(event) => event.key === 'Escape' && tabTip.hide()}
-                  >
-                    <FileIcon path={file.path} />
-                    <span>
-                      {/* Two open files of one name: each tab writes the folder of its file in front. */}
-                      <Show when={tabFolders()[file.path]}>
-                        {(folder) => <span class="tab-where">{folder()}</span>}
-                      </Show>
-                      {baseName(file.path)}
-                    </span>
-                    <Show when={file.dirty}>
-                      <span class="unsaved-dot" role="img" aria-label="not saved" />
-                    </Show>
-                  </button>
-                  <button
-                    type="button"
-                    class="close"
-                    aria-label={`Close ${tabFolders()[file.path] ? file.path : baseName(file.path)}`}
-                    onClick={() => void close(file.path)}
-                  >
-                    <Icon.Close />
-                  </button>
-                </span>
-              )}
-            </For>
-            <span class="grow" />
-            <Show when={shown()}>
-              {(file) => (
-                <>
-                  <LspBadge lsp={lsp} path={file().path} />
-                  <span class="tab-note">{file().language}</span>
-                </>
-              )}
-            </Show>
-          </div>
-        </Show>
-
         <Show when={problem()}>
           <p class="banner danger" role="alert">
             <span class="grow">{problem()}</span>
@@ -2264,117 +2795,35 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
           </p>
         </Show>
 
-        <Show when={shown()}>
-          {(file) => (
-            <>
-              <Show when={file().agentLines > 0}>
-                <div class="banner review">
-                  <Chip agentId={props.task.info.agentId} short={agent()?.short ?? 'Ag'} />
-                  <span class="grow">{agentName()} wrote the highlighted lines. You have not reviewed them yet.</span>
-                  <button type="button" class="btn small" onClick={() => void keep(file().path)}>
-                    Keep
-                  </button>
-                  <button
-                    type="button"
-                    class="btn small ghost"
-                    disabled={file().dirty}
-                    title={file().dirty ? 'Save your own edits first' : undefined}
-                    onClick={() => void undo(file().path)}
-                  >
-                    Undo
-                  </button>
-                </div>
-              </Show>
-              <Show when={file().stale}>
-                <div class="banner warn" role="alert">
-                  <span class="grow">{baseName(file().path)} changed on disk while you were editing it.</span>
-                  <button
-                    type="button"
-                    class="btn small"
-                    onClick={() => void refresh(file().path, true).then(() => host?.focus())}
-                  >
-                    Load the version on disk
-                  </button>
-                  <button
-                    type="button"
-                    class="btn small ghost"
-                    onClick={() => {
-                      setFiles(byPath(file().path), {
-                        stale: false,
-                        version: null,
-                        saveProblem: null,
-                        keptOver: { version: null },
-                      });
-                      backups.touch(file().path);
-                      // Back to the code, so the next key press, such as the one that saves, lands there.
-                      host?.focus();
-                    }}
-                  >
-                    Keep mine
-                  </button>
-                </div>
-              </Show>
-              <Show when={file().gone && !file().stale}>
-                <div class="banner warn" role="alert" title={file().gone ?? undefined}>
-                  <span class="grow">
-                    {baseName(file().path)} is not on disk any more. What you typed in it is still here.
-                  </span>
-                  <button type="button" class="btn small" onClick={() => void save(file().path)}>
-                    Save it again
-                  </button>
-                  <button
-                    type="button"
-                    class="btn small ghost"
-                    onClick={() => void discard(file().path).then(() => host?.focus())}
-                  >
-                    Discard it
-                  </button>
-                </div>
-              </Show>
-              <Show when={file().saveProblem && !file().stale}>
-                <p class="banner danger" role="alert">
-                  <span class="grow">Not saved: {file().saveProblem}</span>
-                </p>
-              </Show>
-            </>
+        <div class="panes" ref={panesEl} classList={{ split: paneIds().length > 1 }}>
+          <tabTip.Tip />
+          <For each={paneIds()}>{(id) => <PaneBox id={id} />}</For>
+          <For each={sashKeys()}>{(name) => <SashBar name={name} />}</For>
+          {/* Where a file that is being dragged would open: the pane, or the half a new pane would take. */}
+          <Show when={aim()}>
+            {(at) => {
+              const lit = () => {
+                const room = rects().get(at().id) ?? { left: 0, top: 0, width: 1, height: 1 };
+                const zone = zoneRect(at().zone);
+                return {
+                  left: share(room.left + zone.left * room.width),
+                  top: share(room.top + zone.top * room.height),
+                  width: share(zone.width * room.width),
+                  height: share(zone.height * room.height),
+                };
+              };
+              return <div class="pane-drop" data-zone={at().zone} style={lit()} aria-hidden="true" />;
+            }}
+          </Show>
+        </div>
+        {/* The tab that is being dragged, by its name, next to the pointer. */}
+        <Show when={carried()}>
+          {(drag) => (
+            <div class="tree-drag" style={{ left: `${drag().x + 12}px`, top: `${drag().y + 8}px` }} aria-hidden="true">
+              {baseName(drag().path)}
+            </div>
           )}
         </Show>
-
-        <Switch>
-          <Match when={files.length === 0}>
-            <div class="center-note">
-              <h2>Pick a file on the left</h2>
-              <Show
-                when={!isByHand(props.task)}
-                fallback={<p>It opens here. Edit it like in any editor; {modKey}S saves.</p>}
-              >
-                <p>
-                  It opens here, next to the conversation. Edit it like in any editor; {modKey}S saves, and{' '}
-                  {agentName()} is told what you changed.
-                </p>
-              </Show>
-              {/* With the files folded away there is nothing on the left to pick from. */}
-              <Show when={!sideOpen('files')}>
-                <button type="button" class="btn small" onClick={() => setSideOpen('files', true)}>
-                  Show the files
-                </button>
-              </Show>
-            </div>
-          </Match>
-          <Match when={shown()?.problem}>
-            <div class="center-note">
-              <h2>This file cannot be shown</h2>
-              <p>{shown()?.problem}</p>
-            </div>
-          </Match>
-          <Match when={shown()?.loading}>
-            <div class="center-note">
-              <p>Reading the file</p>
-            </div>
-          </Match>
-        </Switch>
-
-        <div class="editor" ref={editorEl} style={{ display: editorVisible() ? undefined : 'none' }} />
 
         <Show when={editorVisible() && shown()}>
           {(file) => (

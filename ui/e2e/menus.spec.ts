@@ -348,7 +348,7 @@ test.describe('The menus of the files and their tabs', () => {
     await expect(menu(app)).toHaveAccessibleName('package.json');
     expect(await shape(app)).toBe(
       'Save Discard unsaved edits | Copy the path Copy the path from the project | Add to your message | ' +
-        'Close Close the others Close the ones to the right Close the saved ones Close all',
+        'Split to the right Split down Close Close the others Close the ones to the right Close the saved ones Close all',
     );
     await expect(item(app, 'Save')).toHaveAccessibleDescription('Nothing to save');
     await expect(item(app, 'Discard unsaved edits')).toHaveAccessibleDescription('Nothing to discard');

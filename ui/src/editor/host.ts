@@ -1,5 +1,5 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
-import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, undo } from '@codemirror/commands';
+import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands';
 import { bracketMatching, indentOnInput, indentUnit } from '@codemirror/language';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
 import {
@@ -9,6 +9,7 @@ import {
   EditorState,
   Text,
   Transaction,
+  type Annotation as AnnotationValue,
   type Extension,
   type StateEffect,
   type TransactionSpec,
@@ -56,6 +57,11 @@ export type Place = { anchor: number; head: number; top: number };
  * the user's own lines, but it is not typing: an agent at work is not stopped by it.
  */
 const restoring = Annotation.define<boolean>();
+/**
+ * Marks a change that one editor on screen was handed because the same file changed in another, or
+ * because the file itself was changed for all of them: it is not handed on a second time.
+ */
+const synced = Annotation.define<boolean>();
 /** How many letters the steps of undo of one file may take when they are written down to be kept. */
 const UNDO_MOST = 1024 * 1024;
 
@@ -74,15 +80,29 @@ export type HostOptions = {
   onText?: (path: string) => void;
   /** The caret or the scroll of the file on screen moved. */
   onPlace?: (path: string) => void;
+  /** The key that cuts the code into two panes was pressed in a pane. */
+  onSplit?: (side: 'right' | 'down') => void;
 };
 
 /**
- * One editor on screen and the state of every open file behind it.
- * Switching files swaps the state, so each file keeps its own undo history,
- * caret and scroll position while it is open.
+ * One editor on screen: the pane it is in, and the file it shows. The first editor to show a file
+ * shows the file itself. An editor that shows a file another one shows already is a `mirror`: it
+ * has the same text, kept the same change by change, and a caret, a scroll and folds of its own.
+ */
+type Shown = { id: string; view: EditorView; current: string | null; mirror: boolean };
+
+/**
+ * The editors on screen, one in each pane of the code, and the state of every open file behind
+ * them. Switching files in a pane swaps the state, so each file keeps its own undo history, caret
+ * and scroll position while it is open. A file shown in two panes at once is one file: what is
+ * typed in one is in the other at once, and undo takes back the last change whichever pane made it.
  */
 export class EditorHost {
-  readonly view: EditorView;
+  /** The editors on screen, by the pane each is in. */
+  private shown = new Map<string, Shown>();
+  private byView = new WeakMap<EditorView, Shown>();
+  /** The pane the user is in. */
+  private frontId: string | null = null;
   private states = new Map<string, EditorState>();
   private saved = new Map<string, Text>();
   /** What the state of each held file was made of, and its language once that is fetched: to make it anew with its steps of undo. */
@@ -92,7 +112,6 @@ export class EditorHost {
   private tops = new Map<string, number>();
   /** Files brought back with a line to show at the top the first time they are on screen. */
   private placeTops = new Map<string, number>();
-  private current: string | null = null;
   private language = new Compartment();
   /** The key that takes a suggestion, as Settings say. The same for every file. */
   private keys = new Compartment();
@@ -110,10 +129,7 @@ export class EditorHost {
   /** Where completions, hover texts and problems pop up: outside the editor, so its frame cuts none of them off. */
   private popups: HTMLElement;
 
-  constructor(
-    parent: HTMLElement,
-    private options: HostOptions,
-  ) {
+  constructor(private options: HostOptions) {
     const [indents, setIndents] = createStore<Record<string, IndentInUse | undefined>>({});
     this.indents = indents;
     this.setIndents = setIndents;
@@ -148,8 +164,9 @@ export class EditorHost {
         {
           key: 'Mod-s',
           preventDefault: true,
-          run: () => {
-            if (this.current) this.options.onSave(this.current);
+          run: (view) => {
+            const path = this.byView.get(view)?.current;
+            if (path) this.options.onSave(path);
             return true;
           },
         },
@@ -158,21 +175,25 @@ export class EditorHost {
           key: 'Mod-k',
           run: (view) => {
             const range = view.state.selection.main;
-            if (range.empty || !this.current) return false;
+            const path = this.byView.get(view)?.current;
+            if (range.empty || !path) return false;
             const doc = view.state.doc;
             const end = doc.lineAt(range.to);
             // A selection that ends at the very start of a line does not include that line.
             const toLine =
               end.from === range.to && end.number > doc.lineAt(range.from).number ? end.number - 1 : end.number;
-            this.options.onAsk(
-              this.current,
-              doc.lineAt(range.from).number,
-              toLine,
-              doc.sliceString(range.from, range.to),
-            );
+            this.options.onAsk(path, doc.lineAt(range.from).number, toLine, doc.sliceString(range.from, range.to));
             return true;
           },
         },
+        // The code is cut into two panes: this file is in both.
+        { key: 'Mod-\\', preventDefault: true, run: () => (this.options.onSplit?.('right'), true) },
+        { key: 'Mod-Alt-\\', preventDefault: true, run: () => (this.options.onSplit?.('down'), true) },
+        // Undo belongs to the file, not to the pane: in a second pane of a file it takes back the
+        // file's last change, as it does in the first.
+        { key: 'Mod-z', preventDefault: true, run: (view) => this.history(view, undo) },
+        { key: 'Mod-y', mac: 'Mod-Shift-z', preventDefault: true, run: (view) => this.history(view, redo) },
+        { linux: 'Ctrl-Shift-z', preventDefault: true, run: (view) => this.history(view, redo) },
         ...closeBracketsKeymap,
         ...defaultKeymap,
         ...searchKeymap,
@@ -182,41 +203,183 @@ export class EditorHost {
       graphite,
       EditorView.contentAttributes.of({ 'aria-label': 'Code' }),
       EditorView.updateListener.of((update) => {
-        if (!this.current) return;
+        const shown = this.byView.get(update.view);
+        const path = shown?.current;
+        if (!shown || !path) return;
+        // What the user did in this pane, as against what the pane was handed from elsewhere.
+        const own = update.transactions.filter((tr) => !tr.annotation(synced));
+        for (const tr of own) if (tr.docChanged) this.passOn(path, tr, shown);
+        if (shown.mirror) {
+          // The file itself tells of its text; this pane only of where its caret is.
+          if (own.length > 0 && (update.docChanged || update.selectionSet)) {
+            const state = this.stateOf(path);
+            if (state) this.options.onMeta(path, this.metaOf(path, state));
+          }
+          return;
+        }
         if (
           update.docChanged &&
           update.transactions.some((tr) => tr.docChanged && !tr.annotation(fromOutside) && !tr.annotation(restoring))
         ) {
-          this.options.onUserEdit(this.current);
+          this.options.onUserEdit(path);
         }
-        if (update.docChanged) this.options.onText?.(this.current);
-        else if (update.selectionSet) this.options.onPlace?.(this.current);
+        if (update.docChanged) this.options.onText?.(path);
+        else if (update.selectionSet) this.options.onPlace?.(path);
         if (
           update.docChanged ||
           update.selectionSet ||
           update.startState.field(authorsField) !== update.state.field(authorsField)
         ) {
-          this.options.onMeta(this.current, this.metaOf(this.current, update.state));
+          this.options.onMeta(path, this.metaOf(path, update.state));
         }
       }),
     ];
-    this.view = new EditorView({ parent, state: this.idleState() });
-    this.view.scrollDOM.addEventListener(
+    this.stopEditing = onEditing((now) => this.applyEditing(now));
+  }
+
+  // ----- the editors on screen -----
+
+  /** Puts an editor into a pane. It shows nothing until a file is shown in it. */
+  addView(id: string, parent: HTMLElement) {
+    if (this.shown.has(id)) return;
+    const view = new EditorView({ parent, state: this.idleState() });
+    const shown: Shown = { id, view, current: null, mirror: false };
+    this.shown.set(id, shown);
+    this.byView.set(view, shown);
+    view.scrollDOM.addEventListener(
       'scroll',
       () => {
-        if (!this.current) return;
-        this.noteScroll(this.current);
-        this.options.onPlace?.(this.current);
+        if (!shown.current || shown.mirror) return;
+        this.noteScroll(shown);
+        this.options.onPlace?.(shown.current);
       },
       { passive: true },
     );
-    this.stopEditing = onEditing((now) => this.applyEditing(now));
+    this.frontId ??= id;
+  }
+
+  /** Takes the editor of a pane away. The files it showed stay open. */
+  removeView(id: string) {
+    const shown = this.shown.get(id);
+    if (!shown) return;
+    this.leave(shown);
+    this.shown.delete(id);
+    shown.view.destroy();
+    if (this.frontId === id) this.frontId = this.shown.keys().next().value ?? null;
+  }
+
+  /** The user is in this pane now: its caret is the one that is told of. */
+  front(id: string) {
+    if (this.frontId === id || !this.shown.has(id)) return;
+    this.frontId = id;
+    const path = this.shown.get(id)!.current;
+    const state = path ? this.stateOf(path) : undefined;
+    if (path && state) this.options.onMeta(path, this.metaOf(path, state));
+  }
+
+  /** The editor of the pane the user is in. */
+  get view(): EditorView | undefined {
+    return (this.frontId ? this.shown.get(this.frontId) : undefined)?.view;
+  }
+
+  /** The editor of a pane. */
+  viewOf(id: string): EditorView | undefined {
+    return this.shown.get(id)?.view;
+  }
+
+  /** The file a pane shows. */
+  shownIn(id: string): string | null {
+    return this.shown.get(id)?.current ?? null;
+  }
+
+  /** The editor that shows the file itself, when one does. */
+  private firstOf(path: string): Shown | undefined {
+    for (const shown of this.shown.values()) if (shown.current === path && !shown.mirror) return shown;
+    return undefined;
+  }
+
+  /** The other editors that show a file. */
+  private mirrorsOf(path: string): Shown[] {
+    return [...this.shown.values()].filter((shown) => shown.current === path && shown.mirror);
+  }
+
+  /** A pane stops showing its file. The file's state is kept for the next time. */
+  private leave(shown: Shown) {
+    if (shown.current && !shown.mirror) {
+      this.states.set(shown.current, shown.view.state);
+      this.noteScroll(shown);
+    }
+    shown.current = null;
+    shown.mirror = false;
+  }
+
+  /** A change with the mark that it is not to be handed on again. */
+  private handed(spec: TransactionSpec): TransactionSpec {
+    const given = spec.annotations;
+    const annotations: AnnotationValue<unknown>[] = Array.isArray(given) ? [...given] : given ? [given] : [];
+    return { ...spec, annotations: [...annotations, synced.of(true)] };
+  }
+
+  /**
+   * What the user changed in one pane of a file goes to the file's other panes, and to the file
+   * itself when the pane is a second one, so they all read the same.
+   */
+  private passOn(path: string, tr: Transaction, from: Shown) {
+    const annotations: AnnotationValue<unknown>[] = [synced.of(true)];
+    const userEvent = tr.annotation(Transaction.userEvent);
+    if (userEvent) annotations.push(Transaction.userEvent.of(userEvent));
+    if (tr.annotation(Transaction.addToHistory) === false) annotations.push(Transaction.addToHistory.of(false));
+    const spec: TransactionSpec = { changes: tr.changes, annotations };
+    const first = this.firstOf(path);
+    if (from.mirror) {
+      if (first) first.view.dispatch(spec);
+      else this.changeBehind(path, spec, true);
+    }
+    for (const mirror of this.mirrorsOf(path)) if (mirror !== from) mirror.view.dispatch(spec);
+  }
+
+  /** Changes a file no pane shows itself, and tells of it as its editor would. */
+  private changeBehind(path: string, spec: TransactionSpec, byUser: boolean) {
+    const state = this.states.get(path);
+    if (!state) return;
+    const next = state.update(spec).state;
+    this.states.set(path, next);
+    if (next.doc !== state.doc) {
+      if (byUser) this.options.onUserEdit(path);
+      this.options.onText?.(path);
+    }
+    this.options.onMeta(path, this.metaOf(path, next));
+  }
+
+  /** Undo and redo of the file a pane shows, whichever pane of that file the key was pressed in. */
+  private history(view: EditorView, step: typeof undo): boolean {
+    const shown = this.byView.get(view);
+    const path = shown?.current;
+    if (!shown || !path) return false;
+    if (!shown.mirror) return step(view);
+    const first = this.firstOf(path);
+    if (first) return step(first.view);
+    const state = this.states.get(path);
+    if (!state) return false;
+    return step({
+      state,
+      dispatch: (tr) => {
+        this.states.set(path, tr.state);
+        if (tr.docChanged) {
+          const spec = this.handed({ changes: tr.changes, annotations: Transaction.userEvent.of('undo') });
+          for (const mirror of this.mirrorsOf(path)) mirror.view.dispatch(spec);
+          this.options.onUserEdit(path);
+          this.options.onText?.(path);
+        }
+        this.options.onMeta(path, this.metaOf(path, tr.state));
+      },
+    });
   }
 
   /** Settings changed: every open file gets the new key for suggestions and the line for the longest line, and its indentation is looked at anew. */
   private applyEditing(now: Editing) {
     this.editing = now;
-    for (const path of this.states.keys()) {
+    for (const path of [...this.states.keys()]) {
       const state = this.stateOf(path);
       if (!state) continue;
       this.change(path, {
@@ -255,9 +418,12 @@ export class EditorHost {
     return EditorState.create({ doc: '', extensions: [EditorState.readOnly.of(true), graphite, autocompletion()] });
   }
 
+  /** What is told of a file: its text from the file itself, its caret from the pane the user is in when that pane shows it. */
   private metaOf(path: string, state: EditorState): FileMeta {
-    const range = state.selection.main;
-    const line = state.doc.lineAt(range.head);
+    const front = this.frontId ? this.shown.get(this.frontId) : undefined;
+    const caret = front && front.current === path && front.mirror ? front.view.state : state;
+    const range = caret.selection.main;
+    const line = caret.doc.lineAt(range.head);
     const saved = this.saved.get(path);
     return {
       dirty: saved ? !state.doc.eq(saved) : false,
@@ -265,32 +431,33 @@ export class EditorHost {
       column: range.head - line.from + 1,
       selection: range.empty
         ? null
-        : { fromLine: state.doc.lineAt(range.from).number, toLine: state.doc.lineAt(range.to).number },
+        : { fromLine: caret.doc.lineAt(range.from).number, toLine: caret.doc.lineAt(range.to).number },
       agentLines: agentLineCount(state),
     };
   }
 
   /** The state of a file, whether it is on screen or behind. */
   stateOf(path: string): EditorState | undefined {
-    return path === this.current ? this.view.state : this.states.get(path);
+    return this.firstOf(path)?.view.state ?? this.states.get(path);
   }
 
-  /** Applies a change to a file wherever its state lives, and reports the result. */
+  /**
+   * Applies a change to a file wherever its state lives, and reports the result. Every pane that
+   * shows the file gets it; a second pane keeps its own caret.
+   */
   change(path: string, spec: TransactionSpec) {
-    if (path === this.current) {
-      this.view.dispatch(spec);
-    } else {
-      const state = this.states.get(path);
-      if (!state) return;
-      const next = state.update(spec).state;
-      this.states.set(path, next);
-      this.options.onMeta(path, this.metaOf(path, next));
-      if (next.doc !== state.doc) this.options.onText?.(path);
-    }
+    if (!this.states.has(path)) return;
+    const first = this.firstOf(path);
+    if (first) first.view.dispatch(this.handed(spec));
+    else this.changeBehind(path, this.handed(spec), false);
+    const mirrors = this.mirrorsOf(path);
+    if (mirrors.length === 0) return;
+    const { selection: _selection, ...rest } = spec;
+    for (const mirror of mirrors) mirror.view.dispatch(this.handed(rest));
   }
 
   has(path: string): boolean {
-    return this.states.has(path) || this.current === path;
+    return this.states.has(path);
   }
 
   /** Starts holding a file. Its language is fetched in the background. */
@@ -320,52 +487,63 @@ export class EditorHost {
     );
   }
 
-  /** Puts a held file on screen. */
-  show(path: string) {
-    if (this.current === path) return;
-    if (this.current) {
-      this.states.set(this.current, this.view.state);
-      this.noteScroll(this.current);
+  /** Puts a held file on screen in a pane. */
+  show(path: string, id: string) {
+    const shown = this.shown.get(id);
+    if (!shown || shown.current === path) return;
+    this.leave(shown);
+    // The file itself goes to the first pane that shows it; a pane after that gets the same text beside it.
+    const state = this.stateOf(path);
+    if (!state) {
+      shown.view.setState(this.idleState());
+      return;
     }
-    const state = this.states.get(path);
-    if (!state) return;
-    this.current = path;
-    this.view.setState(state);
+    shown.mirror = Boolean(this.firstOf(path));
+    shown.current = path;
+    shown.view.setState(state);
     const top = this.placeTops.get(path);
-    if (top === undefined) {
-      this.view.scrollDOM.scrollTop = this.scrolls.get(path) ?? 0;
+    if (top === undefined || shown.mirror) {
+      shown.view.scrollDOM.scrollTop = this.scrolls.get(path) ?? 0;
     } else {
       this.placeTops.delete(path);
-      this.scrollToLine(top);
+      this.scrollToLine(shown.view, top);
     }
     this.options.onMeta(path, this.metaOf(path, state));
   }
 
-  /** Whether the editor is drawn. While a file is being read, or another view is in front, it is not. */
-  private get drawn(): boolean {
-    return this.view.scrollDOM.clientHeight > 0;
+  /** A pane shows no file: the one it showed is closed there, or still being read. */
+  hide(id: string) {
+    const shown = this.shown.get(id);
+    if (!shown || !shown.current) return;
+    this.leave(shown);
+    shown.view.setState(this.idleState());
+  }
+
+  /** Whether an editor is drawn. While a file is being read, or another view is in front, it is not. */
+  private drawn(view: EditorView): boolean {
+    return view.scrollDOM.clientHeight > 0;
   }
 
   /**
-   * Notes how far the file on screen is scrolled. An editor that is not drawn reads as scrolled to
+   * Notes how far the file of a pane is scrolled. An editor that is not drawn reads as scrolled to
    * the top, so it is not asked then: what was noted while it was drawn stands.
    */
-  private noteScroll(path: string) {
-    if (!this.drawn) return;
-    this.scrolls.set(path, this.view.scrollDOM.scrollTop);
-    this.tops.set(path, this.topLine());
+  private noteScroll(shown: Shown) {
+    if (!shown.current || !this.drawn(shown.view)) return;
+    this.scrolls.set(shown.current, shown.view.scrollDOM.scrollTop);
+    this.tops.set(shown.current, this.topLine(shown.view));
   }
 
-  /** The number of the first line in view of the file on screen. */
-  private topLine(): number {
-    const height = Math.max(0, this.view.scrollDOM.scrollTop - this.view.documentPadding.top);
-    return this.view.state.doc.lineAt(this.view.lineBlockAtHeight(height).from).number;
+  /** The number of the first line in view of an editor. */
+  private topLine(view: EditorView): number {
+    const height = Math.max(0, view.scrollDOM.scrollTop - view.documentPadding.top);
+    return view.state.doc.lineAt(view.lineBlockAtHeight(height).from).number;
   }
 
-  private scrollToLine(top: number) {
-    const doc = this.view.state.doc;
+  private scrollToLine(view: EditorView, top: number) {
+    const doc = view.state.doc;
     const line = doc.line(Math.min(Math.max(1, top), doc.lines));
-    this.view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'start' }) });
+    view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'start' }) });
   }
 
   /** Where a held file is: its selection, and the first line in view. */
@@ -373,8 +551,11 @@ export class EditorHost {
     const state = this.stateOf(path);
     if (!state) return null;
     const { anchor, head } = state.selection.main;
+    const first = this.firstOf(path);
     const top =
-      path === this.current && this.drawn ? this.topLine() : (this.placeTops.get(path) ?? this.tops.get(path) ?? 1);
+      first && this.drawn(first.view)
+        ? this.topLine(first.view)
+        : (this.placeTops.get(path) ?? this.tops.get(path) ?? 1);
     return { anchor, head, top };
   }
 
@@ -384,9 +565,10 @@ export class EditorHost {
     if (!state) return;
     const length = state.doc.length;
     const selection = EditorSelection.single(Math.min(place.anchor, length), Math.min(place.head, length));
-    if (path === this.current) {
-      this.view.dispatch({ selection });
-      this.scrollToLine(place.top);
+    const first = this.firstOf(path);
+    if (first) {
+      first.view.dispatch({ selection });
+      this.scrollToLine(first.view, place.top);
     } else {
       this.states.set(path, state.update({ selection }).state);
       this.scrolls.delete(path);
@@ -448,17 +630,19 @@ export class EditorHost {
     const effects: StateEffect<unknown>[] = [setAuthors.of(state.field(authorsField))];
     if (made.language) effects.push(this.language.reconfigure(made.language));
     next = next.update({ effects, annotations: [restoring.of(true), Transaction.addToHistory.of(false)] }).state;
-    if (path === this.current) this.view.setState(next);
-    else this.states.set(path, next);
+    this.states.set(path, next);
+    for (const shown of this.shown.values()) if (shown.current === path) shown.view.setState(next);
     this.options.onMeta(path, this.metaOf(path, next));
     return true;
   }
 
   /** Stops holding a file. */
   close(path: string) {
-    if (this.current === path) {
-      this.current = null;
-      this.view.setState(this.idleState());
+    for (const shown of this.shown.values()) {
+      if (shown.current !== path) continue;
+      shown.current = null;
+      shown.mirror = false;
+      shown.view.setState(this.idleState());
     }
     this.states.delete(path);
     this.saved.delete(path);
@@ -530,26 +714,29 @@ export class EditorHost {
     this.change(path, { effects: setAuthors.of(authors) });
   }
 
-  /** Moves the caret to a place in the file on screen and brings it into view. */
+  /** Moves the caret to a place in the file the user's pane shows and brings it into view. */
   reveal(line: number, column = 1, length = 0) {
-    const doc = this.view.state.doc;
+    const view = this.view;
+    if (!view) return;
+    const doc = view.state.doc;
     const target = doc.line(Math.min(Math.max(1, line), doc.lines));
     const from = Math.min(target.from + Math.max(0, column - 1), target.to);
     const to = Math.min(from + length, target.to);
-    this.view.dispatch({
+    view.dispatch({
       selection: EditorSelection.range(from, to),
       effects: EditorView.scrollIntoView(from, { y: 'center' }),
     });
-    this.view.focus();
+    view.focus();
   }
 
   focus() {
-    this.view.focus();
+    this.view?.focus();
   }
 
   destroy() {
     this.stopEditing();
-    this.view.destroy();
+    for (const shown of this.shown.values()) shown.view.destroy();
+    this.shown.clear();
     this.popups.remove();
   }
 }
