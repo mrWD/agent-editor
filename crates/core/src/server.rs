@@ -257,6 +257,7 @@ pub fn router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/mcp/{key}", axum::routing::post(mcp))
         .merge(sent_by_services())
         .route("/api/picture/{task}/{id}", get(picture))
+        .route("/api/attached/{task}/{id}", get(attached))
         .route("/api/tracker/picture", get(tracker_picture))
         .with_state(state);
     match ui_dir {
@@ -388,6 +389,62 @@ async fn picture(
     }
 }
 
+/// A file or a text the user sent along with a message, for the conversation to open.
+///
+/// What is kept came from anywhere, so nothing of it may run in the page: text is given as plain
+/// text whatever it holds (a page of HTML and an SVG are text here), and everything else is only
+/// ever saved as a file, never shown.
+async fn attached(
+    State(state): State<AppState>,
+    axum::extract::Path((task, id)): axum::extract::Path<(String, String)>,
+) -> axum::response::Response {
+    let manager = state.manager.clone();
+    let found = tokio::task::spawn_blocking(move || manager.attached(&task, &id)).await.ok().flatten();
+    let Some((path, name, text)) = found else {
+        return (axum::http::StatusCode::NOT_FOUND, "No such file").into_response();
+    };
+    let Ok(bytes) = tokio::fs::read(path).await else {
+        return (axum::http::StatusCode::NOT_FOUND, "No such file").into_response();
+    };
+    let (kind, how) = if text {
+        ("text/plain; charset=utf-8", "inline".to_string())
+    } else {
+        ("application/octet-stream", format!("attachment; filename*=UTF-8''{}", name_for_header(&name)))
+    };
+    let Ok(how) = axum::http::HeaderValue::from_str(&how) else {
+        return (axum::http::StatusCode::NOT_FOUND, "No such file").into_response();
+    };
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static(kind)),
+            (axum::http::header::CONTENT_DISPOSITION, how),
+            // A kept file never changes; it is nobody's but this browser's.
+            (
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("private, max-age=31536000, immutable"),
+            ),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, axum::http::HeaderValue::from_static("nosniff")),
+            // Should a browser show it after all, nothing in it runs and it reaches nothing.
+            (
+                axum::http::header::CONTENT_SECURITY_POLICY,
+                axum::http::HeaderValue::from_static("sandbox; default-src 'none'"),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+/// The name of a file as a header carries it: every byte that is not a plain letter, digit, dot or dash written out.
+fn name_for_header(name: &str) -> String {
+    name.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' => (byte as char).to_string(),
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
 /// What names a picture of a tracker: the project it belongs to and the address the text gave.
 #[derive(serde::Deserialize)]
 struct TrackerPicture {
@@ -422,8 +479,15 @@ async fn health() -> Json<Value> {
     Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
 }
 
+/// The largest message an interface can send: room for everything one message to an agent may carry.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
 async fn upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| connection(socket, state))
+    // A message may carry files in it: five pictures and ten megabytes of other files, written as text,
+    // are more than the sixteen megabytes one frame holds unless told otherwise.
+    ws.max_frame_size(MAX_MESSAGE_BYTES)
+        .max_message_size(MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| connection(socket, state))
 }
 
 async fn connection(socket: WebSocket, state: AppState) {
@@ -445,6 +509,8 @@ async fn converse(socket: WebSocket, state: AppState) {
     let looking = state.manager.window_opened();
     // So is the simulator or emulator its Preview shows.
     let watching = state.previews.devices.window();
+    // Of the searches of the whole project this window asks for, only the newest is still wanted.
+    let _finds = state.search.finds.until_gone(looking.id());
     // Commands run in lanes: one lane per kind of command and task. Inside a
     // lane they run one after another, so their answers come in the order they
     // were asked (the interface counts on "the last answer is the newest").
@@ -478,6 +544,12 @@ async fn converse(socket: WebSocket, state: AppState) {
                         }
                         if method.starts_with("devices.") && let Some(given) = params.as_object_mut() {
                             given.insert("window".into(), json!(watching.id()));
+                        }
+                        // Said here, as the request arrives: the search before it may still be
+                        // reading files, and stops when it sees that a newer one is waiting.
+                        if method == "search.find" && let Some(given) = params.as_object_mut() {
+                            given.insert("window".into(), json!(looking.id()));
+                            given.insert("ticket".into(), json!(state.search.finds.take(looking.id())));
                         }
                         if !method.starts_with("terminal.") {
                             let lane = lanes.entry(lane_of(&method, &params)).or_insert_with(|| {
@@ -620,6 +692,11 @@ fn lane_of(method: &str, params: &Value) -> String {
         return format!("agents.try:{}", params.get("id").and_then(Value::as_str).unwrap_or_default());
     }
     let task = params.get("taskId").and_then(Value::as_str).unwrap_or_default();
+    // A look through the whole project may take a while on a large one. It has a lane of its
+    // own, so the quick search of the same task is never kept waiting behind it.
+    if method == "search.find" {
+        return format!("{method}:{task}");
+    }
     format!("{kind}:{task}")
 }
 
@@ -819,9 +896,11 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             // A message of pictures alone has no words.
             let text = params.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
             let pictures = crate::pictures::Picture::list_from(params)?;
+            // Everything else that goes with it: files, text, a commit.
+            let attached = crate::attached::Attached::list_from(params)?;
             // A task the user writes to is the one they work with: it is not held back for the load.
             manager.load_user_wrote(text_param(params, "taskId")?);
-            manager.prompt_with_pictures(text_param(params, "taskId")?, text, pictures).await?;
+            manager.prompt_with(text_param(params, "taskId")?, text, pictures, attached).await?;
             Ok(json!({}))
         }
         "tasks.permission" => {
@@ -1000,6 +1079,29 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             })
             .await?
         }
+        // Everything the task changed so far, as text that can go along with a message.
+        "git.patch" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.changes_so_far(&task_id)).await?
+        }
+        // The newest commits a task stands on, to pick one that goes with a message.
+        "git.recent" => {
+            let task = manager.task(text_param(params, "taskId")?)?;
+            let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(20).min(100) as usize;
+            tokio::task::spawn_blocking(move || {
+                if task.row.branch.is_none() {
+                    bail!("This task works in a folder without git, so it has no commits");
+                }
+                let commits = crate::gitops::recent_commits(
+                    &PathBuf::from(&task.row.cwd),
+                    task.row.base_branch.as_deref(),
+                    limit,
+                );
+                Ok(json!({ "commits": commits }))
+            })
+            .await?
+        }
         "git.files" => {
             let task_id = text_param(params, "taskId")?.to_string();
             let from = text_param(params, "from")?.to_string();
@@ -1059,6 +1161,55 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
                 tokio::task::spawn_blocking(move || manager.git_commit(&task_id, &message, &picks, amend, push))
                     .await??;
             Ok(json!(state))
+        }
+        // Git for a folder that has none yet: what starting it would do, and doing it.
+        "git.beforeStart" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let manager = manager.clone();
+            Ok(json!(tokio::task::spawn_blocking(move || manager.git_before_start(&task_id)).await??))
+        }
+        "git.start" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let ignore: Vec<String> = params
+                .get("ignore")
+                .and_then(Value::as_array)
+                .map(|lines| lines.iter().filter_map(|line| line.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let manager = manager.clone();
+            Ok(json!(tokio::task::spawn_blocking(move || manager.git_start(&task_id, &ignore)).await??))
+        }
+        // The remote of a task's repository: where it is, whether an address answers, and connecting it.
+        // Named apart from `git.`, so they run in a lane of their own: asking a remote can take a
+        // while, and reading what changed must not wait behind it.
+        "remote.get" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.git_remote(&task_id)).await?
+        }
+        "remote.check" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let address = text_param(params, "address")?.to_string();
+            let manager = manager.clone();
+            Ok(json!(tokio::task::spawn_blocking(move || manager.git_check_remote(&task_id, &address)).await??))
+        }
+        "remote.connect" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let address = text_param(params, "address")?.to_string();
+            let replace = params.get("replace").and_then(Value::as_bool).unwrap_or(false);
+            let manager = manager.clone();
+            Ok(json!(
+                tokio::task::spawn_blocking(move || manager.git_connect_remote(&task_id, &address, replace)).await??
+            ))
+        }
+        "remote.createOnGithub" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let name = text_param(params, "name")?.to_string();
+            // Private unless the user chose otherwise: a repository is made public only on purpose.
+            let private = params.get("private").and_then(Value::as_bool).unwrap_or(true);
+            let manager = manager.clone();
+            Ok(json!(
+                tokio::task::spawn_blocking(move || manager.git_create_on_github(&task_id, &name, private)).await??
+            ))
         }
         "git.push" | "git.update" | "git.undoCommit" | "git.revertCommit" | "git.revert" => {
             let task_id = text_param(params, "taskId")?.to_string();
@@ -1464,6 +1615,40 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             })
             .await?;
             Ok(json!({ "hits": hits }))
+        }
+        // Find in the whole project: every match of every line, for the panel beside the code.
+        "search.find" => {
+            let root = manager.cwd(text_param(params, "taskId")?)?;
+            let query: crate::find::Query = serde_json::from_value(params.clone())?;
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map_or(crate::find::DEFAULT_LIMIT, |asked| (asked as usize).clamp(1, crate::find::MAX_LIMIT));
+            // Which search of its window this is. A request made by hand has no window: it is always wanted.
+            let asked_by =
+                params.get("window").and_then(Value::as_u64).zip(params.get("ticket").and_then(Value::as_u64));
+            let search = state.search.clone();
+            let found = tokio::task::spawn_blocking(move || {
+                let live = || asked_by.is_none_or(|(window, ticket)| search.finds.is_newest(window, ticket));
+                crate::find::find(&root, &query, limit, &live)
+            })
+            .await?;
+            Ok(match found {
+                Ok(Some(found)) => json!(found),
+                // A newer search took its place: the interface is not waiting for this answer.
+                Ok(None) => json!({ "superseded": true }),
+                // A query that cannot be read is not a failure of the core: the panel says it next to the box.
+                Err(unreadable) => json!({ "unreadable": unreadable }),
+            })
+        }
+        "search.replace" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let query: crate::find::Query = serde_json::from_value(params.clone())?;
+            let replacement = text_param(params, "replacement")?.to_string();
+            let files: Vec<crate::find::FileToChange> =
+                serde_json::from_value(params.get("files").cloned().unwrap_or(json!([])))?;
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.replace_found(&task_id, &query, &replacement, &files)).await?
         }
         "dialogs.pickFolder" => {
             let pick = state

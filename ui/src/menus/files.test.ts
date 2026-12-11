@@ -37,6 +37,7 @@ function tree(open = true) {
     anyOpen: () => open,
     keep: (path) => done.push(`keep ${path}`),
     undo: (path) => done.push(`undo ${path}`),
+    findIn: (at) => done.push(`find in ${at}`),
     copy: (text) => done.push(`copy ${text}`),
   };
   return { done, does };
@@ -69,9 +70,34 @@ describe('the menu of the file tree', () => {
     );
   });
 
+  it('offers the file or the folder for the message, where there is an agent to write to', () => {
+    const { does } = tree();
+    const added: string[] = [];
+    const attach = (entry: { path: string; isDir: boolean }) => void added.push(`${entry.path} ${entry.isDir}`);
+    expect(shape(treeItems(file, { cwd, review: null }, { ...does, attach }))).toBe(
+      'Open | New file… New folder… | Rename… | Copy the path Copy the path from the project | Add to your message | Fold every folder | Delete…',
+    );
+    void byName(treeItems(folder, { cwd, review: null }, { ...does, attach }), 'Add to your message').run();
+    expect(added).toEqual(['src true']);
+    // By hand nobody is written to: the item is not there.
+    expect(names(treeItems(file, { cwd, review: null }, does))).not.toContain('Add to your message');
+  });
+
   it('has no "Open" for a folder: a press on it opens it already', () => {
     const { does } = tree();
     expect(names(treeItems(folder, { cwd, review: null }, does))).not.toContain('Open');
+  });
+
+  it('looks through one folder alone, from the menu of that folder', () => {
+    const { does, done } = tree();
+    const items = treeItems(folder, { cwd, review: null }, does);
+    expect(shape(items)).toBe(
+      'New file… New folder… | Rename… | Copy the path Copy the path from the project | Find in this folder… Fold every folder | Delete…',
+    );
+    byName(items, 'Find in this folder…').run();
+    expect(done).toEqual(['find in src']);
+    // A file is not a place to look in.
+    expect(names(treeItems(file, { cwd, review: null }, does))).not.toContain('Find in this folder…');
   });
 
   it('does what its buttons do', () => {
@@ -192,6 +218,17 @@ describe('the menu of a tab', () => {
       'Save | Copy the path Copy the path from the project | ' +
         'Close Close the others Close the ones to the right Close the saved ones Close all',
     );
+  });
+
+  it('offers the file for the message, where there is an agent to write to', () => {
+    const added: string[] = [];
+    const items = tabItems(open[1]!, about, { ...tabs().does, attach: (path) => void added.push(path) });
+    expect(shape(items)).toBe(
+      'Save | Copy the path Copy the path from the project | Add to your message | ' +
+        'Close Close the others Close the ones to the right Close the saved ones Close all',
+    );
+    void byName(items, 'Add to your message').run();
+    expect(added).toEqual(['b.ts']);
   });
 
   it('closes every tab the way its × does, one after another', async () => {

@@ -66,6 +66,10 @@ struct Agent {
     can_load: bool,
     /// True when settings are offered the older way, as modes only.
     modes_only: bool,
+    /// True when it says it takes text as a resource of its own beside the message.
+    takes_embedded: bool,
+    /// True when it says it takes sound.
+    takes_audio: bool,
     /// What a turn "costs", in dollars. Nothing is ever charged; it is there so
     /// that adding up cost can be tried without an account.
     cost_per_turn: f64,
@@ -233,6 +237,28 @@ impl Agent {
         rx.recv().ok()
     }
 
+    /// Says which commands the session knows, the way agents do once a session is open. The older
+    /// kind of agent knows none.
+    fn tell_commands(&self, session: &str) {
+        if self.modes_only {
+            return;
+        }
+        self.update(
+            session,
+            json!({
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [
+                    {
+                        "name": "explain",
+                        "description": "Explain what a file does",
+                        "input": { "hint": "a file of the project" }
+                    },
+                    { "name": "review", "description": "Review the changes so far" }
+                ]
+            }),
+        );
+    }
+
     fn pause(&self) {
         if self.delay_ms > 0 {
             thread::sleep(Duration::from_millis(self.delay_ms));
@@ -265,6 +291,8 @@ fn main() {
         sessions: Mutex::new(HashMap::new()),
         can_load: std::env::var("AE_MOCK_LOAD").is_ok_and(|v| v == "1"),
         modes_only: std::env::var("AE_MOCK_MODES").is_ok_and(|v| v == "1"),
+        takes_embedded: std::env::var("AE_MOCK_EMBEDDED").is_ok_and(|v| v == "1"),
+        takes_audio: std::env::var("AE_MOCK_AUDIO").is_ok_and(|v| v == "1"),
         cost_per_turn: std::env::var("AE_MOCK_COST").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
         next_request: AtomicU64::new(1),
         next_session: AtomicU64::new(1),
@@ -308,7 +336,13 @@ fn handle(agent: &Arc<Agent>, message: Value) {
                     // The editor's own tools are reached by address.
                     "mcpCapabilities": { "http": true, "sse": false },
                     // The agent that only knows modes is the older kind in this too: it takes no pictures.
-                    "promptCapabilities": { "image": !agent.modes_only, "audio": false, "embeddedContext": false }
+                    // Sound, and text beside the message, only when it was started to take them
+                    // (`AE_MOCK_AUDIO`, `AE_MOCK_EMBEDDED`): both ways of an editor can then be tried.
+                    "promptCapabilities": {
+                        "image": !agent.modes_only,
+                        "audio": agent.takes_audio,
+                        "embeddedContext": agent.takes_embedded
+                    }
                 },
                 "agentInfo": { "name": "mock-agent", "title": "Practice agent", "version": env!("CARGO_PKG_VERSION") },
                 "authMethods": []
@@ -321,8 +355,9 @@ fn handle(agent: &Arc<Agent>, message: Value) {
             let session = Session::in_folder(&params);
             let mut answer = agent.offer(&session);
             answer["sessionId"] = json!(name);
-            agent.sessions.lock().unwrap().insert(name, session);
+            agent.sessions.lock().unwrap().insert(name.clone(), session);
             agent.respond(&id, answer);
+            agent.tell_commands(&name);
         }
         (Some("session/load"), Some(id)) if agent.can_load => {
             let name = params.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -342,6 +377,7 @@ fn handle(agent: &Arc<Agent>, message: Value) {
                 }),
             );
             agent.respond(&id, answer);
+            agent.tell_commands(&name);
         }
         (Some("session/set_config_option"), Some(id)) if !agent.modes_only => {
             let name = params.get("sessionId").and_then(Value::as_str).unwrap_or_default();
@@ -434,6 +470,86 @@ fn pictures_of(params: &Value) -> Vec<String> {
             format!("{kind}, {bytes} bytes")
         })
         .collect()
+}
+
+/// What a prompt carries besides words and pictures, each thing told as what it is, its name and
+/// its size: a link to a file (and whether the file is there), text that came beside the message,
+/// text that was written into the message, and sound.
+fn given_of(params: &Value) -> Vec<String> {
+    let blocks = params.get("prompt").and_then(Value::as_array).cloned().unwrap_or_default();
+    let word = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut given = Vec::new();
+    for block in &blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("resource_link") => {
+                let place = path_of_uri(&word(block, "uri"));
+                let there = match &place {
+                    Some(path) if path.is_dir() => "a folder that is there",
+                    Some(path) if path.is_file() => "a file that is there",
+                    _ => "nothing is there",
+                };
+                let size =
+                    block.get("size").and_then(Value::as_u64).map(|n| format!(", {n} bytes")).unwrap_or_default();
+                given.push(format!("a link to {}{size} ({there})", word(block, "name")));
+            }
+            Some("resource") => {
+                let resource = block.get("resource").cloned().unwrap_or(Value::Null);
+                let name = path_of_uri(&word(&resource, "uri"))
+                    .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+                    .unwrap_or_else(|| "something without a name".into());
+                given.push(format!("text beside the message called {name}, {} bytes", word(&resource, "text").len()));
+            }
+            Some("audio") => {
+                given.push(format!("sound, {}, {} bytes", word(block, "mimeType"), bytes_of(&word(block, "data"))))
+            }
+            Some("text") => {
+                // Text written into the message stands under a line that names it, between two fences.
+                let text = word(block, "text");
+                let mut rest = text.as_str();
+                while let Some(at) = rest.find("Attached by the user: ") {
+                    rest = &rest[at + "Attached by the user: ".len()..];
+                    let (name, after) = rest.split_once('\n').unwrap_or((rest, ""));
+                    let Some(body) = after.strip_prefix('\n').filter(|body| body.starts_with("```")) else { continue };
+                    let (fence, inside) = body.split_once('\n').unwrap_or((body, ""));
+                    let Some(end) = inside.find(&format!("\n{fence}")) else { continue };
+                    given.push(format!("text in the message called {name}, {end} bytes"));
+                    rest = &inside[end..];
+                }
+            }
+            _ => {}
+        }
+    }
+    given
+}
+
+/// How many bytes a base64 text stands for. Four letters are three bytes; the "=" at the end stand for none.
+fn bytes_of(data: &str) -> usize {
+    (data.len() / 4 * 3).saturating_sub(data.bytes().rev().take_while(|byte| *byte == b'=').count())
+}
+
+/// The file an address like `file:///work/a%20b.ts` names.
+fn path_of_uri(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let mut bytes = Vec::new();
+    let mut letters = rest.bytes();
+    while let Some(byte) = letters.next() {
+        if byte == b'%' {
+            let pair = [letters.next()?, letters.next()?];
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&pair).ok()?, 16).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    Some(PathBuf::from(String::from_utf8(bytes).ok()?))
+}
+
+/// The command a prompt begins with, when its very first words are "/name": the name, and what follows it.
+/// A command that does not stand first is not one, as with real agents.
+fn command_of(params: &Value) -> Option<(String, String)> {
+    let first = params.get("prompt")?.as_array()?.first()?.get("text")?.as_str()?;
+    let rest = first.strip_prefix('/')?;
+    let (name, input) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    ["explain", "review"].contains(&name).then(|| (name.to_string(), input.trim().to_string()))
 }
 
 /// Joins the text blocks of a prompt into one string.
@@ -558,8 +674,16 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
     let wants_verdict = last_paragraph(&text).contains("VERDICT:");
     // A message with pictures is answered by saying what arrived, and changes nothing.
     let pictures = pictures_of(params);
-    let edit =
-        pictures.is_empty() && !flow && !wants_message && !wants_verdict && (build.is_some() || wants_edit(&text));
+    // So is one with anything else attached, and one that is a command of the agent's own.
+    let given = given_of(params);
+    let command = command_of(params);
+    let edit = pictures.is_empty()
+        && given.is_empty()
+        && command.is_none()
+        && !flow
+        && !wants_message
+        && !wants_verdict
+        && (build.is_some() || wants_edit(&text));
     let known = agent.sessions.lock().unwrap().get(&session).cloned();
     let folder = known.as_ref().map(|s| s.folder.clone()).unwrap_or_default();
     let asks = known.as_ref().is_none_or(|s| s.mode != "auto");
@@ -734,9 +858,23 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
         }
     });
 
-    let mut answer = if !pictures.is_empty() {
-        let what = if pictures.len() == 1 { "one picture".to_string() } else { format!("{} pictures", pictures.len()) };
-        format!("I see {what}: {}. Nothing was changed.", pictures.join(", "))
+    let mut answer = if !pictures.is_empty() || !given.is_empty() {
+        let mut said = Vec::new();
+        if !pictures.is_empty() {
+            let what =
+                if pictures.len() == 1 { "one picture".to_string() } else { format!("{} pictures", pictures.len()) };
+            said.push(format!("I see {what}: {}.", pictures.join(", ")));
+        }
+        if !given.is_empty() {
+            said.push(format!("I was given: {}.", given.join("; ")));
+        }
+        format!("{} Nothing was changed.", said.join(" "))
+    } else if let Some((name, input)) = command {
+        if input.is_empty() {
+            format!("That was the command {name}, with nothing after it. Nothing was changed.")
+        } else {
+            format!("That was the command {name}, with: {input}. Nothing was changed.")
+        }
     } else if let Some(said) = tool_said {
         said
     } else if asked.contains("which tool servers") {

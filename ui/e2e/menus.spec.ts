@@ -103,7 +103,7 @@ test.describe('The context menu itself', () => {
     await rightClick(treeRow(app, 'rateLimit.ts'));
     await expect(menu(app)).toHaveAccessibleName(DEMO_FILE);
     expect(await shape(app)).toBe(
-      'Open | New file… New folder… | Rename… | Copy the path Copy the path from the project | Fold every folder | Delete…',
+      'Open | New file… New folder… | Rename… | Copy the path Copy the path from the project | Add to your message | Fold every folder | Delete…',
     );
     expect(await systemMenuShown(app)).toBe(false);
     // A Mac selects the word under a right click; on the name of a file that mark says nothing and is taken away.
@@ -331,7 +331,7 @@ test.describe('The menus of the files and their tabs', () => {
     await rightClick(app.tab('package.json'));
     await expect(menu(app)).toHaveAccessibleName('package.json');
     expect(await shape(app)).toBe(
-      'Save | Copy the path Copy the path from the project | ' +
+      'Save | Copy the path Copy the path from the project | Add to your message | ' +
         'Close Close the others Close the ones to the right Close the saved ones Close all',
     );
     await expect(item(app, 'Save')).toHaveAccessibleDescription('Nothing to save');
@@ -469,7 +469,9 @@ test.describe('The menu of the code', () => {
 
     await rightClick(line(app, 5), pastTheText);
     await expect(menu(app)).toHaveAccessibleName(`Code of ${DEMO_FILE}`);
-    expect(await shape(app)).toBe(`Cut Copy Paste Select all | Ask ${AGENT} about this line | Find…`);
+    expect(await shape(app)).toBe(
+      `Cut Copy Paste Select all | Ask ${AGENT} about this line | Find… Find in the project…`,
+    );
     await item(app, 'Paste').click();
     await expect(line(app, 5)).toHaveText('// pasted from the menu');
     await expect(app.notSaved).toBeVisible();
@@ -513,7 +515,7 @@ test.describe('The menu of the code', () => {
     // On a line the agent wrote: the line, and what the agent wrote in the file.
     await rightClick(app.editor.getByText(AGENT_LINE.trim()), pastTheText);
     expect(await shape(app)).toBe(
-      `Keep what ${AGENT} wrote in this file | Cut Copy Paste Select all | Ask ${AGENT} about this line | Find… | ` +
+      `Keep what ${AGENT} wrote in this file | Cut Copy Paste Select all | Ask ${AGENT} about this line | Find… Find in the project… | ` +
         `Undo what ${AGENT} wrote in this file`,
     );
     await item(app, `Ask ${AGENT} about this line`).click();
@@ -619,7 +621,9 @@ test.describe('The menus of the conversation and the terminal', () => {
 
     await rightClick(screen, { x: 300, y: 120 });
     await expect(menu(app)).toHaveAccessibleName('Terminal');
-    expect(await shape(app)).toBe('New terminal | Copy Paste Select all | Clear | Close this terminal');
+    expect(await shape(app)).toBe(
+      'New terminal | Copy Paste Select all | Add the output to your message | Clear | Close this terminal',
+    );
     await expect(item(app, 'Copy')).toHaveAccessibleDescription('Nothing is selected');
     await item(app, 'Paste').click();
     // What is pasted is typed to the shell; Enter is the user's.

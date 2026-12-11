@@ -26,6 +26,9 @@ pub fn open(app: &AppHandle) -> tauri::Result<()> {
         .background_color(Color(0x0f, 0x11, 0x15, 0xff))
         // How the interface knows it runs inside the app, and its key to the things only the app can do.
         .initialization_script(format!("window.__AE_SHELL__ = Object.freeze({{ key: \"{}\" }});", shell.key))
+        // Files dragged in from outside go to the page, which takes them into a message. The app's own
+        // handler would keep them for itself, and nothing here listens to what it would say.
+        .disable_drag_drop_handler()
         // The window shows the interface and nothing else. A link that leaves it goes to the browser.
         .on_navigation(move |url| {
             if links::is_own(url, &own) || url.scheme() == "about" {

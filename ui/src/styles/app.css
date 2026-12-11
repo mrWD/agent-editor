@@ -952,6 +952,11 @@ textarea::placeholder {
   color: var(--text);
 }
 .tab button.open {
+  /* The icon, the name and what follows stand in one row, each in the middle of it:
+     as plain text the icon stood on the line of the letters, above their middle, and touched the name. */
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   height: 32px;
   padding: 0;
   border: 0;
@@ -959,6 +964,39 @@ textarea::placeholder {
   color: inherit;
   font-family: var(--mono);
   font-size: 13px;
+}
+/* The folder of a file whose name another open file has too, in front of the name. */
+.tab .tab-where {
+  color: var(--text-3);
+}
+/* The tip of a tab: the whole path, under the tab, over everything else. */
+.tab-tip {
+  position: fixed;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: calc(100vw - 16px);
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+.tab-tip .path {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+.tab-tip .soft {
+  color: var(--text-2);
+  font-size: 12px;
+}
+.tab .unsaved-dot {
+  margin-left: 1px;
 }
 .tab button.close {
   display: flex;
@@ -6303,6 +6341,149 @@ button.picked-source:hover {
   gap: 6px;
 }
 
+/* ---------- What goes with a message besides pictures ---------- */
+
+/* Each thing that waits above the message box, and each that was sent, is one small card: what it is, how much of it. */
+.attached {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.attached li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 4px 3px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.attached .name {
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.attached .more {
+  min-width: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+.attached.waiting .out {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 15px;
+  line-height: 1;
+}
+.attached.waiting .out:hover {
+  background: var(--pressed);
+  color: var(--text);
+}
+.attached.sent {
+  justify-content: flex-end;
+  margin: 4px 0 2px;
+}
+.attached.sent li {
+  padding: 3px 8px;
+}
+/* What opens when pressed is underlined, the way a file named in the conversation is. */
+.attached.sent a.name,
+.attached.sent button.name {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  cursor: pointer;
+}
+.attached.sent a.name:hover,
+.attached.sent button.name:hover {
+  text-decoration-color: var(--text-2);
+}
+/* The box to type in, with the list "@" and "/" open standing over it. */
+.composer .box {
+  position: relative;
+  display: flex;
+}
+/* Something is held over the box that a drop would add to the message. */
+.composer.aimed textarea {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.picker {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 30;
+  max-height: 264px;
+  margin: 0;
+  padding: 5px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+.picker li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: default;
+}
+/* One line is marked at a time: the one Enter would take, which the pointer moves too. */
+.picker li[aria-selected='true'] {
+  background: var(--pressed);
+}
+.picker li.tall {
+  align-items: baseline;
+}
+.picker li.tall .hint {
+  white-space: normal;
+}
+.picker .what {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.picker .hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
 /* ---------- Race ---------- */
 
 /* Home: sending a task to several agents, and the mark of a task that races. */
@@ -7240,14 +7421,28 @@ button.picked-source:hover {
   color: var(--text);
   font-weight: 600;
 }
+/* The number of a step is a box of its own, in front of the row. A list's own number is placed by
+   the first line of text in the step, and where a step begins with a button that line is inside
+   the button: the number was drawn over its edge. */
 .connect-steps {
   display: grid;
   gap: 10px;
   margin: 0;
-  padding-left: 22px;
+  padding: 0;
+  list-style: none;
+  counter-reset: connect-step;
 }
-.connect-steps li::marker {
+.connect-steps > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 8px;
+  counter-increment: connect-step;
+}
+.connect-steps > li::before {
+  content: counter(connect-step) '.';
   color: var(--text-2);
+  font-variant-numeric: tabular-nums;
 }
 .connect-more summary {
   width: fit-content;
@@ -9052,4 +9247,328 @@ button.issue-open:hover {
 }
 .field.limit-own {
   width: 72px;
+}
+/* Git started in a folder that had none, and a remote connected: what will happen, said before the press. */
+.git-start {
+  max-width: 640px;
+}
+.git-start .btn {
+  margin-top: 6px;
+}
+.git-start-refusal {
+  color: var(--text);
+}
+.git-start-ignore label {
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.git-remote-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  overflow-wrap: anywhere;
+}
+.git-remote-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.git-remote-form .field {
+  width: 100%;
+  min-width: 0;
+  font-size: 12px;
+}
+.git-remote-found {
+  font-size: 13px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.git-remote-found.good {
+  color: var(--green);
+}
+.git-remote-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.git-remote-github {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+  gap: 6px;
+}
+
+/* ---------- Find in the whole project, beside the code ---------- */
+
+/* Three choices now stand in the head of the files. They stand closer together, and in a pane
+   too narrow for all of it the title gives way before they do. */
+.files-head {
+  gap: 2px;
+}
+.files-head .pane-title {
+  min-width: 0;
+  margin-right: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.seg.icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+}
+.find {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  padding: 0 2px;
+  font-size: 13px;
+}
+.find-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+}
+.find-box {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--ground-deep);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.find-box::placeholder {
+  font-family: var(--sans);
+  color: var(--text-3);
+}
+.find-box:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+.find-box[aria-invalid='true'] {
+  border-color: var(--red);
+}
+/* The three ways of reading what is typed: a switch each, lit when it is on. */
+.find-switch {
+  flex: 0 0 auto;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.find-switch::before {
+  content: attr(data-sign);
+}
+.find-switch:hover {
+  color: var(--text);
+}
+.find-switch[aria-pressed='true'] {
+  background: var(--pressed);
+  color: var(--accent);
+}
+.find .seg[aria-expanded='true'] {
+  background: var(--pressed);
+  color: var(--text);
+}
+.find-problem,
+.find-summary,
+.find-hint,
+.find-note,
+.find-ask,
+.find-told {
+  margin: 0;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+.find-problem {
+  color: var(--red);
+}
+.find-hint {
+  color: var(--text-3);
+}
+.find-hint.foot {
+  padding-bottom: 8px;
+}
+.find-summary:empty {
+  display: none;
+}
+.find-note,
+.find-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--raised);
+}
+.find-ask {
+  color: var(--text);
+}
+.find-ask .mono {
+  overflow-wrap: anywhere;
+}
+.find-told {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.find-told p,
+.find-told ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.find-told ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+.find-tree {
+  display: flex;
+  flex-direction: column;
+}
+.find-file,
+.find-match {
+  border-radius: 4px;
+  outline: none;
+  cursor: default;
+}
+.find-line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 0 6px;
+  border-radius: 4px;
+  color: var(--text-2);
+}
+.find-match > .find-line {
+  padding-left: 26px;
+}
+.find-file > .find-line {
+  color: var(--text);
+}
+.find-file:hover > .find-line,
+.find-match:hover > .find-line {
+  background: var(--raised);
+  color: var(--text);
+}
+/* The row the keyboard is on. */
+.find-file:focus-visible > .find-line,
+.find-match:focus-visible > .find-line {
+  background: var(--pressed);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.find-file[aria-expanded='true'] .tree-twisty {
+  transform: rotate(90deg);
+}
+.find-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.find-folder {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.find-count,
+.find-at {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+.find-count {
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 9px;
+  background: var(--veil-3);
+  color: var(--text-2);
+  text-align: center;
+}
+.find-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.find-text mark {
+  border-radius: 2px;
+  background: var(--selection);
+  color: var(--text);
+}
+/* What can be done with a row lies over its end, and shows when the row is pointed at or has the keyboard. */
+.find-actions {
+  position: absolute;
+  top: 1px;
+  right: 2px;
+  display: flex;
+  gap: 2px;
+  padding-left: 6px;
+  background: var(--raised);
+  opacity: 0;
+}
+.find-file:hover .find-actions,
+.find-match:hover .find-actions,
+.find-file:focus-visible .find-actions,
+.find-match:focus-visible .find-actions {
+  opacity: 1;
+}
+.find-file:focus-visible .find-actions,
+.find-match:focus-visible .find-actions {
+  background: var(--pressed);
+}
+@media (hover: none) {
+  .find-actions {
+    opacity: 1;
+  }
+}
+.find-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+}
+.find-actions button:hover {
+  background: var(--line-strong);
+  color: var(--text);
 }

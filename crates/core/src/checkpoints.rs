@@ -154,8 +154,12 @@ impl Manager {
         let root = PathBuf::from(&task.cwd);
         // Where the branch left its base: by the name the task remembers, else the usual ones.
         let start_of = |tip: &str| -> Result<String> {
-            let base = gitops::resolve_base(&root, task.base_branch.as_deref())
-                .ok_or_else(|| anyhow!("The branch this task started from is not known"))?;
+            let Some(base) = gitops::resolve_base(&root, task.base_branch.as_deref()) else {
+                // A repository that was started a few commits ago has no branch it left:
+                // its commits are compared with the nothing that was there before them.
+                return gitops::before_first_commit(&root, tip)
+                    .ok_or_else(|| anyhow!("The branch this task started from is not known"));
+            };
             gitops::common_start(&root, &base, tip)
                 .ok_or_else(|| anyhow!("Could not find where this branch left {base}"))
         };

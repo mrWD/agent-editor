@@ -13,10 +13,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+/// How many commits of a branch are listed, newest first.
+const LISTED_COMMITS: usize = 50;
+
 /// Files larger than this are listed but not shown line by line.
 const MAX_DIFF_BYTES: u64 = 2 * 1024 * 1024;
 
-fn command(root: &Path) -> Command {
+pub(crate) fn command(root: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -33,12 +36,12 @@ fn command(root: &Path) -> Command {
     command
 }
 
-fn run(root: &Path, args: &[&str]) -> Result<Output> {
+pub(crate) fn run(root: &Path, args: &[&str]) -> Result<Output> {
     command(root).args(args).output().context("Could not run git. Is it installed?")
 }
 
 /// Runs git and returns what it printed, or its complaint as the error.
-fn git(root: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String> {
     let output = run(root, args)?;
     if !output.status.success() {
         bail!("{}", complaint(&output));
@@ -46,7 +49,7 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn complaint(output: &Output) -> String {
+pub(crate) fn complaint(output: &Output) -> String {
     let text = String::from_utf8_lossy(&output.stderr);
     let text = text.trim();
     let text =
@@ -290,8 +293,19 @@ fn status_paths(root: &Path) -> Result<Vec<(String, bool)>> {
     Ok(paths)
 }
 
+/// The tree with nothing in it: what a repository without a first commit is compared with.
+fn empty_tree(root: &Path) -> Result<String> {
+    // Asked of git, not written here: its name depends on how the repository names its objects.
+    Ok(git(root, &["hash-object", "-t", "tree", "--stdin"])?.trim().to_string())
+}
+
 fn tracked_diffs(root: &Path, path: Option<&str>) -> Result<Vec<FileDiff>> {
-    let mut args = vec!["diff", "HEAD", "--no-color", "--no-ext-diff", "--no-renames", "-U3", "--"];
+    // Before the first commit there is no HEAD to compare with: whatever git was told about is new.
+    let from = match rev(root, "HEAD") {
+        Some(_) => "HEAD".to_string(),
+        None => empty_tree(root)?,
+    };
+    let mut args = vec!["diff", &from, "--no-color", "--no-ext-diff", "--no-renames", "-U3", "--"];
     if let Some(path) = path {
         args.push(path);
     }
@@ -370,6 +384,10 @@ pub struct BranchState {
     pub base_ahead: usize,
     /// The name of the remote, when the repository has one.
     pub remote: Option<String>,
+    /// Where that remote is, as it is written in the configuration but without a name or password.
+    pub remote_address: Option<String>,
+    /// True before the first commit: there is nothing yet to put a file back to.
+    pub no_commits: bool,
     pub not_pushed: usize,
     pub files: Vec<ChangedFile>,
     /// The commits of this branch, newest first.
@@ -381,7 +399,7 @@ fn rev(root: &Path, name: &str) -> Option<String> {
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn current_branch(root: &Path) -> Option<String> {
+pub(crate) fn current_branch(root: &Path) -> Option<String> {
     let name = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()?;
     let name = name.trim();
     (!name.is_empty()).then(|| name.to_string())
@@ -392,6 +410,14 @@ fn remote(root: &Path) -> Option<String> {
     let text = git(root, &["remote"]).ok()?;
     let names: Vec<&str> = text.lines().map(str::trim).filter(|n| !n.is_empty()).collect();
     names.iter().find(|n| **n == "origin").or(names.first()).map(|n| n.to_string())
+}
+
+/// Where a remote is, as the configuration has it, with any name or password taken out:
+/// what is shown must never carry a secret.
+pub fn remote_address(root: &Path, name: &str) -> Option<String> {
+    let address = git(root, &["config", "--get", &format!("remote.{name}.url")]).ok()?;
+    let address = address.trim();
+    (!address.is_empty()).then(|| crate::gitstart::without_secrets(address))
 }
 
 /// The commit a working copy is on, by its whole name. `None` in a folder without git or without a commit.
@@ -426,11 +452,16 @@ fn count(root: &Path, range: &str) -> usize {
 }
 
 fn commits(root: &Path, base: Option<&str>) -> Result<Vec<Commit>> {
+    // A repository that was only just started has none, and git would call asking an error.
+    if rev(root, "HEAD").is_none() {
+        return Ok(Vec::new());
+    }
     let range = match base {
         Some(base) => format!("{base}..HEAD"),
         None => "HEAD".to_string(),
     };
-    let text = git(root, &["log", "--max-count=50", "--format=%H%x1f%h%x1f%s%x1f%an%x1f%at", &range])?;
+    let most = format!("--max-count={LISTED_COMMITS}");
+    let text = git(root, &["log", &most, "--format=%H%x1f%h%x1f%s%x1f%an%x1f%at", &range])?;
 
     // A commit is pushed when the branch on the remote already has it.
     let branch = current_branch(root);
@@ -463,11 +494,14 @@ fn commits(root: &Path, base: Option<&str>) -> Result<Vec<Commit>> {
 pub fn state(root: &Path, remembered_base: Option<&str>) -> Result<BranchState> {
     let base = resolve_base(root, remembered_base);
     let commits = commits(root, base.as_deref())?;
+    let remote = remote(root);
     Ok(BranchState {
         branch: current_branch(root),
         base_ahead: base.as_deref().map(|base| count(root, &format!("HEAD..{base}"))).unwrap_or(0),
         base,
-        remote: remote(root),
+        remote_address: remote.as_deref().and_then(|name| remote_address(root, name)),
+        remote,
+        no_commits: rev(root, "HEAD").is_none(),
         not_pushed: commits.iter().filter(|c| !c.pushed).count(),
         files: changes(root)?,
         commits,
@@ -536,7 +570,7 @@ pub fn commit(root: &Path, message: &str, picks: &[Pick], amend: bool) -> Result
 pub fn push(root: &Path) -> Result<()> {
     let branch = current_branch(root).context("This working copy is on no branch, so there is nothing to push")?;
     let remote = remote(root)
-        .context("This project has no remote to push to. Add one with `git remote add origin <address>`.")?;
+        .context("This project has no remote to push to. Connect a remote repository in the Changes view first.")?;
     git(root, &["push", "-q", "-u", &remote, &branch])?;
     Ok(())
 }
@@ -566,6 +600,11 @@ pub fn revert_commit(root: &Path, hash: &str) -> Result<Commit> {
 
 /// Puts a file back as it is in the last commit. A file the commit does not have is removed.
 pub fn revert_file(root: &Path, path: &str) -> Result<()> {
+    // Before the first commit "as it is in the last commit" would mean "gone", for every file
+    // of the folder: nothing here was made by the task, so nothing is removed.
+    if rev(root, "HEAD").is_none() {
+        bail!("There is no commit yet to put {path} back to. Make the first commit; after it a file can be reverted.");
+    }
     if succeeds(root, &["cat-file", "-e", &format!("HEAD:{path}")]) {
         git(root, &["checkout", "-q", "HEAD", "--", path])?;
     } else {
@@ -580,6 +619,9 @@ pub fn revert_file(root: &Path, path: &str) -> Result<()> {
 
 /// Takes back one change of a file and leaves its other changes.
 pub fn revert_change(root: &Path, path: &str, index: usize) -> Result<()> {
+    if rev(root, "HEAD").is_none() {
+        return revert_file(root, path);
+    }
     let diff = file_diff(root, path)?;
     if diff.header.is_empty() || diff.hunks.len() <= 1 {
         return revert_file(root, path);
@@ -777,6 +819,15 @@ fn no_identity(error: anyhow::Error) -> anyhow::Error {
         );
     }
     error
+}
+
+/// The point before the first commit of a young repository: the tree with nothing in it, when
+/// `tip` has no more commits behind it than the list of commits shows. A branch with no base
+/// to compare with is then compared with that, so its commits show everything they brought.
+/// `None` for a longer history: comparing a whole old project with nothing helps nobody.
+pub fn before_first_commit(root: &Path, tip: &str) -> Option<String> {
+    let behind = count(root, tip);
+    (1..=LISTED_COMMITS).contains(&behind).then(|| empty_tree(root).ok()).flatten()
 }
 
 /// The newest commit two commits both come from.
@@ -981,6 +1032,22 @@ pub fn find_commits(root: &Path, remembered_base: Option<&str>, query: &str, lim
     found
 }
 
+/// The newest commits the working copy stands on, the task's own first and the project's before
+/// them: a short list to pick one from. Empty in a folder without git or without a commit.
+pub fn recent_commits(root: &Path, remembered_base: Option<&str>, limit: usize) -> Vec<FoundCommit> {
+    if limit == 0 || rev(root, "HEAD").is_none() {
+        return Vec::new();
+    }
+    let base = resolve_base(root, remembered_base);
+    let on_branch = branch_commits(root, base.as_deref());
+    let count = format!("--max-count={limit}");
+    git(root, &["log", FOUND_FORMAT, &count, "HEAD", "--"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| parse_found(line, &on_branch))
+        .collect()
+}
+
 /// The patch of one commit, compared with the commit before it. A merge is
 /// compared with the branch it was merged into; the first commit of a
 /// repository adds everything it holds.
@@ -1033,6 +1100,74 @@ pub fn show_commit(root: &Path, remembered_base: Option<&str>, id: &str) -> Resu
         .collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(ShownCommit { commit, body, files })
+}
+
+/// A commit in a few words, for naming it to an agent: its whole id, the short one and its first line.
+pub fn commit_brief(root: &Path, id: &str) -> Result<(String, String, String)> {
+    let hash = commit_named(root, id)?;
+    let text = git(root, &["log", "-1", "--format=%h%x1f%s", &hash, "--"])?;
+    let (short, subject) =
+        text.lines().next().and_then(|line| line.split_once('\x1f')).context("The commit cannot be read")?;
+    Ok((hash, short.to_string(), subject.to_string()))
+}
+
+/// Everything a task changed so far, as text to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchSoFar {
+    pub text: String,
+    /// How many files it is about.
+    pub files: usize,
+    /// True when the end was left out to keep within the size asked for.
+    pub cut: bool,
+}
+
+/// What the working copy holds that the branch it started from does not: the commits of the task's own
+/// branch and what is not committed, as one patch, with the new files git does not know yet after it.
+/// Without a branch to compare with, it is what differs from the last commit. Longer than `limit` bytes,
+/// it is cut at the end of a line and says so, with the command that shows all of it.
+pub fn patch_so_far(root: &Path, remembered_base: Option<&str>, limit: usize) -> Result<PatchSoFar> {
+    let from = resolve_base(root, remembered_base)
+        .and_then(|base| fork_point(root, &base))
+        .unwrap_or_else(|| "HEAD".to_string());
+    let mut text = git(root, &["diff", &from, "--no-color", "--no-ext-diff", "-U3", "--"])?;
+    let mut files = text.lines().filter(|line| line.starts_with("diff --git ")).count();
+    for (path, untracked) in status_paths(root)? {
+        if !untracked {
+            continue;
+        }
+        files += 1;
+        let diff = untracked_diff(root, &path);
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!("new file, not added to git yet: {path}\n"));
+        if diff.binary {
+            text.push_str("(not text, or too large to show)\n");
+        }
+        for line in diff.hunks.iter().flat_map(|hunk| &hunk.lines) {
+            text.push('+');
+            text.push_str(&line.text);
+            text.push('\n');
+        }
+    }
+    let whole = text.len();
+    let cut = whole > limit;
+    if cut {
+        let mut end = limit;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        // The last line that is whole.
+        let end = text[..end].rfind('\n').map_or(end, |at| at + 1);
+        text.truncate(end);
+        let short: String = from.chars().take(12).collect();
+        text.push_str(&format!(
+            "\n(The rest is left out: the changes are {} KB and {} KB of them are here. `git diff {short}` shows all of them.)\n",
+            whole.div_ceil(1024),
+            end.div_ceil(1024)
+        ));
+    }
+    Ok(PatchSoFar { text, files, cut })
 }
 
 /// What one commit changed in one file, line by line.
@@ -1297,6 +1432,46 @@ mod tests {
         // Looking for commits takes no lock and changes nothing.
         assert!(!dir.join(".git/index.lock").exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_repository_without_a_first_commit_shows_everything_as_new_and_takes_the_first_commit() {
+        let dir = std::env::temp_dir().join(format!("ae-gitops-unborn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::paths::real_path(&dir).unwrap();
+        std::fs::write(dir.join("told.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "three\n").unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]).unwrap();
+        git(&dir, &["config", "user.name", "Test"]).unwrap();
+        git(&dir, &["config", "user.email", "test@example.com"]).unwrap();
+        // One file git was told about in a terminal, one it never heard of: both are new.
+        git(&dir, &["add", "told.txt"]).unwrap();
+
+        let before = state(&dir, None).unwrap();
+        assert!(before.no_commits && before.commits.is_empty());
+        assert_eq!((before.branch.as_deref(), before.base.as_deref(), before.not_pushed), (Some("main"), None, 0));
+        let listed: Vec<(&str, &str, usize)> =
+            before.files.iter().map(|f| (f.path.as_str(), f.kind, f.added)).collect();
+        assert_eq!(listed, [("new.txt", "added", 1), ("told.txt", "added", 2)]);
+        assert_eq!(file_diff(&dir, "told.txt").unwrap().hunks[0].lines.len(), 2);
+
+        // Nothing is removed by a revert while there is no commit to go back to.
+        assert!(revert_file(&dir, "new.txt").unwrap_err().to_string().contains("no commit yet"));
+        assert!(revert_change(&dir, "told.txt", 0).is_err());
+        assert!(dir.join("new.txt").is_file() && dir.join("told.txt").is_file());
+        assert!(before_first_commit(&dir, "HEAD").is_none(), "there is no commit to stand before");
+
+        let made = commit(&dir, "Start", &[Pick { path: "told.txt".into(), changes: None }], false).unwrap();
+        assert_eq!(made.subject, "Start");
+        let after = state(&dir, None).unwrap();
+        assert!(!after.no_commits);
+        assert_eq!((after.commits.len(), after.files.len(), after.files[0].path.as_str()), (1, 1, "new.txt"));
+        // The commits of a young repository are compared with the nothing before them.
+        let nothing = before_first_commit(&dir, "HEAD").unwrap();
+        let brought = changes_between(&dir, &nothing, "HEAD").unwrap();
+        assert_eq!(brought.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["told.txt"]);
+        assert!(undo_commit(&dir, &made.hash).unwrap_err().to_string().contains("first commit"));
     }
 
     #[test]

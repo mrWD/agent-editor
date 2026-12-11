@@ -495,7 +495,8 @@ test.describe('Moving files and folders in the tree', () => {
     expect(here('src/README.md')).toBe(true);
     expect(here('README.md')).toBe(false);
     // Its tab followed it, with what was typed; the conversation says what happened, as for a rename.
-    await expect(app.tab('README.md')).toHaveAttribute('title', /^src\/README\.md/);
+    await app.tab('README.md').hover();
+    await expect(app.page.getByRole('tooltip')).toContainText('src/README.md');
     expect(readIn(folder, 'src/README.md')).toContain('# Shop moved');
     await expect(app.activities.filter({ hasText: 'renamed' })).toContainText('src/README.md');
     // The drop was not a click: the folder it landed on is still open.

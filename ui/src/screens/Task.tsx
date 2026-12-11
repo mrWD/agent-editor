@@ -15,9 +15,23 @@ import {
   type JSX,
 } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
-import { RACE_VIEW, taskHref, VIEWS, type View } from '../app/router';
+import { go, RACE_VIEW, taskHref, VIEWS, type View } from '../app/router';
 import { AgentPane } from '../components/AgentPane';
 import { FileIcon } from '../components/FileIcon';
+import { createTabTip } from '../components/TabTip';
+import { foldersToName } from '../core/tabNames';
+import { FindPanel } from '../components/FindPanel';
+import {
+  findOf,
+  findRequest,
+  folderGlob,
+  isFindKey,
+  searchNow,
+  seedOf,
+  setFind,
+  showFind,
+  takeFindRequest,
+} from '../core/find';
 import { SideGrip } from '../components/SideGrip';
 import { foldSide, setSideOpen, sideOfKey, sideOpen, sideToggleId, sideWidth } from '../core/layout';
 import { IndentStatus } from '../components/IndentStatus';
@@ -92,6 +106,7 @@ import { codeMenu } from '../menus/code';
 import { changedItems, groundItems, tabItems, treeItems, type TreeDoes } from '../menus/files';
 import { leftToSystem, showMenu } from '../menus/show';
 import { shellItems } from '../menus/terminal';
+import { addWaiting, aimAt, aimedAt } from '../components/Attached';
 
 // The terminal is fetched the first time it is opened.
 const TerminalView = lazy(() => import('../components/Terminal').then((module) => ({ default: module.TerminalView })));
@@ -110,6 +125,9 @@ const viewNames: Record<View, string> = {
 const notBuilt: Partial<Record<View, { milestone: string; what: string }>> = {
   map: { milestone: 'M7', what: 'Diagrams of the code this task touches.' },
 };
+
+/** The keys that ask for the search of the whole project, as the user reads them. */
+const findKeys = onMac ? '⇧⌘F' : 'Ctrl+Shift+F';
 
 const baseName = (path: string) => path.split('/').pop() ?? path;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -191,6 +209,8 @@ function FileTree(props: {
   onGone: (paths: string[]) => void;
   /** What the code view does with the agent's lines of a file, for the menu of a file. */
   review: FileReviewing;
+  /** Shows the search of the whole project, set to look in one folder. */
+  onFindIn: (folder: string) => void;
 }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
   const taskId = props.task.info.id;
@@ -280,6 +300,17 @@ function FileTree(props: {
   const projectName = () =>
     state.projects.find((project) => project.id === props.task.info.projectId)?.name ?? 'Project';
 
+  // The folder is watched from the first moment, and what is on show is read once more when the
+  // watch stands. Nobody hears what is made between the first reading and that moment, and
+  // where every folder has a watch of its own nothing later would tell of it either.
+  const watchThenRead = () =>
+    void watchFiles(taskId, openOnes())
+      .catch(() => {})
+      .then(() => {
+        // A folder whose first reading is still on its way is read again as well: that reading may be the older one.
+        for (const path of Object.keys(folders)) void reload(path);
+      });
+
   onMount(() => {
     void load('');
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
@@ -293,12 +324,10 @@ function FileTree(props: {
       }
       // The connection was gone for a while: the core has to be told again what is on show here,
       // and what happened meanwhile was not heard.
-      if (event.event === 'link.open') {
-        void watchFiles(taskId, openOnes()).catch(() => {});
-        reloadAll();
-      }
+      if (event.event === 'link.open') watchThenRead();
     });
     onCleanup(stop);
+    watchThenRead();
     // The core watches the task's folder for as long as its files are on show in some window.
     onCleanup(() => void unwatchFiles(taskId).catch(() => {}));
   });
@@ -311,6 +340,8 @@ function FileTree(props: {
         const told = setTimeout(() => void watchFiles(taskId, openOnes()).catch(() => {}), 150);
         onCleanup(() => clearTimeout(told));
       },
+      // The first telling is not held back: it is what starts the watch.
+      { defer: true },
     ),
   );
 
@@ -398,7 +429,11 @@ function FileTree(props: {
     anyOpen,
     keep: (path) => props.review.keep(path),
     undo: (path) => props.review.undo(path),
+    findIn: (folder) => props.onFindIn(folder),
   };
+  /** A file or a folder goes with the message that is being written to the task's agent. */
+  const toMessage = (entry: TreeEntry) =>
+    void addWaiting(taskId, { kind: 'path', path: entry.path, folder: entry.isDir });
   const menuAbout = (path: string) => ({
     cwd: props.task.info.cwd,
     review: { agentLines: reviewed(path)?.agentLines ?? 0, dirty: props.review.dirty(path), agentName: agentName() },
@@ -454,6 +489,13 @@ function FileTree(props: {
     return under.closest<HTMLElement>('[data-folder]')?.dataset.folder ?? '';
   };
 
+  /**
+   * Whether this point of the screen is on the box a message to the task's agent is written in.
+   * A task worked on by hand has no such box on screen.
+   */
+  const overMessageBox = (x: number, y: number): boolean =>
+    document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-message-box]')?.dataset.messageBox === taskId;
+
   /** A row was pressed: if the pointer goes on with the button down, the row is dragged. */
   const press = (event: PointerEvent, entry: TreeEntry) => {
     // A finger scrolls the tree; only a mouse or a pen drags.
@@ -469,6 +511,15 @@ function FileTree(props: {
         window.getSelection()?.removeAllRanges();
       }
       setDragged({ entry, x: moved.clientX, y: moved.clientY });
+      // Held over the message box, the drop adds the row to the message: nothing is moved.
+      const onMessage = overMessageBox(moved.clientX, moved.clientY);
+      aimAt(onMessage ? taskId : null);
+      if (onMessage) {
+        clearTimeout(opens);
+        waitsOn = null;
+        setDropAt(null);
+        return;
+      }
       const folder = folderUnder(moved.clientX, moved.clientY);
       const lands = folder !== null && canMoveInto(entry.path, folder) ? folder : null;
       setDropAt(lands);
@@ -498,10 +549,11 @@ function FileTree(props: {
       document.body.classList.remove('tree-dragging');
       setDragged(null);
       setDropAt(null);
+      aimAt(null);
       stopDrag = undefined;
     };
     const drop = () => {
-      const [was, lands] = [dragged(), dropAt()];
+      const [was, lands, onMessage] = [dragged(), dropAt(), aimedAt() === taskId];
       end();
       if (!was) return;
       // The press that ends a drag is not a click on the row it started from.
@@ -511,7 +563,8 @@ function FileTree(props: {
       };
       window.addEventListener('click', swallow, { capture: true, once: true });
       setTimeout(() => window.removeEventListener('click', swallow, true), 0);
-      if (lands !== null) void moveInto(was.entry, lands);
+      if (onMessage) toMessage(was.entry);
+      else if (lands !== null) void moveInto(was.entry, lands);
     };
     const key = (pressed: KeyboardEvent) => {
       if (pressed.key !== 'Escape' || !dragged()) return;
@@ -611,7 +664,16 @@ function FileTree(props: {
                       class="tree-line"
                       classList={{ drop: entry.isDir && dropAt() === entry.path }}
                       onContextMenu={(event) =>
-                        showMenu(event, treeItems(entry, menuAbout(entry.path), menuDoes), entry.path)
+                        showMenu(
+                          event,
+                          // By hand there is nobody to write to, and no message for the file to go with.
+                          treeItems(
+                            entry,
+                            menuAbout(entry.path),
+                            isByHand(props.task) ? menuDoes : { ...menuDoes, attach: toMessage },
+                          ),
+                          entry.path,
+                        )
                       }
                     >
                       <button
@@ -877,6 +939,11 @@ type OpenFile = FileMeta & {
   saveProblem: string | null;
   /** The file changed on disk while it has unsaved edits here. */
   stale: boolean;
+  /**
+   * The user chose their own text over what is on disk ("Keep mine"), and which version on disk
+   * that was, once it has been read. That same version is not asked about a second time.
+   */
+  keptOver: { version: string | null } | null;
 };
 
 const blank: Omit<OpenFile, 'path' | 'language'> = {
@@ -891,6 +958,7 @@ const blank: Omit<OpenFile, 'path' | 'language'> = {
   saving: false,
   saveProblem: null,
   stale: false,
+  keptOver: null,
 };
 
 type BottomTab = 'terminal' | 'run' | 'problems';
@@ -1072,6 +1140,8 @@ function BottomPanel(props: { task: Task; shown: boolean }): JSX.Element {
                       shell={shell.termId}
                       onShell={(info) => shells.opened(shell.key, info)}
                       menu={() => shellMenu(shell.key)}
+                      // What it printed can go with a message, where there is an agent to write to.
+                      name={isByHand(props.task) ? undefined : () => shells.nameOf(shell)}
                     />
                   </div>
                 </Show>
@@ -1106,8 +1176,22 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
   const tabsId = createUniqueId();
 
   const [files, setFiles] = createStore<OpenFile[]>([]);
+  const tabFolders = createMemo(() => foldersToName(files.map((file) => file.path)));
+  const tabTip = createTabTip();
+  const tipOf = (file: OpenFile, index: number) => ({
+    id: `${tabsId}-tip-${index}`,
+    path: file.path,
+    dirty: file.dirty,
+  });
   const [current, setCurrent] = createSignal<string | null>(null);
-  const [listing, setListing] = createSignal<'all' | 'changed'>('all');
+  // A search that was left open is open again when the user comes back to the task.
+  const [listing, setListing] = createSignal<'all' | 'changed' | 'search'>(findOf(taskId).open ? 'search' : 'all');
+  const pickListing = (next: 'all' | 'changed' | 'search') => {
+    setListing(next);
+    if (findOf(taskId).open !== (next === 'search')) setFind(taskId, { open: next === 'search' });
+  };
+  /** Counts up each time the search is asked for, so its box takes the keyboard each time. */
+  const [findAsked, setFindAsked] = createSignal(0);
   const [problem, setProblem] = createSignal<string | null>(null);
   let editorEl: HTMLDivElement | undefined;
   let host: EditorHost | undefined;
@@ -1125,6 +1209,9 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
   const byPath = (path: string) => (file: OpenFile) => file.path === path;
   const fileAt = (path: string | null) => (path ? files.find((file) => file.path === path) : undefined);
   const shown = createMemo(() => fileAt(current()));
+
+  // The message box offers the open files first, and the problems of the one in front.
+  createEffect(() => setWork(taskId, { shown: current(), open: files.map((file) => file.path) }));
 
   /** Tells the rest of the interface what is being edited by hand. */
   const publish = () => {
@@ -1175,7 +1262,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       await lsp.format(path);
       snapshot = host?.snapshot(path) ?? snapshot;
       const result = await writeFile(taskId, path, snapshot.text, file.version);
-      setFiles(byPath(path), { version: result.file.version, stale: false });
+      setFiles(byPath(path), { version: result.file.version, stale: false, keptOver: null });
       host?.markSaved(path, snapshot.doc, result.review.runs);
       lsp.saved(path);
     } catch (error) {
@@ -1239,9 +1326,14 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         host.setRuns(path, review.runs);
       } else if (!now.dirty || force) {
         host.replaceFromDisk(path, disk.text, review.runs);
-        setFiles(byPath(path), { version: disk.version, stale: false, saveProblem: null });
+        setFiles(byPath(path), { version: disk.version, stale: false, saveProblem: null, keptOver: null });
+      } else if (now.keptOver && (now.keptOver.version === null || now.keptOver.version === disk.version)) {
+        // What is on disk is what the user already said to write over. Word of that change may come
+        // after the answer (the watch gathers for a moment), and anything else that has the file read
+        // again finds the same: asking a second time would take the answer back.
+        setFiles(byPath(path), 'keptOver', { version: disk.version });
       } else {
-        setFiles(byPath(path), 'stale', true);
+        setFiles(byPath(path), { stale: true, keptOver: null });
       }
     } catch {
       // The file is gone. A tab without edits of its own goes with it.
@@ -1283,6 +1375,32 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     setWork(taskId, { quote: { path, fromLine, toLine, text } });
     document.getElementById(`msg-${taskId}`)?.focus();
   };
+  /**
+   * Shows the search of the whole project beside the code, with the caret in its box. With
+   * something to look for, or a folder to look in, the search is made at once.
+   */
+  const openFind = (what: { query?: string; include?: string } = {}) => {
+    if (what.query !== undefined) setFind(taskId, { query: what.query });
+    if (what.include !== undefined) setFind(taskId, { include: what.include, naming: true });
+    pickListing('search');
+    setSideOpen('files', true);
+    setFindAsked(findAsked() + 1);
+    if (what.query !== undefined || (what.include !== undefined && findOf(taskId).query !== '')) void searchNow(taskId);
+  };
+  // The key that asks for the search, pressed anywhere in the task.
+  createEffect(
+    on(findRequest, () => {
+      const request = takeFindRequest(taskId);
+      if (!request) return;
+      // What is selected on one line is what to look for: in the code when the caret is there, else on the page.
+      const range = host?.view.hasFocus ? host.view.state.selection.main : null;
+      const selected = range
+        ? host!.view.state.sliceDoc(range.from, range.to)
+        : (window.getSelection()?.toString() ?? '');
+      openFind({ query: request.query ?? seedOf(selected) ?? undefined, include: request.include });
+    }),
+  );
+
   /** What the lists of files and the tabs borrow for their menus. */
   const reviewing: FileReviewing = { keep, undo, dirty: (path) => fileAt(path)?.dirty ?? false };
 
@@ -1323,6 +1441,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         save: (path) => void save(path),
         keep,
         undo,
+        findInProject: (query) => openFind({ query: query ?? undefined }),
       });
       // The editor gives itself the keyboard: that is what puts its caret back where it was.
       showMenu(event, items, label, { plain: true, at, giveBack: () => host?.focus() });
@@ -1431,16 +1550,26 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       >
         <div class="files-head">
           <h2 class="pane-title grow">Files</h2>
-          <button type="button" class="seg" aria-pressed={listing() === 'all'} onClick={() => setListing('all')}>
+          <button type="button" class="seg" aria-pressed={listing() === 'all'} onClick={() => pickListing('all')}>
             All
           </button>
           <button
             type="button"
             class="seg"
             aria-pressed={listing() === 'changed'}
-            onClick={() => setListing('changed')}
+            onClick={() => pickListing('changed')}
           >
             Changed{props.task.changed.length > 0 ? ` ${props.task.changed.length}` : ''}
+          </button>
+          <button
+            type="button"
+            class="seg icon"
+            aria-label="Find in the project"
+            aria-pressed={listing() === 'search'}
+            title={`Find in the project (${findKeys})`}
+            onClick={() => (listing() === 'search' ? pickListing('all') : openFind())}
+          >
+            <Icon.Search />
           </button>
           <button
             type="button"
@@ -1460,6 +1589,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
             onMoved={(moved) => void follow(moved)}
             onGone={(paths) => void drop(paths)}
             review={reviewing}
+            onFindIn={(folder) => openFind({ include: folderGlob(folder) })}
           />
         </div>
         <Show when={listing() === 'changed'}>
@@ -1469,6 +1599,17 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
             onOpen={(path) => void open(path)}
             onPutBack={(path) => void undo(path)}
             review={reviewing}
+          />
+        </Show>
+        <Show when={listing() === 'search'}>
+          <FindPanel
+            task={props.task}
+            shown={props.shown && sideOpen('files')}
+            focus={findAsked()}
+            unsaved={files.filter((file) => file.dirty).map((file) => file.path)}
+            onOpen={(path, line, column, length) => openInEditor(taskId, path, line, column, length)}
+            toEditor={() => host?.focus()}
+            saveAll={saveEverything}
           />
         </Show>
       </section>
@@ -1483,6 +1624,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         style={{ display: props.shown ? undefined : 'none' }}
       >
         <Show when={files.length > 0}>
+          <tabTip.Tip />
           <div class="tabs" role="group" aria-label="Open files">
             {/* A list of tabs may hold nothing but tabs, and each tab here has a Close button next to it.
                 So the list is an element of its own that owns the tabs by their ids. */}
@@ -1507,12 +1649,27 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                           agentName: agentName(),
                           uncommitted: Boolean(props.git.state()?.files.some((one) => one.path === file.path)),
                         },
-                        { save, close, keep, undo, showChanges: (path) => showChangesOf(taskId, path) },
+                        {
+                          save,
+                          close,
+                          keep,
+                          undo,
+                          showChanges: (path) => showChangesOf(taskId, path),
+                          // By hand there is nobody to write to.
+                          attach: isByHand(props.task)
+                            ? undefined
+                            : (path) => void addWaiting(taskId, { kind: 'path', path, folder: false }),
+                        },
                       ),
                       file.path,
                     )
                   }
                   {...middleClick(() => void close(file.path))}
+                  onPointerEnter={(event) =>
+                    event.pointerType === 'mouse' && tabTip.show(event.currentTarget, tipOf(file, index()))
+                  }
+                  onPointerLeave={tabTip.hide}
+                  onPointerDown={tabTip.hide}
                 >
                   <button
                     type="button"
@@ -1520,11 +1677,26 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                     role="tab"
                     id={`${tabsId}-${index()}`}
                     aria-selected={file.path === current()}
-                    title={file.dirty ? `${file.path} — not saved` : file.path}
+                    aria-describedby={
+                      tabTip.shown()?.id === `${tabsId}-tip-${index()}` ? `${tabsId}-tip-${index()}` : undefined
+                    }
                     onClick={() => setCurrent(file.path)}
+                    onFocus={(event) =>
+                      // Reached with the keyboard, the tab says its path at once; a click needs no telling.
+                      event.currentTarget.matches(':focus-visible') &&
+                      tabTip.show(event.currentTarget.parentElement!, tipOf(file, index()), 0)
+                    }
+                    onBlur={tabTip.hide}
+                    onKeyDown={(event) => event.key === 'Escape' && tabTip.hide()}
                   >
                     <FileIcon path={file.path} />
-                    {baseName(file.path)}
+                    <span>
+                      {/* Two open files of one name: each tab writes the folder of its file in front. */}
+                      <Show when={tabFolders()[file.path]}>
+                        {(folder) => <span class="tab-where">{folder()}</span>}
+                      </Show>
+                      {baseName(file.path)}
+                    </span>
                     <Show when={file.dirty}>
                       <span class="unsaved-dot" role="img" aria-label="not saved" />
                     </Show>
@@ -1532,7 +1704,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                   <button
                     type="button"
                     class="close"
-                    aria-label={`Close ${baseName(file.path)}`}
+                    aria-label={`Close ${tabFolders()[file.path] ? file.path : baseName(file.path)}`}
                     onClick={() => void close(file.path)}
                   >
                     <Icon.Close />
@@ -1596,7 +1768,12 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                     type="button"
                     class="btn small ghost"
                     onClick={() => {
-                      setFiles(byPath(file().path), { stale: false, version: null, saveProblem: null });
+                      setFiles(byPath(file().path), {
+                        stale: false,
+                        version: null,
+                        saveProblem: null,
+                        keptOver: { version: null },
+                      });
                       // Back to the code, so the next key press, such as the one that saves, lands there.
                       host?.focus();
                     }}
@@ -1813,6 +1990,19 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
     const onKey = (event: KeyboardEvent) => {
       // The first run covers the page: nothing behind it is to move unseen.
       if (!task() || onboardingOpen()) return;
+      // Find in the whole project, from anywhere in the task: the code, a terminal, the box of the conversation.
+      if (isFindKey(event, onMac)) {
+        event.preventDefault();
+        event.stopPropagation();
+        // Something lies over the task and has the keyboard: the search over everything, a tour.
+        // A search opened under it would take the keyboard where nobody sees it.
+        if (document.querySelector('[role="dialog"]')) return;
+        // The search stands beside the code: that view comes to the front, and its left side unfolds.
+        if (workOf(props.id).lookBack !== null) setWork(props.id, { lookBack: null });
+        if (props.view !== 'code') go(taskHref(props.id, 'code'));
+        showFind(props.id);
+        return;
+      }
       const typedInto = event.target instanceof Element ? event.target.closest('.terminal') : null;
       const side = sideOfKey(event, onMac, typedInto !== null);
       if (!side || (side === 'files' && !filesShown())) return;

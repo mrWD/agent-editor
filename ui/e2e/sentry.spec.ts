@@ -225,6 +225,17 @@ test.describe('Errors from Sentry', () => {
     // stands above the lists of issues, not under them.
     await expect(card(app)).toContainText('Connect Sentry to see the errors of your running app here');
     await expect(card(app).getByRole('listitem')).toHaveCount(2);
+    // The number of a step stands in front of what the step begins with, never over it:
+    // the first step begins with a button.
+    const inFront = await card(app)
+      .getByRole('listitem')
+      .evaluateAll((steps) =>
+        steps.map(
+          (step) =>
+            step.querySelector('.connect-row')!.getBoundingClientRect().left - step.getBoundingClientRect().left,
+        ),
+      );
+    for (const room of inFront) expect(room).toBeGreaterThan(10);
     await expect(card(app).getByRole('listitem').first()).toContainText(
       'Give it Read for Project, Issue & Event and Organization',
     );

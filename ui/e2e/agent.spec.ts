@@ -137,21 +137,23 @@ test.describe('Pictures in a message', () => {
     await app.openHome();
     await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
     const png = (name: string) => ({ name, mimeType: 'image/png', buffer: Buffer.from(PIXEL, 'base64') });
-    const picker = app.conversation.getByLabel('Pictures to add to your message');
+    // One button adds everything that can go with a message; a picture is picked in its dialog for a file.
+    const picker = app.conversation.getByLabel('Files to add to your message');
     const waiting = app.conversation.getByRole('list', { name: 'Pictures that go with your message' });
-    await expect(app.conversation.getByRole('button', { name: 'Picture', exact: true })).toBeEnabled();
+    await expect(app.conversation.getByRole('button', { name: 'Attach', exact: true })).toBeEnabled();
 
     // Two pictures from the file dialog; one is left out again.
     await picker.setInputFiles([png('login errors.png'), png('second.png')]);
     await expect(waiting.getByRole('listitem')).toHaveText(['login errors.png70 bytes×', 'second.png70 bytes×']);
     await waiting.getByRole('button', { name: 'Leave second.png out' }).click();
     await expect(waiting.getByRole('listitem')).toHaveCount(1);
-    // A file that is no picture is refused in words, and the picture that was there stays.
-    await picker.setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') });
-    await expect(app.conversation.getByRole('alert')).toHaveText(
-      'notes.txt is not a picture an agent can take. PNG, JPEG, GIF and WebP are.',
-    );
+    // A sixth picture is refused in words, and the pictures that were there stay.
+    await picker.setInputFiles([1, 2, 3, 4, 5].map((n) => png(`more ${n}.png`)));
+    await expect(app.conversation.getByRole('alert')).toHaveText('A message takes 5 pictures at most.');
+    await expect(waiting.getByRole('listitem')).toHaveCount(5);
+    for (const n of [1, 2, 3, 4]) await waiting.getByRole('button', { name: `Leave more ${n}.png out` }).click();
     await expect(waiting.getByRole('listitem')).toHaveCount(1);
+    await expect(app.conversation.getByRole('alert')).toBeHidden();
 
     // It goes with the message; the agent says what arrived; the conversation shows the picture itself.
     await app.messageBox.fill('What is wrong on this screen?');

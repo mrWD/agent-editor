@@ -89,6 +89,10 @@ struct Live {
     rules_told: Mutex<Option<String>>,
     /// True when the agent said it takes images in a message.
     takes_images: bool,
+    /// True when the agent said it takes sound in a message.
+    takes_audio: bool,
+    /// True when the agent said it takes text as a resource of its own beside the message.
+    takes_embedded: bool,
 }
 
 impl Live {
@@ -97,8 +101,22 @@ impl Live {
         json!({
             "options": self.options.lock().unwrap().clone(),
             "commands": self.commands.lock().unwrap().clone(),
-            "images": self.takes_images
+            "images": self.takes_images,
+            "audio": self.takes_audio,
+            "embedded": self.takes_embedded
         })
+    }
+
+    /// Whether a message begins with one of the commands the agent said it knows, as in "/review the last commit".
+    fn begins_with_command(&self, text: &str) -> bool {
+        let Some(name) = text.strip_prefix('/').and_then(|rest| rest.split_whitespace().next()) else {
+            return false;
+        };
+        self.commands
+            .lock()
+            .unwrap()
+            .as_array()
+            .is_some_and(|all| all.iter().any(|command| command.get("name").and_then(Value::as_str) == Some(name)))
     }
 
     /// Takes in an update about settings or commands. Returns false for any other update.
@@ -238,6 +256,8 @@ pub struct Manager {
     pub(crate) mcp_keys: Mutex<HashMap<String, String>>,
     /// The pictures of the message that is on its way to a task's agent.
     pictures: Mutex<HashMap<String, Vec<crate::pictures::Picture>>>,
+    /// What else goes with that message: files, text, a commit.
+    attached: Mutex<HashMap<String, Vec<crate::attached::Attached>>>,
     /// The way out to GitHub, GitLab, Linear and Docker.
     pub(crate) hosts: Hosts,
     /// What was last read from those services, so screens do not ask them on every look.
@@ -295,6 +315,7 @@ impl Manager {
             mcp_base: Mutex::new(None),
             mcp_keys: Mutex::new(HashMap::new()),
             pictures: Mutex::new(HashMap::new()),
+            attached: Mutex::new(HashMap::new()),
             hosts,
             remembered: Default::default(),
             plans: Default::default(),
@@ -641,6 +662,13 @@ impl Manager {
         }
 
         let has_config_options = session.get("configOptions").is_some_and(Value::is_array);
+        // What the agent said it takes in a message besides words. What it did not say, it does not take.
+        let takes = |what: &str| {
+            init.pointer(&format!("/agentCapabilities/promptCapabilities/{what}"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        let (takes_images, takes_audio, takes_embedded) = (takes("image"), takes("audio"), takes("embeddedContext"));
         let live = Arc::new(Live {
             conn,
             acp_session_id: acp_session_id.to_string(),
@@ -652,10 +680,9 @@ impl Manager {
             commands: Mutex::new(json!([])),
             has_config_options,
             rules_told: Mutex::new(None),
-            takes_images: init
-                .pointer("/agentCapabilities/promptCapabilities/image")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            takes_images,
+            takes_audio,
+            takes_embedded,
         });
         for params in &replayed {
             live.note_config(params.get("update").unwrap_or(&Value::Null));
@@ -1114,13 +1141,30 @@ impl Manager {
         text: String,
         pictures: Vec<crate::pictures::Picture>,
     ) -> Result<()> {
-        if pictures.is_empty() {
+        self.prompt_with(task_id, text, pictures, vec![]).await
+    }
+
+    /// Sends a message with everything that goes with it: pictures, and files, text or a commit
+    /// (see `attached`). A message that carries something needs no words.
+    pub async fn prompt_with(
+        self: &Arc<Self>,
+        task_id: &str,
+        text: String,
+        mut pictures: Vec<crate::pictures::Picture>,
+        attached: Vec<crate::attached::Attached>,
+    ) -> Result<()> {
+        // A file that is a picture goes the way pictures go, whichever list it came in.
+        let (more, attached) = crate::attached::Attached::pictures_out_of(attached);
+        pictures.extend(more);
+        if pictures.is_empty() && attached.is_empty() {
             return self.prompt(task_id, text).await;
         }
         self.pictures.lock().unwrap().insert(task_id.to_string(), pictures);
+        self.attached.lock().unwrap().insert(task_id.to_string(), attached);
         let sent = self.prompt_as(task_id, text, None).await;
-        // Whatever happened, the pictures belonged to this message only.
+        // Whatever happened, all of it belonged to this message only.
         self.pictures.lock().unwrap().remove(task_id);
+        self.attached.lock().unwrap().remove(task_id);
         sent
     }
 
@@ -1129,33 +1173,39 @@ impl Manager {
     /// writes itself, such as the hand-over note between two agents of a team.
     pub(crate) async fn prompt_as(self: &Arc<Self>, task_id: &str, text: String, shown: Option<Value>) -> Result<()> {
         let pictures = self.pictures.lock().unwrap().remove(task_id).unwrap_or_default();
-        if text.trim().is_empty() && pictures.is_empty() {
+        let attached = self.attached.lock().unwrap().remove(task_id).unwrap_or_default();
+        if text.trim().is_empty() && pictures.is_empty() && attached.is_empty() {
             bail!("The message is empty");
         }
         let row = self.store.task(task_id)?;
         if row.agent_id == crate::byhand::BY_HAND {
             bail!("Nobody is working on this task. Hand it to an agent first, then say what it should do.");
         }
+        let name = self.registry().get(&row.agent_id).map(|agent| agent.name.clone()).unwrap_or(row.agent_id.clone());
         if self.in_terminal(&row) {
             if !pictures.is_empty() {
-                let name =
-                    self.registry().get(&row.agent_id).map(|agent| agent.name.clone()).unwrap_or(row.agent_id.clone());
                 bail!(
                     "{name} runs in a terminal and takes no pictures. Say it in words, or hand the task to an agent that does."
                 );
             }
-            return self.prompt_seated(row, text, shown).await;
+            // A program in a terminal is typed to: what goes along is told in words, files by where they are.
+            let takes = crate::attached::Takes { typed: true, ..Default::default() };
+            let ready = self.take_attached(&row, attached, takes, &name).await?;
+            return self.prompt_seated(row, text, shown, ready).await;
         }
         let (mut live, mut needs_recap) = self.agent_for_message(&row).await?;
         if *live.state.lock().unwrap() != TaskState::Idle {
             bail!("The agent is still working. Wait for it or stop the turn.");
         }
         if !pictures.is_empty() && !live.takes_images {
-            let name =
-                self.registry().get(&row.agent_id).map(|agent| agent.name.clone()).unwrap_or(row.agent_id.clone());
             bail!("{name} does not take pictures. Say it in words, or hand the task to an agent that does.");
         }
+        // Everything is checked before anything is kept: a message that is refused leaves nothing behind.
+        let takes = crate::attached::Takes { audio: live.takes_audio, embedded: live.takes_embedded, typed: false };
+        let mut ready = self.take_attached(&row, attached, takes, &name).await?;
         let pictures = self.keep_pictures(task_id, &pictures)?;
+        self.keep_attached(task_id, &mut ready)?;
+        let along = crate::attached::along(&ready, takes);
 
         // The code as the user leaves it for this turn: a point to look back at and rewind to.
         {
@@ -1173,24 +1223,34 @@ impl Manager {
         let edited: Vec<String> =
             self.manual.lock().unwrap().remove(task_id).map(|set| set.into_iter().collect()).unwrap_or_default();
 
+        // A message that begins with one of the agent's own commands ("/review …") is a command only
+        // while it stands first, as the user wrote it. So it goes first, alone, and whatever the
+        // editor has to add follows it as a part of its own.
+        let command = shown.is_none() && live.begins_with_command(&text);
+        // What goes along in words stands in front of what the user wrote: the newest word is the user's.
+        let said = if command { along.words.clone() } else { crate::attached::joined(&along.words, &text) };
         // A fresh agent knows nothing of the task: tell it what was said before.
         let mut sent = if needs_recap {
             match recap(&self.store.events(task_id)?) {
-                Some(before) => format!(
-                    "This task continues an earlier conversation. What was said before:\n\n{before}\n\nNow the user says:\n\n{text}"
+                Some(before) if command => crate::attached::joined(
+                    &format!("This task continues an earlier conversation. What was said before:\n\n{before}"),
+                    &said,
                 ),
-                None => text.clone(),
+                Some(before) => format!(
+                    "This task continues an earlier conversation. What was said before:\n\n{before}\n\nNow the user says:\n\n{said}"
+                ),
+                None => said,
             }
         } else {
-            text.clone()
+            said
         };
         if !edited.is_empty() {
-            sent = format!("{}\n\n{sent}", manual_edit_note(&edited));
+            sent = crate::attached::joined(&manual_edit_note(&edited), &sent);
         }
         // What stands for the whole task goes in front: the plan the agent must keep to,
         // and the project's rules, told once to each session and again when they change.
         if let Some(note) = self.plan_note(task_id) {
-            sent = format!("{note}\n\n{sent}");
+            sent = crate::attached::joined(&note, &sent);
         }
         // The limit on the processor is told with the rules: once, and again when it changes.
         let standing: Vec<String> = [self.rules_note(&row.project_id, &row.agent_id), self.load_note_for_agent()]
@@ -1202,7 +1262,7 @@ impl Manager {
             let mut told = live.rules_told.lock().unwrap();
             if *told != rules {
                 if let Some(note) = &rules {
-                    sent = format!("{note}\n\n{sent}");
+                    sent = crate::attached::joined(note, &sent);
                 }
                 *told = rules;
             }
@@ -1215,11 +1275,21 @@ impl Manager {
                 if !pictures.is_empty() {
                     said["images"] = pictures.iter().map(crate::pictures::Kept::named).collect();
                 }
+                if !along.named.is_empty() {
+                    said["attached"] = json!(along.named);
+                }
                 self.emit(task_id, said)
             }
         }
-        let mut blocks = vec![json!({ "type": "text", "text": sent })];
+        let mut blocks = Vec::new();
+        if command {
+            blocks.push(json!({ "type": "text", "text": text }));
+        }
+        if !sent.trim().is_empty() {
+            blocks.push(json!({ "type": "text", "text": sent }));
+        }
         blocks.extend(pictures.iter().map(crate::pictures::Kept::block));
+        blocks.extend(along.blocks);
         self.set_state(task_id, &live, TaskState::Running);
 
         let manager = self.clone();
@@ -1380,6 +1450,7 @@ impl Manager {
         self.stop_agent(task_id).await?;
         self.store.archive_task(task_id, now_ms())?;
         self.drop_pictures(task_id);
+        self.drop_attached(task_id);
         self.broadcast("task.archived", json!({ "taskId": task_id }));
         Ok(())
     }
@@ -1472,8 +1543,12 @@ fn recap(events: &[Value]) -> Option<String> {
                         Some(count) if count > 1 => format!("(with {count} pictures the user showed)"),
                         _ => String::new(),
                     };
-                    let said: Vec<&str> =
-                        [text.trim(), shown.as_str()].into_iter().filter(|part| !part.is_empty()).collect();
+                    // The same goes for a file or a pasted text: it is named, not sent again.
+                    let attached = crate::attached::told_again(event).unwrap_or_default();
+                    let said: Vec<&str> = [text.trim(), shown.as_str(), attached.as_str()]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect();
                     lines.push(format!("User: {}", said.join(" ")));
                 }
             }

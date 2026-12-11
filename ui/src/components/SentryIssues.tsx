@@ -285,7 +285,8 @@ export function SentryConnect(props: {
                       </div>
                       <div class="soft">Or with a token:</div>
                     </Show>
-                    <ol class="connect-steps">
+                    {/* Without the list's own numbers Safari stops calling it a list, unless it is said to be one. */}
+                    <ol class="connect-steps" role="list">
                       <li>
                         <div class="connect-row">
                           <a class="btn small" href={tokensAt()} target="_blank" rel="noreferrer">

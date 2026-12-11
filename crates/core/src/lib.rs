@@ -7,6 +7,7 @@
 pub mod acp;
 pub mod agents;
 pub mod api;
+pub mod attached;
 pub mod automations;
 pub mod awake;
 pub mod byhand;
@@ -22,8 +23,10 @@ pub mod editing;
 pub mod emails;
 pub mod fileops;
 pub mod files;
+pub mod find;
 pub mod git;
 pub mod gitops;
+pub mod gitstart;
 pub mod health;
 pub mod hosts;
 pub mod imports;

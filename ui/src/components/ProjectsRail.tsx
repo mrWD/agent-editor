@@ -815,9 +815,6 @@ export function ProjectsRail(): JSX.Element {
             <button
               type="button"
               class="rail-more"
-              aria-label={`${plural(awayProjects().length, 'more project', 'more projects')}${
-                tasksOf(awayProjects()).length > 0 ? `: ${summary(staged(tasksOf(awayProjects())))}` : ''
-              }. Show them by name.`}
               classList={{ open: isShown('more', 'more') }}
               onClick={() => setOpen(true)}
               onPointerEnter={(event) => show('more', 'more', event.currentTarget)}
@@ -826,8 +823,17 @@ export function ProjectsRail(): JSX.Element {
               onBlur={hideSoon}
               onKeyDown={(event) => event.key === 'Escape' && hideNow()}
             >
+              {/* The name is what is inside: the words that are seen, then the rest for a screen reader
+                  alone. A name given apart from them would have to repeat the counts as they are drawn. */}
               {awayProjects().length} more
-              <Counts tasks={tasksOf(awayProjects())} />
+              <span class="sr-only">
+                {` ${awayProjects().length === 1 ? 'project' : 'projects'}${
+                  tasksOf(awayProjects()).length > 0 ? `: ${summary(staged(tasksOf(awayProjects())))}` : ''
+                }. Show them by name.`}
+              </span>
+              <span aria-hidden="true" style={{ display: 'contents' }}>
+                <Counts tasks={tasksOf(awayProjects())} />
+              </span>
             </button>
           </Show>
         </Show>

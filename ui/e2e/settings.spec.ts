@@ -222,7 +222,7 @@ test.describe('Settings: the section', () => {
     const practice = agentRow(app, 'Practice agent');
     await practice.getByRole('button', { name: 'Try it' }).click();
     await expect(practice.getByRole('status')).toHaveText(
-      /^It started and calls itself Practice agent, version \d+\.\d+\.\d+\. It is told the conversation again after a restart, takes pictures and can use the editor's own tools\.$/,
+      /^It started and calls itself Practice agent, version \d+\.\d+\.\d+\. It is told the conversation again after a restart, takes pictures and can use the editor's own tools\. Sound in a message it does not take; text that goes with a message is written into the message\.$/,
     );
 
     // An agent whose program is not on this machine.

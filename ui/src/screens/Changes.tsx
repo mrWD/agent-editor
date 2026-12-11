@@ -6,6 +6,7 @@ import { createKept, remember } from '../core/kept';
 import { go, taskHref } from '../app/router';
 import { ago, Chip } from '../components/bits';
 import { RequestCard } from '../components/RequestCard';
+import { RemoteBlock, StartGit } from '../components/GitStart';
 import { PipelineCard, type PipelineBrief } from '../components/PipelineCard';
 import { firstTab, tabAfter, tabCount, type ChangesTab } from '../core/changesTabs';
 import { CI_WORDS } from '../core/ci';
@@ -153,6 +154,8 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
   const [problem, setProblem] = createSignal<string | null>(null);
   /** How the pipeline of the branch stands, as its card at the foot of the column tells it. */
   const [pipeBrief, setPipeBrief] = createSignal<PipelineBrief | null>(null);
+  /** Whether the form that connects a remote repository is open. */
+  const [connecting, setConnecting] = createSignal(false);
   let column: HTMLElement | undefined;
 
   const files = createMemo<GitFile[]>((before) => steady(before, git()?.files ?? []), []);
@@ -198,6 +201,10 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
   const newest = () => git()?.commits[0];
   const canAmend = () => Boolean(newest() && !newest()!.pushed);
   const canPush = () => Boolean(git()?.remote);
+  /** Before the first commit there is nothing to put a file back to. */
+  const canRevert = () => !git()?.noCommits;
+  const noRevert = () => (canRevert() ? undefined : 'There is no commit yet to put it back to');
+  const revertTitle = (what: string) => noRevert() ?? `Put ${what} back as it is in the last commit`;
 
   // What the user typed in the code is saved first, so the view shows what they see.
   // Then the view opens on the first part that holds something, unless a link asked for one. From
@@ -499,6 +506,7 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
           selected: file.path === selected(),
           ticked: fileTicked(file.path),
           busy: Boolean(busy()),
+          noRevert: noRevert(),
         },
         {
           show: () => setSelected(file.path),
@@ -527,6 +535,7 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
           byHand: isByHand(props.task),
           line: line ? { text: line.text, deleted: line.kind === 'remove' } : null,
           opens: file.kind !== 'deleted',
+          noRevert: noRevert(),
         },
         {
           tick: () => toggleChange(file, hunk.index),
@@ -566,10 +575,18 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
       when={git()}
       fallback={
         <section class="center">
-          <div class="center-note">
-            <h2>{props.git.problem() ? 'Nothing to commit here' : 'Reading the changes'}</h2>
-            <p>{props.git.problem()}</p>
-          </div>
+          {/* A task without a branch works in a folder without git: there git can be started. */}
+          <Show
+            when={props.git.problem() && !props.task.info.branch}
+            fallback={
+              <div class="center-note">
+                <h2>{props.git.problem() ? 'Nothing to commit here' : 'Reading the changes'}</h2>
+                <p>{props.git.problem()}</p>
+              </div>
+            }
+          >
+            <StartGit taskId={taskId} why={props.git.problem() ?? ''} onStarted={props.git.show} />
+          </Show>
         </section>
       }
     >
@@ -620,6 +637,16 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                   Dismiss
                 </button>
               </p>
+            </Show>
+            {/* Without a remote, connecting one is offered on every part; with one, where the push is. */}
+            <Show when={!state().remote || tab() === 'ahead' || connecting()}>
+              <RemoteBlock
+                taskId={taskId}
+                git={state()}
+                open={connecting()}
+                setOpen={setConnecting}
+                onChanged={props.git.show}
+              />
             </Show>
 
             <div class="git-tab" hidden={tab() !== 'head'}>
@@ -677,6 +704,9 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                 <Show when={files().length === 0}>
                   <p class="fine">Everything is committed.</p>
                 </Show>
+                <Show when={state().noCommits && files().length > 0}>
+                  <p class="fine">Git was just started here: there is no commit yet, and the first one is yours.</p>
+                </Show>
                 <For each={files()}>
                   {(file) => (
                     <div
@@ -718,8 +748,8 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                       <Sure
                         label="Revert"
                         sure="Really revert?"
-                        disabled={Boolean(busy())}
-                        title={`Put ${file.path} back as it is in the last commit`}
+                        disabled={Boolean(busy()) || !canRevert()}
+                        title={revertTitle(file.path)}
                         onSure={() => act('revert', () => gitRevert(taskId, file.path))}
                       />
                     </div>
@@ -866,7 +896,19 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                   )}
                 </For>
                 <Show when={ahead().length > 0}>
-                  <Show when={canPush()} fallback={<p class="fine">There is no remote to push them to.</p>}>
+                  <Show
+                    when={canPush()}
+                    fallback={
+                      <>
+                        <p class="fine">There is no remote to push them to.</p>
+                        <Show when={!connecting()}>
+                          <button type="button" class="btn tall" onClick={() => setConnecting(true)}>
+                            Connect a remote repository
+                          </button>
+                        </Show>
+                      </>
+                    }
+                  >
                     <button
                       type="button"
                       class="btn primary tall"
@@ -1034,7 +1076,8 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                           label="Revert this file"
                           about={path()}
                           sure="Really revert?"
-                          disabled={Boolean(busy())}
+                          disabled={Boolean(busy()) || !canRevert()}
+                          title={canRevert() ? undefined : revertTitle(path())}
                           onSure={() => act('revert', () => gitRevert(taskId, path()))}
                         />
                       </div>
@@ -1076,7 +1119,8 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                                 <Sure
                                   label="Revert this change"
                                   sure="Really revert?"
-                                  disabled={Boolean(busy())}
+                                  disabled={Boolean(busy()) || !canRevert()}
+                                  title={canRevert() ? undefined : revertTitle(path())}
                                   onSure={() => act('revert', () => gitRevert(taskId, path(), hunk.index))}
                                 />
                               </div>

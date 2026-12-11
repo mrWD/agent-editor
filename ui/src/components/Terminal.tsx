@@ -8,6 +8,9 @@ import type { MenuItem } from '../core/menu';
 import { colourOf, currentTheme } from '../core/theme';
 import { showMenu } from '../menus/show';
 import { terminalMenu } from '../menus/terminal';
+import { TERMINAL_LINES } from '../core/attached';
+import { linesOf, offerTerminal } from '../core/termText';
+import { attachOutput } from './AttachMenu';
 
 /** Kinds of raw-byte messages; they match the core's. */
 const OUTPUT = 1;
@@ -128,6 +131,11 @@ export function TerminalView(props: {
   quiet?: boolean;
   /** What a right click here offers besides the clipboard: a new terminal, closing this one. */
   menu?: () => MenuItem[];
+  /**
+   * What the terminal is called, for one whose last lines can go with a message to the task's
+   * agent: the button under the conversation and the menu here then offer them.
+   */
+  name?: () => string;
 }): JSX.Element {
   let host: HTMLDivElement | undefined;
   let term: Xterm | undefined;
@@ -138,6 +146,10 @@ export function TerminalView(props: {
   let startAnew = false;
   const [ended, setEnded] = createSignal(false);
   const [problem, setProblem] = createSignal<string | null>(null);
+
+  let offered: ReturnType<typeof offerTerminal> | undefined;
+  /** The last lines it printed, as text. */
+  const lastLines = () => (term ? linesOf(term.buffer.active, TERMINAL_LINES) : []);
 
   const size = () => ({ cols: term?.cols ?? 80, rows: term?.rows ?? 24 });
   /** Whether the program is told the size of this view. A log is not: it keeps the size it was started with. */
@@ -264,6 +276,11 @@ export function TerminalView(props: {
     const observer = new ResizeObserver(() => settle());
     observer.observe(host!);
 
+    // What is on its screen can go with a message, for as long as the terminal has a name to go
+    // by: read when asked for, never kept.
+    offered = offerTerminal(props.taskId, () => props.name?.() ?? null, lastLines);
+    onCleanup(offered.gone);
+
     onCleanup(() => {
       observer.disconnect();
       stopBytes();
@@ -291,6 +308,8 @@ export function TerminalView(props: {
       () => props.visible,
       (visible) => {
         if (!visible) return;
+        // The terminal looked at last is the one whose output is offered first.
+        offered?.looked();
         requestAnimationFrame(() => {
           settle();
           if (!props.quiet) term?.focus();
@@ -304,12 +323,14 @@ export function TerminalView(props: {
       <div
         class="terminal-host"
         ref={host}
-        onContextMenu={(event) =>
-          term &&
-          showMenu(event, [...terminalMenu(term, termId !== null), ...(props.menu?.() ?? [])], 'Terminal', {
+        onContextMenu={(event) => {
+          if (!term) return;
+          const [taskId, name] = [props.taskId, props.name];
+          const attach = name && (() => attachOutput(taskId, name(), lastLines()));
+          showMenu(event, [...terminalMenu(term, termId !== null, attach), ...(props.menu?.() ?? [])], 'Terminal', {
             plain: true,
-          })
-        }
+          });
+        }}
       />
       <Show when={ended()}>
         <div class="terminal-note">

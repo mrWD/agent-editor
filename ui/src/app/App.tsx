@@ -1,4 +1,5 @@
-import { createMemo, ErrorBoundary, lazy, Match, Suspense, Switch, type JSX } from 'solid-js';
+import { createMemo, ErrorBoundary, lazy, Match, onCleanup, onMount, Suspense, Switch, type JSX } from 'solid-js';
+import { refuseStrayDrops } from '../components/Attached';
 import { ContextMenu } from '../components/ContextMenu';
 import { Header } from '../components/Header';
 import { ProjectsRail } from '../components/ProjectsRail';
@@ -16,6 +17,9 @@ import { route, type View } from './router';
 const TaskScreen = lazy(() => import('../screens/Task').then((module) => ({ default: module.TaskScreen })));
 
 export function App(): JSX.Element {
+  // A file dropped where nothing takes it must not replace the editor with that file.
+  onMount(() => onCleanup(refuseStrayDrops()));
+
   // The task last shown. It keeps its value while the task screen is being taken
   // down, so a part of that screen that reads it at that moment still finds it.
   // (An accessor handed out by <Match> throws when read after its condition turned false.)

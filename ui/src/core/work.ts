@@ -30,6 +30,9 @@ export type Work = {
   lookBack: number | null;
   /** The user has just rewritten lines an agent wrote: what they were and what they are now. */
   ruleOffer: { path: string; was: string[]; now: string[] } | null;
+  /** The file in front in the editor, and every file that is open there, the one in front first. */
+  shown: string | null;
+  open: string[];
 };
 
 const empty: Work = {
@@ -40,6 +43,8 @@ const empty: Work = {
   changes: null,
   lookBack: null,
   ruleOffer: null,
+  shown: null,
+  open: [],
 };
 
 const [work, setWorkStore] = createStore<Record<string, Work>>({});

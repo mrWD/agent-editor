@@ -28,6 +28,7 @@
 
 use super::{Manager, TaskInfo, TaskState, manual_edit_note, now_ms, recap, title_from};
 use crate::agents::AgentDef;
+use crate::attached::{Along, Ready, Takes};
 use crate::marks::Author;
 use crate::store::{Project, TaskIssue, TaskRow};
 use crate::tasks::OnBranch;
@@ -120,7 +121,14 @@ impl Seat {
 
     /// What the interface needs to show the program: no settings, no commands, and which terminal it is.
     pub(super) fn config(&self) -> Value {
-        json!({ "options": [], "commands": [], "images": false, "terminal": self.term_id })
+        json!({
+            "options": [],
+            "commands": [],
+            "images": false,
+            "audio": false,
+            "embedded": false,
+            "terminal": self.term_id
+        })
     }
 }
 
@@ -376,7 +384,7 @@ impl Manager {
         );
         self.take_seat(&id, &agent, &seat, events, false);
         self.emit(&id, json!({ "type": "state", "state": TaskState::Running }));
-        self.give_seated(row, text.to_string(), None, at_start, Some(seat)).await?;
+        self.give_seated(row, text.to_string(), None, at_start, Some(seat), Along::default()).await?;
         self.task(&id)
     }
 
@@ -387,6 +395,7 @@ impl Manager {
         row: TaskRow,
         text: String,
         shown: Option<Value>,
+        mut ready: Vec<Ready>,
     ) -> Result<()> {
         let running = self.seat_of(&row.id);
         if let Some(seat) = &running {
@@ -402,14 +411,25 @@ impl Manager {
             }
             self.seat_state(&row.id, seat, TaskState::Running);
         }
-        self.give_seated(row, text, shown, false, running).await
+        // Kept only now that the message is taken: one that was told to wait leaves nothing behind.
+        if let Err(error) = self.keep_attached(&row.id, &mut ready) {
+            // Nothing was typed: the turn is the user's again.
+            if let Some(seat) = &running {
+                *seat.turn.lock().unwrap() = None;
+                self.seat_state(&row.id, seat, TaskState::Idle);
+            }
+            return Err(error);
+        }
+        let along = crate::attached::along(&ready, Takes { typed: true, ..Default::default() });
+        self.give_seated(row, text, shown, false, running, along).await
     }
 
     /// The rest of giving a message: the code is marked as the user leaves it,
     /// the message is put together and typed. `running` is the task's program
     /// with the turn already made its own, or `None` for a task that is asleep.
     /// `has_it` says the program was just started with this very message, so
-    /// there is nothing left to type.
+    /// there is nothing left to type. `along` is what goes with the message,
+    /// in words: a program in a terminal takes nothing else.
     async fn give_seated(
         self: &Arc<Self>,
         row: TaskRow,
@@ -417,6 +437,7 @@ impl Manager {
         shown: Option<Value>,
         has_it: bool,
         running: Option<Arc<Seat>>,
+        along: Along,
     ) -> Result<()> {
         let task_id = row.id.as_str();
 
@@ -442,11 +463,13 @@ impl Manager {
             Some(_) => None,
             None => self.store.events(task_id).ok().and_then(|events| recap(&events)),
         };
+        // What goes along stands in front of what the user wrote: the newest word is the user's.
+        let said = crate::attached::joined(&along.words, &text);
         let mut sent = match before {
             Some(before) => format!(
-                "This task continues an earlier conversation. What was said before:\n\n{before}\n\nNow the user says:\n\n{text}"
+                "This task continues an earlier conversation. What was said before:\n\n{before}\n\nNow the user says:\n\n{said}"
             ),
-            None => text.clone(),
+            None => said,
         };
         if !edited.is_empty() {
             sent = format!("{}\n\n{sent}", manual_edit_note(&edited));
@@ -481,7 +504,13 @@ impl Manager {
 
         match shown {
             Some(event) => self.emit(task_id, event),
-            None => self.emit(task_id, json!({ "type": "user_message", "text": text, "edited": edited })),
+            None => {
+                let mut said = json!({ "type": "user_message", "text": text, "edited": edited });
+                if !along.named.is_empty() {
+                    said["attached"] = json!(along.named);
+                }
+                self.emit(task_id, said)
+            }
         }
         {
             // A turn that was taken before the code was looked at stays as it is: it may have been stopped since.

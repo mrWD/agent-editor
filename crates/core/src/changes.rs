@@ -12,9 +12,11 @@ use std::path::PathBuf;
 
 impl Manager {
     /// The working copy of a task and the branch it started from.
-    fn git_place(&self, task_id: &str) -> Result<(PathBuf, Option<String>)> {
+    pub(crate) fn git_place(&self, task_id: &str) -> Result<(PathBuf, Option<String>)> {
         let task = self.store().task(task_id)?;
-        if task.branch.is_none() {
+        // A task that began without git may have it by now: started in a terminal, or from another
+        // task of the same folder. It is noticed here, where git is first asked about.
+        if task.branch.is_none() && self.notice_git(task_id).is_none() {
             bail!("This task works in a folder without git, so there is nothing to commit here");
         }
         Ok((PathBuf::from(task.cwd), task.base_branch))
@@ -80,7 +82,18 @@ impl Manager {
         push: bool,
     ) -> Result<BranchState> {
         let (root, base) = self.git_place(task_id)?;
+        let first = gitops::head_commit(&root).is_none();
         let made = gitops::commit(&root, message, picks, amend)?;
+        if first {
+            // Until now nothing in the folder was anybody's change for being new to git. What the
+            // first commit left out stays so, for every task that works in this folder.
+            let here = self.store().task(task_id).map(|task| task.cwd).unwrap_or_default();
+            for other in self.store().tasks().unwrap_or_default().into_iter().filter(|other| other.cwd == here) {
+                if let Err(error) = self.settle_left_out(&other.id) {
+                    tracing::debug!("Could not take the files left out of the first commit as they are: {error:#}");
+                }
+            }
+        }
         // What is committed whole has been looked at: its lines stop being marked.
         for pick in picks.iter().filter(|pick| pick.changes.is_none()) {
             let _ = self.accept(task_id, &pick.path);
