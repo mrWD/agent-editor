@@ -9299,3 +9299,276 @@ button.issue-open:hover {
   border-top: 1px solid var(--line-soft);
   gap: 6px;
 }
+
+/* ---------- Find in the whole project, beside the code ---------- */
+
+/* Three choices now stand in the head of the files. They stand closer together, and in a pane
+   too narrow for all of it the title gives way before they do. */
+.files-head {
+  gap: 2px;
+}
+.files-head .pane-title {
+  min-width: 0;
+  margin-right: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.seg.icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+}
+.find {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  padding: 0 2px;
+  font-size: 13px;
+}
+.find-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+}
+.find-box {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--ground-deep);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.find-box::placeholder {
+  font-family: var(--sans);
+  color: var(--text-3);
+}
+.find-box:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+.find-box[aria-invalid='true'] {
+  border-color: var(--red);
+}
+/* The three ways of reading what is typed: a switch each, lit when it is on. */
+.find-switch {
+  flex: 0 0 auto;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.find-switch::before {
+  content: attr(data-sign);
+}
+.find-switch:hover {
+  color: var(--text);
+}
+.find-switch[aria-pressed='true'] {
+  background: var(--pressed);
+  color: var(--accent);
+}
+.find .seg[aria-expanded='true'] {
+  background: var(--pressed);
+  color: var(--text);
+}
+.find-problem,
+.find-summary,
+.find-hint,
+.find-note,
+.find-ask,
+.find-told {
+  margin: 0;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+.find-problem {
+  color: var(--red);
+}
+.find-hint {
+  color: var(--text-3);
+}
+.find-hint.foot {
+  padding-bottom: 8px;
+}
+.find-summary:empty {
+  display: none;
+}
+.find-note,
+.find-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--raised);
+}
+.find-ask {
+  color: var(--text);
+}
+.find-ask .mono {
+  overflow-wrap: anywhere;
+}
+.find-told {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.find-told p,
+.find-told ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.find-told ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+.find-tree {
+  display: flex;
+  flex-direction: column;
+}
+.find-file,
+.find-match {
+  border-radius: 4px;
+  outline: none;
+  cursor: default;
+}
+.find-line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 0 6px;
+  border-radius: 4px;
+  color: var(--text-2);
+}
+.find-match > .find-line {
+  padding-left: 26px;
+}
+.find-file > .find-line {
+  color: var(--text);
+}
+.find-file:hover > .find-line,
+.find-match:hover > .find-line {
+  background: var(--raised);
+  color: var(--text);
+}
+/* The row the keyboard is on. */
+.find-file:focus-visible > .find-line,
+.find-match:focus-visible > .find-line {
+  background: var(--pressed);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.find-file[aria-expanded='true'] .tree-twisty {
+  transform: rotate(90deg);
+}
+.find-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.find-folder {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.find-count,
+.find-at {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+.find-count {
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 9px;
+  background: var(--veil-3);
+  color: var(--text-2);
+  text-align: center;
+}
+.find-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.find-text mark {
+  border-radius: 2px;
+  background: var(--selection);
+  color: var(--text);
+}
+/* What can be done with a row lies over its end, and shows when the row is pointed at or has the keyboard. */
+.find-actions {
+  position: absolute;
+  top: 1px;
+  right: 2px;
+  display: flex;
+  gap: 2px;
+  padding-left: 6px;
+  background: var(--raised);
+  opacity: 0;
+}
+.find-file:hover .find-actions,
+.find-match:hover .find-actions,
+.find-file:focus-visible .find-actions,
+.find-match:focus-visible .find-actions {
+  opacity: 1;
+}
+.find-file:focus-visible .find-actions,
+.find-match:focus-visible .find-actions {
+  background: var(--pressed);
+}
+@media (hover: none) {
+  .find-actions {
+    opacity: 1;
+  }
+}
+.find-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+}
+.find-actions button:hover {
+  background: var(--line-strong);
+  color: var(--text);
+}

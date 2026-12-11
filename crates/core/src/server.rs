@@ -509,6 +509,8 @@ async fn converse(socket: WebSocket, state: AppState) {
     let looking = state.manager.window_opened();
     // So is the simulator or emulator its Preview shows.
     let watching = state.previews.devices.window();
+    // Of the searches of the whole project this window asks for, only the newest is still wanted.
+    let _finds = state.search.finds.until_gone(looking.id());
     // Commands run in lanes: one lane per kind of command and task. Inside a
     // lane they run one after another, so their answers come in the order they
     // were asked (the interface counts on "the last answer is the newest").
@@ -542,6 +544,12 @@ async fn converse(socket: WebSocket, state: AppState) {
                         }
                         if method.starts_with("devices.") && let Some(given) = params.as_object_mut() {
                             given.insert("window".into(), json!(watching.id()));
+                        }
+                        // Said here, as the request arrives: the search before it may still be
+                        // reading files, and stops when it sees that a newer one is waiting.
+                        if method == "search.find" && let Some(given) = params.as_object_mut() {
+                            given.insert("window".into(), json!(looking.id()));
+                            given.insert("ticket".into(), json!(state.search.finds.take(looking.id())));
                         }
                         if !method.starts_with("terminal.") {
                             let lane = lanes.entry(lane_of(&method, &params)).or_insert_with(|| {
@@ -684,6 +692,11 @@ fn lane_of(method: &str, params: &Value) -> String {
         return format!("agents.try:{}", params.get("id").and_then(Value::as_str).unwrap_or_default());
     }
     let task = params.get("taskId").and_then(Value::as_str).unwrap_or_default();
+    // A look through the whole project may take a while on a large one. It has a lane of its
+    // own, so the quick search of the same task is never kept waiting behind it.
+    if method == "search.find" {
+        return format!("{method}:{task}");
+    }
     format!("{kind}:{task}")
 }
 
@@ -1602,6 +1615,40 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             })
             .await?;
             Ok(json!({ "hits": hits }))
+        }
+        // Find in the whole project: every match of every line, for the panel beside the code.
+        "search.find" => {
+            let root = manager.cwd(text_param(params, "taskId")?)?;
+            let query: crate::find::Query = serde_json::from_value(params.clone())?;
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map_or(crate::find::DEFAULT_LIMIT, |asked| (asked as usize).clamp(1, crate::find::MAX_LIMIT));
+            // Which search of its window this is. A request made by hand has no window: it is always wanted.
+            let asked_by =
+                params.get("window").and_then(Value::as_u64).zip(params.get("ticket").and_then(Value::as_u64));
+            let search = state.search.clone();
+            let found = tokio::task::spawn_blocking(move || {
+                let live = || asked_by.is_none_or(|(window, ticket)| search.finds.is_newest(window, ticket));
+                crate::find::find(&root, &query, limit, &live)
+            })
+            .await?;
+            Ok(match found {
+                Ok(Some(found)) => json!(found),
+                // A newer search took its place: the interface is not waiting for this answer.
+                Ok(None) => json!({ "superseded": true }),
+                // A query that cannot be read is not a failure of the core: the panel says it next to the box.
+                Err(unreadable) => json!({ "unreadable": unreadable }),
+            })
+        }
+        "search.replace" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let query: crate::find::Query = serde_json::from_value(params.clone())?;
+            let replacement = text_param(params, "replacement")?.to_string();
+            let files: Vec<crate::find::FileToChange> =
+                serde_json::from_value(params.get("files").cloned().unwrap_or(json!([])))?;
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.replace_found(&task_id, &query, &replacement, &files)).await?
         }
         "dialogs.pickFolder" => {
             let pick = state

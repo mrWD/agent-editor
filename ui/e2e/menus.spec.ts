@@ -469,7 +469,9 @@ test.describe('The menu of the code', () => {
 
     await rightClick(line(app, 5), pastTheText);
     await expect(menu(app)).toHaveAccessibleName(`Code of ${DEMO_FILE}`);
-    expect(await shape(app)).toBe(`Cut Copy Paste Select all | Ask ${AGENT} about this line | Find…`);
+    expect(await shape(app)).toBe(
+      `Cut Copy Paste Select all | Ask ${AGENT} about this line | Find… Find in the project…`,
+    );
     await item(app, 'Paste').click();
     await expect(line(app, 5)).toHaveText('// pasted from the menu');
     await expect(app.notSaved).toBeVisible();
@@ -513,7 +515,7 @@ test.describe('The menu of the code', () => {
     // On a line the agent wrote: the line, and what the agent wrote in the file.
     await rightClick(app.editor.getByText(AGENT_LINE.trim()), pastTheText);
     expect(await shape(app)).toBe(
-      `Keep what ${AGENT} wrote in this file | Cut Copy Paste Select all | Ask ${AGENT} about this line | Find… | ` +
+      `Keep what ${AGENT} wrote in this file | Cut Copy Paste Select all | Ask ${AGENT} about this line | Find… Find in the project… | ` +
         `Undo what ${AGENT} wrote in this file`,
     );
     await item(app, `Ask ${AGENT} about this line`).click();

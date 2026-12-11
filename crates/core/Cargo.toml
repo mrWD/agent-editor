@@ -28,6 +28,7 @@ futures-util = "0.3"
 portable-pty = "0.9"
 similar = "3"
 ignore = "0.4"
+regex = "1"
 rusqlite = { version = "0.42", features = ["bundled"] }
 tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1"

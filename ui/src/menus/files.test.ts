@@ -37,6 +37,7 @@ function tree(open = true) {
     anyOpen: () => open,
     keep: (path) => done.push(`keep ${path}`),
     undo: (path) => done.push(`undo ${path}`),
+    findIn: (at) => done.push(`find in ${at}`),
     copy: (text) => done.push(`copy ${text}`),
   };
   return { done, does };
@@ -85,6 +86,18 @@ describe('the menu of the file tree', () => {
   it('has no "Open" for a folder: a press on it opens it already', () => {
     const { does } = tree();
     expect(names(treeItems(folder, { cwd, review: null }, does))).not.toContain('Open');
+  });
+
+  it('looks through one folder alone, from the menu of that folder', () => {
+    const { does, done } = tree();
+    const items = treeItems(folder, { cwd, review: null }, does);
+    expect(shape(items)).toBe(
+      'New file… New folder… | Rename… | Copy the path Copy the path from the project | Find in this folder… Fold every folder | Delete…',
+    );
+    byName(items, 'Find in this folder…').run();
+    expect(done).toEqual(['find in src']);
+    // A file is not a place to look in.
+    expect(names(treeItems(file, { cwd, review: null }, does))).not.toContain('Find in this folder…');
   });
 
   it('does what its buttons do', () => {

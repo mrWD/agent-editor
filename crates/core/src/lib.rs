@@ -23,6 +23,7 @@ pub mod editing;
 pub mod emails;
 pub mod fileops;
 pub mod files;
+pub mod find;
 pub mod git;
 pub mod gitops;
 pub mod gitstart;

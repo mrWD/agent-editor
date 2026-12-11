@@ -15,11 +15,23 @@ import {
   type JSX,
 } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
-import { RACE_VIEW, taskHref, VIEWS, type View } from '../app/router';
+import { go, RACE_VIEW, taskHref, VIEWS, type View } from '../app/router';
 import { AgentPane } from '../components/AgentPane';
 import { FileIcon } from '../components/FileIcon';
 import { createTabTip } from '../components/TabTip';
 import { foldersToName } from '../core/tabNames';
+import { FindPanel } from '../components/FindPanel';
+import {
+  findOf,
+  findRequest,
+  folderGlob,
+  isFindKey,
+  searchNow,
+  seedOf,
+  setFind,
+  showFind,
+  takeFindRequest,
+} from '../core/find';
 import { SideGrip } from '../components/SideGrip';
 import { foldSide, setSideOpen, sideOfKey, sideOpen, sideToggleId, sideWidth } from '../core/layout';
 import { IndentStatus } from '../components/IndentStatus';
@@ -114,6 +126,9 @@ const notBuilt: Partial<Record<View, { milestone: string; what: string }>> = {
   map: { milestone: 'M7', what: 'Diagrams of the code this task touches.' },
 };
 
+/** The keys that ask for the search of the whole project, as the user reads them. */
+const findKeys = onMac ? '⇧⌘F' : 'Ctrl+Shift+F';
+
 const baseName = (path: string) => path.split('/').pop() ?? path;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -194,6 +209,8 @@ function FileTree(props: {
   onGone: (paths: string[]) => void;
   /** What the code view does with the agent's lines of a file, for the menu of a file. */
   review: FileReviewing;
+  /** Shows the search of the whole project, set to look in one folder. */
+  onFindIn: (folder: string) => void;
 }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
   const taskId = props.task.info.id;
@@ -412,6 +429,7 @@ function FileTree(props: {
     anyOpen,
     keep: (path) => props.review.keep(path),
     undo: (path) => props.review.undo(path),
+    findIn: (folder) => props.onFindIn(folder),
   };
   /** A file or a folder goes with the message that is being written to the task's agent. */
   const toMessage = (entry: TreeEntry) =>
@@ -1166,7 +1184,14 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     dirty: file.dirty,
   });
   const [current, setCurrent] = createSignal<string | null>(null);
-  const [listing, setListing] = createSignal<'all' | 'changed'>('all');
+  // A search that was left open is open again when the user comes back to the task.
+  const [listing, setListing] = createSignal<'all' | 'changed' | 'search'>(findOf(taskId).open ? 'search' : 'all');
+  const pickListing = (next: 'all' | 'changed' | 'search') => {
+    setListing(next);
+    if (findOf(taskId).open !== (next === 'search')) setFind(taskId, { open: next === 'search' });
+  };
+  /** Counts up each time the search is asked for, so its box takes the keyboard each time. */
+  const [findAsked, setFindAsked] = createSignal(0);
   const [problem, setProblem] = createSignal<string | null>(null);
   let editorEl: HTMLDivElement | undefined;
   let host: EditorHost | undefined;
@@ -1350,6 +1375,32 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     setWork(taskId, { quote: { path, fromLine, toLine, text } });
     document.getElementById(`msg-${taskId}`)?.focus();
   };
+  /**
+   * Shows the search of the whole project beside the code, with the caret in its box. With
+   * something to look for, or a folder to look in, the search is made at once.
+   */
+  const openFind = (what: { query?: string; include?: string } = {}) => {
+    if (what.query !== undefined) setFind(taskId, { query: what.query });
+    if (what.include !== undefined) setFind(taskId, { include: what.include, naming: true });
+    pickListing('search');
+    setSideOpen('files', true);
+    setFindAsked(findAsked() + 1);
+    if (what.query !== undefined || (what.include !== undefined && findOf(taskId).query !== '')) void searchNow(taskId);
+  };
+  // The key that asks for the search, pressed anywhere in the task.
+  createEffect(
+    on(findRequest, () => {
+      const request = takeFindRequest(taskId);
+      if (!request) return;
+      // What is selected on one line is what to look for: in the code when the caret is there, else on the page.
+      const range = host?.view.hasFocus ? host.view.state.selection.main : null;
+      const selected = range
+        ? host!.view.state.sliceDoc(range.from, range.to)
+        : (window.getSelection()?.toString() ?? '');
+      openFind({ query: request.query ?? seedOf(selected) ?? undefined, include: request.include });
+    }),
+  );
+
   /** What the lists of files and the tabs borrow for their menus. */
   const reviewing: FileReviewing = { keep, undo, dirty: (path) => fileAt(path)?.dirty ?? false };
 
@@ -1390,6 +1441,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         save: (path) => void save(path),
         keep,
         undo,
+        findInProject: (query) => openFind({ query: query ?? undefined }),
       });
       // The editor gives itself the keyboard: that is what puts its caret back where it was.
       showMenu(event, items, label, { plain: true, at, giveBack: () => host?.focus() });
@@ -1498,16 +1550,26 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       >
         <div class="files-head">
           <h2 class="pane-title grow">Files</h2>
-          <button type="button" class="seg" aria-pressed={listing() === 'all'} onClick={() => setListing('all')}>
+          <button type="button" class="seg" aria-pressed={listing() === 'all'} onClick={() => pickListing('all')}>
             All
           </button>
           <button
             type="button"
             class="seg"
             aria-pressed={listing() === 'changed'}
-            onClick={() => setListing('changed')}
+            onClick={() => pickListing('changed')}
           >
             Changed{props.task.changed.length > 0 ? ` ${props.task.changed.length}` : ''}
+          </button>
+          <button
+            type="button"
+            class="seg icon"
+            aria-label="Find in the project"
+            aria-pressed={listing() === 'search'}
+            title={`Find in the project (${findKeys})`}
+            onClick={() => (listing() === 'search' ? pickListing('all') : openFind())}
+          >
+            <Icon.Search />
           </button>
           <button
             type="button"
@@ -1527,6 +1589,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
             onMoved={(moved) => void follow(moved)}
             onGone={(paths) => void drop(paths)}
             review={reviewing}
+            onFindIn={(folder) => openFind({ include: folderGlob(folder) })}
           />
         </div>
         <Show when={listing() === 'changed'}>
@@ -1536,6 +1599,17 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
             onOpen={(path) => void open(path)}
             onPutBack={(path) => void undo(path)}
             review={reviewing}
+          />
+        </Show>
+        <Show when={listing() === 'search'}>
+          <FindPanel
+            task={props.task}
+            shown={props.shown && sideOpen('files')}
+            focus={findAsked()}
+            unsaved={files.filter((file) => file.dirty).map((file) => file.path)}
+            onOpen={(path, line, column, length) => openInEditor(taskId, path, line, column, length)}
+            toEditor={() => host?.focus()}
+            saveAll={saveEverything}
           />
         </Show>
       </section>
@@ -1916,6 +1990,19 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
     const onKey = (event: KeyboardEvent) => {
       // The first run covers the page: nothing behind it is to move unseen.
       if (!task() || onboardingOpen()) return;
+      // Find in the whole project, from anywhere in the task: the code, a terminal, the box of the conversation.
+      if (isFindKey(event, onMac)) {
+        event.preventDefault();
+        event.stopPropagation();
+        // Something lies over the task and has the keyboard: the search over everything, a tour.
+        // A search opened under it would take the keyboard where nobody sees it.
+        if (document.querySelector('[role="dialog"]')) return;
+        // The search stands beside the code: that view comes to the front, and its left side unfolds.
+        if (workOf(props.id).lookBack !== null) setWork(props.id, { lookBack: null });
+        if (props.view !== 'code') go(taskHref(props.id, 'code'));
+        showFind(props.id);
+        return;
+      }
       const typedInto = event.target instanceof Element ? event.target.closest('.terminal') : null;
       const side = sideOfKey(event, onMac, typedInto !== null);
       if (!side || (side === 'files' && !filesShown())) return;
