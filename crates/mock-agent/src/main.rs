@@ -35,6 +35,8 @@
 //! - `AE_MOCK_LOAD=1`: the agent can pick an earlier session up again (`session/load`);
 //! - `AE_MOCK_MODES=1`: the agent only knows modes, the older way to offer a setting, and takes no pictures;
 //! - `AE_MOCK_COST=0.25`: every turn adds this much to what the session says it cost.
+//! - `AE_MOCK_MODE=auto`: a session opens in the mode that edits without asking, as an agent does
+//!   that was set up to.
 //!
 //! Started with `--lsp`, the same program is a practice language server instead: see `lsp.rs`.
 //! Started with `--terminal`, it is an agent that speaks no protocol and talks in a terminal: see `terminal.rs`.
@@ -137,9 +139,11 @@ impl Session {
                 }
             })
             .collect();
+        // The mode a session opens in is "ask", unless the agent was started to open in the other one.
+        let mode = if std::env::var("AE_MOCK_MODE").is_ok_and(|mode| mode == "auto") { "auto" } else { "ask" };
         Self {
             folder,
-            mode: "ask".into(),
+            mode: mode.into(),
             model: "practice".into(),
             used: 0,
             cost: 0.0,

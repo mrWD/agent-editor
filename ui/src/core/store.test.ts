@@ -186,4 +186,18 @@ describe('applying core events to a task', () => {
     applyEvent(t, numbered({ type: 'agent_started', resumed: true }));
     expect(t.feed[0]).toMatchObject({ kind: 'notice', tone: 'muted' });
   });
+
+  it('says what was handed to another agent: the task, or a chat beside its own conversation', () => {
+    const handed = { type: 'agent_switched', from: 'mock', fromName: 'Practice agent', to: 'mock-2', toName: 'Second' };
+    const t = task();
+    seq = 0;
+    applyEvent(t, numbered(handed));
+    expect(t.info.agentId).toBe('mock-2');
+    expect(t.feed[0]).toMatchObject({ kind: 'notice' });
+    expect((t.feed[0] as { text: string }).text).toMatch(/^The task was handed from Practice agent to Second\./);
+    // A chat is held in the shape of a task, and says of itself what it is.
+    const chat = task();
+    applyEvent(chat, numbered({ ...handed, chat: true }));
+    expect((chat.feed[0] as { text: string }).text).toMatch(/^This chat was handed from Practice agent to Second\./);
+  });
 });

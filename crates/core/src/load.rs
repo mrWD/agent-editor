@@ -388,6 +388,10 @@ impl Manager {
             if let Some(pid) = self.agent_pid(&task.id) {
                 found.push(Root { name: "the agent and its commands".into(), pid, agent: true });
             }
+            // The agents of the chats beside the task's own conversation work for the task too.
+            for pid in self.chat_pids(&task.id) {
+                found.push(Root { name: "the agent of another chat and its commands".into(), pid, agent: true });
+            }
             for term in terminals.iter().flat_map(|terminals| terminals.list(&task.id)) {
                 let Some(pid) = terminals.as_ref().and_then(|terminals| terminals.pid(term.term_id)) else { continue };
                 let agent = term.purpose == crate::terminals::AGENT;
