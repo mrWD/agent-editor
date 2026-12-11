@@ -167,9 +167,39 @@ test.describe('Language servers', () => {
     // The text is Markdown, shown as it is meant.
     await expect(hover.locator('strong')).toHaveText('limits');
 
+    // The note stands under the word, over the line below: it goes when the pointer leaves both.
+    await app.page.mouse.move(2, 2);
+    await expect(hover).toBeHidden();
     // A word the server knows nothing about shows nothing.
     await line(app, 2).hover(firstWord);
+    await app.page.waitForTimeout(700);
     await expect(hover).toBeHidden();
+  });
+
+  test('LS-21 the note over a name stands under it and says where the name is defined: the place is a link, with the line that defines it', async ({
+    app,
+    project,
+  }) => {
+    const shop = await practiceProject(project, { [NOTES]: 'plain\nlimits are set\n' });
+    await openWithServer(app, shop);
+    const hover = app.page.locator('.cm-lsp-hover');
+
+    await line(app, 2).hover(firstWord);
+    await expect(hover).toContainText('How many requests each route allows.');
+    // Under the name: the lines above it, which lead up to it, stay in view.
+    const [note, pointed] = [(await hover.boundingBox())!, (await line(app, 2).boundingBox())!];
+    expect(note.y).toBeGreaterThan(pointed.y + pointed.height / 2);
+    expect(note.y + note.height).toBeGreaterThan(pointed.y + pointed.height);
+
+    // Where it is defined: the file and the line, and what that line says.
+    const place = hover.getByRole('link', { name: /^Go to where it is defined: / });
+    await expect(place).toHaveText(/config\.ts:1$/);
+    await expect(hover.locator('.cm-lsp-line')).toContainText('export const limits');
+
+    // The place is the way there.
+    await place.click();
+    await expect(app.tab('config.ts')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByText('Line 1, column 14', { exact: true })).toBeVisible();
   });
 
   test('LS-05 "go to definition" opens the other file at the line; a place outside the task is not opened', async ({

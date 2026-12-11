@@ -39,7 +39,7 @@ const byExtension: Record<string, Language> = {
     // With the types and the names of passed arguments, which the grammar itself leaves as plain variables.
     load: async () => [
       (await import('@codemirror/lang-python')).python(),
-      (await import('./pythonNames')).pythonNames(),
+      (await import('./pythonNames')).pythonNameMarks(),
     ],
   },
   rs: { name: 'Rust', load: async () => (await import('@codemirror/lang-rust')).rust() },

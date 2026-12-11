@@ -220,7 +220,10 @@ export class App {
     return this.page.getByText(/^Not saved ·/);
   }
 
-  /** Opens a file from the tree, folder by folder. */
+  /**
+   * Opens a file from the tree, folder by folder, to stay: by two presses on its row. One press
+   * only looks at the file, and the next file looked at would take its tab.
+   */
   async openFile(file: string) {
     const parts = file.split('/');
     const name = parts.pop()!;
@@ -229,7 +232,7 @@ export class App {
       await expect(row).toBeVisible();
       if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click();
     }
-    await this.files.getByRole('button', { name: new RegExp(`^${escaped(name)}`) }).click();
+    await this.files.getByRole('button', { name: new RegExp(`^${escaped(name)}`) }).dblclick();
     await expect(this.tab(name)).toHaveAttribute('aria-selected', 'true');
   }
 

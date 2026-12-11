@@ -22,6 +22,7 @@ import { EditorView, hoverTooltip, keymap, type Tooltip } from '@codemirror/view
 import { createSignal, type Accessor } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { toHtml } from '../components/Markdown';
+import { colourBlocks, coloured } from './coloured';
 import { core, type CoreEvent } from '../core/client';
 import { setProblems, type Problem } from '../core/problems';
 import {
@@ -92,7 +93,24 @@ export type LspOptions = {
   host: () => LspHost | undefined;
   /** Shows a place in a file of the task, opening the file when it is not open. */
   open: (path: string, line: number, column: number) => void;
+  /** The text of a file of the task that is not open, for the line a name is defined in. */
+  read?: (path: string) => Promise<string>;
 };
+
+/** Where a name is defined, for the note over it: the place, and the line that defines it. */
+type Defined = {
+  /** The file from the task's folder, or `null` for a place outside it, which cannot be opened. */
+  path: string | null;
+  /** What is written for the place: "app/models.py:4". */
+  shown: string;
+  line: number;
+  column: number;
+  /** The line itself, without the white space around it. Empty where it could not be read. */
+  text: string;
+};
+
+/** The longest line of a definition that is shown whole. */
+const DEFINED_LINE_MOST = 200;
 
 /** Where a file stands with its language server, for the few words shown about it. */
 export type LspStatus = {
@@ -966,12 +984,103 @@ export class LspSession {
     if (!about || view.state.doc !== doc) return null;
     const from = answer.range ? offsetAt(doc, answer.range.start) : pos;
     const to = answer.range ? Math.max(from, offsetAt(doc, answer.range.end)) : pos;
+    // Where the name is defined is asked for beside the note, and joins it when the answer is there.
+    const defined = this.definedAt(file, server, view.state, pos);
     return {
       pos: from,
       end: to,
-      above: true,
-      create: () => ({ dom: proseElement(about.text, about.markdown, 'cm-lsp-hover md') }),
+      // Under the name: the lines above it, which lead up to it, stay in view.
+      above: false,
+      create: (shown) => {
+        const dom = proseElement(about.text, about.markdown, 'cm-lsp-hover md');
+        // The signature in the colours of the code it is about.
+        colourBlocks(dom, shown.state);
+        void defined.then((place) => {
+          if (place && !this.disposed) dom.append(this.definedElement(place, file, shown));
+        });
+        return { dom };
+      },
     };
+  }
+
+  /**
+   * Where the name at `pos` is defined and what that line says, for the note over the name. `null`
+   * where the server does not know, and for a name that is pointed at in the very line that defines it:
+   * that line is before the reader's eyes already.
+   */
+  private async definedAt(file: FileLink, server: Server, state: EditorState, pos: number): Promise<Defined | null> {
+    // A server that does not say where things are defined is not asked.
+    if (!server.capabilities?.definitionProvider) return null;
+    let answer: unknown;
+    try {
+      answer = await this.request(
+        server,
+        'textDocument/definition',
+        { textDocument: { uri: file.uri }, position: positionAt(state.doc, pos) },
+        DEFINITION_WITHIN,
+      );
+    } catch {
+      return null;
+    }
+    const place = firstLocation(answer);
+    if (!place || this.disposed) return null;
+    const path = pathInRoot(server.root, place.uri);
+    if (path === null) {
+      // Outside the task's folder: said, by the end of its address, and not offered to be opened.
+      const parts = decodeURIComponent(place.uri.replace(/^[a-z]+:\/\//i, ''))
+        .split('/')
+        .filter(Boolean);
+      return { path: null, shown: parts.slice(-3).join('/'), line: place.line, column: place.character, text: '' };
+    }
+    if (path === file.path && place.line === state.doc.lineAt(pos).number - 1) return null;
+    let text = '';
+    try {
+      const open = this.options.host()?.stateOf(path);
+      const lines = open ? null : ((await this.options.read?.(path)) ?? '').split(/\r\n?|\n/);
+      text = (
+        open ? (place.line < open.doc.lines ? open.doc.line(place.line + 1).text : '') : (lines?.[place.line] ?? '')
+      ).trim();
+    } catch {
+      // The file could not be read: the place alone is shown.
+    }
+    if (text.length > DEFINED_LINE_MOST) text = `${text.slice(0, DEFINED_LINE_MOST)}…`;
+    return { path, shown: `${path}:${place.line + 1}`, line: place.line, column: place.character, text };
+  }
+
+  /** The part of the note that says where a name is defined: the place, to press, and the line that defines it. */
+  private definedElement(place: Defined, file: FileLink, view: EditorView): HTMLElement {
+    const part = document.createElement('div');
+    part.className = 'cm-lsp-defined';
+    if (place.path === null) {
+      const where = document.createElement('span');
+      where.className = 'cm-lsp-place';
+      where.textContent = `Defined outside this task’s folder, in ${place.shown}`;
+      part.append(where);
+      return part;
+    }
+    const path = place.path;
+    const where = document.createElement('a');
+    where.className = 'cm-lsp-place';
+    where.href = '#';
+    where.textContent = place.shown;
+    where.title = 'Go to where it is defined';
+    where.setAttribute('aria-label', `Go to where it is defined: ${place.shown}`);
+    where.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.options.open(path, place.line + 1, place.column + 1);
+    });
+    part.append(where);
+    if (place.text !== '') {
+      const line = document.createElement('code');
+      line.className = 'cm-lsp-line';
+      // In the colours of the code, where the line is in the language of the file the note is over.
+      const ending = (name: string) => name.slice(name.lastIndexOf('.') + 1);
+      if (ending(path) === ending(file.path)) line.append(coloured(place.text, view.state));
+      else line.textContent = place.text;
+      part.append(line);
+    }
+    return part;
   }
 
   private async goToDefinition(file: FileLink, server: Server, pos: number): Promise<void> {

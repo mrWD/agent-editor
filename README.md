@@ -977,7 +977,14 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   a file by what is written in it, coloured by its language. Lines are marked
   by who wrote them since the last review, the agent or you; "Keep" accepts
   the agent's lines, "Undo" takes them back and leaves yours. The agent is told what you changed by hand, and its turn stops
-  when you start typing in the code. Files and folders are made, renamed and
+  when you start typing in the code. A file opened by one press in the tree is only looked
+  at: its name leans in its tab, and the next file looked at takes that tab,
+  so going through files leaves one tab and not a row of them. A key typed
+  into it, or two presses on its row or on its tab, keep it open. The
+  "Changed" list shows the changed files as one list with their whole paths
+  or, by the switch in its head, as a tree of their folders, which fold; a
+  folder that holds one folder and nothing else stands on one row with it.
+  Files and folders are made, renamed and
   deleted from the tree; a deleted one can be put back. A new file or folder
   goes where it was asked for: the row of a folder has a button for each,
   and the two buttons at the head of the tree make theirs next to what is
@@ -1293,6 +1300,11 @@ Typing in the editor:
   once. It only shows: nothing is wrapped, cut or refused because of it. The
   editor wraps lines, so where it is narrower than that many characters the
   lines turn before they reach the line and it is not drawn.
+- **The note over a name.** With a language server, the pointer over a name
+  shows what the server knows about it, under the name, with the code in it
+  in the colours of the editor. Below that it says where the name is
+  defined: the file and the line, which is a link there, and the line
+  itself, so a value is read without going anywhere.
 - **Colours of the code.** Besides the words of the language, text, numbers
   and comments, names are told apart by what they name: what is called (a
   function where it is defined and where it is used), a type or a class, and

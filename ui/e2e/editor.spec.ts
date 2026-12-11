@@ -350,6 +350,11 @@ test.describe('Reading and getting around in the editor', () => {
       const places: { x: number; y: number }[] = [];
       for (const number of [1, 2, 3, 4]) places.push(await emptyPartOf(app, number));
       const colours = async () => {
+        // What was just done is on screen first: the selection is drawn a frame after the editor knows of it,
+        // and a colour read before that is the colour of the line as it was.
+        await app.page.evaluate(
+          () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+        );
         const found: Colour[] = [];
         for (const place of places) found.push(await colourAt(app.page, place.x, place.y));
         return found;
@@ -788,6 +793,121 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     expect(await colourOf('wallet')).toBe(plain);
   });
 
+  test('G-32 a file that is only looked at gives its tab to the next one; typing, or two presses, keep it open', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const tabs = app.page.getByRole('group', { name: 'Open files' }).getByRole('tab');
+    const row = (name: string) =>
+      app.files.getByRole('button', { name: new RegExp(`^${name.replace(/[.]/g, '\\.')}`) });
+    const looked = (name: string) => expect(app.tab(name)).toHaveClass(/passing/);
+    const kept = (name: string) => expect(app.tab(name)).not.toHaveClass(/passing/);
+
+    // One press on a file after another: one tab, for the file pressed last.
+    await row('README.md').click();
+    await expect(tabs).toHaveText(['README.md']);
+    await looked('README.md');
+    await expect(app.tab('README.md')).toHaveAccessibleDescription(/^Only looked at/);
+    await row('package.json').click();
+    await expect(tabs).toHaveText(['package.json']);
+    await row('compose.yaml').click();
+    await expect(tabs).toHaveText(['compose.yaml']);
+    await expect(app.editor).toContainText('services');
+
+    // Two presses on a row open the file to stay; the next one looked at gets a tab of its own.
+    await row('README.md').dblclick();
+    await expect(tabs).toHaveText(['README.md']);
+    await kept('README.md');
+    await row('package.json').click();
+    await expect(tabs).toHaveText(['README.md', 'package.json']);
+    await looked('package.json');
+    // Two presses on the tab keep it too.
+    await app.tab('package.json').dblclick();
+    await kept('package.json');
+    await row('compose.yaml').click();
+    await expect(tabs).toHaveText(['README.md', 'package.json', 'compose.yaml']);
+
+    // A key typed into a file that is only looked at keeps it open.
+    await looked('compose.yaml');
+    await app.editor.getByText('services').first().click();
+    await app.page.keyboard.press('End');
+    await app.page.keyboard.type(' # mine');
+    await kept('compose.yaml');
+    await row('logo.bin')
+      .click()
+      .catch(() => {});
+    await app.files.getByRole('button', { name: 'src', exact: true }).click();
+    await app.files.getByRole('button', { name: /^app\.ts/ }).click();
+    await expect(app.tab('compose.yaml')).toBeVisible();
+    await expect(app.tab('app.ts')).toBeVisible();
+    await looked('app.ts');
+
+    // A file that is open already is shown, and stays what it was.
+    await row('README.md').click();
+    await expect(app.tab('README.md')).toHaveAttribute('aria-selected', 'true');
+    await kept('README.md');
+    await looked('app.ts');
+
+    // After the page is loaded anew the tabs are the same, the looked-at one still looked at.
+    const before = await tabs.allTextContents();
+    await app.page.reload();
+    await expect(tabs).toHaveText(before);
+    await looked('app.ts');
+    await kept('README.md');
+  });
+
+  test('G-33 the changed files are shown as one list or as a tree of their folders, which fold; the choice is kept', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    for (const file of ['app/api/v1/operations.py', 'app/api/v1/wallets.py', 'app/schemas.py', 'main.py']) {
+      mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
+      writeIn(folder, file, 'x = 1\n');
+    }
+    await app.files.getByRole('button', { name: /^Changed/ }).click();
+    // The rows of the list that is shown: the tree of all files stays behind it, out of sight.
+    const rows = app.files.locator('.tree-row:visible .label');
+    const as = app.files.getByRole('group', { name: 'Show the changed files as' });
+
+    // As it comes: one list, each file with its whole path.
+    await expect(as.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(rows).toHaveText(['app/api/v1/operations.py', 'app/api/v1/wallets.py', 'app/schemas.py', 'main.py']);
+
+    // As a tree: folders first, a folder with one folder in it on one row, files by their names.
+    await as.getByRole('button', { name: 'Tree' }).click();
+    await expect(rows).toHaveText(['app', 'api/v1', 'operations.py', 'wallets.py', 'schemas.py', 'main.py']);
+    // A folder folds, and with it what is in it; the files beside it stay.
+    const inner = app.files.getByRole('button', { name: 'api/v1', exact: true });
+    await expect(inner).toHaveAttribute('aria-expanded', 'true');
+    await inner.click();
+    await expect(inner).toHaveAttribute('aria-expanded', 'false');
+    await expect(rows).toHaveText(['app', 'api/v1', 'schemas.py', 'main.py']);
+    // A file opens from the tree as it does from the list.
+    await app.files.getByRole('button', { name: /^schemas\.py/ }).click();
+    await expect(app.tab('schemas.py')).toHaveAttribute('aria-selected', 'true');
+
+    // The choice is kept, and so is what was folded, when the list is left and come back to.
+    await app.files.getByRole('button', { name: 'All', exact: true }).click();
+    await app.files.getByRole('button', { name: /^Changed/ }).click();
+    await expect(as.getByRole('button', { name: 'Tree' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(rows).toHaveText(['app', 'api/v1', 'schemas.py', 'main.py']);
+    await app.page.reload();
+    await app.files.getByRole('button', { name: /^Changed/ }).click();
+    await expect(as.getByRole('button', { name: 'Tree' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(rows.first()).toHaveText('app');
+
+    // Back to the list.
+    await as.getByRole('button', { name: 'List' }).click();
+    await expect(rows.first()).toHaveText('app/api/v1/operations.py');
+  });
+
   test('G-22 tabs of files with one name write their folder in front, and a tab says its whole path in a tip of its own', async ({
     app,
     project,
@@ -814,7 +934,7 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await app.files
       .locator('[data-folder="app/service"]')
       .getByRole('button', { name: /^wallets\.py/ })
-      .click();
+      .dblclick();
     await app.openFile('README.md');
     await expect(tabs).toHaveText(['v1/wallets.py', 'service/wallets.py', 'README.md']);
     await expect(app.page.getByRole('button', { name: 'Close app/service/wallets.py' })).toBeVisible();

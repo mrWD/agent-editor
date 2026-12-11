@@ -78,6 +78,7 @@ import {
 } from '../core/store';
 import { NAME_AFTER, namesElsewhere, suggestion, usualEnding } from '../core/newName';
 import { keepOpenFolders, openFoldersOf } from '../core/treeOpen';
+import { changedTree, keepChangedAs, keptChangedAs, type ChangedAs, type ChangedNode } from '../core/changedTree';
 import { filesToRead, foldersToRead, oneAtATime, type DiskBatch } from '../core/disk';
 import { canMoveInto, foldersTo, inFolder, landsIn, nameOf, type TreeEntry } from '../core/treeMove';
 import {
@@ -219,7 +220,10 @@ type FileReviewing = {
 function FileTree(props: {
   task: Task;
   current: string | null;
+  /** Opens a file to stay: after two presses on its row, from the menu, and for a file that was just made. */
   onOpen: (path: string) => void;
+  /** Shows a file that is only looked at, after one press on its row: the next one takes its tab. */
+  onLook: (path: string) => void;
   /** Files that got a new name, so open tabs can follow them. */
   onMoved: (moved: { from: string; to: string }[]) => void;
   /** Files that are gone, so their tabs can close. */
@@ -912,8 +916,10 @@ function FileTree(props: {
                           event.currentTarget.focus();
                           setPicked({ path: entry.path, isDir: entry.isDir });
                           if (entry.isDir) toggle(entry.path);
-                          else props.onOpen(entry.path);
+                          else props.onLook(entry.path);
                         }}
+                        // Pressed twice, the file is opened to stay.
+                        onDblClick={() => !entry.isDir && props.onOpen(entry.path)}
                       >
                         {/* A file keeps the twisty's room empty, so names of one level start on one line. */}
                         <Show when={entry.isDir} fallback={<span class="tree-twisty" />}>
@@ -1080,7 +1086,13 @@ function FileTree(props: {
   );
 }
 
-/** The files that are not as they were at the last review, as a flat list. */
+/** Which folders of the changed files are folded, by task: as they were left, while the window is open. */
+const foldedChanged = new Map<string, Set<string>>();
+
+/**
+ * The files that are not as they were at the last review: as one list with each file's whole
+ * path, or as a tree of their folders, which fold. The choice is the user's and is kept.
+ */
 function ChangedList(props: {
   task: Task;
   current: string | null;
@@ -1088,6 +1100,21 @@ function ChangedList(props: {
   onPutBack: (path: string) => void;
   review: FileReviewing;
 }): JSX.Element {
+  // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
+  const taskId = props.task.info.id;
+  const [as, setAs] = createSignal<ChangedAs>(keptChangedAs());
+  const [folded, setFolded] = createSignal<Set<string>>(foldedChanged.get(taskId) ?? new Set());
+  const choose = (next: ChangedAs) => {
+    setAs(next);
+    keepChangedAs(next);
+  };
+  const toggle = (folder: string) => {
+    const next = new Set(folded());
+    if (!next.delete(folder)) next.add(folder);
+    foldedChanged.set(taskId, next);
+    setFolded(next);
+  };
+  const tree = createMemo(() => changedTree(props.task.changed));
   const onMenu = (event: MouseEvent, file: FileReview) =>
     showMenu(
       event,
@@ -1102,46 +1129,108 @@ function ChangedList(props: {
       ),
       file.path,
     );
+  /** The row of a file: with its whole path in the list, with its name alone under its folder. */
+  const fileRow = (file: FileReview, name: string, depth: number): JSX.Element => (
+    <Show
+      when={file.exists}
+      fallback={
+        <div
+          class="tree-row gone"
+          style={{ 'padding-left': indent(depth) }}
+          onContextMenu={(event) => onMenu(event, file)}
+        >
+          <FileIcon path={file.path} />
+          <span class="label" title={file.path}>
+            {name}
+          </span>
+          <span class="tree-tag">deleted</span>
+          <Show when={file.agentLines > 0}>
+            <button type="button" class="btn tiny" onClick={() => props.onPutBack(file.path)}>
+              Put back
+            </button>
+          </Show>
+        </div>
+      }
+    >
+      <button
+        type="button"
+        class="tree-row"
+        style={{ 'padding-left': indent(depth) }}
+        aria-current={file.path === props.current ? 'true' : undefined}
+        onClick={() => props.onOpen(file.path)}
+        onContextMenu={(event) => onMenu(event, file)}
+      >
+        {/* Under a folder a file keeps the room of the folder's mark, so names of one level start on one line. */}
+        <Show when={as() === 'tree'}>
+          <span class="tree-twisty" />
+        </Show>
+        <FileIcon path={file.path} />
+        <span class="label" title={file.path}>
+          {name}
+        </span>
+        <ChangeBadges review={file} task={props.task} />
+      </button>
+    </Show>
+  );
+  const level = (nodes: ChangedNode<FileReview>[], depth: number): JSX.Element => (
+    <For each={nodes}>
+      {(node) =>
+        node.kind === 'file' ? (
+          fileRow(node.file, node.name, depth)
+        ) : (
+          <>
+            <button
+              type="button"
+              class="tree-row"
+              style={{ 'padding-left': indent(depth) }}
+              aria-expanded={!folded().has(node.path)}
+              title={node.path}
+              onClick={() => toggle(node.path)}
+            >
+              <Twisty />
+              <FileIcon path={node.path} isDir={true} open={!folded().has(node.path)} />
+              <span class="label">{node.name}</span>
+            </button>
+            <Show when={!folded().has(node.path)}>{level(node.children, depth + 1)}</Show>
+          </>
+        )
+      }
+    </For>
+  );
   return (
     <div class="tree">
       <Show when={props.task.changed.length === 0}>
         <span class="tree-note">Nothing has changed since your last review.</span>
       </Show>
-      <For each={props.task.changed}>
-        {(file) => (
-          <Show
-            when={file.exists}
-            fallback={
-              <div class="tree-row gone" onContextMenu={(event) => onMenu(event, file)}>
-                <FileIcon path={file.path} />
-                <span class="label" title={file.path}>
-                  {file.path}
-                </span>
-                <span class="tree-tag">deleted</span>
-                <Show when={file.agentLines > 0}>
-                  <button type="button" class="btn tiny" onClick={() => props.onPutBack(file.path)}>
-                    Put back
-                  </button>
-                </Show>
-              </div>
-            }
-          >
+      <Show when={props.task.changed.length > 0}>
+        <div class="tree-tools">
+          <span class="tree-root">Changed</span>
+          <div class="switcher changed-as" role="group" aria-label="Show the changed files as">
             <button
               type="button"
-              class="tree-row"
-              aria-current={file.path === props.current ? 'true' : undefined}
-              onClick={() => props.onOpen(file.path)}
-              onContextMenu={(event) => onMenu(event, file)}
+              aria-pressed={as() === 'list'}
+              title="One list, each file with its whole path"
+              onClick={() => choose('list')}
             >
-              <FileIcon path={file.path} />
-              <span class="label" title={file.path}>
-                {file.path}
-              </span>
-              <ChangeBadges review={file} task={props.task} />
+              List
             </button>
-          </Show>
-        )}
-      </For>
+            <button
+              type="button"
+              aria-pressed={as() === 'tree'}
+              title="A tree of the folders the files are in; a folder folds"
+              onClick={() => choose('tree')}
+            >
+              Tree
+            </button>
+          </div>
+        </div>
+      </Show>
+      <Show
+        when={as() === 'tree'}
+        fallback={<For each={props.task.changed}>{(file) => fileRow(file, file.path, 0)}</For>}
+      >
+        {level(tree(), 0)}
+      </Show>
     </div>
   );
 }
@@ -1167,6 +1256,12 @@ type OpenFile = FileMeta & {
   gone: string | null;
   /** Why the core keeps no copy of the unsaved text, when it does not. */
   backupProblem: string | null;
+  /**
+   * The file is only looked at: it was opened by one press in the tree and nothing was typed into it.
+   * The next file that is looked at takes its tab. A press twice, on its row or on its tab, or a
+   * key typed into it, keeps it open.
+   */
+  passing: boolean;
 };
 
 const blank: Omit<OpenFile, 'path' | 'language'> = {
@@ -1184,6 +1279,7 @@ const blank: Omit<OpenFile, 'path' | 'language'> = {
   keptOver: null,
   gone: null,
   backupProblem: null,
+  passing: false,
 };
 
 /** The panel under the code: the task's terminals, what the project runs, and its problems. */
@@ -1434,6 +1530,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     projectId: props.task.info.projectId,
     host: () => host,
     open: (path, line, column) => openInEditor(taskId, path, line, column),
+    read: async (path) => (await readFile(taskId, path)).file.text,
   });
 
   const byPath = (path: string) => (file: OpenFile) => file.path === path;
@@ -1511,7 +1608,14 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
   const rememberTabs = () => {
     if (!tabsBack) return;
     try {
-      const note = { paths: files.map((file) => file.path), current: current(), bottom: bottomTab(), at: Date.now() };
+      const note = {
+        paths: files.map((file) => file.path),
+        current: current(),
+        bottom: bottomTab(),
+        // The tab of the file that is only looked at: a note of this window, like the list itself.
+        passing: files.find((file) => file.passing)?.path ?? null,
+        at: Date.now(),
+      };
       localStorage.setItem(tabsKey, JSON.stringify(note));
     } catch {
       // Storage may be refused; the core keeps the tabs anyway.
@@ -1524,15 +1628,33 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
   };
 
   /**
-   * Opens a file in a tab. `copy` is the text the user left in it unsaved, brought back on top of
-   * what is on disk now; when the file changed on disk meanwhile the user is asked whose version to
-   * keep, and when it is gone the text is shown all the same, to be saved again or given up.
+   * Opens a file in a tab, or shows the tab it has. `copy` is the text the user left in it unsaved,
+   * brought back on top of what is on disk now; when the file changed on disk meanwhile the user is
+   * asked whose version to keep, and when it is gone the text is shown all the same, to be saved
+   * again or given up.
+   *
+   * `passing`: the file is only looked at. It takes the tab of the file that was only looked at
+   * before it, so that going through files by one press each leaves one tab and not a row of them.
+   * Opened without it, a file stays, and one that was only looked at stays from then on.
    */
-  const open = async (path: string, copy?: FileCopy): Promise<boolean> => {
+  const open = async (path: string, copy?: FileCopy, passing = false): Promise<boolean> => {
     setCurrent(path);
     const known = fileAt(path);
-    if (known) return !known.loading && !known.problem;
-    setFiles(files.length, { ...blank, path, language: languageOf(path).name });
+    if (known) {
+      if (!passing && known.passing) {
+        setFiles(byPath(path), 'passing', false);
+        rememberTabs();
+      }
+      return !known.loading && !known.problem;
+    }
+    const before = passing ? files.findIndex((file) => file.passing && !file.dirty && !file.saving) : -1;
+    if (before >= 0) {
+      // The same tab, for another file: nothing of the one before is kept, for nothing was typed into it.
+      host?.close(files[before]!.path);
+      setFiles(before, { ...blank, path, language: languageOf(path).name, passing: true });
+    } else {
+      setFiles(files.length, { ...blank, path, language: languageOf(path).name, passing });
+    }
     rememberTabs();
     let read: Awaited<ReturnType<typeof readFile>>;
     try {
@@ -1758,6 +1880,11 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       short: agent()?.short ?? 'Ag',
       onMeta: (path, meta) => {
         setFiles(byPath(path), meta);
+        // A key typed into a file that was only looked at keeps it open.
+        if (meta.dirty && fileAt(path)?.passing) {
+          setFiles(byPath(path), 'passing', false);
+          rememberTabs();
+        }
         publish();
         lsp.changed(path);
       },
@@ -1856,6 +1983,11 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       for (const tab of layout.tabs) {
         const file = fileAt(tab.path);
         if (file && !file.loading) host?.place(tab.path, tab);
+      }
+      // The file that was only looked at is only looked at still, unless it came back with text of the user's.
+      const looked = (noted as { passing?: unknown } | null)?.passing;
+      if (typeof looked === 'string' && !copies.has(looked) && fileAt(looked) && !fileAt(looked)!.dirty) {
+        setFiles(byPath(looked), 'passing', true);
       }
       const wanted = layout.current;
       setCurrent(wanted && fileAt(wanted) ? wanted : (files[0]?.path ?? null));
@@ -1971,6 +2103,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
             task={props.task}
             current={current()}
             onOpen={(path) => void open(path)}
+            onLook={(path) => void open(path, undefined, true)}
             onMoved={(moved) => void follow(moved)}
             onGone={(paths) => void drop(paths)}
             review={reviewing}
@@ -2066,7 +2199,18 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                     aria-describedby={
                       tabTip.shown()?.id === `${tabsId}-tip-${index()}` ? `${tabsId}-tip-${index()}` : undefined
                     }
+                    classList={{ passing: file.passing }}
+                    aria-description={
+                      file.passing
+                        ? 'Only looked at: the next file you look at takes this tab. Press it twice to keep it open.'
+                        : undefined
+                    }
                     onClick={() => setCurrent(file.path)}
+                    onDblClick={() => {
+                      // Pressed twice, a file that was only looked at stays.
+                      setFiles(byPath(file.path), 'passing', false);
+                      rememberTabs();
+                    }}
                     onFocus={(event) =>
                       // Reached with the keyboard, the tab says its path at once; a click needs no telling.
                       event.currentTarget.matches(':focus-visible') &&
