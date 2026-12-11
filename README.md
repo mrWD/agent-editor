@@ -782,11 +782,13 @@ an edge it opens to the other side of the pointer.
 | Where                                  | What the menu offers                                                                                                                                                                                                                              |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | File tree: a file                      | Open · New file…, New folder… (next to it) · Rename…, Keep what the agent wrote · Copy the path, Copy the path from the project · Fold every folder · Undo what the agent wrote, Delete…                                                          |
-| File tree: a folder                    | New file…, New folder… (inside it) · Rename… · Copy the path, Copy the path from the project · Fold every folder · Delete…                                                                                                                        |
+| File tree: a folder                    | New file…, New folder… (inside it) · Rename… · Copy the path, Copy the path from the project · Find in this folder…, Fold every folder · Delete…                                                                                                  |
 | File tree: the ground                  | New file…, New folder… · Copy the path of the folder · Fold every folder                                                                                                                                                                          |
 | "Changed" list: a file                 | Open · Keep what the agent wrote · the two paths · Undo what the agent wrote. A deleted file: Put back · the two paths                                                                                                                            |
 | The tab of an open file                | Show its changes (when it is not committed) · Save, Keep what the agent wrote · the two paths · Close, Close the others, Close the ones to the right, Close the saved ones, Close all · Undo what the agent wrote                                 |
-| The code                               | Go to definition (where a language server answers) · Save, Keep what the agent wrote in this file (on a line of the agent) · Cut, Copy, Paste, Select all · Ask the agent about the selection, or about this line · Find… · Undo what the agent wrote in this file |
+| The code                               | Go to definition (where a language server answers) · Save, Keep what the agent wrote in this file (on a line of the agent) · Cut, Copy, Paste, Select all · Ask the agent about the selection, or about this line · Find…, Find in the project… (the selection, when it is on one line) · Undo what the agent wrote in this file |
+| Find in the project: a line that was found | Open (with the match selected) · Replace (while "Replace with" is shown) · Copy the line, Copy the path, Copy the path from the project · Leave it out of the list                                                                           |
+| Find in the project: a file with matches   | Open (at its first match) · Replace all in this file (while "Replace with" is shown) · Copy the path, Copy the path from the project · Leave the file out of the list                                                                         |
 | Conversation: what you said            | Copy the message                                                                                                                                                                                                                                  |
 | Conversation: an answer, a note        | Copy the answer (as written, with its Markdown), Copy the note; on a file it names: Open the file · the two paths                                                                                                                                 |
 | Conversation: a step, "You edited …"   | Open the file · the two paths; for a command: Copy the command                                                                                                                                                                                    |
@@ -945,6 +947,39 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   editor cannot tell the two apart, has no marks. Cmd/Ctrl+K searches tasks, files, conversations, commands
   and the text of the code; with code selected it attaches that code to your
   next message.
+  Shift+Cmd+F (Ctrl+Shift+F on Windows and Linux) is find in the whole
+  project, as in other editors. Pressed anywhere in a task (in the code, in
+  a terminal, in the message box, in another view) it shows the search
+  beside the code, in place of the tree: a third choice next to "All" and
+  "Changed". The caret is in the box with what is there selected, and a
+  selection on one line of the code is what is looked for. The search runs
+  as you type; three switches read the text with its letter case, as whole
+  words, or as a regular expression (one that cannot be read says why, next
+  to the box), and under "Files" two boxes name the files to read and the
+  ones to leave out, as globs with commas between: `src/**, *.ts`. A bare
+  name is any folder or file of that name; `./src` is the one at the top.
+  The same files are read as by Cmd/Ctrl+K: what git ignores, what is not
+  text and files over a megabyte are left out. A match never runs over a
+  line break. What was found is listed file by file, one row for each match,
+  with the match marked and a long line cut around it; a file folds its rows
+  away. A click or Enter opens the file with the match selected; the arrows
+  go through the rows, Delete leaves a row out of the list, Escape goes back
+  to the code. The first 2000 matches are listed, and the panel says when
+  there are more. The search reads the disk: when open files have edits that
+  are not saved it says so and offers to save them, and when files change on
+  disk the list follows. All of it is kept per task, through other files,
+  views and tasks, until the window is closed or reloaded.
+  "Replace" in the panel shows a second box. One match, all matches of a
+  file, or all in the list are replaced; a replace that would write more
+  than one file asks first ("Replace 14 matches in 3 files?"). With an
+  expression, `$1` in the replacement is what the first group caught (`$0`
+  or `$&` the whole match, `${name}` a named group, `$$` a dollar sign) and
+  `\n` a line break. Each file is written once and keeps its line endings.
+  A file that changed since the search, or is open with edits that are not
+  saved, is left as it is and the panel says which and why. The new lines
+  count as yours, like a save from the editor: a checkpoint is taken first,
+  open editors show the new text, and the agent is told with your next
+  message.
 - **M4, git.** The Changes view, in three parts along the path of a change,
   picked at the head of its column, each with how much it holds. "Not
   committed": what differs from the last commit, ticks on files and on single
