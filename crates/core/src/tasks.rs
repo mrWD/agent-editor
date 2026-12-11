@@ -262,6 +262,8 @@ pub struct Manager {
     pub(crate) hand_edits: Mutex<std::collections::HashSet<String>>,
     /// The checks that were run in each task, and how they ended.
     pub checks: crate::checks::Checks,
+    /// The tests that were run in each task from the code, and how each went.
+    pub tests: crate::testrun::Tests,
     /// Where the core's own web server listens, once it does. Agents are given this address for the editor's tools.
     pub(crate) mcp_base: Mutex<Option<String>>,
     /// The keys agents call the editor's tools with, each with the task it was made for.
@@ -328,6 +330,7 @@ impl Manager {
             hand_edits: Mutex::new(Default::default()),
             sentry: Default::default(),
             checks: Default::default(),
+            tests: Default::default(),
             mcp_base: Mutex::new(None),
             mcp_keys: Mutex::new(HashMap::new()),
             pictures: Mutex::new(HashMap::new()),
@@ -1487,6 +1490,7 @@ impl Manager {
             );
         }
         self.stop_checks(None);
+        self.tests.stop(None);
         // Nothing of the core's may outlive it, the helper that keeps the computer awake least of all.
         self.awake.stop();
         // What was slowed down is put back before it is stopped: nothing of that may be left behind either.

@@ -303,6 +303,10 @@ impl Manager {
         if !paths.is_empty() {
             // A check that passed before this says nothing about the files as they are now.
             self.checks.note_change(task_id);
+            // Nor does the verdict of a test that was run before it.
+            if let Ok(root) = self.cwd(task_id) {
+                self.tests.note_change(task_id, &root, paths);
+            }
             self.broadcast("review.changed", json!({ "taskId": task_id, "paths": paths }));
         }
     }

@@ -1,0 +1,35 @@
+   Compiling demo v0.1.0 (/work/rs)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.90s
+     Running unittests src/lib.rs (target/debug/deps/demo-7cc6f4f0b0b6f6dc)
+
+running 4 tests
+test tests::ignored ... ignored
+test tests::adds ... ok
+test tests::adds_wrong ... FAILED
+test calc::tests::doubles ... FAILED
+
+failures:
+
+---- tests::adds_wrong stdout ----
+
+thread 'tests::adds_wrong' (74738351) panicked at src/lib.rs:18:9:
+assertion `left == right` failed: sums are off
+  left: 3
+ right: 4
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- calc::tests::doubles stdout ----
+
+thread 'calc::tests::doubles' (74738349) panicked at src/calc.rs:9:9:
+assertion `left == right` failed
+  left: 4
+ right: 5
+
+
+failures:
+    calc::tests::doubles
+    tests::adds_wrong
+
+test result: FAILED. 1 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

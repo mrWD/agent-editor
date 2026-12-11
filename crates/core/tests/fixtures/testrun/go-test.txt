@@ -1,0 +1,11 @@
+=== RUN   TestAdds
+--- PASS: TestAdds (0.00s)
+=== RUN   TestAddsWrong
+    sum_test.go:13: sums are off: 3
+--- FAIL: TestAddsWrong (0.00s)
+=== RUN   TestSkipped
+    sum_test.go:18: not now
+--- SKIP: TestSkipped (0.00s)
+FAIL
+FAIL	example.com/demo/pkg	0.195s
+FAIL

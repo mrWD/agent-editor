@@ -286,7 +286,7 @@ test.describe('Several terminals in one task', () => {
     const folder = path.basename(await app.folderOf(taskId));
 
     // Closed, the row reads as it always did, with the plus next to the terminal.
-    await expect(app.bottom.getByRole('button')).toHaveText(['Terminal', '', 'Run', 'Problems']);
+    await expect(app.bottom.getByRole('button')).toHaveText(['Terminal', '', 'Run', 'Tests', 'Problems']);
     await app.openTerminal();
     await runInShown(app, 'mark=first; echo one-$((6*7))');
     await expect(shown(app)).toContainText('one-42');
@@ -443,7 +443,7 @@ test.describe('Several terminals in one task', () => {
     await expect(shown(app)).toHaveCount(0);
     await expect(app.bottom.getByRole('button', { name: 'Hide' })).toHaveCount(0);
     await expect.poll(() => shellsOf(app, taskId)).toEqual([]);
-    await expect(app.bottom.getByRole('button')).toHaveText(['Terminal', '', 'Run', 'Problems']);
+    await expect(app.bottom.getByRole('button')).toHaveText(['Terminal', '', 'Run', 'Tests', 'Problems']);
 
     // Opening the terminal again starts a new shell on an empty screen.
     await app.openTerminal();

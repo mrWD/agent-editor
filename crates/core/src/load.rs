@@ -405,6 +405,9 @@ impl Manager {
             for (check, pid) in self.checks.running(&task.id) {
                 found.push(Root { name: format!("the check “{check}”"), pid, agent: false });
             }
+            if let Some(pid) = self.tests.running(&task.id) {
+                found.push(Root { name: "the tests".into(), pid, agent: false });
+            }
             if !found.is_empty() {
                 roots.insert(task.id.clone(), found);
             }
