@@ -25,6 +25,9 @@ const SCROLLBACK_BYTES: usize = 256 * 1024;
 /// How long a program that was told to end has to end by itself.
 #[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(2);
+/// How often a shell that was told to end, and is still there, is told again.
+#[cfg(unix)]
+const TELL_AGAIN: Duration = Duration::from_millis(100);
 /// How much recent text of a command is looked through for the address it serves on.
 const SNIFF_CHARS: usize = 4096;
 /// How long a command must be seen in front of a shell before the shell is
@@ -111,27 +114,51 @@ struct Term {
 }
 
 impl Term {
-    /// Tells the program to end, and ends it if it does not.
+    /// Tells the program to end, and with `force` ends it if it does not.
     ///
-    /// The first word is a hang-up, the one a terminal that is closed gives. A program may take
-    /// its time over it, or not hear it at all: a shell that traps it, a server started with
-    /// `nohup`, a shell that is redrawing its line after a resize and puts the signal off until
-    /// a key is pressed. A terminal the user closed must not stay because of that, so after a
-    /// short while the program is ended without being asked.
-    fn end(self: &Arc<Self>) {
+    /// The word is a hang-up, the one a terminal that is closed gives. A program may take its
+    /// time over it, or not hear it at all: a shell that traps it, a server started with `nohup`.
+    ///
+    /// A shell may also miss it. bash that is told between a command and its next prompt only
+    /// makes a note of the signal, prints the prompt and waits for a key before it looks at the
+    /// note. A window that is closed wakes it all the same, because its terminal is gone and the
+    /// wait ends with nothing to read; here the terminal stays until the shell has ended, so a
+    /// shell is told again while it is still there. Ended without being asked, a shell does not
+    /// write down its history, and what was typed into it is lost.
+    ///
+    /// A terminal the user closed must not stay, so with `force` a program that is still there
+    /// after a short while is ended without being asked.
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn end(self: &Arc<Self>, force: bool) {
         let _ = self.killer.lock().unwrap().kill();
         #[cfg(unix)]
         if let Some(pid) = self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) {
+            // Any other program is told once, as a closed terminal tells it: a second word may
+            // cut short what it does to end well, as "press Ctrl+C again to quit" does.
+            let again = self.purpose == SHELL;
+            if !again && !force {
+                return;
+            }
             let term = self.clone();
             let waited = std::thread::Builder::new().name("term-end".into()).spawn(move || {
-                std::thread::sleep(GRACE);
-                // Only while it is still this program: a number may be given to another process later.
-                if !term.gone.load(Ordering::SeqCst) {
-                    // SAFETY: `kill` takes two integers and touches no memory of this process.
+                let told = Instant::now();
+                while told.elapsed() < GRACE {
+                    std::thread::sleep(TELL_AGAIN.min(GRACE.saturating_sub(told.elapsed())));
+                    // Only while it is still this program: a number may be given to another process later.
+                    if term.gone.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    if again {
+                        // SAFETY: `kill` takes two integers and touches no memory of this process.
+                        unsafe { libc::kill(pid, libc::SIGHUP) };
+                    }
+                }
+                if force && !term.gone.load(Ordering::SeqCst) {
+                    // SAFETY: as above.
                     unsafe { libc::kill(pid, libc::SIGKILL) };
                 }
             });
-            // With no thread to wait in, the hang-up is all there is: as it was before.
+            // With no thread to wait in, the first hang-up is all there is: as it was before.
             drop(waited);
         }
     }
@@ -720,7 +747,7 @@ impl Terminals {
     /// Ends the program. The terminal disappears once the program is gone.
     pub fn close(&self, term_id: u32) -> Result<()> {
         let term = self.get(term_id)?;
-        term.end();
+        term.end(true);
         Ok(())
     }
 
@@ -728,7 +755,7 @@ impl Terminals {
     pub fn stop(&self, term_id: u32) -> Result<()> {
         let term = self.get(term_id)?;
         term.stopped_on_purpose.store(true, Ordering::SeqCst);
-        term.end();
+        term.end(true);
         Ok(())
     }
 
@@ -832,11 +859,12 @@ impl Terminals {
         self.ended.lock().unwrap().retain(|(task, _), _| task != task_id);
     }
 
-    /// Ends every terminal. Called when the core shuts down.
+    /// Ends every terminal. Called when the core shuts down: what is still there when the core
+    /// has gone sees its terminal closed, so nothing is ended here without being asked.
     pub fn close_all(&self) {
         let all: Vec<_> = self.terms.lock().unwrap().values().cloned().collect();
         for term in all {
-            let _ = term.killer.lock().unwrap().kill();
+            term.end(false);
         }
     }
 }
@@ -982,6 +1010,32 @@ mod tests {
         );
 
         terminals.stop(id).unwrap();
+    }
+
+    /// A shell that is still there after it was told to end is told again before it is ended
+    /// without being asked. Told once, bash may sit at its prompt until it is killed, and then
+    /// what was typed into it is not in its history.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_has_not_ended_when_told_is_told_again() {
+        let terminals = Arc::new(Terminals::new());
+        let mut events = terminals.subscribe();
+        // The first word only makes a note, as with bash told between a command and its prompt;
+        // the second ends the shell, with a code of its own.
+        let mut shell = CommandBuilder::new("/bin/sh");
+        shell.args(["-c", "trap 'trap \"exit 7\" HUP' HUP; echo ae-noted; while :; do sleep 0.05; done"]);
+        let info = terminals.start("task", &std::env::temp_dir(), shell, "sh", SHELL, Some(1), 80, 24).unwrap();
+        printed_until(&terminals, info.term_id, |text| text.contains("ae-noted"));
+
+        terminals.close(info.term_id).unwrap();
+        let code = loop {
+            if let Ok(TermEvent::Exit { term_id, code, .. }) = events.blocking_recv()
+                && term_id == info.term_id
+            {
+                break code;
+            }
+        };
+        assert_eq!(code, 7, "the shell ended by itself, not killed");
     }
 
     #[test]
