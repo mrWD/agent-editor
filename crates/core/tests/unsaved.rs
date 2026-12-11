@@ -29,7 +29,11 @@ fn files_under(dir: &Path) -> Vec<String> {
             if entry.file_type().unwrap().is_dir() {
                 waiting.push(entry.path());
             } else {
-                found.push(entry.path().strip_prefix(dir).unwrap().to_string_lossy().into_owned());
+                // With "/" between the parts on every system, as the core names paths in a task.
+                let relative = entry.path().strip_prefix(dir).unwrap().to_path_buf();
+                let parts: Vec<String> =
+                    relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+                found.push(parts.join("/"));
             }
         }
     }
