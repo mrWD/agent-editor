@@ -540,7 +540,14 @@ fn path_of_uri(uri: &str) -> Option<PathBuf> {
             bytes.push(byte);
         }
     }
-    Some(PathBuf::from(String::from_utf8(bytes).ok()?))
+    let text = String::from_utf8(bytes).ok()?;
+    // On Windows a file is "file:///C:/work/a.ts": the slash before the letter of the disk belongs to the
+    // address, not to the path.
+    let path = match text.as_bytes() {
+        [b'/', disk, b':', ..] if disk.is_ascii_alphabetic() => &text[1..],
+        _ => text.as_str(),
+    };
+    Some(PathBuf::from(path))
 }
 
 /// The command a prompt begins with, when its very first words are "/name": the name, and what follows it.
@@ -950,4 +957,20 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
     );
 
     agent.respond(id, json!({ "stopReason": "end_turn" }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_address_of_a_file_is_read_back_as_its_path_on_every_system() {
+        assert_eq!(path_of_uri("file:///work/shop/a.ts"), Some(PathBuf::from("/work/shop/a.ts")));
+        assert_eq!(path_of_uri("file:///work/my%20shop/%D1%91%231.ts"), Some(PathBuf::from("/work/my shop/ё#1.ts")));
+        // As the core writes a path of Windows: without the slash in front, the disk is found.
+        assert_eq!(path_of_uri("file:///C:/work/a%20b.ts"), Some(PathBuf::from("C:/work/a b.ts")));
+        assert_eq!(path_of_uri("file:///d:/a.ts"), Some(PathBuf::from("d:/a.ts")));
+        assert_eq!(path_of_uri("https://example.com/a.ts"), None);
+        assert_eq!(path_of_uri("file:///work/a%2"), None);
+    }
 }

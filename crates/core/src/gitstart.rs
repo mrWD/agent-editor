@@ -924,6 +924,8 @@ mod tests {
 
     #[test]
     fn the_shape_of_an_address_is_checked_before_anything_is_asked() {
+        // A folder of this computer is given by its full path, and every system writes that its own way.
+        let folder = if cfg!(windows) { r"C:\git\name.git" } else { "/srv/git/name.git" };
         for good in [
             "https://github.com/owner/name.git",
             "http://git.example.com/owner/name",
@@ -933,7 +935,7 @@ mod tests {
             "gitlab.example.com:group/sub/name.git",
             "https://viktor@bitbucket.org/viktor/name.git",
             "file:///srv/git/name.git",
-            "/srv/git/name.git",
+            folder,
             "  https://github.com/owner/name.git  ",
         ] {
             assert_eq!(checked_address(good).unwrap(), good.trim(), "{good}");
