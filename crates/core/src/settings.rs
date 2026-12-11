@@ -212,6 +212,16 @@ fn introduction(agent: &AgentDef, init: &Value) -> Value {
         if pictures { "takes pictures" } else { "takes no pictures" },
         if tools { "can use the editor's own tools" } else { "cannot use the editor's own tools" },
     ));
+    // What else a message to it can carry (see `attached`): said here, so it can be seen for each agent without sending one.
+    says.push_str(&format!(
+        " Sound in a message it {}; text that goes with a message {}.",
+        if can("/agentCapabilities/promptCapabilities/audio") { "takes" } else { "does not take" },
+        if can("/agentCapabilities/promptCapabilities/embeddedContext") {
+            "reaches it as a part of its own"
+        } else {
+            "is written into the message"
+        },
+    ));
     let protocol = init.get("protocolVersion").and_then(Value::as_u64);
     if let Some(other) = protocol.filter(|version| *version != 1) {
         says.push_str(&format!(" It speaks version {other} of the protocol; the editor speaks version 1."));
@@ -712,13 +722,17 @@ mod tests {
             &json!({
                 "protocolVersion": 1,
                 "agentInfo": { "name": "x", "title": "Agent X", "version": "2.1" },
-                "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true } }
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "promptCapabilities": { "image": true, "embeddedContext": true }
+                }
             }),
         );
         assert_eq!(
             full["says"],
             "It started and calls itself Agent X, version 2.1. It picks its session up again after a restart, \
-             takes pictures and cannot use the editor's own tools."
+             takes pictures and cannot use the editor's own tools. Sound in a message it does not take; text that \
+             goes with a message reaches it as a part of its own."
         );
         assert_eq!((full["ok"].as_bool(), full["tools"].as_bool()), (Some(true), Some(false)));
 

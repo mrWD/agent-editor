@@ -221,7 +221,8 @@ async fn try_it_reads_how_an_agent_introduces_itself_and_says_what_went_wrong() 
         practice["says"],
         format!(
             "It started and calls itself Practice agent, version {}. It is told the conversation again after a \
-             restart, takes pictures and can use the editor's own tools.",
+             restart, takes pictures and can use the editor's own tools. Sound in a message it does not take; text \
+             that goes with a message is written into the message.",
             env!("CARGO_PKG_VERSION")
         )
     );
