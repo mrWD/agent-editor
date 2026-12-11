@@ -112,7 +112,8 @@ cd ui && npm run e2e
 
 Every automated test uses the practice agent, stand-ins for `gh`, `glab` and
 `docker`, for the browser that takes screenshots, for the device tools
-(`xcrun`, `adb`, `emulator`, `idb`) and for `terraform` and `helm`, a local
+(`xcrun`, `adb`, `emulator`, `idb`), for `terraform` and `helm` and for the
+runners of tests (`pytest` in a project's environment, `vitest`), a local
 stand-in for Linear, and a home folder of its own in which the "conversations
 of Claude Code" are written by the test, so nothing is spent, no real account
 is touched and no real device is started. The test cases are listed in [docs/TEST-CASES.md](docs/TEST-CASES.md).
@@ -1186,7 +1187,9 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   of it: the push stays where it was.
 - **M5, checks and running.** The Checks view runs the project's own lint,
   tests and build, reads the places they name and stands in the way of a merge
-  when one fails. Problems lists them. Language servers give completions
+  when one fails. Problems lists them. One test is run from its mark in the
+  code, and failing tests are listed (see "Tests from the code" below).
+  Language servers give completions
   that bring their imports along, problems with the fixes known for them, "go
   to definition" and formatting on save. The Run tab starts dev
   scripts from `package.json` and services from a compose file, each task in a
@@ -1306,6 +1309,55 @@ Typing in the editor:
   packages installed in it, while the file is open, is used within a few
   seconds: the server starts again with it ("Language server starting
   again"), and nothing needs pressing.
+- **Tests from the code.** In a file of tests every test has a mark on its
+  first line, between the line's number and the code. Before a run it is a
+  triangle: a press runs that one test. While the test runs the mark is a
+  turning ring; after, it is the verdict (a tick, a cross, a dash for a
+  skipped one), and a press runs the test again. The mark of a group (a class
+  `Test…` of Python, a `describe`, a `mod` of Rust) runs what is in it.
+  ⌘⇧↩ (Ctrl+Shift+Enter elsewhere) runs the test the caret is in; the columns
+  left of the code are not read by screen readers, so the line of a test says
+  how it stands. What was typed and not saved is saved first, since the runner
+  reads the files. A file shown in two panes has its marks in both.
+  The panel under the views has a tab "Tests", whose name carries the number
+  of failing tests: the tests that were run, failed ones first, each with what
+  went wrong and the place (a press opens the file there); "Run all tests",
+  "Run the tests of" the file in front, "Run the failed ones", "Stop"; and
+  what the runner printed. A failed test is also in Problems, under the name
+  of its runner, at the line of the failing assertion when the runner tells
+  it, until the test passes or its file is gone. In the tree of files a file
+  with a failing test, and each folder above it, has a small cross in a ring
+  beside what git says of it, with its meaning for screen readers. A verdict
+  from before the last change (to the file of the test, or to any file that
+  is not a file of tests) is not dropped: it says "before the last change",
+  and its ring is broken.
+  Tests are found in the text of the file, by the rules of each runner and
+  without asking it: for pytest `def test…` and `async def test…` of a file
+  named `test_*.py` or `*_test.py`, methods of a class `Test…` and of a
+  `TestCase`; for vitest and jest `describe`, `it` and `test` with a name
+  written as a text, in `*.test.*`, `*.spec.*` and under `__tests__`; for
+  Rust a `fn` under `#[test]` or an attribute that ends in `test`; for Go
+  `func TestXxx(t *testing.T)` in `*_test.go`. Tests made while running (in a
+  loop, from a name put together) get no mark; the cases of `parametrize`
+  and `.each` count as the one test they are written as. The runner is told
+  from the project's files, for the folder the file is in: pytest
+  (`pytest.ini`, `pyproject.toml`, `requirements*.txt`, or just files named
+  its way), vitest or jest (`package.json`), `Cargo.toml`, `go.mod`. It is
+  asked in its own words (`pytest file::Class::name`, `vitest run file -t`,
+  `jest --runTestsByPath file -t`, `cargo test -- name --exact`, `go test
+  -run`), and how each test went is read from pytest's JUnit file, from the
+  JSON of vitest and jest, and for cargo and go from the lines they print.
+  pytest runs with the Python of the project's environment, found as for the
+  language server; the other runners are started in a login shell, as checks
+  are, and vitest and jest are the ones in the project's `node_modules`. The
+  verdicts are kept while the core runs and are not sent to the agent. Not
+  there: a message drawn in the code at the failing line, tests inside tests
+  of Go (`t.Run`), doc-tests of Rust, coverage, debugging a test, and
+  verdicts after the core is started again.
+  The Checks view finds "Unit tests pass" (`pytest`) for a project of Python
+  without `pyproject.toml` too, by the same signs, and a check of a project
+  that has an environment is run with the environment's programs first, as
+  after `activate`.
 - **Folding.** The arrow between a line's number and the code folds a function,
   a block, an object or a list into its first line; a press on "⋯ 12 lines"
   or on the arrow opens it again. The keys are ⌘⌥[ and ⌘⌥] (Ctrl+Shift+[ and
@@ -1434,3 +1486,11 @@ to write, and a trial of migrations there and back. The checks of Infra were
 never run with a real Terraform or Helm (this Mac has neither; the tests use
 stand-ins that say what the real ones might), and its reading was tried only
 on files written for the tests, not on the infrastructure of a real project.
+Tests from the code: the browser tests use stand-ins for pytest and vitest.
+The real pytest 9.1, vitest 5.1, cargo and go were run through the core by a
+test of the core that is started by hand (`cargo test -p ae-core --test
+testrun -- --ignored`) on small projects written for it; jest was never run
+(its report is read as vitest's, which has the same form), nor any runner on
+a real project of the user's, nor the marks in the window of the app. vitest
+5 does not start under Node 20, which is what a login shell finds first on
+the author's Mac: there the run says so in the Tests tab.
