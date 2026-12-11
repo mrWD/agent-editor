@@ -982,7 +982,14 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   goes where it was asked for: the row of a folder has a button for each,
   and the two buttons at the head of the tree make theirs next to what is
   picked (in the folder pressed last, beside the open file, in the top
-  folder after a press on the empty ground). A file or a folder is moved by
+  folder after a press on the empty ground). While the name of a new file
+  is typed, the rest of it is suggested in grey after the letters: the
+  ending the files of the folder have, and from the third letter the rest of
+  a name that other folders of the project use. Tab takes the suggestion
+  into the box, where the name can be typed on; Enter makes the file under
+  the name the box shows; a typed dot ends the suggesting, and Escape says no
+  to it. Enter or F2 on a row of the tree names it anew, and Space opens
+  it. A file or a folder is moved by
   dragging it onto a folder, onto a file in that folder, or onto the empty
   ground for the top folder: where it would land is marked, a closed folder
   opens when something is held over it, Escape gives the drag up, and what
