@@ -1227,6 +1227,13 @@ Typing in the editor:
   that is indented another way already keeps its own indentation, so no file
   is ever indented two ways, and the status line under the code says which
   one is in use and why. A change in Settings reaches the open files at once.
+- **How deep code is.** Thin lines run down the code, one for every step a
+  line is indented by, so it is seen where a function, a block or an object of
+  JSON begins and ends. An empty line takes its depth from the lines around
+  it, so the lines run on through the gaps inside a block; where a bracket
+  ends a block the empty line before it is still inside, and in Python and
+  YAML the block ends with its last line of text. A step is as wide as the
+  file is indented.
 - **The longest line.** A thin line stands in the editor after 100
   characters, so it is seen at a glance when a line of code gets longer.
   Settings, "The editor", "Longest line, in characters": any number from 20 to

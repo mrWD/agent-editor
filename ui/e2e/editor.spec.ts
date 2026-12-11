@@ -674,6 +674,51 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await expect(indentation(app)).toHaveText('Indentation: 2 spaces, as the file is written');
   });
 
+  test('G-23 thin lines show how deep each line of code is, and run on through the empty lines of a block', async ({
+    app,
+    project,
+  }) => {
+    const shop = withFiles(await project(), {
+      'wallets.py': [
+        'class Wallets:',
+        '    def balance(self, name):',
+        '        if name is None:',
+        '            raise KeyError(name)',
+        '',
+        '        return 1',
+        '',
+        'def main():',
+        '    pass',
+        '',
+      ].join('\n'),
+      'tail.ts': ['export function tail() {', '  if (true) {', '    work();', '', '  }', '}', ''].join('\n'),
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    /** For every line of the open file: how many lines it is drawn with, and how wide a step is. */
+    const drawn = () =>
+      app.editor.locator('.cm-line').evaluateAll((lines) =>
+        lines.map((line) => {
+          const style = getComputedStyle(line);
+          const guided = line.classList.contains('cm-guided') && style.backgroundImage.includes('gradient');
+          return guided ? `${style.getPropertyValue('--guides')}x${style.getPropertyValue('--guide-step')}` : '';
+        }),
+      );
+
+    // Python, four spaces a step. The empty line inside the method is as deep as the line after it; the one
+    // after the class has none, for in Python the block ended with its last line.
+    await app.openFile('wallets.py');
+    await expect.poll(drawn).toEqual(['', '1x4', '2x4', '3x4', '2x4', '2x4', '', '', '1x4', '']);
+
+    // TypeScript, two spaces a step. The empty line before the closing bracket is still inside the block.
+    await app.openFile('tail.ts');
+    await expect.poll(drawn).toEqual(['', '1x2', '2x2', '2x2', '1x2', '', '']);
+
+    // A line typed deeper gets its lines as it is typed.
+    await app.typeAtEndOf('work();', '\n  deeper();');
+    await expect.poll(async () => (await drawn())[3]).toBe('3x2');
+  });
+
   test('G-22 tabs of files with one name write their folder in front, and a tab says its whole path in a tip of its own', async ({
     app,
     project,
