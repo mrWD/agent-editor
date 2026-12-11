@@ -21,7 +21,7 @@ export function folderFor(entry: { path: string; isDir: boolean }): string {
 }
 
 /** "Copy the path" twice: as the system knows the file, and as the project does. */
-function pathItems(cwd: string, path: string, copy: (text: string) => unknown): MenuItem[] {
+export function pathItems(cwd: string, path: string, copy: (text: string) => unknown): MenuItem[] {
   return [
     { group: 'clipboard', label: 'Copy the path', run: () => copy(fullPath(cwd, path)) },
     { group: 'clipboard', label: 'Copy the path from the project', run: () => copy(path) },
@@ -61,6 +61,8 @@ export type TreeDoes = {
   anyOpen: () => boolean;
   keep: (path: string) => unknown;
   undo: (path: string) => unknown;
+  /** Shows the search of the whole project, set to look in one folder only. */
+  findIn?: (folder: string) => void;
   copy?: (text: string) => unknown;
 };
 
@@ -79,6 +81,9 @@ export function treeItems(
     { group: 'edit', label: 'Rename…', run: () => does.rename(entry) },
     ...(entry.isDir ? [] : reviewItems(entry.path, about.review, does)),
     ...pathItems(about.cwd, entry.path, copy),
+    ...(entry.isDir && does.findIn
+      ? [{ group: 'view', label: 'Find in this folder…', run: () => does.findIn?.(entry.path) } satisfies MenuItem]
+      : []),
     ...groundView(does),
     // Two steps, like the button of the row: the row asks once more before anything is deleted.
     { group: 'danger', label: 'Delete…', run: () => does.askDelete(entry.path) },

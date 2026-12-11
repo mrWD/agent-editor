@@ -26,6 +26,7 @@ const does: CodeDoes = {
   selectAll: noop,
   ask: noop,
   find: noop,
+  findInProject: noop,
   save: noop,
   keep: noop,
   undo: noop,
@@ -34,7 +35,7 @@ const does: CodeDoes = {
 describe('the menu of the code', () => {
   it('without a selection lists the clipboard, the agent and the search; cut and copy say what they wait for', () => {
     const items = codeItems(plain, does);
-    expect(shape(items)).toBe('Cut Copy Paste Select all | Ask Claude about this line | Find…');
+    expect(shape(items)).toBe('Cut Copy Paste Select all | Ask Claude about this line | Find… Find in the project…');
     expect(byName(items, 'Cut').disabled).toBe('Nothing is selected');
     expect(byName(items, 'Copy').disabled).toBe('Nothing is selected');
     expect(byName(items, 'Paste').disabled).toBeUndefined();
@@ -54,6 +55,14 @@ describe('the menu of the code', () => {
     expect(labels({ ...plain, byHand: true, selection: true }).some((label) => label.startsWith('Ask '))).toBe(false);
   });
 
+  it('looks for the selection in the whole project, with the key that does the same', () => {
+    let asked = 0;
+    const items = codeItems(plain, { ...does, findInProject: () => asked++ });
+    expect(byName(items, 'Find in the project…').keys).toBe('Mod+Shift+F');
+    byName(items, 'Find in the project…').run();
+    expect(asked).toBe(1);
+  });
+
   it('goes to the definition only where a language server answers that', () => {
     expect(shape(codeItems({ ...plain, definition: true }, does))).toMatch(/^Go to definition \| Cut/);
     expect(byName(codeItems({ ...plain, definition: true }, does), 'Go to definition').keys).toBe('F12');
@@ -63,7 +72,7 @@ describe('the menu of the code', () => {
   it('on a line the agent wrote keeps or undoes what it wrote in the file', () => {
     const items = codeItems({ ...plain, agentLine: true, agentLines: 3 }, does);
     expect(shape(items)).toBe(
-      'Keep what Claude wrote in this file | Cut Copy Paste Select all | Ask Claude about this line | Find… | ' +
+      'Keep what Claude wrote in this file | Cut Copy Paste Select all | Ask Claude about this line | Find… Find in the project… | ' +
         'Undo what Claude wrote in this file',
     );
     expect(byName(items, 'Undo what Claude wrote in this file').group).toBe('danger');

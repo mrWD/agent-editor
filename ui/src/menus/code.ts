@@ -3,6 +3,7 @@ import { openSearchPanel } from '@codemirror/search';
 import { EditorSelection, type EditorState } from '@codemirror/state';
 import { keymap, type EditorView, type KeyBinding } from '@codemirror/view';
 import { canPaste, copyText, readClipboard } from '../core/clipboard';
+import { seedOf } from '../core/find';
 import { askedByKeys, type MenuItem } from '../core/menu';
 import { authorsField } from '../editor/marks';
 
@@ -44,6 +45,8 @@ export type CodeDoes = {
   /** Asks the agent about the selection, or about the line when nothing is selected. */
   ask: () => void;
   find: () => void;
+  /** Shows the search of the whole project, with the selection as what to look for. */
+  findInProject: () => void;
   save: () => void;
   keep: () => unknown;
   undo: () => unknown;
@@ -78,6 +81,7 @@ export function codeItems(about: CodeAbout, does: CodeDoes): MenuItem[] {
     );
   }
   items.push({ group: 'view', label: 'Find…', keys: 'Mod+F', run: does.find });
+  items.push({ group: 'view', label: 'Find in the project…', keys: 'Mod+Shift+F', run: does.findInProject });
   return items;
 }
 
@@ -103,6 +107,8 @@ export type CodeContext = {
   save: (path: string) => void;
   keep: (path: string) => unknown;
   undo: (path: string) => unknown;
+  /** Shows the search of the whole project. With `query` that is looked for at once. */
+  findInProject: (query: string | null) => void;
 };
 
 /**
@@ -182,6 +188,11 @@ export function codeMenu(
         context.ask(path, line.number, line.number, line.text);
       },
       find: () => void openSearchPanel(view),
+      // A selection on one line is what to look for; without one the search opens as it was left.
+      findInProject: () => {
+        const now = view.state.selection.main;
+        context.findInProject(seedOf(view.state.sliceDoc(now.from, now.to)));
+      },
       save: () => context.save(path),
       keep: () => context.keep(path),
       undo: () => context.undo(path),
