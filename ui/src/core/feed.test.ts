@@ -4,7 +4,7 @@ import type { FeedItem } from './store';
 
 let clock = 0;
 const at = () => (clock += 1000);
-const user = (text: string): FeedItem => ({ kind: 'user', text, edited: [], images: [], at: at() });
+const user = (text: string): FeedItem => ({ kind: 'user', text, edited: [], images: [], attached: [], at: at() });
 const agent = (text: string): FeedItem => ({ kind: 'agent', text, at: at() });
 const thought = (text: string): FeedItem => ({ kind: 'thought', text, at: at() });
 const tool = (toolKind: string, title: string, path: string | null = null, status = 'completed'): FeedItem => ({

@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import { createStore, produce, reconcile } from 'solid-js/store';
+import { namesFrom, type AttachedName, type AttachedToSend, type Command } from './attached';
 import { core, type CoreEvent } from './client';
 import type { ClaudeSession } from './imports';
 import { forget } from './kept';
@@ -63,9 +64,14 @@ export type ConfigOption = {
 
 export type TaskConfig = {
   options: ConfigOption[];
-  commands: { name: string; description?: string }[];
+  /** The commands the agent says it knows: a message that begins with "/name" runs one. */
+  commands: Command[];
   /** True when the running agent takes pictures in a message. */
   images?: boolean;
+  /** True when it takes sound. */
+  audio?: boolean;
+  /** True when it takes text as a resource of its own beside the message. Otherwise such text is written into the message. */
+  embedded?: boolean;
   /** The terminal the agent runs in, for one that speaks no protocol. */
   terminal?: number | null;
 };
@@ -85,7 +91,7 @@ export type Diff = { path: string; oldText: string; newText: string };
 
 /** One thing shown in the agent pane, in the order it happened. */
 export type FeedItem =
-  | { kind: 'user'; text: string; edited: string[]; images: PictureName[]; at: number }
+  | { kind: 'user'; text: string; edited: string[]; images: PictureName[]; attached: AttachedName[]; at: number }
   | { kind: 'edit'; path: string; at: number }
   /** A block of the plan was added by the user or built by an agent. */
   | {
@@ -315,6 +321,7 @@ export function applyEvent(task: Task, event: any) {
         text: event.text,
         edited: Array.isArray(event.edited) ? event.edited : [],
         images: Array.isArray(event.images) ? (event.images as PictureName[]) : [],
+        attached: namesFrom(event.attached),
         at,
       });
       return;
@@ -822,8 +829,36 @@ export async function raceAgain(raceId: string): Promise<StartedRace> {
   return takeIn(await core.request<StartedRace>('race.again', { raceId }));
 }
 
-export function sendPrompt(taskId: string, text: string, images: PictureToSend[] = []) {
-  return core.request('tasks.prompt', images.length > 0 ? { taskId, text, images } : { taskId, text });
+export function sendPrompt(
+  taskId: string,
+  text: string,
+  images: PictureToSend[] = [],
+  attached: AttachedToSend[] = [],
+) {
+  return core.request('tasks.prompt', {
+    taskId,
+    text,
+    ...(images.length > 0 ? { images } : {}),
+    ...(attached.length > 0 ? { attached } : {}),
+  });
+}
+
+/** Where the core serves a file or a text that was sent along with a message. */
+export function attachedUrl(taskId: string, id: string): string {
+  return `/api/attached/${encodeURIComponent(taskId)}/${encodeURIComponent(id)}`;
+}
+
+/** The newest commits a task stands on, its own first: to pick one that goes with a message. */
+export function recentCommits(taskId: string, limit = 20) {
+  return core.request<{ commits: { hash: string; short: string; subject: string; onBranch: boolean }[] }>(
+    'git.recent',
+    { taskId, limit },
+  );
+}
+
+/** Everything a task changed so far, as text to send along with a message. */
+export function gitPatch(taskId: string) {
+  return core.request<{ text: string; files: number; cut: boolean }>('git.patch', { taskId });
 }
 
 /** Where the core serves a picture that was put into a message. */
