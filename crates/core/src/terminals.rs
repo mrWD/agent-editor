@@ -265,6 +265,9 @@ pub struct Terminals {
     ended: Mutex<HashMap<(String, String), Ended>>,
     /// Variables of the core's own environment that programs started here must not inherit.
     scrub: Vec<String>,
+    /// Variables every program started here is given on top of what it inherits. Empty for the
+    /// user: only tests set them, to keep their shells away from the user's own (see `remembering_in`).
+    given: Vec<(String, String)>,
     /// Held while a new shell gets its number, so two windows that open a
     /// shell at the same moment do not both get "Terminal 2".
     numbering: Mutex<()>,
@@ -445,9 +448,26 @@ impl Terminals {
             terms: Mutex::new(HashMap::new()),
             ended: Mutex::new(HashMap::new()),
             scrub,
+            given: Vec::new(),
             numbering: Mutex::new(()),
             events,
         }
+    }
+
+    /// Terminals whose shells read their settings from `dir` and keep the commands they remember
+    /// there, in place of the user's own home.
+    ///
+    /// This is for tests. A shell writes the lines that were typed into it to its history when it
+    /// ends, and a test that types into a shell of the user's would leave its lines in the
+    /// history the user goes back through with the arrow up. zsh looks for its files in
+    /// `ZDOTDIR`; bash and others are told the file by `HISTFILE`.
+    pub fn remembering_in(mut self, dir: &Path) -> Self {
+        let _ = std::fs::create_dir_all(dir);
+        self.given = vec![
+            ("ZDOTDIR".to_string(), dir.to_string_lossy().into_owned()),
+            ("HISTFILE".to_string(), dir.join("history").to_string_lossy().into_owned()),
+        ];
+        self
     }
 
     fn scrub_env(&self, command: &mut CommandBuilder) {
@@ -552,6 +572,9 @@ impl Terminals {
         let pair = native_pty_system().openpty(size(cols, rows)).context("Could not open a terminal")?;
         command.cwd(cwd);
         for (name, value) in terminal_env(|name| std::env::var_os(name).is_some(), cfg!(target_os = "macos")) {
+            command.env(name, value);
+        }
+        for (name, value) in &self.given {
             command.env(name, value);
         }
         let mut child = pair.slave.spawn_command(command).with_context(|| format!("Could not start: {title}"))?;
@@ -924,6 +947,7 @@ mod tests {
         // A prompt of its own, so the test can tell when the shell waits; nothing read from the user's setup.
         shell.env("PS1", "ready> ");
         shell.env("ENV", "");
+        shell.env("HISTFILE", "/dev/null");
         let info = terminals.start("task", &cwd, shell, "sh", SHELL, Some(1), 80, 24).unwrap();
         let id = info.term_id;
         printed_until(&terminals, id, |text| text.contains("ready> "));
