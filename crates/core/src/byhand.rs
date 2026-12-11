@@ -239,10 +239,16 @@ impl Manager {
 
     /// Keeps the branch a task is said to be on in step with its folder, for a task that is
     /// worked on by hand: a branch changed in the terminal is the branch of the task from then on.
+    /// The same goes for any task that works in the project's folder itself, where git was started
+    /// after the task: that folder is the user's, and so is the branch it is on.
     pub(crate) fn follow_branch(&self, task_id: &str, now_on: Option<&str>) {
         let Ok(task) = self.store().task(task_id) else { return };
         let Some(now_on) = now_on else { return };
-        if task.agent_id != BY_HAND || task.branch.as_deref() == Some(now_on) || task.branch.is_none() {
+        if task.branch.as_deref() == Some(now_on) || task.branch.is_none() {
+            return;
+        }
+        let in_the_folder = || self.store().project(&task.project_id).is_ok_and(|project| project.path == task.cwd);
+        if task.agent_id != BY_HAND && !in_the_folder() {
             return;
         }
         if self.store().set_task_branch(task_id, now_on, task.base_branch.as_deref()).is_ok()

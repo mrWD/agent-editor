@@ -12,9 +12,11 @@ use std::path::PathBuf;
 
 impl Manager {
     /// The working copy of a task and the branch it started from.
-    fn git_place(&self, task_id: &str) -> Result<(PathBuf, Option<String>)> {
+    pub(crate) fn git_place(&self, task_id: &str) -> Result<(PathBuf, Option<String>)> {
         let task = self.store().task(task_id)?;
-        if task.branch.is_none() {
+        // A task that began without git may have it by now: started in a terminal, or from another
+        // task of the same folder. It is noticed here, where git is first asked about.
+        if task.branch.is_none() && self.notice_git(task_id).is_none() {
             bail!("This task works in a folder without git, so there is nothing to commit here");
         }
         Ok((PathBuf::from(task.cwd), task.base_branch))

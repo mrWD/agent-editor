@@ -209,6 +209,9 @@ impl Manager {
                 let start = match before {
                     Some(text) => text,
                     None if task.branch.is_some() => match committed_text(&root, path) {
+                        // Before the first commit git knows no earlier text of any file, as in a
+                        // folder without git: a file is not somebody's change for being there.
+                        Ok(None) if crate::gitops::head_commit(&root).is_none() => return Ok(false),
                         Ok(text) => text.map(|committed| in_the_endings_of(committed, current.as_deref())),
                         Err(_) => return Ok(false),
                     },
@@ -248,7 +251,9 @@ impl Manager {
         for (path, ..) in self.store().marked_files(task_id)? {
             paths.insert(path);
         }
-        if task.branch.is_some() {
+        // Before the first commit every file of the folder is new to git. They were not written
+        // in this task, so they are not gone through: only what the editor saw change is.
+        if task.branch.is_some() && crate::gitops::head_commit(&root).is_some() {
             match changed_in_git(&root) {
                 Ok(list) => paths.extend(list),
                 Err(error) => tracing::debug!("Could not ask git what changed in {task_id}: {error:#}"),
