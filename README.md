@@ -994,8 +994,10 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   The package is read off the files next to it, then off those of the
   folders above, then off the layout (`src/main/java/…`); where it cannot be
   told, the line is left out. A new folder inside a package of Python (a
-  folder with an `__init__.py`) is offered "With __init__.py", ticked. A
-  file or a folder is moved by
+  folder with an `__init__.py`) is offered "With __init__.py", ticked. The
+  tree is as it was left: the folders that were open are open again when
+  the task is come back to, from another page, after a reload and after the
+  app was closed. A file or a folder is moved by
   dragging it onto a folder, onto a file in that folder, or onto the empty
   ground for the top folder: where it would land is marked, a closed folder
   opens when something is held over it, Escape gives the drag up, and what

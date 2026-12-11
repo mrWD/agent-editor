@@ -1,5 +1,5 @@
 import { createMemo, For, Show, type JSX } from 'solid-js';
-import { route } from '../app/router';
+import { lastTask, route, taskHref } from '../app/router';
 import { core } from '../core/client';
 import { byFolder } from '../core/rail';
 import { projectFilter, setProjectFilter, state, type Project } from '../core/store';
@@ -29,6 +29,20 @@ export function Header(): JSX.Element {
     <>
       <header class="header">
         <nav class="header-nav" aria-label="Sections">
+          {/* The way back to the task that was left for this page: Settings and the other pages have no other. */}
+          <Show when={route().page !== 'task' && lastTask() && state.tasks[lastTask()!.id]}>
+            {(task) => (
+              <a
+                class="nav-link nav-back"
+                href={taskHref(lastTask()!.id, lastTask()!.view)}
+                title={`Back to the task you came from: ${task().info.title}`}
+              >
+                <span aria-hidden="true">←</span>
+                <span class="sr-only">Back to </span>
+                <span class="nav-back-title">{task().info.title}</span>
+              </a>
+            )}
+          </Show>
           <a class="nav-link" href="#/" aria-current={current('home')}>
             <Icon.Inbox />
             Home

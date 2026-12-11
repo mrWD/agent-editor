@@ -77,6 +77,7 @@ import {
   watchFiles,
 } from '../core/store';
 import { NAME_AFTER, namesElsewhere, suggestion, usualEnding } from '../core/newName';
+import { keepOpenFolders, openFoldersOf } from '../core/treeOpen';
 import { filesToRead, foldersToRead, oneAtATime, type DiskBatch } from '../core/disk';
 import { canMoveInto, foldersTo, inFolder, landsIn, nameOf, type TreeEntry } from '../core/treeMove';
 import {
@@ -306,6 +307,14 @@ function FileTree(props: {
   // The top level has no row of its own and stays open.
   const openOnes = () => Object.keys(folders).filter((path) => path !== '' && folders[path]?.open);
   const anyOpen = () => openOnes().length > 0;
+  // The tree is remembered as it is left: which folders are open, also inside a folder that is closed.
+  createEffect(
+    on(
+      () => openOnes().join('\n'),
+      () => keepOpenFolders(taskId, openOnes()),
+      { defer: true },
+    ),
+  );
   const foldAll = () => {
     for (const path of openOnes()) setFolders(path, 'open', false);
   };
@@ -325,6 +334,9 @@ function FileTree(props: {
 
   onMount(() => {
     void load('');
+    // The folders that were open when the task was left are open again. One that is gone meanwhile is
+    // dropped when the folder it was in is read and does not list it.
+    for (const path of openFoldersOf(taskId)) void load(path);
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
     const stop = core.onEvent((event) => {
       // Files made, renamed or deleted in any window show here at once.

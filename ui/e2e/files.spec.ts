@@ -420,6 +420,68 @@ test.describe('Naming files in the tree', () => {
     await expect(tick).toHaveCount(0);
     await app.page.keyboard.press('Escape');
   });
+
+  test('FL-21 the tree is as it was left: open folders are open again after Home, after Settings and after a reload', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    for (const file of ['app/api/v1/routes.py', 'app/service/wallets.py', 'docs/notes.md']) shop.write(file, '');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'Folders']);
+    await app.openHome();
+    const title = unique('Describe the limiter');
+    const taskId = await app.createTask({ text: title, folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const row = (name: string) => app.files.getByRole('button', { name, exact: true });
+    const open = (name: string) => expect(row(name)).toHaveAttribute('aria-expanded', 'true');
+    const closed = (name: string) => expect(row(name)).toHaveAttribute('aria-expanded', 'false');
+
+    // Some folders are opened, one inside another, and one is left closed.
+    await row('app').click();
+    await row('api').click();
+    await row('docs').click();
+    await open('api');
+    await closed('service');
+
+    // To Home and back: the tree is as it was.
+    await app.openHome();
+    await app.openTask(taskId);
+    await open('app');
+    await open('api');
+    await open('docs');
+    await closed('service');
+    await closed('v1');
+    await expect(app.files.getByRole('button', { name: /^notes\.md/ })).toBeVisible();
+
+    // A folder that is closed keeps what was open inside it: opened again, the inner one is open.
+    await row('app').click();
+    await expect(row('api')).toHaveCount(0);
+    await app.openHome();
+    await app.openTask(taskId);
+    await closed('app');
+    await row('app').click();
+    await open('api');
+
+    // From Settings there is a way straight back to the task, and the tree is as it was there too.
+    await app.page.goto(`${app.core.url}/#/settings`);
+    const back = app.page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: `Back to ${title}` });
+    await back.click();
+    await expect(app.page.getByRole('heading', { level: 1, name: title })).toBeVisible();
+    await open('app');
+    await open('docs');
+
+    // A reload keeps it, and a folder that is gone meanwhile is simply not there.
+    rmSync(path.join(folder, 'docs'), { recursive: true });
+    await app.page.reload();
+    await open('app');
+    await open('api');
+    await expect(row('docs')).toHaveCount(0);
+    // On a task's own page there is nowhere to go back to.
+    await expect(
+      app.page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: /^Back to/ }),
+    ).toHaveCount(0);
+  });
 });
 
 test.describe('The tree follows what happens on disk from outside the editor', () => {
@@ -536,8 +598,8 @@ test.describe('The tree follows what happens on disk from outside the editor', (
       socket.on('framereceived', (frame) => count(frame.payload, false));
     });
     await app.page.reload();
-    await expect(row('src')).toBeVisible();
-    await row('src').click();
+    // The tree is as it was left: `src` is open again without a press.
+    await expect(row('src')).toHaveAttribute('aria-expanded', 'true');
     await expect(row('middleware')).toBeVisible();
     const before = { ...cdp };
 

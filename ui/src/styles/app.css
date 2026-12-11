@@ -204,6 +204,18 @@ p {
   background: var(--raised);
   color: var(--text);
 }
+/* The way back to the task that was left: first in the row, with the task's title, cut where it is long. */
+.nav-back {
+  max-width: 260px;
+  margin-right: 4px;
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+.nav-back-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .badge {
   min-width: 18px;
   padding: 0 5px;
