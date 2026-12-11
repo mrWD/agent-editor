@@ -1054,6 +1054,27 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   count as yours, like a save from the editor: a checkpoint is taken first,
   open editors show the new text, and the agent is told with your next
   message.
+  What is typed and not saved outlives the window. A moment after typing
+  stops, and every two seconds at the latest while it goes on, the editor
+  hands the text of each file with unsaved edits to the core, which keeps it
+  in its data folder under `unsaved/`: never in the project, never in git.
+  A copy is at most 16 MB, and the copies of one project 64 MB together;
+  what does not fit, or cannot be written, is said in red in the line under
+  the code. Closing the window or quitting the app waits first, a second and
+  a half at most, for the window to hand over the rest; a crash or a killed
+  process loses no more than the last two seconds of typing. The next time
+  the task is opened it is as it was left: the same tabs in the same order,
+  the same tab in front, each file's unsaved text marked "Not saved" (its
+  lines marked as yours), the caret, the scroll, and the tab of the panel
+  under the code. A file that changed on disk meanwhile asks whose version
+  to keep, as it does while the editor is open, and nothing is written over
+  until it is answered; a file that is gone shows the text with "Save it
+  again" (the folders it was in are made again) and "Discard it". A save
+  throws the copy away, and so does "Discard unsaved edits" in the menu of a
+  tab. The copies of an archived task are kept for 30 days, like a deleted
+  file, then thrown away. The window of the app opens where it was left, on
+  the same task and view, unless that task was archived meanwhile; in a
+  browser the address does that by itself.
 - **M4, git.** The Changes view, in three parts along the path of a change,
   picked at the head of its column, each with how much it holds. "Not
   committed": what differs from the last commit, ticks on files and on single
