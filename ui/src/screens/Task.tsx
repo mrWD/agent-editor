@@ -92,6 +92,7 @@ import { codeMenu } from '../menus/code';
 import { changedItems, groundItems, tabItems, treeItems, type TreeDoes } from '../menus/files';
 import { leftToSystem, showMenu } from '../menus/show';
 import { shellItems } from '../menus/terminal';
+import { addWaiting, aimAt, aimedAt } from '../components/Attached';
 
 // The terminal is fetched the first time it is opened.
 const TerminalView = lazy(() => import('../components/Terminal').then((module) => ({ default: module.TerminalView })));
@@ -399,6 +400,9 @@ function FileTree(props: {
     keep: (path) => props.review.keep(path),
     undo: (path) => props.review.undo(path),
   };
+  /** A file or a folder goes with the message that is being written to the task's agent. */
+  const toMessage = (entry: TreeEntry) =>
+    void addWaiting(taskId, { kind: 'path', path: entry.path, folder: entry.isDir });
   const menuAbout = (path: string) => ({
     cwd: props.task.info.cwd,
     review: { agentLines: reviewed(path)?.agentLines ?? 0, dirty: props.review.dirty(path), agentName: agentName() },
@@ -454,6 +458,13 @@ function FileTree(props: {
     return under.closest<HTMLElement>('[data-folder]')?.dataset.folder ?? '';
   };
 
+  /**
+   * Whether this point of the screen is on the box a message to the task's agent is written in.
+   * A task worked on by hand has no such box on screen.
+   */
+  const overMessageBox = (x: number, y: number): boolean =>
+    document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-message-box]')?.dataset.messageBox === taskId;
+
   /** A row was pressed: if the pointer goes on with the button down, the row is dragged. */
   const press = (event: PointerEvent, entry: TreeEntry) => {
     // A finger scrolls the tree; only a mouse or a pen drags.
@@ -469,6 +480,15 @@ function FileTree(props: {
         window.getSelection()?.removeAllRanges();
       }
       setDragged({ entry, x: moved.clientX, y: moved.clientY });
+      // Held over the message box, the drop adds the row to the message: nothing is moved.
+      const onMessage = overMessageBox(moved.clientX, moved.clientY);
+      aimAt(onMessage ? taskId : null);
+      if (onMessage) {
+        clearTimeout(opens);
+        waitsOn = null;
+        setDropAt(null);
+        return;
+      }
       const folder = folderUnder(moved.clientX, moved.clientY);
       const lands = folder !== null && canMoveInto(entry.path, folder) ? folder : null;
       setDropAt(lands);
@@ -498,10 +518,11 @@ function FileTree(props: {
       document.body.classList.remove('tree-dragging');
       setDragged(null);
       setDropAt(null);
+      aimAt(null);
       stopDrag = undefined;
     };
     const drop = () => {
-      const [was, lands] = [dragged(), dropAt()];
+      const [was, lands, onMessage] = [dragged(), dropAt(), aimedAt() === taskId];
       end();
       if (!was) return;
       // The press that ends a drag is not a click on the row it started from.
@@ -511,7 +532,8 @@ function FileTree(props: {
       };
       window.addEventListener('click', swallow, { capture: true, once: true });
       setTimeout(() => window.removeEventListener('click', swallow, true), 0);
-      if (lands !== null) void moveInto(was.entry, lands);
+      if (onMessage) toMessage(was.entry);
+      else if (lands !== null) void moveInto(was.entry, lands);
     };
     const key = (pressed: KeyboardEvent) => {
       if (pressed.key !== 'Escape' || !dragged()) return;
@@ -611,7 +633,16 @@ function FileTree(props: {
                       class="tree-line"
                       classList={{ drop: entry.isDir && dropAt() === entry.path }}
                       onContextMenu={(event) =>
-                        showMenu(event, treeItems(entry, menuAbout(entry.path), menuDoes), entry.path)
+                        showMenu(
+                          event,
+                          // By hand there is nobody to write to, and no message for the file to go with.
+                          treeItems(
+                            entry,
+                            menuAbout(entry.path),
+                            isByHand(props.task) ? menuDoes : { ...menuDoes, attach: toMessage },
+                          ),
+                          entry.path,
+                        )
                       }
                     >
                       <button
@@ -1072,6 +1103,8 @@ function BottomPanel(props: { task: Task; shown: boolean }): JSX.Element {
                       shell={shell.termId}
                       onShell={(info) => shells.opened(shell.key, info)}
                       menu={() => shellMenu(shell.key)}
+                      // What it printed can go with a message, where there is an agent to write to.
+                      name={isByHand(props.task) ? undefined : () => shells.nameOf(shell)}
                     />
                   </div>
                 </Show>
@@ -1125,6 +1158,9 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
   const byPath = (path: string) => (file: OpenFile) => file.path === path;
   const fileAt = (path: string | null) => (path ? files.find((file) => file.path === path) : undefined);
   const shown = createMemo(() => fileAt(current()));
+
+  // The message box offers the open files first, and the problems of the one in front.
+  createEffect(() => setWork(taskId, { shown: current(), open: files.map((file) => file.path) }));
 
   /** Tells the rest of the interface what is being edited by hand. */
   const publish = () => {
@@ -1507,7 +1543,17 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                           agentName: agentName(),
                           uncommitted: Boolean(props.git.state()?.files.some((one) => one.path === file.path)),
                         },
-                        { save, close, keep, undo, showChanges: (path) => showChangesOf(taskId, path) },
+                        {
+                          save,
+                          close,
+                          keep,
+                          undo,
+                          showChanges: (path) => showChangesOf(taskId, path),
+                          // By hand there is nobody to write to.
+                          attach: isByHand(props.task)
+                            ? undefined
+                            : (path) => void addWaiting(taskId, { kind: 'path', path, folder: false }),
+                        },
                       ),
                       file.path,
                     )

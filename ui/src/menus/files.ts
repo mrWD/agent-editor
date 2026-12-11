@@ -62,7 +62,14 @@ export type TreeDoes = {
   keep: (path: string) => unknown;
   undo: (path: string) => unknown;
   copy?: (text: string) => unknown;
+  /** Adds the file or the folder to the message that is being written. Left out where there is nobody to write to. */
+  attach?: (entry: { path: string; isDir: boolean }) => unknown;
 };
+
+/** "Add to your message": the file or folder goes along with what is said to the agent next. */
+function attachItem(attach: (() => unknown) | undefined): MenuItem[] {
+  return attach ? [{ group: 'agent', label: 'Add to your message', run: attach }] : [];
+}
 
 /** The items of a file or a folder of the tree. */
 export function treeItems(
@@ -79,6 +86,7 @@ export function treeItems(
     { group: 'edit', label: 'Rename…', run: () => does.rename(entry) },
     ...(entry.isDir ? [] : reviewItems(entry.path, about.review, does)),
     ...pathItems(about.cwd, entry.path, copy),
+    ...attachItem(does.attach && (() => does.attach!(entry))),
     ...groundView(does),
     // Two steps, like the button of the row: the row asks once more before anything is deleted.
     { group: 'danger', label: 'Delete…', run: () => does.askDelete(entry.path) },
@@ -150,6 +158,8 @@ export type TabDoes = {
   /** Shows what is not committed of the file, in the Changes view. */
   showChanges: (path: string) => void;
   copy?: (text: string) => unknown;
+  /** Adds the file to the message that is being written. Left out where there is nobody to write to. */
+  attach?: (path: string) => unknown;
 };
 
 /** An open file, as far as the menu of its tab goes. */
@@ -218,6 +228,7 @@ export function tabItems(
     },
     ...reviewItems(file.path, { agentLines: file.agentLines, dirty: file.dirty, agentName: about.agentName }, does),
     ...pathItems(about.cwd, file.path, copy),
+    ...attachItem(does.attach && (() => does.attach!(file.path))),
     closing('Close', 'this'),
     closing('Close the others', 'others', 'No other file is open'),
     closing('Close the ones to the right', 'right', 'No file is open to the right'),

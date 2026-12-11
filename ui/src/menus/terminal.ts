@@ -21,6 +21,8 @@ export type TerminalDoes = {
   paste: () => unknown;
   selectAll: () => void;
   clear: () => void;
+  /** Adds what the terminal printed last to the message that is being written. Left out where there is nobody to write to. */
+  attach?: () => unknown;
 };
 
 /** The items of a terminal, from what is known of it. Pure, so it can be checked without a terminal. */
@@ -42,6 +44,7 @@ export function terminalItems(about: TerminalAbout, does: TerminalDoes): MenuIte
     });
   }
   items.push({ group: 'clipboard', label: 'Select all', run: does.selectAll });
+  if (does.attach) items.push({ group: 'agent', label: 'Add the output to your message', run: does.attach });
   items.push({ group: 'view', label: 'Clear', run: does.clear });
   return items;
 }
@@ -57,7 +60,7 @@ export type TerminalLike = {
 };
 
 /** The items of the terminal `term`. What is pasted goes to the program the way typed text does. */
-export function terminalMenu(term: TerminalLike, alive: boolean): MenuItem[] {
+export function terminalMenu(term: TerminalLike, alive: boolean, attach?: () => unknown): MenuItem[] {
   return terminalItems(
     { selection: term.hasSelection(), alive, paste: canPaste() },
     {
@@ -70,6 +73,7 @@ export function terminalMenu(term: TerminalLike, alive: boolean): MenuItem[] {
       },
       selectAll: () => term.selectAll(),
       clear: () => term.clear(),
+      attach,
     },
   );
 }

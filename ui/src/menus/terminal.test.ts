@@ -34,6 +34,17 @@ describe('the menus of the terminal', () => {
     ]);
   });
 
+  it('offer what was printed for the message, where there is an agent to write to', () => {
+    let added = 0;
+    const items = terminalItems(
+      { selection: false, alive: true, paste: true },
+      { ...does, attach: () => void added++ },
+    );
+    expect(shape(items)).toBe('Copy Paste Select all | Add the output to your message | Clear');
+    void byName(items, 'Add the output to your message').run();
+    expect(added).toBe(1);
+  });
+
   it('offer a new terminal and closing this one on its tab; showing it when it is behind', () => {
     expect(shape(shellItems({ add: noop, close: noop }))).toBe('New terminal | Close this terminal');
     expect(shape(shellItems({ add: noop, close: noop, show: noop }))).toBe(
