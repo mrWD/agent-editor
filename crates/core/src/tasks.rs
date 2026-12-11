@@ -268,6 +268,8 @@ pub struct Manager {
     pub(crate) team_runs: Mutex<HashMap<String, u64>>,
     /// What of Sentry is under way: a sign-in that waits to be approved, a token that was renewed.
     pub(crate) sentry: crate::sentry::UnderWay,
+    /// The windows asked to send the text they have not saved, before the app closes.
+    pub(crate) flushes: crate::unsaved::Flushes,
     events: broadcast::Sender<Value>,
 }
 
@@ -320,6 +322,7 @@ impl Manager {
             remembered: Default::default(),
             plans: Default::default(),
             team_runs: Default::default(),
+            flushes: Default::default(),
             events,
         })
     }
@@ -379,8 +382,9 @@ impl Manager {
                 self.emit(&row.id, json!({ "type": "state", "state": TaskState::Asleep }));
             }
         }
-        // Deleted files are kept for a while, not for ever.
+        // Deleted files are kept for a while, not for ever; so is what was not saved in tasks that are archived.
         self.empty_old_trash();
+        self.unsaved_empty_old();
         // A team that was in the middle of a step is not any more.
         self.settle_teams();
         // Containers that were limited for the load when the last run ended get back what they had.
@@ -1448,6 +1452,8 @@ impl Manager {
     /// Takes a task off every list. Its agent is stopped; its folder and branch stay.
     pub async fn archive(&self, task_id: &str) -> Result<()> {
         self.stop_agent(task_id).await?;
+        // Its copies of unsaved files are kept for a while: the task cannot be found once it is archived.
+        self.unsaved_archived(task_id);
         self.store.archive_task(task_id, now_ms())?;
         self.drop_pictures(task_id);
         self.drop_attached(task_id);
