@@ -980,7 +980,9 @@ mod tests {
         let top = sandbox(name);
         let (repo, bare) = (top.join("repo"), top.join("remote.git"));
         std::fs::create_dir_all(&repo).unwrap();
-        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        // Each has a text of its own: two repositories made in the same second must not end up
+        // with the same first commit, or they would read as one history.
+        std::fs::write(repo.join("a.txt"), format!("{name}\n")).unwrap();
         gitops::git(&repo, &["init", "-q", "-b", "main"]).unwrap();
         gitops::git(&repo, &["config", "user.name", "Test"]).unwrap();
         gitops::git(&repo, &["config", "user.email", "test@example.com"]).unwrap();
