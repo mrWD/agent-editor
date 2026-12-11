@@ -1072,6 +1072,23 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             let manager = manager.clone();
             tokio::task::spawn_blocking(move || manager.changes_so_far(&task_id)).await?
         }
+        // The newest commits a task stands on, to pick one that goes with a message.
+        "git.recent" => {
+            let task = manager.task(text_param(params, "taskId")?)?;
+            let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(20).min(100) as usize;
+            tokio::task::spawn_blocking(move || {
+                if task.row.branch.is_none() {
+                    bail!("This task works in a folder without git, so it has no commits");
+                }
+                let commits = crate::gitops::recent_commits(
+                    &PathBuf::from(&task.row.cwd),
+                    task.row.base_branch.as_deref(),
+                    limit,
+                );
+                Ok(json!({ "commits": commits }))
+            })
+            .await?
+        }
         "git.files" => {
             let task_id = text_param(params, "taskId")?.to_string();
             let from = text_param(params, "from")?.to_string();

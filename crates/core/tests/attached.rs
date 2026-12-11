@@ -360,6 +360,12 @@ async fn the_command_asks_for_the_list_and_the_kept_file_is_served_so_that_nothi
 
     // The changes of the task so far, as text to send along: what is committed on its branch and what is not.
     let cwd = std::path::PathBuf::from(&task.row.cwd);
+    // Before the task has a commit of its own, the commits to pick from are the project's.
+    let recent = dispatch(&state, "git.recent", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(
+        (recent["commits"][0]["subject"].as_str(), recent["commits"][0]["onBranch"].as_bool()),
+        (Some("Start"), Some(false))
+    );
     let nothing = dispatch(&state, "git.patch", &json!({ "taskId": id })).await.unwrap_err();
     assert_eq!(nothing.to_string(), "Nothing has changed in this task so far.");
     std::fs::write(cwd.join("README.md"), "# Shop\n\nWith a limit.\n").unwrap();
@@ -368,6 +374,12 @@ async fn the_command_asks_for_the_list_and_the_kept_file_is_served_so_that_nothi
     std::fs::write(cwd.join("NEW.md"), "brand new\n").unwrap();
     let patch = dispatch(&state, "git.patch", &json!({ "taskId": id })).await.unwrap();
     assert_eq!((patch["files"].as_u64(), patch["cut"].as_bool()), (Some(3), Some(false)));
+    // The task's own commit is the newest of them now.
+    let recent = dispatch(&state, "git.recent", &json!({ "taskId": id })).await.unwrap();
+    let subjects: Vec<&str> =
+        recent["commits"].as_array().unwrap().iter().filter_map(|c| c["subject"].as_str()).collect();
+    assert_eq!(subjects, ["Say there is a limit", "Start"]);
+    assert_eq!(recent["commits"][0]["onBranch"], true);
     let text = patch["text"].as_str().unwrap();
     assert!(text.contains("+With a limit."), "{text}");
     assert!(text.contains("+export const loginLimiter = 1;"), "{text}");

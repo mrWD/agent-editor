@@ -981,6 +981,22 @@ pub fn find_commits(root: &Path, remembered_base: Option<&str>, query: &str, lim
     found
 }
 
+/// The newest commits the working copy stands on, the task's own first and the project's before
+/// them: a short list to pick one from. Empty in a folder without git or without a commit.
+pub fn recent_commits(root: &Path, remembered_base: Option<&str>, limit: usize) -> Vec<FoundCommit> {
+    if limit == 0 || rev(root, "HEAD").is_none() {
+        return Vec::new();
+    }
+    let base = resolve_base(root, remembered_base);
+    let on_branch = branch_commits(root, base.as_deref());
+    let count = format!("--max-count={limit}");
+    git(root, &["log", FOUND_FORMAT, &count, "HEAD", "--"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| parse_found(line, &on_branch))
+        .collect()
+}
+
 /// The patch of one commit, compared with the commit before it. A merge is
 /// compared with the branch it was merged into; the first commit of a
 /// repository adds everything it holds.
