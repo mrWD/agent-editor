@@ -43,10 +43,14 @@
   --you-tint: rgba(160, 180, 230, 0.09);
   --scrim: rgba(8, 10, 13, 0.68);
 
-  /* Code: four colours and two greys. */
+  /* Code: seven colours and two greys. Words of the language, text, numbers; then three for names:
+     what is called, what kind of thing a value is, and the name a value is given under. */
   --syn-keyword: #e38bb7;
   --syn-string: #9fd59a;
   --syn-number: #e0b872;
+  --syn-function: #8ab4f8;
+  --syn-type: #6fd0c5;
+  --syn-given: #c4a7f5;
   --syn-comment: #8b93a1;
   --syn-meta: #a9b0bc;
   --syn-invalid: #ff8a8a;
@@ -8863,6 +8867,9 @@ button.picked-source:hover {
   --syn-keyword: #a8327a;
   --syn-string: #2f7a2a;
   --syn-number: #8a5a00;
+  --syn-function: #1a5fb4;
+  --syn-type: #0a756f;
+  --syn-given: #6a3bbf;
   --syn-comment: #5d636e;
   --syn-meta: #474d57;
   --syn-invalid: #b3262f;

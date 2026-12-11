@@ -1248,6 +1248,14 @@ Typing in the editor:
   once. It only shows: nothing is wrapped, cut or refused because of it. The
   editor wraps lines, so where it is narrower than that many characters the
   lines turn before they reach the line and it is not drawn.
+- **Colours of the code.** Besides the words of the language, text, numbers
+  and comments, names are told apart by what they name: what is called (a
+  function where it is defined and where it is used), a type or a class, and
+  the name a value is given under (a key of an object, a field, an argument
+  passed by its name). A plain variable keeps the colour of the text. In
+  Python the grammar itself knows only what is called; the editor adds the
+  types written in annotations and the names of passed arguments from where
+  they stand.
 - **Selected code** shows on every line, whoever wrote it, also while the
   keyboard is somewhere else. The tint of your lines and of the agent's runs
   on under the line numbers, as one band from the edge of the editor.
