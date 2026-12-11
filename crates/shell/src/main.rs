@@ -7,6 +7,8 @@
 //! notifications that come with the window closed.
 //!
 //! Quitting the app stops the core, and with it every agent and terminal.
+//! Before the window closes or the app quits, the window hands the core what
+//! was typed and not saved, so it is there again at the next start.
 
 // A release build on Windows is a window app: without this a console window would open next to it.
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
@@ -47,6 +49,13 @@ pub struct Shell {
 /// How long quitting waits for the core to stop its agents and terminals.
 /// They are stopped by force, so this is plenty; the limit only keeps a quit from hanging.
 const STOP_WITHIN: Duration = Duration::from_secs(10);
+
+/// How long closing the window or quitting waits for the window to hand over what was typed and
+/// not saved. The page answers in a moment; the limit only keeps a page that hangs from holding up the close.
+const FLUSH_WITHIN: Duration = Duration::from_millis(1500);
+/// The same, for a quit that did not come through the app's own menu (the Dock, the system logging
+/// out). The window may be gone by then; a window that is gone is not waited for.
+const LAST_FLUSH_WITHIN: Duration = Duration::from_millis(500);
 
 fn main() {
     ae_core::log_to_stdout();
@@ -229,7 +238,29 @@ fn quit_on_signal(app: &AppHandle) {
         }
         #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
-        app.exit(0);
+        flush_then(&app, |app| app.exit(0));
+    });
+}
+
+/// The core's manager, while the core runs.
+fn manager(app: &AppHandle) -> Option<Arc<ae_core::tasks::Manager>> {
+    let shell = app.try_state::<Shell>()?;
+    let core = shell.core.lock().unwrap();
+    core.as_ref().map(|core| core.state().manager.clone())
+}
+
+/// Asks the window for what was typed in it and not saved yet, then does `then`. The core keeps
+/// that text until it is saved, so the window can close and the app quit without losing a keystroke.
+pub fn flush_then(app: &AppHandle, then: impl FnOnce(&AppHandle) + Send + 'static) {
+    let manager = manager(app);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(manager) = manager
+            && !manager.flush_unsaved(FLUSH_WITHIN).await
+        {
+            tracing::warn!("The window did not hand over in time all it had typed and not saved");
+        }
+        then(&app);
     });
 }
 
@@ -237,7 +268,11 @@ fn quit_on_signal(app: &AppHandle) {
 fn stop(app: &AppHandle) {
     let Some(shell) = app.try_state::<Shell>() else { return };
     let Some(core) = shell.core.lock().unwrap().take() else { return };
-    let stopped = tauri::async_runtime::block_on(async { tokio::time::timeout(STOP_WITHIN, core.stop()).await });
+    let stopped = tauri::async_runtime::block_on(async {
+        // A quit through the app's menu has asked the window already; one from elsewhere has not.
+        core.state().manager.flush_unsaved(LAST_FLUSH_WITHIN).await;
+        tokio::time::timeout(STOP_WITHIN, core.stop()).await
+    });
     match stopped {
         Ok(Ok(())) => tracing::info!("The core stopped, with its agents and terminals"),
         Ok(Err(error)) => tracing::error!("The core did not stop cleanly: {error:#}"),

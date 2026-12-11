@@ -3,10 +3,12 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { bracketMatching, indentOnInput, indentUnit } from '@codemirror/language';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
 import {
+  Annotation,
   Compartment,
   EditorSelection,
   EditorState,
   Text,
+  Transaction,
   type Extension,
   type TransactionSpec,
 } from '@codemirror/state';
@@ -23,6 +25,7 @@ import {
 import { createStore } from 'solid-js/store';
 import { editing, onEditing, type Editing } from '../core/editing';
 import type { Run } from '../core/store';
+import { lineChanges } from '../core/unsaved';
 import { completionKeys } from './accept';
 import { folding } from './folding';
 import { guides, isOffside } from './guides';
@@ -43,6 +46,15 @@ export type FileMeta = {
   agentLines: number;
 };
 
+/** Where a file was left: its selection, and the first line in view. */
+export type Place = { anchor: number; head: number; top: number };
+
+/**
+ * Marks the unsaved text of a file being brought back after the window was closed. It counts as
+ * the user's own lines, but it is not typing: an agent at work is not stopped by it.
+ */
+const restoring = Annotation.define<boolean>();
+
 export type HostOptions = {
   /** The agent's two letters, shown on its lines. */
   short: string;
@@ -54,6 +66,10 @@ export type HostOptions = {
   onAsk: (path: string, fromLine: number, toLine: number, text: string) => void;
   /** A file is no longer held. */
   onClosed?: (path: string) => void;
+  /** The text of a file changed, by whatever hand. */
+  onText?: (path: string) => void;
+  /** The caret or the scroll of the file on screen moved. */
+  onPlace?: (path: string) => void;
 };
 
 /**
@@ -66,6 +82,10 @@ export class EditorHost {
   private states = new Map<string, EditorState>();
   private saved = new Map<string, Text>();
   private scrolls = new Map<string, number>();
+  /** The first line in view of each file behind, as it was when it was left. */
+  private tops = new Map<string, number>();
+  /** Files brought back with a line to show at the top the first time they are on screen. */
+  private placeTops = new Map<string, number>();
   private current: string | null = null;
   private language = new Compartment();
   /** The key that takes a suggestion, as Settings say. The same for every file. */
@@ -155,9 +175,14 @@ export class EditorHost {
       EditorView.contentAttributes.of({ 'aria-label': 'Code' }),
       EditorView.updateListener.of((update) => {
         if (!this.current) return;
-        if (update.docChanged && update.transactions.some((tr) => tr.docChanged && !tr.annotation(fromOutside))) {
+        if (
+          update.docChanged &&
+          update.transactions.some((tr) => tr.docChanged && !tr.annotation(fromOutside) && !tr.annotation(restoring))
+        ) {
           this.options.onUserEdit(this.current);
         }
+        if (update.docChanged) this.options.onText?.(this.current);
+        else if (update.selectionSet) this.options.onPlace?.(this.current);
         if (
           update.docChanged ||
           update.selectionSet ||
@@ -168,6 +193,15 @@ export class EditorHost {
       }),
     ];
     this.view = new EditorView({ parent, state: this.idleState() });
+    this.view.scrollDOM.addEventListener(
+      'scroll',
+      () => {
+        if (!this.current) return;
+        this.noteScroll(this.current);
+        this.options.onPlace?.(this.current);
+      },
+      { passive: true },
+    );
     this.stopEditing = onEditing((now) => this.applyEditing(now));
   }
 
@@ -243,6 +277,7 @@ export class EditorHost {
       const next = state.update(spec).state;
       this.states.set(path, next);
       this.options.onMeta(path, this.metaOf(path, next));
+      if (next.doc !== state.doc) this.options.onText?.(path);
     }
   }
 
@@ -281,14 +316,86 @@ export class EditorHost {
     if (this.current === path) return;
     if (this.current) {
       this.states.set(this.current, this.view.state);
-      this.scrolls.set(this.current, this.view.scrollDOM.scrollTop);
+      this.noteScroll(this.current);
     }
     const state = this.states.get(path);
     if (!state) return;
     this.current = path;
     this.view.setState(state);
-    this.view.scrollDOM.scrollTop = this.scrolls.get(path) ?? 0;
+    const top = this.placeTops.get(path);
+    if (top === undefined) {
+      this.view.scrollDOM.scrollTop = this.scrolls.get(path) ?? 0;
+    } else {
+      this.placeTops.delete(path);
+      this.scrollToLine(top);
+    }
     this.options.onMeta(path, this.metaOf(path, state));
+  }
+
+  /** Whether the editor is drawn. While a file is being read, or another view is in front, it is not. */
+  private get drawn(): boolean {
+    return this.view.scrollDOM.clientHeight > 0;
+  }
+
+  /**
+   * Notes how far the file on screen is scrolled. An editor that is not drawn reads as scrolled to
+   * the top, so it is not asked then: what was noted while it was drawn stands.
+   */
+  private noteScroll(path: string) {
+    if (!this.drawn) return;
+    this.scrolls.set(path, this.view.scrollDOM.scrollTop);
+    this.tops.set(path, this.topLine());
+  }
+
+  /** The number of the first line in view of the file on screen. */
+  private topLine(): number {
+    const height = Math.max(0, this.view.scrollDOM.scrollTop - this.view.documentPadding.top);
+    return this.view.state.doc.lineAt(this.view.lineBlockAtHeight(height).from).number;
+  }
+
+  private scrollToLine(top: number) {
+    const doc = this.view.state.doc;
+    const line = doc.line(Math.min(Math.max(1, top), doc.lines));
+    this.view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'start' }) });
+  }
+
+  /** Where a held file is: its selection, and the first line in view. */
+  placeOf(path: string): Place | null {
+    const state = this.stateOf(path);
+    if (!state) return null;
+    const { anchor, head } = state.selection.main;
+    const top =
+      path === this.current && this.drawn ? this.topLine() : (this.placeTops.get(path) ?? this.tops.get(path) ?? 1);
+    return { anchor, head, top };
+  }
+
+  /** Puts the caret and the scroll of a held file back where they were left. */
+  place(path: string, place: Place) {
+    const state = this.stateOf(path);
+    if (!state) return;
+    const length = state.doc.length;
+    const selection = EditorSelection.single(Math.min(place.anchor, length), Math.min(place.head, length));
+    if (path === this.current) {
+      this.view.dispatch({ selection });
+      this.scrollToLine(place.top);
+    } else {
+      this.states.set(path, state.update({ selection }).state);
+      this.scrolls.delete(path);
+      this.placeTops.set(path, place.top);
+    }
+  }
+
+  /**
+   * Brings back text the user had typed and not saved, on top of the file as it is on disk. Only
+   * the lines that differ change, so only they are marked as the user's. It is not a step to undo:
+   * the editor opens with it, as it was left.
+   */
+  restoreText(path: string, text: string) {
+    const state = this.stateOf(path);
+    if (!state) return;
+    const changes = lineChanges(state.doc.toString(), text);
+    if (changes.length === 0) return;
+    this.change(path, { changes, annotations: [restoring.of(true), Transaction.addToHistory.of(false)] });
   }
 
   /** Stops holding a file. */
@@ -300,6 +407,8 @@ export class EditorHost {
     this.states.delete(path);
     this.saved.delete(path);
     this.scrolls.delete(path);
+    this.tops.delete(path);
+    this.placeTops.delete(path);
     this.setIndents(path, undefined);
     this.options.onClosed?.(path);
   }

@@ -158,6 +158,8 @@ export type TabDoes = {
    * that could not be saved keeps its tab.
    */
   close: (path: string) => unknown;
+  /** Gives up the edits that are not saved: the file shows what is on disk again. */
+  discard?: (path: string) => unknown;
   keep: (path: string) => unknown;
   undo: (path: string) => unknown;
   /** Shows what is not committed of the file, in the Changes view. */
@@ -231,6 +233,16 @@ export function tabItems(
       disabled: file.dirty ? undefined : 'Nothing to save',
       run: () => does.save(file.path),
     },
+    ...(does.discard
+      ? [
+          {
+            group: 'edit',
+            label: 'Discard unsaved edits',
+            disabled: file.dirty ? undefined : 'Nothing to discard',
+            run: () => does.discard!(file.path),
+          } satisfies MenuItem,
+        ]
+      : []),
     ...reviewItems(file.path, { agentLines: file.agentLines, dirty: file.dirty, agentName: about.agentName }, does),
     ...pathItems(about.cwd, file.path, copy),
     ...attachItem(does.attach && (() => does.attach!(file.path))),

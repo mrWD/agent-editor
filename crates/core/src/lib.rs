@@ -67,6 +67,7 @@ pub mod team;
 pub mod terminals;
 pub mod tools;
 pub mod toolservers;
+pub mod unsaved;
 pub mod usage;
 pub mod watch;
 

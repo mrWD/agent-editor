@@ -347,10 +347,11 @@ test.describe('The menus of the files and their tabs', () => {
     await rightClick(app.tab('package.json'));
     await expect(menu(app)).toHaveAccessibleName('package.json');
     expect(await shape(app)).toBe(
-      'Save | Copy the path Copy the path from the project | Add to your message | ' +
+      'Save Discard unsaved edits | Copy the path Copy the path from the project | Add to your message | ' +
         'Close Close the others Close the ones to the right Close the saved ones Close all',
     );
     await expect(item(app, 'Save')).toHaveAccessibleDescription('Nothing to save');
+    await expect(item(app, 'Discard unsaved edits')).toHaveAccessibleDescription('Nothing to discard');
     await item(app, 'Copy the path from the project').click();
     expect(await copied(app)).toBe('package.json');
 

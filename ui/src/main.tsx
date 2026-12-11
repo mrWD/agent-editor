@@ -11,6 +11,7 @@ import { watchRequests } from './core/requests';
 import { watchSettings } from './core/settings';
 import { startStore } from './core/store';
 import { startTheme } from './core/theme';
+import { answerFlushes } from './core/unsaved';
 
 startTheme();
 startStore();
@@ -18,4 +19,6 @@ watchRequests();
 watchSettings();
 watchNotifications();
 watchLoad();
+// Before the app closes, everything typed and not saved yet is handed to the core.
+answerFlushes();
 render(() => <App />, document.getElementById('root')!);

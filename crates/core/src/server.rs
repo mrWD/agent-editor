@@ -542,7 +542,10 @@ async fn converse(socket: WebSocket, state: AppState) {
                         if method.starts_with("lsp.") && let Some(given) = params.as_object_mut() {
                             given.insert("window".into(), json!(window.id()));
                         }
-                        if (method == "notifications.attention" || method == "files.watch" || method == "files.unwatch")
+                        if (method == "notifications.attention"
+                            || method == "files.watch"
+                            || method == "files.unwatch"
+                            || method == "unsaved.flushed")
                             && let Some(given) = params.as_object_mut()
                         {
                             given.insert("window".into(), json!(looking.id()));
@@ -992,6 +995,21 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             manager.files_unwatch(number_param(params, "window")?, text_param(params, "taskId")?);
             Ok(json!({}))
         }
+        "unsaved.read" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.unsaved_read(&task_id)).await?
+        }
+        "unsaved.put" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let put: crate::unsaved::Put = serde_json::from_value(params.clone())?;
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.unsaved_put(&task_id, put)).await?
+        }
+        "unsaved.flushed" => {
+            manager.unsaved_flushed(number_param(params, "window")?, number_param(params, "ticket")?);
+            Ok(json!({}))
+        }
         "files.list" => {
             let root = manager.cwd(text_param(params, "taskId")?)?;
             let path = params.get("path").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1030,6 +1048,8 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
                 let before = std::fs::read(root.join(&path)).ok().map(String::from_utf8);
                 let _ = manager.observe(&task_id, &path, manager.acting_now(&task_id), None);
                 let file = crate::files::write_text(&root, &path, &text, version.as_deref())?;
+                // What is on disk now is what the user typed: the copy kept of it is not needed any more.
+                manager.unsaved_saved(&task_id, &file.path);
                 let before = match before {
                     Some(Ok(text)) => Some(Some(text)),
                     None => Some(None),

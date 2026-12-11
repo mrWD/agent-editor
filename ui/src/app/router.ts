@@ -1,4 +1,5 @@
 import { createSignal } from 'solid-js';
+import { rememberPlace } from '../core/reopen';
 
 /** The six views of one task, in the order of the switcher. */
 export const VIEWS = ['plan', 'code', 'changes', 'preview', 'map', 'checks'] as const;
@@ -60,10 +61,13 @@ function note(now: Route) {
   }
 }
 note(parse(location.hash));
+// The place is noted as it changes, so the app's window can open on it again (see `reopen`).
+rememberPlace(location.hash);
 window.addEventListener('hashchange', () => {
   const now = parse(location.hash);
   note(now);
   setRoute(now);
+  rememberPlace(location.hash);
 });
 
 export { lastTask, route };

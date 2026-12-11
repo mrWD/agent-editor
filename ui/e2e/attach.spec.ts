@@ -524,7 +524,7 @@ test.describe('What goes with a message', () => {
     // The tab of an open file.
     await rightClick(app.tab('app.ts'));
     expect(await shape(app)).toBe(
-      'Save | Copy the path Copy the path from the project | Add to your message | ' +
+      'Save Discard unsaved edits | Copy the path Copy the path from the project | Add to your message | ' +
         'Close Close the others Close the ones to the right Close the saved ones Close all',
     );
     await item(app, 'Add to your message').click();

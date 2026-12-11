@@ -125,6 +125,11 @@ pub struct Notifier {
 }
 
 impl Notifier {
+    /// Every window connected now.
+    pub(crate) fn window_ids(&self) -> std::collections::HashSet<u64> {
+        self.windows.lock().unwrap().keys().copied().collect()
+    }
+
     fn someone_is_looking(&self) -> bool {
         self.windows.lock().unwrap().values().any(|front| *front)
     }
@@ -149,6 +154,8 @@ impl Drop for Window {
         self.manager.window_shows(self.id, None);
         // Nor does it show the files of any task: folders nobody else shows are no longer watched.
         self.manager.watch.window_closed(self.id);
+        // Nor is it waited for to send its unsaved text.
+        self.manager.flushes.wake();
     }
 }
 

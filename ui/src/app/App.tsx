@@ -1,4 +1,15 @@
-import { createMemo, ErrorBoundary, lazy, Match, onCleanup, onMount, Suspense, Switch, type JSX } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  ErrorBoundary,
+  lazy,
+  Match,
+  onCleanup,
+  onMount,
+  Suspense,
+  Switch,
+  type JSX,
+} from 'solid-js';
 import { refuseStrayDrops } from '../components/Attached';
 import { ContextMenu } from '../components/ContextMenu';
 import { Header } from '../components/Header';
@@ -11,6 +22,9 @@ import { Home } from '../screens/Home';
 import { Issues } from '../screens/Issues';
 import { Onboarding } from '../screens/Onboarding';
 import { Settings } from '../screens/Settings';
+import { placeToReopen, rememberedPlace } from '../core/reopen';
+import { shellMark } from '../core/shell';
+import { state } from '../core/store';
 import { route, type View } from './router';
 
 // The editor is the heavy part of the interface. Home opens without it; it is fetched with the first task.
@@ -19,6 +33,17 @@ const TaskScreen = lazy(() => import('../screens/Task').then((module) => ({ defa
 export function App(): JSX.Element {
   // A file dropped where nothing takes it must not replace the editor with that file.
   onMount(() => onCleanup(refuseStrayDrops()));
+
+  // The app's window opens on the bare address, which is Home. Once the core has said which tasks
+  // there are, it goes back to where it was left: the task and its view, as they were.
+  let reopened = false;
+  createEffect(() => {
+    if (reopened || !state.ready) return;
+    reopened = true;
+    if (!shellMark()) return;
+    const place = placeToReopen(location.hash, rememberedPlace(), (id) => Boolean(state.tasks[id]));
+    if (place) location.replace(place);
+  });
 
   // The task last shown. It keeps its value while the task screen is being taken
   // down, so a part of that screen that reads it at that moment still finds it.
