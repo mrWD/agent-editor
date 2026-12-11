@@ -45,16 +45,23 @@ import { ago, Check, Chip, clock, Icon, money, Ring, RingDot, sideKeys } from '.
 import { fileIn, Markdown } from './Markdown';
 import { fileItems, fileLinkAt, saidItems, stepItems } from '../menus/conversation';
 import { showMenu } from '../menus/show';
+import { isLongPaste, pastedText, toSend, type Entry } from '../core/attached';
 import {
-  AttachPictures,
-  dropPictures,
-  MessagePictures,
-  pastePictures,
-  pictureCount,
-  putBack,
-  takePictures,
-  WaitingPictures,
-} from './Pictures';
+  addFiles,
+  addWaiting,
+  aimAt,
+  aimedAt,
+  attachedCount,
+  MessageAttached,
+  putBackAttached,
+  sayAttachProblem,
+  takeAttached,
+  WaitingAttached,
+  type TakesFiles,
+} from './Attached';
+import { AttachButton, attachChanges, attachProblems, attachTerminal, openCommit } from './AttachMenu';
+import { createPicker } from './MessagePicker';
+import { MessagePictures, pictureCount, putBack, takePictures, WaitingPictures } from './Pictures';
 import { RuleOffer } from './RuleOffer';
 import { TeamPanel } from './TeamPanel';
 import { PointedChips, PreviewPointed } from './PreviewPointed';
@@ -219,7 +226,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
    */
   function ofTask<T>(start: T) {
     const [all, setAll] = createSignal<Record<string, T>>({});
-    const get = () => all()[taskId()] ?? start;
+    const get = (id: string = taskId()) => all()[id] ?? start;
     const set = (value: T, id: string = taskId()) => setAll((before) => ({ ...before, [id]: value }));
     return [get, set] as const;
   }
@@ -317,6 +324,12 @@ export function AgentPane(props: { task: Task }): JSX.Element {
 
   // A sleeping task has no agent to ask; the core says so if the one that wakes takes none.
   const takesPictures = () => props.task.info.config?.images !== false;
+  /** What the agent takes of the files that are put into a message. */
+  const takes = (): TakesFiles => ({
+    name: name(),
+    pictures: takesPictures(),
+    audio: props.task.info.config?.audio !== false,
+  });
 
   // "Send a screenshot too": there while the Preview shows a page, and on when the user said so and one can be taken.
   const shooter = () => shooterOf(taskId());
@@ -325,9 +338,10 @@ export function AgentPane(props: { task: Task }): JSX.Element {
 
   const send = (instead?: string, shotTaken = false) => {
     const typed = (instead ?? draft()).trim();
-    // A message of pictures alone needs no words.
+    // A message that carries something needs no words: pictures, files, whatever waits above the box.
     const pictures = instead === undefined ? pictureCount(taskId()) : 0;
-    if ((!typed && pictures === 0) || !canSend() || starting() || shooting()) return;
+    const things = instead === undefined ? attachedCount(taskId()) : 0;
+    if ((!typed && pictures + things === 0) || !canSend() || starting() || shooting()) return;
     // The page is photographed first, as it is at this moment; the message goes once the pictures are in it.
     const camera = instead === undefined && !shotTaken && shotToo() ? shooter() : null;
     if (camera) {
@@ -371,17 +385,108 @@ export function AgentPane(props: { task: Task }): JSX.Element {
       // What was typed in the code is saved first, so the agent works on what the user sees.
       await saveAll(id);
       const shown = pictures > 0 ? takePictures(id) : [];
+      const along = things > 0 ? takeAttached(id) : [];
       try {
-        await sendPrompt(id, text, shown);
+        await sendPrompt(id, text, shown, along.map(toSend));
       } catch (error) {
-        // A message that did not go leaves its pictures in the box.
+        // A message that did not go leaves its pictures, and everything else that went with it, in the box.
         putBack(id, shown);
+        putBackAttached(id, along);
+        // So are its words, unless something else was typed there meanwhile.
+        if (instead === undefined && draft(id) === '') setDraft(typed, id);
         throw error;
       }
     }).finally(() => setStarting(false, id));
   };
 
+  // ----- what goes with a message: "@" and "/" in the box, things pasted and dropped -----
+  let boxEl: HTMLTextAreaElement | undefined;
+  /** What was picked in the list over the box is added to the message. */
+  const takeEntry = (entry: Entry) => {
+    const id = taskId();
+    if (entry.kind === 'file' || entry.kind === 'folder') {
+      addWaiting(id, { kind: 'path', path: entry.path, folder: entry.kind === 'folder' });
+    } else if (entry.kind === 'problems') attachProblems(id, null);
+    else if (entry.kind === 'terminal') attachTerminal(id);
+    else void attachChanges(id);
+  };
+  const picker = createPicker({
+    taskId,
+    box: () => boxEl,
+    setText: (text) => setDraft(text),
+    commands: () => props.task.info.config?.commands ?? [],
+    open: () => {
+      const { shown, open } = work();
+      return shown ? [shown, ...open.filter((path) => path !== shown)] : open;
+    },
+    take: takeEntry,
+    agentName: name,
+  });
+  // Another task has another box: a list that was open for the last one is not this one's.
+  createEffect(on(taskId, () => picker.close(), { defer: true }));
+
+  /** "A file or folder of the project…" in the menu of the button: an "@" in the box opens the list. */
+  const askForFile = () => {
+    if (!boxEl) return;
+    const text = draft();
+    const gap = text === '' || /\s$/.test(text) ? '' : ' ';
+    const next = `${text}${gap}@`;
+    setDraft(next);
+    boxEl.value = next;
+    boxEl.focus();
+    boxEl.setSelectionRange(next.length, next.length);
+    picker.look();
+  };
+
+  /** Text that was held back as a thing of its own goes into the box after all. */
+  const intoBox = (text: string) => {
+    const before = draft();
+    setDraft(before === '' || before.endsWith('\n') ? `${before}${text}` : `${before}\n${text}`);
+    boxEl?.focus();
+  };
+
+  const onPaste = (event: ClipboardEvent) => {
+    const files = [...(event.clipboardData?.files ?? [])];
+    if (files.length > 0) {
+      event.preventDefault();
+      void addFiles(taskId(), files, takes());
+      return;
+    }
+    // A long text would fill the box and push what is typed out of sight: it waits above the box instead.
+    const text = event.clipboardData?.getData('text/plain') ?? '';
+    if (isLongPaste(text) && addWaiting(taskId(), pastedText(text))) event.preventDefault();
+  };
+
+  const carriesFiles = (event: DragEvent) => Boolean(event.dataTransfer?.types.includes('Files'));
+  const onDrop = (event: DragEvent) => {
+    aimAt(null);
+    const data = event.dataTransfer;
+    const files = [...(data?.files ?? [])];
+    if (files.length === 0) return;
+    event.preventDefault();
+    // A folder cannot be read the way a file is. One of the project goes along by its path; one from elsewhere cannot.
+    const folders = [...(data?.items ?? [])]
+      .map((item) => (item.kind === 'file' ? item.webkitGetAsEntry?.() : null))
+      .filter((entry) => entry?.isDirectory)
+      .map((entry) => entry!.name);
+    const id = taskId();
+    void addFiles(
+      id,
+      files.filter((file) => !folders.includes(file.name)),
+      takes(),
+    ).then(() => {
+      if (folders.length > 0) {
+        sayAttachProblem(
+          id,
+          `${folders[0]} is a folder from outside the project. A folder of the project can go with a message: drag it from the file tree, or find it with @.`,
+        );
+      }
+    });
+  };
+
   const onKeyDown = (event: KeyboardEvent) => {
+    // While the list over the box is open its keys are the list's: Enter takes a line, it does not send.
+    if (picker.onKeyDown(event)) return;
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       send();
@@ -498,6 +603,12 @@ export function AgentPane(props: { task: Task }): JSX.Element {
               </p>
             </Show>
             <MessagePictures taskId={taskId()} images={user().images} />
+            <MessageAttached
+              taskId={taskId()}
+              attached={user().attached}
+              onOpen={showFile}
+              onCommit={(hash) => openCommit(taskId(), hash)}
+            />
             <Show when={user().edited.length > 0}>
               <p class="fine sent-with">
                 Sent with a note about your edits to {user().edited.map(baseName).join(', ')}.
@@ -1014,7 +1125,24 @@ export function AgentPane(props: { task: Task }): JSX.Element {
           </Show>
         </div>
 
-        <section class="composer" style={{ display: byHand() ? 'none' : undefined }}>
+        <section
+          class="composer"
+          classList={{ aimed: aimedAt() === taskId() }}
+          // How a row dragged from the file tree finds the box of its own task.
+          data-message-box={taskId()}
+          style={{ display: byHand() ? 'none' : undefined }}
+          // A file dropped anywhere on the box and what stands around it goes with the message.
+          onDragOver={(event) => {
+            if (!carriesFiles(event)) return;
+            event.preventDefault();
+            aimAt(taskId());
+          }}
+          onDragLeave={(event) => {
+            if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))
+              aimAt(null);
+          }}
+          onDrop={onDrop}
+        >
           {/* The edge between the conversation and the box: dragged up, the box takes room from the conversation. */}
           <Grip
             name="composer"
@@ -1038,24 +1166,38 @@ export function AgentPane(props: { task: Task }): JSX.Element {
           <PointedChips taskId={taskId()} />
           <PlanAbout taskId={taskId()} />
           <WaitingPictures taskId={taskId()} />
-          <textarea
-            id={`msg-${props.task.info.id}`}
-            rows="2"
-            style={{ height: `${sizeOf('composer')}px` }}
-            placeholder={
-              work().quote
-                ? `Ask ${name()} about the code you picked`
-                : work().editing
-                  ? `Message ${name()} about ${baseName(work().editing!.path)} line ${work().editing!.line}`
-                  : 'Ask a question or say what to do next'
-            }
-            value={draft()}
-            onInput={(event) => setDraft(event.currentTarget.value)}
-            onKeyDown={onKeyDown}
-            onPaste={(event) => pastePictures(taskId, takesPictures)(event)}
-            onDragOver={(event) => event.dataTransfer?.types.includes('Files') && event.preventDefault()}
-            onDrop={(event) => dropPictures(taskId, takesPictures)(event)}
-          />
+          <WaitingAttached taskId={taskId()} onIntoBox={intoBox} />
+          <div class="box">
+            {/* The list "@" and "/" open stands over the box; the keyboard stays in the box. */}
+            <picker.List />
+            <textarea
+              ref={boxEl}
+              id={`msg-${props.task.info.id}`}
+              aria-autocomplete="list"
+              aria-controls={picker.isOpen() ? picker.listId : undefined}
+              aria-activedescendant={picker.activeId()}
+              rows="2"
+              style={{ height: `${sizeOf('composer')}px` }}
+              placeholder={
+                work().quote
+                  ? `Ask ${name()} about the code you picked`
+                  : work().editing
+                    ? `Message ${name()} about ${baseName(work().editing!.path)} line ${work().editing!.line}`
+                    : 'Ask a question or say what to do next'
+              }
+              value={draft()}
+              onInput={(event) => {
+                setDraft(event.currentTarget.value);
+                picker.look();
+              }}
+              onKeyDown={onKeyDown}
+              // The caret may have moved into or out of a word that begins with "@".
+              onKeyUp={(event) => ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) && picker.look()}
+              onClick={() => picker.look()}
+              onBlur={() => picker.close()}
+              onPaste={onPaste}
+            />
+          </div>
           <Show when={problem()}>
             <p class="notice danger" role="alert">
               {problem()}
@@ -1085,7 +1227,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
                 />
               )}
             </Show>
-            <AttachPictures taskId={taskId()} allowed={takesPictures()} agentName={name()} />
+            <AttachButton task={props.task} agent={takes()} onProjectFile={askForFile} />
             <Show when={shooter()}>
               {(camera) => (
                 <button
@@ -1120,7 +1262,10 @@ export function AgentPane(props: { task: Task }): JSX.Element {
               class="btn strong"
               onClick={() => send()}
               disabled={
-                !canSend() || starting() || shooting() || (draft().trim() === '' && pictureCount(taskId()) === 0)
+                !canSend() ||
+                starting() ||
+                shooting() ||
+                (draft().trim() === '' && pictureCount(taskId()) + attachedCount(taskId()) === 0)
               }
             >
               Send

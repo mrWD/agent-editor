@@ -6303,6 +6303,149 @@ button.picked-source:hover {
   gap: 6px;
 }
 
+/* ---------- What goes with a message besides pictures ---------- */
+
+/* Each thing that waits above the message box, and each that was sent, is one small card: what it is, how much of it. */
+.attached {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.attached li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 4px 3px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.attached .name {
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.attached .more {
+  min-width: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+.attached.waiting .out {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 15px;
+  line-height: 1;
+}
+.attached.waiting .out:hover {
+  background: var(--pressed);
+  color: var(--text);
+}
+.attached.sent {
+  justify-content: flex-end;
+  margin: 4px 0 2px;
+}
+.attached.sent li {
+  padding: 3px 8px;
+}
+/* What opens when pressed is underlined, the way a file named in the conversation is. */
+.attached.sent a.name,
+.attached.sent button.name {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  cursor: pointer;
+}
+.attached.sent a.name:hover,
+.attached.sent button.name:hover {
+  text-decoration-color: var(--text-2);
+}
+/* The box to type in, with the list "@" and "/" open standing over it. */
+.composer .box {
+  position: relative;
+  display: flex;
+}
+/* Something is held over the box that a drop would add to the message. */
+.composer.aimed textarea {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.picker {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 30;
+  max-height: 264px;
+  margin: 0;
+  padding: 5px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+.picker li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: default;
+}
+/* One line is marked at a time: the one Enter would take, which the pointer moves too. */
+.picker li[aria-selected='true'] {
+  background: var(--pressed);
+}
+.picker li.tall {
+  align-items: baseline;
+}
+.picker li.tall .hint {
+  white-space: normal;
+}
+.picker .what {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.picker .hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
 /* ---------- Race ---------- */
 
 /* Home: sending a task to several agents, and the mark of a task that races. */
