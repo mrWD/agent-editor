@@ -10,7 +10,7 @@ import {
   type Field,
   type MenuItem,
 } from '../core/menu';
-import { clickedAt, generalItems } from './general';
+import { clickedAt, clickIsOn, generalItems } from './general';
 import { listItems } from './tasks';
 
 /**
@@ -21,10 +21,38 @@ import { listItems } from './tasks';
 
 /** What was selected on the page when the button that asks for a menu went down. */
 let selectedAtPress = '';
+/** The same selection, kept by a press that can ask for a menu, to be put back if the press took it away. */
+let rangeAtPress: Range | null = null;
 
 /** Notes what is selected as a button of the pointer goes down, to tell later what the press itself selected. */
-export function notePress() {
-  selectedAtPress = window.getSelection()?.toString() ?? '';
+export function notePress(event?: PointerEvent) {
+  const selection = window.getSelection();
+  selectedAtPress = selection?.toString() ?? '';
+  // The right button, or Ctrl with the left one, which is how a Mac asks for a menu.
+  const asksForMenu = event !== undefined && (event.button === 2 || (event.button === 0 && event.ctrlKey));
+  rangeAtPress =
+    asksForMenu && selection && !selection.isCollapsed && selection.rangeCount > 0
+      ? selection.getRangeAt(0).cloneRange()
+      : null;
+}
+
+/**
+ * WebKit on Linux, which draws the app there, gives the focus to a link or a button that is
+ * clicked. A press on anything else then takes the focus away, and with it the selection, before
+ * the page hears of the right click: the menu of selected text that was right-clicked would have
+ * no "Copy". A selection that this very press took away is put back, when the press was on it or
+ * in the text it is part of; elsewhere it is left gone. Other engines keep the selection, and
+ * then nothing is done here.
+ */
+function keepWhatThePressCleared(target: EventTarget | null) {
+  const range = rangeAtPress;
+  rangeAtPress = null;
+  const selection = window.getSelection();
+  if (!range || !selection || !selection.isCollapsed || askedByKeys()) return;
+  const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  if (!el || !clickIsOn(range, el)) return;
+  selection.removeAllRanges();
+  selection.addRange(range);
 }
 
 /** Text that is read, and may be wanted a word at a time. */
@@ -65,6 +93,7 @@ export function showMenu(
   // A box to type into keeps the system's menu, also inside a part that has a menu of its own.
   if (leftToSystem(event)) return;
   event.preventDefault();
+  keepWhatThePressCleared(event.target);
   dropWhatThePressSelected(event.target);
   const all = options.plain ? items : [...items, ...generalItems(clickedAt(event.target))];
   openMenuAt({
@@ -115,6 +144,7 @@ export function answerElsewhere(event: MouseEvent) {
     closeMenu();
     return;
   }
+  keepWhatThePressCleared(event.target);
   dropWhatThePressSelected(event.target);
   const { items, label } = listItems(event.target);
   if (items.length > 0) {
