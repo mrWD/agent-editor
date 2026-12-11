@@ -1588,7 +1588,8 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       const snapshot = host?.snapshot(path);
       if (!snapshot) return undefined;
       const keptOver = file.keptOver ? { version: file.keptOver.version } : null;
-      return { path, text: snapshot.text, version: file.version, keptOver };
+      // With the steps of undo, so that what was typed can be taken back step by step after coming back.
+      return { path, text: snapshot.text, version: file.version, keptOver, undo: host?.undoOf(path) ?? undefined };
     },
     report: (outcome) => {
       for (const [path, why] of outcome) {
@@ -1666,6 +1667,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       }
       host.open(path, '', [], languageOf(path));
       host.restoreText(path, copy.text);
+      host.restoreUndo(path, copy.text, copy.undo);
       lsp.opened(path);
       setFiles(byPath(path), { loading: false, version: null, gone: message(error) });
       return true;
@@ -1683,6 +1685,8 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         backups.touch(path);
       } else {
         host.restoreText(path, copy.text);
+        // The steps of undo come back with the text they were written down for.
+        host.restoreUndo(path, copy.text, copy.undo);
         brought =
           how === 'same'
             ? { version: copy.version, keptOver: copy.keptOver }
@@ -2004,11 +2008,8 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       // The tabs as they are, and a copy of every unsaved file: should the save below be refused
       // (the file changed on disk meanwhile), the text is still there the next time.
       void backups.flush();
-      // Leaving the task saves what was typed: nothing is lost by walking away.
-      for (const file of files) {
-        const snapshot = file.dirty ? host?.snapshot(file.path) : null;
-        if (snapshot) void writeFile(taskId, file.path, snapshot.text, file.version).catch(() => {});
-      }
+      // Leaving the task writes no file: only the user says when a file is saved. What was typed is
+      // kept as a copy, and is there again, not saved, when the task is come back to.
       setWork(taskId, { editing: null, unsaved: 0 });
       stopSaver();
       stopFlusher();

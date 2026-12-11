@@ -125,17 +125,70 @@ test.describe('Files and the editor', () => {
     await expect.poll(() => readIn(folder, DEMO_FILE)).toContain('1000, // kept on close');
   });
 
-  test('G-06 leaving the task saves what was typed', async ({ app, project }) => {
+  test('G-06 leaving the task writes no file: what was typed is there again, not saved, and is undone step by step', async ({
+    app,
+    project,
+  }) => {
     const shop = await project();
     await app.openHome();
     const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
     const folder = await app.folderOf(taskId);
+    /** The files the core keeps an unsaved copy of. */
+    const copies = async () =>
+      (await app.core.request<{ files: { path: string }[] }>('unsaved.read', { taskId })).files.map(
+        (file) => file.path,
+      );
     await app.openFile(DEMO_FILE);
-    await app.typeAtEndOf('windowMs', ' // kept on leaving');
+    await app.typeAtEndOf('windowMs', ' // first');
+    // Two steps for undo: a pause between them makes them two.
+    await app.page.waitForTimeout(700);
+    await app.page.keyboard.type(' second');
     await expect(app.notSaved).toBeVisible();
+    await expect.poll(copies).toEqual([DEMO_FILE]);
 
+    // Home and back: the file on disk is as it was, and the editor has what was typed, not saved.
     await app.goHome();
-    await expect.poll(() => readIn(folder, DEMO_FILE)).toContain('1000, // kept on leaving');
+    await app.page.waitForTimeout(500);
+    expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
+    await app.openTask(taskId);
+    await expect(app.tab('rateLimit.ts')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.editor).toContainText('1000, // first second');
+    await expect(app.notSaved).toBeVisible();
+    expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
+
+    // Undo goes back through what was typed before the task was left, one step at a time.
+    await app.editor.getByText('// first second').click();
+    await app.page.keyboard.press('ControlOrMeta+z');
+    await expect(app.editor).toContainText('1000, // first');
+    await expect(app.editor).not.toContainText('second');
+    await app.page.keyboard.press('ControlOrMeta+z');
+    await expect(app.editor).not.toContainText('// first');
+    // The text is what is saved again: nothing is unsaved, and the copy is gone.
+    await expect(app.notSaved).toBeHidden();
+    await expect.poll(copies).toEqual([]);
+    // And forward again.
+    await app.page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect(app.editor).toContainText('1000, // first');
+    await expect(app.notSaved).toBeVisible();
+    await expect.poll(copies).toEqual([DEMO_FILE]);
+
+    // A page that is loaded anew, as after a crash, has the text and its steps too.
+    await app.page.reload();
+    await expect(app.editor).toContainText('1000, // first');
+    await expect(app.notSaved).toBeVisible();
+    expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
+    await app.editor.getByText('// first').click();
+    await app.page.keyboard.press('ControlOrMeta+z');
+    await expect(app.editor).not.toContainText('// first');
+    await expect(app.notSaved).toBeHidden();
+    await app.page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect(app.editor).toContainText('1000, // first');
+
+    // Saved by the user, it is in the file, and the copy has ended.
+    await app.page.keyboard.press('ControlOrMeta+s');
+    await expect(app.notSaved).toBeHidden();
+    await expect.poll(() => readIn(folder, DEMO_FILE)).toContain('1000, // first');
+    await expect.poll(copies).toEqual([]);
   });
 
   test('G-07 the same files are open after the page is loaded again', async ({ app, project }) => {

@@ -14,6 +14,11 @@ export type FileCopy = {
   version: string | null;
   /** "Keep mine" was pressed over this version on disk. */
   keptOver: { version: string | null } | null;
+  /**
+   * The steps undo goes back through, as the editor wrote them down for this very text. Kept by the
+   * core beside the text and given back with it; not there for a file that has none.
+   */
+  undo?: unknown;
   /** When the core wrote it down. */
   at?: number;
 };

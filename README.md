@@ -1093,7 +1093,15 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   until it is answered; a file that is gone shows the text with "Save it
   again" (the folders it was in are made again) and "Discard it". A save
   throws the copy away, and so does "Discard unsaved edits" in the menu of a
-  tab. The copies of an archived task are kept for 30 days, like a deleted
+  tab. Leaving a task writes no file either: only Cmd+S, closing the tab, a
+  message to the agent, a rename, and the views that read the disk (Changes,
+  Plan, Map) save. What was typed is kept as that copy and is there again,
+  not saved, when the task is come back to. The steps of undo are kept with
+  the copy (2 MB a file at most; past that the text alone is kept), so after
+  coming back, after a reload and after a crash Cmd+Z goes back through what
+  was typed, one step at a time, and Cmd+Shift+Z forward again; undone down
+  to what is on disk, the file is not unsaved any more and its copy goes.
+  The copies of an archived task are kept for 30 days, like a deleted
   file, then thrown away. The window of the app opens where it was left, on
   the same task and view, unless that task was archived meanwhile; in a
   browser the address does that by itself.

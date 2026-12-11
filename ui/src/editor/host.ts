@@ -1,5 +1,5 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, undo } from '@codemirror/commands';
 import { bracketMatching, indentOnInput, indentUnit } from '@codemirror/language';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
 import {
@@ -10,6 +10,7 @@ import {
   Text,
   Transaction,
   type Extension,
+  type StateEffect,
   type TransactionSpec,
 } from '@codemirror/state';
 import {
@@ -55,6 +56,8 @@ export type Place = { anchor: number; head: number; top: number };
  * the user's own lines, but it is not typing: an agent at work is not stopped by it.
  */
 const restoring = Annotation.define<boolean>();
+/** How many letters the steps of undo of one file may take when they are written down to be kept. */
+const UNDO_MOST = 1024 * 1024;
 
 export type HostOptions = {
   /** The agent's two letters, shown on its lines. */
@@ -82,6 +85,8 @@ export class EditorHost {
   readonly view: EditorView;
   private states = new Map<string, EditorState>();
   private saved = new Map<string, Text>();
+  /** What the state of each held file was made of, and its language once that is fetched: to make it anew with its steps of undo. */
+  private made = new Map<string, { extensions: Extension[]; language: Extension | null }>();
   private scrolls = new Map<string, number>();
   /** The first line in view of each file behind, as it was when it was left. */
   private tops = new Map<string, number>();
@@ -290,22 +295,23 @@ export class EditorHost {
 
   /** Starts holding a file. Its language is fetched in the background. */
   open(path: string, text: string, runs: Run[], language: Language) {
-    const state = EditorState.create({
-      doc: text,
-      extensions: [
-        this.base,
-        this.language.of([]),
-        this.keys.of(completionKeys(this.editing.acceptWith)),
-        this.indent.of(this.indentOf(path, text.split(/\r\n?|\n/))),
-        this.ruler.of(ruler(this.editing.ruler)),
-        guides(isOffside(path)),
-        authorsField.init((created) => authorsFromRuns(created.doc.lines, runs)),
-      ],
-    });
+    const extensions = [
+      this.base,
+      this.language.of([]),
+      this.keys.of(completionKeys(this.editing.acceptWith)),
+      this.indent.of(this.indentOf(path, text.split(/\r\n?|\n/))),
+      this.ruler.of(ruler(this.editing.ruler)),
+      guides(isOffside(path)),
+      authorsField.init((created) => authorsFromRuns(created.doc.lines, runs)),
+    ];
+    const state = EditorState.create({ doc: text, extensions });
     this.states.set(path, state);
     this.saved.set(path, state.doc);
+    const made: { extensions: Extension[]; language: Extension | null } = { extensions, language: null };
+    this.made.set(path, made);
     void language.load().then(
       (extension) => {
+        made.language = extension;
         if (this.has(path)) this.change(path, { effects: this.language.reconfigure(extension) });
       },
       () => {
@@ -401,6 +407,53 @@ export class EditorHost {
     this.change(path, { changes, annotations: [restoring.of(true), Transaction.addToHistory.of(false)] });
   }
 
+  /**
+   * The steps undo goes back through in a file, written down to be kept with its unsaved text, or
+   * `null` when there are none worth keeping. They fit the text as it is now and no other.
+   */
+  undoOf(path: string): unknown {
+    const state = this.stateOf(path);
+    if (!state) return null;
+    const written = state.toJSON({ history: historyField }) as { history?: { done?: unknown[]; undone?: unknown[] } };
+    const steps = written.history;
+    if (!steps || ((steps.done?.length ?? 0) === 0 && (steps.undone?.length ?? 0) === 0)) return null;
+    // The steps are a help, not the text: past a size they are left behind.
+    return JSON.stringify(steps).length > UNDO_MOST ? null : { history: steps };
+  }
+
+  /**
+   * Gives a file whose unsaved text was just brought back the steps of undo it was left with, so
+   * what was typed can be taken back step by step as if the editor had never been left. `text` is
+   * the text the steps were written down for: with any other text in the editor they are not used.
+   * Says whether they were taken.
+   */
+  restoreUndo(path: string, text: string, kept: unknown): boolean {
+    const state = this.stateOf(path);
+    const made = this.made.get(path);
+    const steps = (kept as { history?: unknown } | null)?.history;
+    if (!state || !made || !steps || state.doc.toString() !== text) return false;
+    let next: EditorState;
+    try {
+      next = EditorState.fromJSON(
+        { doc: text, selection: state.selection.toJSON(), history: steps },
+        { extensions: made.extensions },
+        { history: historyField },
+      );
+      // Steps that do not fit the text would fail when the first one is taken: it is tried here, and not taken.
+      undo({ state: next, dispatch: () => {} });
+    } catch {
+      return false;
+    }
+    // The lines keep the authors the bringing back gave them, and the file its language.
+    const effects: StateEffect<unknown>[] = [setAuthors.of(state.field(authorsField))];
+    if (made.language) effects.push(this.language.reconfigure(made.language));
+    next = next.update({ effects, annotations: [restoring.of(true), Transaction.addToHistory.of(false)] }).state;
+    if (path === this.current) this.view.setState(next);
+    else this.states.set(path, next);
+    this.options.onMeta(path, this.metaOf(path, next));
+    return true;
+  }
+
   /** Stops holding a file. */
   close(path: string) {
     if (this.current === path) {
@@ -409,6 +462,7 @@ export class EditorHost {
     }
     this.states.delete(path);
     this.saved.delete(path);
+    this.made.delete(path);
     this.scrolls.delete(path);
     this.tops.delete(path);
     this.placeTops.delete(path);
