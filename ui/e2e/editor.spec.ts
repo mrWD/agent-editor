@@ -937,11 +937,15 @@ test.describe('What was typed and not saved outlives the editor', () => {
     const long = Array.from({ length: 300 }, (_, n) => `export const line${n + 1} = ${n + 1};`).join('\n') + '\n';
     writeIn(folder, 'src/long.ts', long);
 
-    // A long file scrolled to its end by the wheel, with the caret left at its top.
+    // A long file scrolled to its end, with the caret left at its top. The scroll is set on the editor's
+    // own scroller: a wheel turned by the test does not reach the bottom in every engine (WebKit on Linux).
+    // The editor learns the height of lines it has not drawn yet as it scrolls, so it may take two goes.
     await app.openFile('src/long.ts');
-    await app.editor.hover();
-    await app.page.mouse.wheel(0, 20_000);
-    await expect(app.editor.getByText('export const line300 = 300;')).toBeInViewport();
+    const scroller = app.page.locator('.editor .cm-scroller');
+    await expect(async () => {
+      await scroller.evaluate((element) => element.scrollTo({ top: element.scrollHeight }));
+      await expect(app.editor.getByText('export const line300 = 300;')).toBeInViewport({ timeout: 1000 });
+    }).toPass();
     await app.openFile('README.md');
     await app.openFile(DEMO_FILE);
     await app.openFile(APP_FILE);
