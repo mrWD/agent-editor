@@ -1,0 +1,4 @@
+# example.com/demo/pkg [example.com/demo/pkg.test]
+pkg/broken_test.go:6:2: undefined: undefined
+FAIL	example.com/demo/pkg [build failed]
+FAIL

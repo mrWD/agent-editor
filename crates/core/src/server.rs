@@ -164,6 +164,7 @@ impl AppState {
     pub(crate) async fn stop_everything(&self, task_id: &str) {
         self.terminals.close_task(task_id);
         self.manager.stop_checks(Some(task_id));
+        self.manager.tests.stop(Some(task_id));
         self.lsp.stop_task(task_id).await;
         self.previews.close(task_id).await;
         // The copy of the base that was kept to measure the task against goes with it.
@@ -1538,6 +1539,33 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         }
         "checks.removeLine" => {
             manager.line_remove(text_param(params, "taskId")?, text_param(params, "id")?)?;
+            Ok(json!({}))
+        }
+        "tests.state" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.tests_state(&task_id)).await?
+        }
+        "tests.find" => {
+            let (task_id, path) = (text_param(params, "taskId")?.to_string(), text_param(params, "path")?.to_string());
+            let text = params.get("text").and_then(Value::as_str).map(str::to_string);
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.tests_find(&task_id, &path, text.as_deref())).await?
+        }
+        "tests.run" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let text = |name: &str| params.get(name).and_then(Value::as_str).map(str::to_string);
+            let flag = |name: &str| params.get(name).and_then(Value::as_bool).unwrap_or(false);
+            let (path, name, group, failed) = (text("path"), text("name"), flag("group"), flag("failed"));
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || {
+                manager.tests_run(&task_id, path.as_deref(), name.as_deref(), group, failed)
+            })
+            .await??;
+            Ok(json!({}))
+        }
+        "tests.stop" => {
+            manager.tests_stop(text_param(params, "taskId")?)?;
             Ok(json!({}))
         }
         "plan.get" | "plan.add" | "plan.edit" | "plan.connect" | "plan.disconnect" | "plan.remove" | "plan.take"

@@ -65,6 +65,7 @@ pub mod store;
 pub mod tasks;
 pub mod team;
 pub mod terminals;
+pub mod testrun;
 pub mod tools;
 pub mod toolservers;
 pub mod unsaved;
