@@ -59,6 +59,7 @@ pub mod settings;
 pub mod setup;
 pub mod shots;
 pub mod sonar;
+pub mod starter;
 pub mod startup;
 pub mod store;
 pub mod tasks;

@@ -43,10 +43,14 @@
   --you-tint: rgba(160, 180, 230, 0.09);
   --scrim: rgba(8, 10, 13, 0.68);
 
-  /* Code: four colours and two greys. */
+  /* Code: seven colours and two greys. Words of the language, text, numbers; then three for names:
+     what is called, what kind of thing a value is, and the name a value is given under. */
   --syn-keyword: #e38bb7;
   --syn-string: #9fd59a;
   --syn-number: #e0b872;
+  --syn-function: #8ab4f8;
+  --syn-type: #6fd0c5;
+  --syn-given: #c4a7f5;
   --syn-comment: #8b93a1;
   --syn-meta: #a9b0bc;
   --syn-invalid: #ff8a8a;
@@ -199,6 +203,18 @@ p {
 .nav-link[aria-current='page'] {
   background: var(--raised);
   color: var(--text);
+}
+/* The way back to the task that was left: first in the row, with the task's title, cut where it is long. */
+.nav-back {
+  max-width: 260px;
+  margin-right: 4px;
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+.nav-back-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .badge {
   min-width: 18px;
@@ -3347,6 +3363,46 @@ body.tree-dragging .tree-actions {
   color: var(--text);
   font-family: var(--sans);
   font-size: 13px;
+}
+/* The box and, drawn over it, the rest of the name that is suggested after what was typed. */
+.tree-name-box {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.tree-name-rest {
+  position: absolute;
+  inset: 1px 0;
+  /* The box's own padding and its border. */
+  padding: 0 7px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: pre;
+  pointer-events: none;
+  font-family: var(--sans);
+  font-size: 13px;
+}
+.tree-name-rest .typed {
+  visibility: hidden;
+}
+.tree-name-rest .rest {
+  color: var(--text-3);
+}
+/* The choice that goes with the name of a new folder: quiet, under the box, in line with it. */
+.tree-with {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.tree-with input {
+  margin: 0 0 0 7px;
+  accent-color: var(--accent);
 }
 .tree-problem {
   display: flex;
@@ -8841,6 +8897,9 @@ button.picked-source:hover {
   --syn-keyword: #a8327a;
   --syn-string: #2f7a2a;
   --syn-number: #8a5a00;
+  --syn-function: #1a5fb4;
+  --syn-type: #0a756f;
+  --syn-given: #6a3bbf;
   --syn-comment: #5d636e;
   --syn-meta: #474d57;
   --syn-invalid: #b3262f;

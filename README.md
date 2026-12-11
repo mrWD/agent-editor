@@ -982,7 +982,22 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   goes where it was asked for: the row of a folder has a button for each,
   and the two buttons at the head of the tree make theirs next to what is
   picked (in the folder pressed last, beside the open file, in the top
-  folder after a press on the empty ground). A file or a folder is moved by
+  folder after a press on the empty ground). While the name of a new file
+  is typed, the rest of it is suggested in grey after the letters: the
+  ending the files of the folder have, and from the third letter the rest of
+  a name that other folders of the project use. Tab takes the suggestion
+  into the box, where the name can be typed on; Enter makes the file under
+  the name the box shows; a typed dot ends the suggesting, and Escape says no
+  to it. Enter or F2 on a row of the tree names it anew, and Space opens
+  it. A new file starts as its place says: a Java or Kotlin file with its
+  `package` line and, where the file is named like a class, with that class.
+  The package is read off the files next to it, then off those of the
+  folders above, then off the layout (`src/main/java/…`); where it cannot be
+  told, the line is left out. A new folder inside a package of Python (a
+  folder with an `__init__.py`) is offered "With __init__.py", ticked. The
+  tree is as it was left: the folders that were open are open again when
+  the task is come back to, from another page, after a reload and after the
+  app was closed. A file or a folder is moved by
   dragging it onto a folder, onto a file in that folder, or onto the empty
   ground for the top folder: where it would land is marked, a closed folder
   opens when something is held over it, Escape gives the drag up, and what
@@ -1248,6 +1263,13 @@ Typing in the editor:
   that is indented another way already keeps its own indentation, so no file
   is ever indented two ways, and the status line under the code says which
   one is in use and why. A change in Settings reaches the open files at once.
+- **How deep code is.** Thin lines run down the code, one for every step a
+  line is indented by, so it is seen where a function, a block or an object of
+  JSON begins and ends. An empty line takes its depth from the lines around
+  it, so the lines run on through the gaps inside a block; where a bracket
+  ends a block the empty line before it is still inside, and in Python and
+  YAML the block ends with its last line of text. A step is as wide as the
+  file is indented.
 - **The longest line.** A thin line stands in the editor after 100
   characters, so it is seen at a glance when a line of code gets longer.
   Settings, "The editor", "Longest line, in characters": any number from 20 to
@@ -1255,6 +1277,14 @@ Typing in the editor:
   once. It only shows: nothing is wrapped, cut or refused because of it. The
   editor wraps lines, so where it is narrower than that many characters the
   lines turn before they reach the line and it is not drawn.
+- **Colours of the code.** Besides the words of the language, text, numbers
+  and comments, names are told apart by what they name: what is called (a
+  function where it is defined and where it is used), a type or a class, and
+  the name a value is given under (a key of an object, a field, an argument
+  passed by its name). A plain variable keeps the colour of the text. In
+  Python the grammar itself knows only what is called; the editor adds the
+  types written in annotations and the names of passed arguments from where
+  they stand.
 - **Selected code** shows on every line, whoever wrote it, also while the
   keyboard is somewhere else. The tint of your lines and of the agent's runs
   on under the line numbers, as one band from the edge of the editor.

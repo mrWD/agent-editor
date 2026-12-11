@@ -242,6 +242,9 @@ pub struct Manager {
     /// How long such an agent must print nothing for its turn to be over, in
     /// milliseconds. Zero: as long as the core was started to wait.
     terminal_quiet_ms: std::sync::atomic::AtomicU64,
+    /// Where the shells of this core's terminals keep their settings and their history, when
+    /// that is not the user's own home. Set by tests alone.
+    shells_apart: Mutex<Option<PathBuf>>,
     /// The number the next event of each task gets.
     seqs: Mutex<HashMap<String, u64>>,
     /// Files the user changed by hand that the task's agent has not been told about yet.
@@ -309,6 +312,7 @@ impl Manager {
             seated: RwLock::new(HashMap::new()),
             terminals: OnceLock::new(),
             terminal_quiet_ms: Default::default(),
+            shells_apart: Mutex::new(None),
             seqs: Mutex::new(HashMap::new()),
             manual: Mutex::new(HashMap::new()),
             hand_edits: Mutex::new(Default::default()),

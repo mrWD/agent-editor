@@ -34,7 +34,14 @@ const byExtension: Record<string, Language> = {
   md: { name: 'Markdown', load: async () => (await import('@codemirror/lang-markdown')).markdown() },
   markdown: { name: 'Markdown', load: async () => (await import('@codemirror/lang-markdown')).markdown() },
   mdx: { name: 'Markdown', load: async () => (await import('@codemirror/lang-markdown')).markdown() },
-  py: { name: 'Python', load: async () => (await import('@codemirror/lang-python')).python() },
+  py: {
+    name: 'Python',
+    // With the types and the names of passed arguments, which the grammar itself leaves as plain variables.
+    load: async () => [
+      (await import('@codemirror/lang-python')).python(),
+      (await import('./pythonNames')).pythonNames(),
+    ],
+  },
   rs: { name: 'Rust', load: async () => (await import('@codemirror/lang-rust')).rust() },
   go: { name: 'Go', load: async () => (await import('@codemirror/lang-go')).go() },
   yaml: { name: 'YAML', load: async () => (await import('@codemirror/lang-yaml')).yaml() },

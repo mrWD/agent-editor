@@ -35,7 +35,7 @@ use crate::tasks::OnBranch;
 use crate::terminals::{AGENT, TermEvent, Terminals};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -225,6 +225,18 @@ impl Manager {
     /// printed first has stood still for this long.
     fn settled(&self) -> Duration {
         self.quiet().min(Duration::from_millis(600))
+    }
+
+    /// Keeps the shells of this core's terminals away from the user's own: they read their settings
+    /// from `dir` and keep their history there. For tests, whose typed lines must not end up in the
+    /// history of whoever runs them. Said before the terminals are made.
+    pub fn keep_shells_apart_in(&self, dir: PathBuf) {
+        *self.shells_apart.lock().unwrap() = Some(dir);
+    }
+
+    /// The folder said with `keep_shells_apart_in`, when one was.
+    pub(crate) fn shells_apart(&self) -> Option<PathBuf> {
+        self.shells_apart.lock().unwrap().clone()
     }
 
     /// Sets how long a program in a terminal must be quiet for its turn to be

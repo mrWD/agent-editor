@@ -33,6 +33,18 @@ const frame = EditorView.theme(
     '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-content ::selection': {
       backgroundColor: 'var(--selection)',
     },
+    // The lines that show how deep code is: one for every step a line is indented by, drawn on the ground of
+    // the line itself, from where its text begins. A step is so many letters wide, and so is the pattern.
+    '.cm-guided': {
+      backgroundImage:
+        'repeating-linear-gradient(to right, var(--line) 0, var(--line) 1px, transparent 1px, transparent calc(var(--guide-step) * 1ch))',
+      backgroundSize: 'calc(var(--guides) * var(--guide-step) * 1ch) 100%',
+      backgroundRepeat: 'no-repeat',
+      backgroundOrigin: 'content-box',
+    },
+    // Names the language's own grammar does not tell apart, marked by the editor (see `pythonNames`).
+    '.cm-name-type': { color: 'var(--syn-type)' },
+    '.cm-name-given': { color: 'var(--syn-given)' },
     // The line that shows where a line of code gets too long: seen when looked for, and not in the way of reading.
     '.cm-ruler': { width: '0', borderLeft: '1px solid var(--line-strong)', pointerEvents: 'none' },
     '.cm-gutters': {
@@ -173,6 +185,11 @@ const syntax = HighlightStyle.define([
   { tag: [t.string, t.special(t.string), t.regexp, t.character], color: 'var(--syn-string)' },
   { tag: [t.number, t.unit, t.color], color: 'var(--syn-number)' },
   { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: 'var(--syn-comment)', fontStyle: 'italic' },
+  // Names are told apart by what they name: what is called, what kind of thing a value is, and the name a
+  // value is given under (a key of an object, a field). A plain variable keeps the colour of the text.
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: 'var(--syn-function)' },
+  { tag: [t.typeName, t.className, t.namespace], color: 'var(--syn-type)' },
+  { tag: [t.definition(t.propertyName), t.labelName], color: 'var(--syn-given)' },
   { tag: [t.tagName, t.angleBracket], color: 'var(--syn-keyword)' },
   { tag: t.attributeName, color: 'var(--syn-number)' },
   { tag: [t.heading, t.strong], fontWeight: '600' },

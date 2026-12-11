@@ -28,6 +28,7 @@ import type { Run } from '../core/store';
 import { lineChanges } from '../core/unsaved';
 import { completionKeys } from './accept';
 import { folding } from './folding';
+import { guides, isOffside } from './guides';
 import { indentInUse, type IndentInUse } from './indent';
 import type { Language } from './languages';
 import { agentLineCount, authorsField, authorsFromRuns, fromOutside, marks, setAuthors } from './marks';
@@ -294,6 +295,7 @@ export class EditorHost {
         this.keys.of(completionKeys(this.editing.acceptWith)),
         this.indent.of(this.indentOf(path, text.split(/\r\n?|\n/))),
         this.ruler.of(ruler(this.editing.ruler)),
+        guides(isOffside(path)),
         authorsField.init((created) => authorsFromRuns(created.doc.lines, runs)),
       ],
     });

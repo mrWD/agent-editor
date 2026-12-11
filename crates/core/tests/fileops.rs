@@ -24,14 +24,57 @@ fn file_events(manager: &ae_core::tasks::Manager, id: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn a_new_file_starts_as_its_place_says_and_a_package_folder_gets_its_init() {
+    let sandbox = Sandbox::new("file-starter");
+    let (manager, id, root) = started(&sandbox).await;
+
+    // A Java file starts with its package and its class, and the lines count as the user's.
+    let made = manager.file_create(&id, "app/src/main/java/com/shop/Wallet.java", false, false).unwrap();
+    assert_eq!(made["started"], true);
+    assert_eq!(
+        std::fs::read_to_string(root.join("app/src/main/java/com/shop/Wallet.java")).unwrap(),
+        "package com.shop;\n\npublic class Wallet {\n}\n"
+    );
+    let changed = manager.changed_files(&id).unwrap();
+    let review = changed.iter().find(|file| file.path.ends_with("Wallet.java")).expect("the new file is listed");
+    assert_eq!((review.your_lines, review.agent_lines), (4, 0));
+    // The next one reads the package off the file beside it, also where the folders say something else.
+    std::fs::create_dir_all(root.join("odd")).unwrap();
+    std::fs::write(root.join("odd/Seen.kt"), "package org.example.seen\n").unwrap();
+    manager.file_create(&id, "odd/Entry.kt", false, false).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("odd/Entry.kt")).unwrap(),
+        "package org.example.seen\n\nclass Entry\n"
+    );
+    // Any other file starts empty, and says so.
+    let plain = manager.file_create(&id, "app/notes.md", false, false).unwrap();
+    assert_eq!(plain["started"], false);
+    assert_eq!(std::fs::read_to_string(root.join("app/notes.md")).unwrap(), "");
+
+    // A folder that is asked for with its `__init__.py` gets it, and both are told of.
+    let folder = manager.file_create(&id, "app/repository", true, true).unwrap();
+    assert_eq!(folder["path"], "app/repository");
+    assert_eq!(std::fs::read_to_string(root.join("app/repository/__init__.py")).unwrap(), "");
+    let made: Vec<String> = file_events(&manager, &id)
+        .iter()
+        .filter(|event| event["action"] == "created")
+        .map(|event| event["path"].as_str().unwrap().to_string())
+        .collect();
+    assert!(made.ends_with(&["app/repository".to_string(), "app/repository/__init__.py".to_string()]), "{made:?}");
+    // Not asked for, there is none.
+    manager.file_create(&id, "app/plain", true, false).unwrap();
+    assert!(!root.join("app/plain/__init__.py").exists());
+}
+
+#[tokio::test]
 async fn a_new_file_is_made_with_its_folders_and_counts_as_the_users() {
     let sandbox = Sandbox::new("file-create");
     let (manager, id, root) = started(&sandbox).await;
 
-    let made = manager.file_create(&id, "src/limits/config.ts", false).unwrap();
+    let made = manager.file_create(&id, "src/limits/config.ts", false, false).unwrap();
     assert_eq!(made["path"], "src/limits/config.ts");
     assert_eq!(std::fs::read_to_string(root.join("src/limits/config.ts")).unwrap(), "");
-    manager.file_create(&id, "docs", true).unwrap();
+    manager.file_create(&id, "docs", true, false).unwrap();
     assert!(root.join("docs").is_dir());
 
     // It is waiting for review as a file the user made, and the agent will be told.
@@ -51,7 +94,7 @@ async fn a_new_file_is_made_with_its_folders_and_counts_as_the_users() {
         ("", "Give a name"),
         ("a//b.ts", "empty parts"),
     ] {
-        let error = manager.file_create(&id, path, false).unwrap_err().to_string();
+        let error = manager.file_create(&id, path, false, false).unwrap_err().to_string();
         assert!(error.contains(why), "{path}: {error}");
     }
     assert!(!root.parent().unwrap().join("outside.ts").exists());

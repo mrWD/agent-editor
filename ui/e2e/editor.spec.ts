@@ -676,6 +676,118 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await expect(indentation(app)).toHaveText('Indentation: 2 spaces, as the file is written');
   });
 
+  test('G-23 thin lines show how deep each line of code is, and run on through the empty lines of a block', async ({
+    app,
+    project,
+  }) => {
+    const shop = withFiles(await project(), {
+      'wallets.py': [
+        'class Wallets:',
+        '    def balance(self, name):',
+        '        if name is None:',
+        '            raise KeyError(name)',
+        '',
+        '        return 1',
+        '',
+        'def main():',
+        '    pass',
+        '',
+      ].join('\n'),
+      'tail.ts': ['export function tail() {', '  if (true) {', '    work();', '', '  }', '}', ''].join('\n'),
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    /** For every line of the open file: how many lines it is drawn with, and how wide a step is. */
+    const drawn = () =>
+      app.editor.locator('.cm-line').evaluateAll((lines) =>
+        lines.map((line) => {
+          const style = getComputedStyle(line);
+          const guided = line.classList.contains('cm-guided') && style.backgroundImage.includes('gradient');
+          return guided ? `${style.getPropertyValue('--guides')}x${style.getPropertyValue('--guide-step')}` : '';
+        }),
+      );
+
+    // Python, four spaces a step. The empty line inside the method is as deep as the line after it; the one
+    // after the class has none, for in Python the block ended with its last line.
+    await app.openFile('wallets.py');
+    await expect.poll(drawn).toEqual(['', '1x4', '2x4', '3x4', '2x4', '2x4', '', '', '1x4', '']);
+
+    // TypeScript, two spaces a step. The empty line before the closing bracket is still inside the block.
+    await app.openFile('tail.ts');
+    await expect.poll(drawn).toEqual(['', '1x2', '2x2', '2x2', '1x2', '', '']);
+
+    // A line typed deeper gets its lines as it is typed.
+    await app.typeAtEndOf('work();', '\n  deeper();');
+    await expect.poll(async () => (await drawn())[3]).toBe('3x2');
+  });
+
+  test('G-24 names in code are told apart by colour: what is called, a type, and the name an argument is passed under', async ({
+    app,
+    project,
+  }) => {
+    const shop = withFiles(await project(), {
+      'wallets.py': [
+        'def is_wallet_exist(wallet_name: str) -> bool:',
+        '    return lookup(wallet_name, status_code=404)',
+        '',
+        'def add(operation: Optional[typing.Any] = None):',
+        '    pass',
+        '',
+      ].join('\n'),
+      'wallets.ts': [
+        'export function addIncome(wallet: Wallet): Wallet {',
+        '  return save(wallet, { statusCode: 200 });',
+        '}',
+        '',
+      ].join('\n'),
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    /**
+     * The colour a word of the code is drawn in: the first place it stands at, or the place numbered `at`.
+     * Words in a colour of their own are pieces of their own; plain ones run on with what is around them.
+     */
+    const colourOf = (word: string, at = 0) =>
+      app.page.locator('.editor .cm-content').evaluate(
+        (content, [wanted, place]) => {
+          const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+          let seen = 0;
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const text = node.textContent ?? '';
+            for (let from = text.indexOf(wanted); from >= 0; from = text.indexOf(wanted, from + wanted.length)) {
+              if (seen++ === place) return getComputedStyle(node.parentElement!).color;
+            }
+          }
+          throw new Error(`"${wanted}" is not in the code ${place + 1} times`);
+        },
+        [word, at] as const,
+      );
+
+    // Python: the grammar knows what is called; the editor adds the types and the names of passed arguments.
+    await app.openFile('wallets.py');
+    await expect(app.editor.locator('.cm-name-given')).toHaveText(['status_code']);
+    const plain = await colourOf('wallet_name');
+    const called = await colourOf('is_wallet_exist');
+    const type = await colourOf('str');
+    const given = await colourOf('status_code');
+    expect(new Set([plain, called, type, given]).size).toBe(4);
+    expect(await colourOf('lookup')).toBe(called);
+    for (const name of ['bool', 'Optional', 'typing', 'Any']) expect(await colourOf(name)).toBe(type);
+    // The same name as a value is a variable like any other.
+    expect(await colourOf('wallet_name', 1)).toBe(plain);
+    expect(await colourOf('operation')).toBe(plain);
+
+    // TypeScript says all of it in its grammar, and gets the same three colours.
+    await app.openFile('wallets.ts');
+    await expect(app.page.locator('.editor .cm-content')).toContainText('addIncome');
+    // The language is fetched in the background: its colours come a moment after the text.
+    await expect.poll(() => colourOf('addIncome')).toBe(called);
+    expect(await colourOf('save')).toBe(called);
+    expect(await colourOf('Wallet')).toBe(type);
+    expect(await colourOf('statusCode')).toBe(given);
+    expect(await colourOf('wallet')).toBe(plain);
+  });
+
   test('G-22 tabs of files with one name write their folder in front, and a tab says its whole path in a tip of its own', async ({
     app,
     project,
@@ -925,7 +1037,7 @@ test.describe('What was typed and not saved outlives the editor', () => {
   // Each of these stops or kills the core, so each gets a core of its own.
   test.use({ freshCore: true });
 
-  test('G-23 after a quit the task opens as it was left: tabs, unsaved text, caret, scroll and the panel; typing goes on in place', async ({
+  test('G-25 after a quit the task opens as it was left: tabs, unsaved text, caret, scroll and the panel; typing goes on in place', async ({
     app,
     project,
   }) => {
@@ -998,7 +1110,7 @@ test.describe('What was typed and not saved outlives the editor', () => {
     expect(uncaught).toEqual([]);
   });
 
-  test('G-24 the editor killed in the middle of typing keeps what was typed up to a moment before', async ({
+  test('G-26 the editor killed in the middle of typing keeps what was typed up to a moment before', async ({
     app,
     project,
   }) => {
@@ -1024,7 +1136,7 @@ test.describe('What was typed and not saved outlives the editor', () => {
     expect(uncaught).toEqual([]);
   });
 
-  test('G-25 a file changed on disk while the editor was closed asks whose version to keep and writes over nothing', async ({
+  test('G-27 a file changed on disk while the editor was closed asks whose version to keep and writes over nothing', async ({
     app,
     project,
   }) => {
@@ -1059,7 +1171,7 @@ test.describe('What was typed and not saved outlives the editor', () => {
     expect(uncaught).toEqual([]);
   });
 
-  test('G-25 the version on disk can be taken instead, and then the unsaved text is given up', async ({
+  test('G-27 the version on disk can be taken instead, and then the unsaved text is given up', async ({
     app,
     project,
   }) => {
@@ -1083,7 +1195,7 @@ test.describe('What was typed and not saved outlives the editor', () => {
     expect(readIn(folder, DEMO_FILE)).toBe(outside);
   });
 
-  test('G-26 a file deleted while the editor was closed shows the unsaved text and can be saved again, folder and all', async ({
+  test('G-28 a file deleted while the editor was closed shows the unsaved text and can be saved again, folder and all', async ({
     app,
     project,
   }) => {
@@ -1111,7 +1223,7 @@ test.describe('What was typed and not saved outlives the editor', () => {
     expect(uncaught).toEqual([]);
   });
 
-  test('G-27 unsaved edits given up from the tab are gone for good, also after a restart', async ({ app, project }) => {
+  test('G-29 unsaved edits given up from the tab are gone for good, also after a restart', async ({ app, project }) => {
     const shop = await project();
     await app.openHome();
     const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
@@ -1134,7 +1246,7 @@ test.describe('What was typed and not saved outlives the editor', () => {
     expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
   });
 
-  test('G-27 a file deleted from the tree takes its unsaved text with it: nothing of it comes back at the next start', async ({
+  test('G-29 a file deleted from the tree takes its unsaved text with it: nothing of it comes back at the next start', async ({
     app,
     project,
   }) => {
@@ -1156,7 +1268,7 @@ test.describe('What was typed and not saved outlives the editor', () => {
     await expect(again.page.getByRole('alert').filter({ hasText: 'not on disk any more' })).toHaveCount(0);
   });
 
-  test('G-29 the window of the app opens on the task and the view it was left on, not on Home', async ({
+  test('G-31 the window of the app opens on the task and the view it was left on, not on Home', async ({
     app,
     project,
   }) => {

@@ -219,6 +219,12 @@ pub fn create(root: &Path, relative: &str, folder: bool) -> Result<String> {
     Ok(relative_path(&root.canonicalize()?, &target))
 }
 
+/// Gives a file that was just made by `create` the text it starts with.
+pub fn start_with(root: &Path, relative: &str, text: &str) -> Result<()> {
+    std::fs::write(resolve(root, relative)?, text)?;
+    Ok(())
+}
+
 /// Moves a file or folder to a new name. Returns the files that moved, as (from, to).
 pub fn rename(root: &Path, from: &str, to: &str) -> Result<Vec<(String, String)>> {
     let canonical_root = root.canonicalize()?;
