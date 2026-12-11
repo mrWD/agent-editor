@@ -1,6 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DEMO_FILE, DEMO_TEXT, expect, readIn, test, unique, type App } from './support/fixtures';
+
+/** What a row of the tree may say after the name of its file: what git says of it, and who changed it. */
+const AFTER_NAME =
+  '( (New: not in the last commit|Changed since the last commit|In conflict: [^)]*?))?( Changed by you)?';
 
 /** Presses the empty ground of the tree, under its last row: after that nothing in the tree is picked. */
 async function pressGround(app: App) {
@@ -421,6 +426,62 @@ test.describe('Naming files in the tree', () => {
     await app.page.keyboard.press('Escape');
   });
 
+  test('FL-25 the tree shows what git says of a file by the colour of its name and a letter: new, changed, in conflict, and nothing once it is committed', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: folder, stdio: 'pipe' });
+    const row = (name: string) =>
+      app.files.getByRole('button', { name: new RegExp(`^${name.replace(/[.]/g, '\\.')}`) });
+    const colourOf = (name: string) =>
+      row(name)
+        .locator('.label')
+        .evaluate((label) => getComputedStyle(label).color);
+    // Nothing differs from the last commit: no row is marked.
+    await expect(row('README.md')).toBeVisible();
+    await expect(app.files.locator('[data-git]')).toHaveCount(0);
+    const plain = await colourOf('README.md');
+
+    // Another program changes a file, makes one, and changes one inside a folder.
+    writeFileSync(path.join(folder, 'README.md'), '# Shop\n\nChanged by hand.\n');
+    writeFileSync(path.join(folder, 'notes.txt'), 'new\n');
+    writeFileSync(path.join(folder, DEMO_FILE), DEMO_TEXT.replace('limit: 5,', 'limit: 6,'));
+    await expect(row('README.md')).toHaveAttribute('data-git', 'modified');
+    await expect(row('README.md').getByRole('img', { name: 'Changed since the last commit' })).toHaveText('M');
+    await expect(row('notes.txt')).toHaveAttribute('data-git', 'added');
+    await expect(row('notes.txt').getByRole('img', { name: 'New: not in the last commit' })).toHaveText('N');
+    // The folder has the colour of what it holds, open or closed, and no letter.
+    await expect(row('src')).toHaveAttribute('data-git', 'modified');
+    await expect(row('src').getByRole('img')).toHaveCount(0);
+    // A file that did not change stays as it was, and the three colours differ from it and from each other.
+    await expect(row('package.json')).not.toHaveAttribute('data-git');
+    const colours = [plain, await colourOf('README.md'), await colourOf('notes.txt')];
+    expect(new Set(colours).size).toBe(3);
+
+    // Committed, they are as the last commit has them: no marks.
+    git('add', '-A');
+    git('commit', '-q', '-m', 'Changes by hand');
+    await app.comeBackToWindow();
+    await expect(app.files.locator('[data-git]')).toHaveCount(0);
+
+    // A merge that stops at a conflict: the file both sides changed says so, in a colour of its own.
+    git('checkout', '-q', '-b', 'side');
+    writeFileSync(path.join(folder, 'README.md'), '# Shop\n\nTheir line.\n');
+    git('commit', '-q', '-am', 'Theirs');
+    git('checkout', '-q', '-');
+    writeFileSync(path.join(folder, 'README.md'), '# Shop\n\nMy line.\n');
+    git('commit', '-q', '-am', 'Mine');
+    expect(() => git('merge', 'side')).toThrow();
+    await app.comeBackToWindow();
+    await expect(row('README.md')).toHaveAttribute('data-git', 'conflict');
+    await expect(row('README.md').getByRole('img', { name: /^In conflict/ })).toHaveText('!');
+    expect(colours).not.toContain(await colourOf('README.md'));
+  });
+
   test('FL-21 the tree is as it was left: open folders are open again after Home, after Settings and after a reload', async ({
     app,
     project,
@@ -495,7 +556,7 @@ test.describe('The tree follows what happens on disk from outside the editor', (
     const folder = await app.folderOf(taskId);
     // A row is named by its entry, and by who changed it when somebody did: "made.ts Changed by you".
     const row = (name: string) =>
-      app.files.getByRole('button', { name: new RegExp(`^${name.replaceAll('.', '\\.')}( Changed by you)?$`) });
+      app.files.getByRole('button', { name: new RegExp(`^${name.replaceAll('.', '\\.')}${AFTER_NAME}$`) });
     const changed = app.files.getByRole('button', { name: /^Changed/ });
 
     // Something to keep: two folders open, a file picked.
@@ -746,7 +807,7 @@ test.describe('Moving files and folders in the tree', () => {
     const folder = await app.folderOf(taskId);
     const here = (file: string) => existsSync(path.join(folder, file));
     const row = (name: string) =>
-      app.files.getByRole('button', { name: new RegExp(`^${name.replaceAll('.', '\\.')}( Changed by you)?$`) });
+      app.files.getByRole('button', { name: new RegExp(`^${name.replaceAll('.', '\\.')}${AFTER_NAME}$`) });
     const { mouse } = app.page;
     const label = app.files.locator('.tree-drag');
     const marked = app.files.locator('.tree-line.drop');
@@ -833,7 +894,7 @@ test.describe('Moving files and folders in the tree', () => {
     const folder = await app.folderOf(taskId);
     const here = (file: string) => existsSync(path.join(folder, file));
     const row = (name: string) =>
-      app.files.getByRole('button', { name: new RegExp(`^${name.replaceAll('.', '\\.')}( Changed by you)?$`) });
+      app.files.getByRole('button', { name: new RegExp(`^${name.replaceAll('.', '\\.')}${AFTER_NAME}$`) });
     const { mouse } = app.page;
     const marks = app.files.locator('.drop');
     const drag = async (from: string, to: string) => {

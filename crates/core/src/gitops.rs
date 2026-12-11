@@ -96,6 +96,9 @@ pub struct ChangedFile {
     pub binary: bool,
     /// How many separate changes the file has. Each can be committed or reverted on its own.
     pub changes: usize,
+    /// A merge left the file with both sides in it, and git waits for it to be settled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conflict: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -279,8 +282,16 @@ fn untracked_diff(root: &Path, path: &str) -> FileDiff {
     diff
 }
 
-/// The paths git reports as changed, with whether git knows the file at all.
-fn status_paths(root: &Path) -> Result<Vec<(String, bool)>> {
+/// Whether the two letters git puts before a path say that a merge left it unsettled: one side
+/// or both changed it (`U`), both added it (`AA`) or both deleted it (`DD`).
+fn unmerged(status: &str) -> bool {
+    let letters = status.get(..2).unwrap_or("");
+    letters.contains('U') || letters == "AA" || letters == "DD"
+}
+
+/// The paths git reports as changed, with whether git knows the file at all, and whether a merge
+/// left it in conflict.
+fn status_paths(root: &Path) -> Result<Vec<(String, bool, bool)>> {
     let text = git(root, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"])?;
     let mut paths = Vec::new();
     for entry in text.split('\0') {
@@ -288,7 +299,7 @@ fn status_paths(root: &Path) -> Result<Vec<(String, bool)>> {
             continue;
         }
         let (status, path) = entry.split_at(3);
-        paths.push((path.to_string(), status.starts_with("??")));
+        paths.push((path.to_string(), status.starts_with("??"), unmerged(status)));
     }
     Ok(paths)
 }
@@ -317,12 +328,22 @@ pub fn changes(root: &Path) -> Result<Vec<ChangedFile>> {
     let tracked: HashMap<String, FileDiff> =
         tracked_diffs(root, None)?.into_iter().map(|d| (d.path.clone(), d)).collect();
     let mut files = Vec::new();
-    for (path, untracked) in status_paths(root)? {
+    for (path, untracked, conflict) in status_paths(root)? {
         let diff = if untracked {
             untracked_diff(root, &path)
         } else {
             match tracked.get(&path) {
                 Some(diff) => diff.clone(),
+                // A file in conflict is named even when git shows no lines of it: it has to be seen to be settled.
+                None if conflict => FileDiff {
+                    path: path.clone(),
+                    kind: "modified",
+                    binary: false,
+                    added: 0,
+                    removed: 0,
+                    hunks: vec![],
+                    header: String::new(),
+                },
                 None => continue,
             }
         };
@@ -333,6 +354,7 @@ pub fn changes(root: &Path) -> Result<Vec<ChangedFile>> {
             removed: diff.removed,
             binary: diff.binary,
             changes: diff.hunks.len().max(1),
+            conflict,
         });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -344,7 +366,7 @@ pub fn file_diff(root: &Path, path: &str) -> Result<FileDiff> {
     if let Some(diff) = tracked_diffs(root, Some(path))?.into_iter().next() {
         return Ok(diff);
     }
-    if status_paths(root)?.iter().any(|(p, untracked)| p == path && *untracked) {
+    if status_paths(root)?.iter().any(|(p, untracked, _)| p == path && *untracked) {
         return Ok(untracked_diff(root, path));
     }
     bail!("{path} is the same as in the last commit");
@@ -736,6 +758,7 @@ pub fn changes_between(root: &Path, from: &str, to: &str) -> Result<Vec<ChangedF
             removed: diff.removed,
             binary: diff.binary,
             changes: diff.hunks.len().max(1),
+            conflict: false,
         })
         .collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1096,6 +1119,7 @@ pub fn show_commit(root: &Path, remembered_base: Option<&str>, id: &str) -> Resu
             removed: diff.removed,
             binary: diff.binary,
             changes: diff.hunks.len().max(1),
+            conflict: false,
         })
         .collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1131,7 +1155,7 @@ pub fn patch_so_far(root: &Path, remembered_base: Option<&str>, limit: usize) ->
         .unwrap_or_else(|| "HEAD".to_string());
     let mut text = git(root, &["diff", &from, "--no-color", "--no-ext-diff", "-U3", "--"])?;
     let mut files = text.lines().filter(|line| line.starts_with("diff --git ")).count();
-    for (path, untracked) in status_paths(root)? {
+    for (path, untracked, _) in status_paths(root)? {
         if !untracked {
             continue;
         }
@@ -1226,6 +1250,38 @@ mod tests {
         std::fs::write(dir.join("src/long.txt"), text).unwrap();
         std::fs::remove_file(dir.join("gone.txt")).unwrap();
         std::fs::write(dir.join("new file.txt"), "hello\nworld\n").unwrap();
+    }
+
+    #[test]
+    fn a_file_a_merge_left_unsettled_is_said_to_be_in_conflict() {
+        let dir = repo("conflict");
+        // The same line changed on both branches, and a file each of them added under one name.
+        let change = |to: &str, added: &str| {
+            let text = std::fs::read_to_string(dir.join("src/long.txt")).unwrap();
+            std::fs::write(dir.join("src/long.txt"), text.replacen("line 2\n", to, 1)).unwrap();
+            std::fs::write(dir.join("both.txt"), added).unwrap();
+            git(&dir, &["add", "."]).unwrap();
+            git(&dir, &["commit", "-q", "-m", "A change"]).unwrap();
+        };
+        change("line two\n", "ours\n");
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        change("line 2!\n", "theirs\n");
+        git(&dir, &["checkout", "-q", "task/one"]).unwrap();
+        assert!(git(&dir, &["merge", "main"]).is_err(), "the merge stops at the conflict");
+        // A change of the user's own beside it, which is no conflict.
+        std::fs::write(dir.join("gone.txt"), "still here\n").unwrap();
+
+        let files = changes(&dir).unwrap();
+        let marks: Vec<_> = files.iter().map(|file| (file.path.as_str(), file.conflict)).collect();
+        assert_eq!(marks, [("both.txt", true), ("gone.txt", false), ("src/long.txt", true)]);
+        // Said only where it is so: a file without a conflict is written as it always was.
+        let written = serde_json::to_value(&files).unwrap();
+        assert_eq!(written[0]["conflict"], true);
+        assert!(written[1].get("conflict").is_none(), "{written}");
+
+        assert!(unmerged("UU "), "both changed it");
+        assert!(unmerged("AA ") && unmerged("DD ") && unmerged("DU ") && unmerged("UA "));
+        assert!(!unmerged(" M ") && !unmerged("A  ") && !unmerged("?? ") && !unmerged("D  ") && !unmerged("MM "));
     }
 
     #[test]

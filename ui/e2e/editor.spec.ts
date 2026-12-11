@@ -961,6 +961,97 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await expect(rows.first()).toHaveText('app/api/v1/operations.py');
   });
 
+  test('G-35 the key opens again the tab that was closed last, one after another, and so does the menu of a tab', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const tabs = app.page.getByRole('group', { name: 'Open files' }).getByRole('tab');
+    await app.openFile('README.md');
+    await app.openFile('package.json');
+    await app.openFile('compose.yaml');
+    // Nothing was closed yet: the menu says so, and the key does nothing.
+    await app.tab('README.md').click({ button: 'right' });
+    await expect(app.page.getByRole('menuitem', { name: 'Open the closed tab again' })).toBeDisabled();
+    await app.page.keyboard.press('Escape');
+    await app.page.keyboard.press('ControlOrMeta+Shift+KeyT');
+    await expect(tabs).toHaveText(['README.md', 'package.json', 'compose.yaml']);
+
+    await app.page.getByRole('button', { name: 'Close package.json' }).click();
+    await app.page.getByRole('button', { name: 'Close README.md' }).click();
+    await expect(tabs).toHaveText(['compose.yaml']);
+    // The one closed last comes back first, in front, with the keyboard in its code.
+    await app.editor.click();
+    await app.page.keyboard.press('ControlOrMeta+Shift+KeyT');
+    await expect(tabs).toHaveText(['compose.yaml', 'README.md']);
+    await expect(app.tab('README.md')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.editor).toContainText('# Shop');
+    await expect(app.editor).toBeFocused();
+    // Then the one before it, from the menu of a tab.
+    await app.tab('README.md').click({ button: 'right' });
+    await app.page.getByRole('menuitem', { name: 'Open the closed tab again' }).click();
+    await expect(tabs).toHaveText(['compose.yaml', 'README.md', 'package.json']);
+    await expect(app.editor).toContainText('"name"');
+    // No more to bring back.
+    await app.page.keyboard.press('ControlOrMeta+Shift+KeyT');
+    await expect(tabs).toHaveCount(3);
+
+    // From another view of the task the key leads to the code, and from a terminal it is not typed into the shell.
+    await app.page.getByRole('button', { name: 'Close compose.yaml' }).click();
+    await app.showView('Changes');
+    await app.page.keyboard.press('ControlOrMeta+Shift+KeyT');
+    await expect(app.tab('compose.yaml')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.editor).toContainText('services');
+  });
+
+  test('G-36 a file of SQLite opens like any file and shows its tables and their rows; a file that is not text and not a database says so', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    execFileSync('sqlite3', [
+      path.join(shop.dir, 'finance.db'),
+      "create table wallet (id integer primary key, name text not null, balance numeric default 0); insert into wallet (name, balance) values ('cash', 120.5), ('card', 4000); create table operation (id integer primary key, wallet_id integer, amount numeric);",
+    ]);
+    execFileSync('git', ['add', '-A'], { cwd: shop.dir });
+    execFileSync('git', ['commit', '-q', '-m', 'A database'], { cwd: shop.dir });
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    await app.openFile('finance.db');
+    const database = app.page.getByRole('region', { name: 'The database finance.db' });
+    await expect(database).toContainText('A database of SQLite with 2 tables. It is only read here.');
+    const tables = database.getByRole('list', { name: 'Tables' }).getByRole('button');
+    await expect(tables).toHaveText(['operation3', 'wallet3']);
+    // The first table is on show, without rows; the other has two.
+    await expect(tables.first()).toHaveAttribute('aria-pressed', 'true');
+    await expect(database).toContainText('No rows.');
+    await tables.nth(1).click();
+    await expect(database).toContainText('2 rows.');
+    const rows = database.getByRole('region', { name: 'Rows of wallet' });
+    await expect(rows.getByRole('columnheader')).toHaveText(['id', 'name', 'balance']);
+    await expect(rows.getByRole('row').nth(1).getByRole('cell')).toHaveText(['1', 'cash', '120.5']);
+    await expect(database).toContainText('name text');
+
+    // Another program writes to it: read again, the new row is there. Nothing here wrote to the file.
+    execFileSync('sqlite3', [
+      path.join(folder, 'finance.db'),
+      "insert into wallet (name, balance) values ('savings', 9)",
+    ]);
+    await database.getByRole('button', { name: 'Read it again' }).click();
+    await expect(database).toContainText('3 rows.');
+    // Its tab comes back when the page is loaded again.
+    await app.page.reload();
+    await expect(app.tab('finance.db')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByRole('region', { name: 'The database finance.db' })).toContainText('with 2 tables');
+
+    // A file that is not text and no database says what it always said.
+    await app.openFile('logo.bin');
+    await expect(app.page.getByRole('heading', { name: 'This file cannot be shown' })).toBeVisible();
+  });
+
   test('G-34 whole blocks of try are suggested by the first letters of their words, and Tab goes from gap to gap', async ({
     app,
     project,

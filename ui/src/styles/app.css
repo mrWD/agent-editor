@@ -763,6 +763,28 @@ textarea::placeholder {
   min-height: 0;
   display: flex;
 }
+/* The views of a task: side by side what the view on show is made of, and under it the place of
+   the panel with the terminals, which every view but the code shares. */
+.task-middle {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.task-views {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+/* Where the panel with the terminals stands: empty, it takes no room. */
+.bottom-place {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
 .files {
   /* How wide it is comes from the user: see the edge next to it. */
   flex: 0 1 230px;
@@ -923,6 +945,29 @@ textarea::placeholder {
 }
 .tree:hover .tree-inside::before {
   background: var(--line-strong);
+}
+/* What git says of a file since the last commit, in the colour of its name: new, changed, in
+   conflict. A folder has the colour of what it holds. */
+.tree-row[data-git='added'] .label,
+.tree-row[data-git='added'] .git-letter {
+  color: var(--green);
+}
+.tree-row[data-git='modified'] .label,
+.tree-row[data-git='modified'] .git-letter {
+  color: var(--accent);
+}
+.tree-row[data-git='conflict'] .label,
+.tree-row[data-git='conflict'] .git-letter {
+  color: var(--red);
+}
+/* The same, as a letter after the name, for whoever does not tell the colours apart. */
+.git-letter {
+  flex: none;
+  min-width: 12px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
 }
 .tree-row .label {
   flex-grow: 1;
@@ -1824,6 +1869,77 @@ button.what.cut:hover {
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--line-soft);
   color: var(--text-2);
+}
+/* A file of SQLite opened like any other file: its tables at the left, the rows of one beside them. */
+.sqlite {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sqlite-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.sqlite-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+}
+.sqlite-tables {
+  flex: 0 0 180px;
+  margin: 0;
+  padding: 8px 6px;
+  overflow: auto;
+  list-style: none;
+  border-right: 1px solid var(--line-soft);
+}
+.sqlite-tables button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.sqlite-tables button:hover {
+  color: var(--text);
+}
+.sqlite-tables button[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--text);
+}
+.sqlite-table {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  overflow: auto;
+}
+.sqlite-table .db-rows {
+  max-height: none;
+  flex: 0 1 auto;
+}
+.sqlite-columns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  font-size: 12px;
 }
 /* The button at the end of the tabs that cuts the pane in two. */
 .pane-split {

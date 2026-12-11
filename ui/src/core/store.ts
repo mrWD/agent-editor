@@ -1212,6 +1212,8 @@ export type GitFile = {
   binary: boolean;
   /** How many separate changes the file has; each can be committed or reverted on its own. */
   changes: number;
+  /** A merge left the file with both sides in it. Not there for a file without a conflict. */
+  conflict?: boolean;
 };
 
 export type GitCommit = { hash: string; short: string; subject: string; author: string; at: number; pushed: boolean };

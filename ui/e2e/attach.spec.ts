@@ -525,7 +525,7 @@ test.describe('What goes with a message', () => {
     await rightClick(app.tab('app.ts'));
     expect(await shape(app)).toBe(
       'Save Discard unsaved edits | Copy the path Copy the path from the project | Add to your message | ' +
-        'Split to the right Split down Close Close the others Close the ones to the right Close the saved ones Close all',
+        'Split to the right Split down Open the closed tab again Close Close the others Close the ones to the right Close the saved ones Close all',
     );
     await item(app, 'Add to your message').click();
     await expect(waiting(app).getByRole('listitem')).toHaveText(['README.md×', 'srcfolder×', `${APP_FILE}×`]);

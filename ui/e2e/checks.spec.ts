@@ -120,7 +120,7 @@ test.describe('The checks of a task', () => {
     await doneWhen(app).getByRole('button', { name: 'Add as a command to run' }).click();
     await row(app, 'test -f README.md').click();
     await expect(app.page.getByText('added by you')).toBeVisible();
-    await app.page.getByRole('button', { name: 'Run', exact: true }).click();
+    await app.page.locator('section.center').getByRole('button', { name: 'Run', exact: true }).click();
     await expect(row(app, 'test -f README.md')).toContainText(/passed in \d/);
     await expect(doneWhen(app)).toContainText('1 of 4');
     await app.page.locator('.check-command').getByRole('button', { name: 'Remove' }).click();
@@ -189,7 +189,7 @@ test.describe('The checks of a task', () => {
     await box.fill('sleep 60');
     await doneWhen(app).getByRole('button', { name: 'Add as a command to run' }).click();
     await row(app, 'sleep 60').click();
-    await app.page.getByRole('button', { name: 'Run', exact: true }).click();
+    await app.page.locator('section.center').getByRole('button', { name: 'Run', exact: true }).click();
     await expect(row(app, 'sleep 60')).toContainText('running');
     await app.page.getByRole('button', { name: 'Stop', exact: true }).click();
     await expect(row(app, 'sleep 60')).toContainText('not run yet');

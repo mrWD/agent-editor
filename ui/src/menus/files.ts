@@ -169,6 +169,8 @@ export type TabDoes = {
   attach?: (path: string) => unknown;
   /** Cuts the code in two and shows the file in the new pane as well. Left out where the code is not cut. */
   split?: (path: string, side: 'right' | 'down') => unknown;
+  /** Opens again the tab that was closed last. `can`: there is one. */
+  reopen?: { can: boolean; run: () => unknown };
 };
 
 /** An open file, as far as the menu of its tab goes. */
@@ -257,6 +259,17 @@ export function tabItems(
             run: () => does.split!(file.path, 'right'),
           } satisfies MenuItem,
           { group: 'view', label: 'Split down', run: () => does.split!(file.path, 'down') } satisfies MenuItem,
+        ]
+      : []),
+    ...(does.reopen
+      ? [
+          {
+            group: 'view',
+            label: 'Open the closed tab again',
+            keys: 'Mod+Shift+T',
+            disabled: does.reopen.can ? undefined : 'No tab was closed',
+            run: () => does.reopen!.run(),
+          } satisfies MenuItem,
         ]
       : []),
     closing('Close', 'this'),

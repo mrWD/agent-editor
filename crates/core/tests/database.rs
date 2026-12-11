@@ -171,6 +171,46 @@ async fn the_migrations_of_a_task_are_read_tried_and_taken_back_on_its_own_datab
 }
 
 #[tokio::test]
+async fn a_file_of_sqlite_anywhere_in_the_folder_is_read_when_it_is_named_and_nothing_else_is() {
+    let sandbox = Sandbox::new("database-anywhere");
+    let project = sandbox.project();
+    // Not where databases are looked for, and not named like one: it is told by how it begins.
+    std::fs::create_dir_all(project.join("reports/2026")).unwrap();
+    shop_db(&project.join("reports/2026/sales.bin"), true);
+    std::fs::write(project.join("reports/notes.db"), "not a database at all").unwrap();
+    std::fs::write(project.join("reports/empty.db"), "").unwrap();
+    let state = AppState::new(sandbox.manager());
+    let added = state.manager.add_project(&project.to_string_lossy(), None).unwrap();
+    let task_id = idle_task(&state, &added.id).await;
+    let schema = |name: &str| json!({ "taskId": task_id, "database": format!("file:{name}") });
+
+    // It is not among the databases of the task: nothing looks into every folder for one.
+    let found = asked(&state, "db.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(found["databases"], json!([]));
+    let tables = asked(&state, "db.schema", schema("reports/2026/sales.bin")).await.unwrap();
+    assert_eq!(
+        tables["tables"].as_array().unwrap().iter().map(|table| table["name"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["gifts", "orders"]
+    );
+    let rows = asked(
+        &state,
+        "db.query",
+        json!({ "taskId": task_id, "database": "file:reports/2026/sales.bin", "sql": "select count(*) from orders" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows["rows"].as_array().unwrap().len(), 1);
+    // A database nothing was put into yet has no tables, and says so without an error.
+    assert_eq!(asked(&state, "db.schema", schema("reports/empty.db")).await.unwrap()["tables"], json!([]));
+
+    // A file that is not one, a file that is not there, and a path out of the folder are no database.
+    for name in ["reports/notes.db", "reports/nothing.db", "../outside.db", "/etc/hosts"] {
+        let refused = asked(&state, "db.schema", schema(name)).await.unwrap_err().to_string();
+        assert!(refused.contains("has no database"), "{name}: {refused}");
+    }
+}
+
+#[tokio::test]
 async fn the_tables_and_the_rows_of_a_file_of_sqlite_are_read_and_changed_only_when_allowed() {
     let sandbox = Sandbox::new("database-rows");
     let project = sandbox.project();

@@ -994,7 +994,19 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   onto the code opens the same way. The line between two panes is dragged to
   give one more room (two presses share it evenly, the arrow keys move it);
   a pane whose last tab is closed is gone. The panes, their tabs and their
-  sizes are kept with the tabs and come back with them. The
+  sizes are kept with the tabs and come back with them. Shift+Cmd+T opens
+  again the tab that was closed last, then the one before it, as a browser
+  does; the menu of a tab has it too. A file of SQLite (told by how the file
+  begins, whatever its name) opens like any other file and shows its tables
+  and the first 200 rows of the one picked; it is only read there, and
+  queries of your own are asked in Preview. The names in the tree have the
+  colour of what git says of them since the last commit, with a letter for
+  who does not tell colours apart: N for a new file, M for a changed one, !
+  for one a merge left in conflict; a folder has the colour of what it
+  holds. The panel with the terminals, what the project runs and its
+  problems stands under every view of the task, not only under the code: it
+  is one panel, so a terminal shows under Changes what it showed under the
+  code. The
   "Changed" list shows the changed files as one list with their whole paths
   or, by the switch in its head, as a tree of their folders, which fold; a
   folder that holds one folder and nothing else stands on one row with it.
