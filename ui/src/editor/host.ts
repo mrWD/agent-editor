@@ -7,6 +7,7 @@ import {
   Compartment,
   EditorSelection,
   EditorState,
+  Prec,
   Text,
   Transaction,
   type Annotation as AnnotationValue,
@@ -103,6 +104,8 @@ export class EditorHost {
   private byView = new WeakMap<EditorView, Shown>();
   /** The pane the user is in. */
   private frontId: string | null = null;
+  /** Whether Shift was held when the last key went down. */
+  private shiftHeld = false;
   private states = new Map<string, EditorState>();
   private saved = new Map<string, Text>();
   /** What the state of each held file was made of, and its language once that is fetched: to make it anew with its steps of undo. */
@@ -191,15 +194,29 @@ export class EditorHost {
         { key: 'Mod-Alt-\\', preventDefault: true, run: () => (this.options.onSplit?.('down'), true) },
         // Undo belongs to the file, not to the pane: in a second pane of a file it takes back the
         // file's last change, as it does in the first.
-        { key: 'Mod-z', preventDefault: true, run: (view) => this.history(view, undo) },
+        // With Shift held the key is redo, whatever case its letter comes in: the editor looks a
+        // letter up without Shift first, and with Caps Lock on (or from a test) the letter of
+        // Ctrl+Shift+Z is a small one, which would undo instead.
+        { key: 'Mod-z', preventDefault: true, run: (view) => !this.shiftHeld && this.history(view, undo) },
         { key: 'Mod-y', mac: 'Mod-Shift-z', preventDefault: true, run: (view) => this.history(view, redo) },
         { linux: 'Ctrl-Shift-z', preventDefault: true, run: (view) => this.history(view, redo) },
         ...closeBracketsKeymap,
         ...defaultKeymap,
         ...searchKeymap,
-        ...historyKeymap,
+        // Undo and redo are bound above, for the file and not for the pane: the ready-made bindings
+        // of the two would act on the pane's own history, and take a key meant for the other.
+        ...historyKeymap.filter((binding) => binding.run !== undo && binding.run !== redo),
         indentWithTab,
       ]),
+      // Whether Shift is held is noted before the keys are looked up: see the binding of undo.
+      Prec.highest(
+        EditorView.domEventHandlers({
+          keydown: (event) => {
+            this.shiftHeld = event.shiftKey;
+            return false;
+          },
+        }),
+      ),
       graphite,
       EditorView.contentAttributes.of({ 'aria-label': 'Code' }),
       EditorView.updateListener.of((update) => {
