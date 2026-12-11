@@ -18,6 +18,8 @@ import { createStore, reconcile } from 'solid-js/store';
 import { RACE_VIEW, taskHref, VIEWS, type View } from '../app/router';
 import { AgentPane } from '../components/AgentPane';
 import { FileIcon } from '../components/FileIcon';
+import { createTabTip } from '../components/TabTip';
+import { foldersToName } from '../core/tabNames';
 import { SideGrip } from '../components/SideGrip';
 import { foldSide, setSideOpen, sideOfKey, sideOpen, sideToggleId, sideWidth } from '../core/layout';
 import { IndentStatus } from '../components/IndentStatus';
@@ -1150,6 +1152,13 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
   const tabsId = createUniqueId();
 
   const [files, setFiles] = createStore<OpenFile[]>([]);
+  const tabFolders = createMemo(() => foldersToName(files.map((file) => file.path)));
+  const tabTip = createTabTip();
+  const tipOf = (file: OpenFile, index: number) => ({
+    id: `${tabsId}-tip-${index}`,
+    path: file.path,
+    dirty: file.dirty,
+  });
   const [current, setCurrent] = createSignal<string | null>(null);
   const [listing, setListing] = createSignal<'all' | 'changed'>('all');
   const [problem, setProblem] = createSignal<string | null>(null);
@@ -1530,6 +1539,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         style={{ display: props.shown ? undefined : 'none' }}
       >
         <Show when={files.length > 0}>
+          <tabTip.Tip />
           <div class="tabs" role="group" aria-label="Open files">
             {/* A list of tabs may hold nothing but tabs, and each tab here has a Close button next to it.
                 So the list is an element of its own that owns the tabs by their ids. */}
@@ -1570,6 +1580,11 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                     )
                   }
                   {...middleClick(() => void close(file.path))}
+                  onPointerEnter={(event) =>
+                    event.pointerType === 'mouse' && tabTip.show(event.currentTarget, tipOf(file, index()))
+                  }
+                  onPointerLeave={tabTip.hide}
+                  onPointerDown={tabTip.hide}
                 >
                   <button
                     type="button"
@@ -1577,11 +1592,26 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                     role="tab"
                     id={`${tabsId}-${index()}`}
                     aria-selected={file.path === current()}
-                    title={file.dirty ? `${file.path} — not saved` : file.path}
+                    aria-describedby={
+                      tabTip.shown()?.id === `${tabsId}-tip-${index()}` ? `${tabsId}-tip-${index()}` : undefined
+                    }
                     onClick={() => setCurrent(file.path)}
+                    onFocus={(event) =>
+                      // Reached with the keyboard, the tab says its path at once; a click needs no telling.
+                      event.currentTarget.matches(':focus-visible') &&
+                      tabTip.show(event.currentTarget.parentElement!, tipOf(file, index()), 0)
+                    }
+                    onBlur={tabTip.hide}
+                    onKeyDown={(event) => event.key === 'Escape' && tabTip.hide()}
                   >
                     <FileIcon path={file.path} />
-                    {baseName(file.path)}
+                    <span>
+                      {/* Two open files of one name: each tab writes the folder of its file in front. */}
+                      <Show when={tabFolders()[file.path]}>
+                        {(folder) => <span class="tab-where">{folder()}</span>}
+                      </Show>
+                      {baseName(file.path)}
+                    </span>
                     <Show when={file.dirty}>
                       <span class="unsaved-dot" role="img" aria-label="not saved" />
                     </Show>
@@ -1589,7 +1619,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                   <button
                     type="button"
                     class="close"
-                    aria-label={`Close ${baseName(file.path)}`}
+                    aria-label={`Close ${tabFolders()[file.path] ? file.path : baseName(file.path)}`}
                     onClick={() => void close(file.path)}
                   >
                     <Icon.Close />

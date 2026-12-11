@@ -952,6 +952,11 @@ textarea::placeholder {
   color: var(--text);
 }
 .tab button.open {
+  /* The icon, the name and what follows stand in one row, each in the middle of it:
+     as plain text the icon stood on the line of the letters, above their middle, and touched the name. */
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   height: 32px;
   padding: 0;
   border: 0;
@@ -959,6 +964,39 @@ textarea::placeholder {
   color: inherit;
   font-family: var(--mono);
   font-size: 13px;
+}
+/* The folder of a file whose name another open file has too, in front of the name. */
+.tab .tab-where {
+  color: var(--text-3);
+}
+/* The tip of a tab: the whole path, under the tab, over everything else. */
+.tab-tip {
+  position: fixed;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: calc(100vw - 16px);
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+.tab-tip .path {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+.tab-tip .soft {
+  color: var(--text-2);
+  font-size: 12px;
+}
+.tab .unsaved-dot {
+  margin-left: 1px;
 }
 .tab button.close {
   display: flex;
