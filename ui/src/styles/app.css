@@ -1794,6 +1794,10 @@ button.what.cut:hover {
 .statusline .unsaved {
   color: var(--accent);
 }
+/* The editor keeps no copy of the unsaved text: closing the window would lose it. */
+.statusline .backup-problem {
+  color: var(--red);
+}
 /* The indentation in use: its explanation is shown to whoever rests the pointer on it. */
 .statusline .indent-state {
   cursor: help;

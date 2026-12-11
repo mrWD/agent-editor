@@ -231,6 +231,19 @@ describe('the menu of a tab', () => {
     expect(added).toEqual(['b.ts']);
   });
 
+  it('gives up the unsaved edits of a file that has some', () => {
+    const given: string[] = [];
+    const does = { ...tabs().does, discard: (path: string) => void given.push(path) };
+    const items = tabItems(open[1]!, about, does);
+    expect(shape(items)).toBe(
+      'Save Discard unsaved edits | Copy the path Copy the path from the project | ' +
+        'Close Close the others Close the ones to the right Close the saved ones Close all',
+    );
+    void byName(items, 'Discard unsaved edits').run();
+    expect(given).toEqual(['b.ts']);
+    expect(byName(tabItems(open[0]!, about, does), 'Discard unsaved edits').disabled).toBe('Nothing to discard');
+  });
+
   it('closes every tab the way its × does, one after another', async () => {
     const { does, done } = tabs();
     await byName(tabItems(open[1]!, about, does), 'Close the others').run();

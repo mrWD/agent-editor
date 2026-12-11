@@ -91,6 +91,19 @@ import {
 } from '../core/work';
 import { watchGit, type GitWatch } from '../core/gitstate';
 import { EditorHost, type FileMeta } from '../editor/host';
+import {
+  createBackups,
+  layoutToRestore,
+  readUnsaved,
+  putUnsaved,
+  registerFlusher,
+  restoreCase,
+  tabsToOpen,
+  versionToAsk,
+  type BottomTab,
+  type FileCopy,
+  type Layout,
+} from '../core/unsaved';
 import { ChangesView, showChangesOf } from './Changes';
 import { ChecksView } from './Checks';
 import { CommitView } from './Commit';
@@ -944,6 +957,10 @@ type OpenFile = FileMeta & {
    * that was, once it has been read. That same version is not asked about a second time.
    */
   keptOver: { version: string | null } | null;
+  /** The file could not be read when its unsaved text was brought back: it is gone, and why. */
+  gone: string | null;
+  /** Why the core keeps no copy of the unsaved text, when it does not. */
+  backupProblem: string | null;
 };
 
 const blank: Omit<OpenFile, 'path' | 'language'> = {
@@ -959,13 +976,20 @@ const blank: Omit<OpenFile, 'path' | 'language'> = {
   saveProblem: null,
   stale: false,
   keptOver: null,
+  gone: null,
+  backupProblem: null,
 };
 
-type BottomTab = 'terminal' | 'run' | 'problems';
-
 /** The panel under the code: the task's terminals, what the project runs, and its problems. */
-function BottomPanel(props: { task: Task; shown: boolean }): JSX.Element {
-  const [tab, setTab] = createSignal<BottomTab>('terminal');
+function BottomPanel(props: {
+  task: Task;
+  shown: boolean;
+  /** Which of its tabs is in front. Kept by the code view, so the task opens with the same one. */
+  tab: () => BottomTab;
+  setTab: (tab: BottomTab) => void;
+}): JSX.Element {
+  // eslint-disable-next-line solid/reactivity -- the code view hands over its own signal, which never changes
+  const { tab, setTab } = props;
   const terminalVisible = () => props.shown && bottomOpen() && tab() === 'terminal';
   // The task's shells: each has a tab of its own in the row below. The first one is
   // started the first time the terminal is opened; all of them live on in the core.
@@ -1222,33 +1246,109 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     });
   };
 
-  // Which files were open is remembered per task, so coming back shows the same tabs.
+  /** The tab of the panel under the code that is in front. */
+  const [bottomTab, setBottomTab] = createSignal<BottomTab>('terminal');
+
+  // The tabs, where each was left, and the text of every file not saved are kept by the core, so the
+  // task opens as it was left: after another task, a reload, a quit of the app or a crash.
+  const backups = createBackups({
+    send: (put) => putUnsaved(taskId, put),
+    layout: (): Layout => ({
+      tabs: files
+        .filter((file) => !file.problem)
+        .map((file) => ({ path: file.path, ...(host?.placeOf(file.path) ?? { anchor: 0, head: 0, top: 1 }) })),
+      current: current(),
+      bottom: bottomTab(),
+      at: Date.now(),
+    }),
+    copy: (path) => {
+      const file = fileAt(path);
+      if (!file || file.problem) return null;
+      if (file.loading) return undefined;
+      if (!file.dirty && !file.gone) return null;
+      const snapshot = host?.snapshot(path);
+      if (!snapshot) return undefined;
+      const keptOver = file.keptOver ? { version: file.keptOver.version } : null;
+      return { path, text: snapshot.text, version: file.version, keptOver };
+    },
+    report: (outcome) => {
+      for (const [path, why] of outcome) {
+        if (path === null) {
+          if (why) setProblem(why);
+        } else if (fileAt(path)) {
+          setFiles(byPath(path), 'backupProblem', why);
+        }
+      }
+    },
+  });
+  // Until the tabs of the last visit are open again, what they were is not written over.
+  let tabsBack = false;
+  // The list of tabs is also noted by the browser, at once: a reload right after a change finds it
+  // there even if the core has not had it yet. Places in the files go to the core only.
   const tabsKey = `ae.tabs.${taskId}`;
+  /** The tabs changed: which are open, or which is in front. */
   const rememberTabs = () => {
+    if (!tabsBack) return;
     try {
-      localStorage.setItem(tabsKey, JSON.stringify({ paths: files.map((file) => file.path), current: current() }));
+      const noted = { paths: files.map((file) => file.path), current: current(), at: Date.now() };
+      localStorage.setItem(tabsKey, JSON.stringify(noted));
     } catch {
-      // Storage may be refused; the tabs then simply start empty next time.
+      // Storage may be refused; the core keeps the tabs anyway.
     }
+    backups.moved();
+  };
+  /** The caret or the scroll moved in a file. */
+  const rememberPlace = () => {
+    if (tabsBack) backups.moved();
   };
 
-  const open = async (path: string): Promise<boolean> => {
+  /**
+   * Opens a file in a tab. `copy` is the text the user left in it unsaved, brought back on top of
+   * what is on disk now; when the file changed on disk meanwhile the user is asked whose version to
+   * keep, and when it is gone the text is shown all the same, to be saved again or given up.
+   */
+  const open = async (path: string, copy?: FileCopy): Promise<boolean> => {
     setCurrent(path);
     const known = fileAt(path);
     if (known) return !known.loading && !known.problem;
     setFiles(files.length, { ...blank, path, language: languageOf(path).name });
     rememberTabs();
+    let read: Awaited<ReturnType<typeof readFile>>;
     try {
-      const { file, review } = await readFile(taskId, path);
-      if (!fileAt(path) || !host) return false;
-      host.open(path, file.text, review.runs, languageOf(path));
-      lsp.opened(path);
-      setFiles(byPath(path), { loading: false, version: file.version, agentLines: review.agentLines });
-      return true;
+      read = await readFile(taskId, path);
     } catch (error) {
-      setFiles(byPath(path), { loading: false, problem: message(error) });
-      return false;
+      if (!copy || !fileAt(path) || !host) {
+        setFiles(byPath(path), { loading: false, problem: message(error) });
+        return false;
+      }
+      host.open(path, '', [], languageOf(path));
+      host.restoreText(path, copy.text);
+      lsp.opened(path);
+      setFiles(byPath(path), { loading: false, version: null, gone: message(error) });
+      return true;
     }
+    const { file, review } = read;
+    if (!fileAt(path) || !host) return false;
+    host.open(path, file.text, review.runs, languageOf(path));
+    let brought: Partial<OpenFile> = { version: file.version };
+    if (copy) {
+      // The text on disk as the editor reads it: line endings are its own.
+      const disk = { text: host.snapshot(path)?.text ?? file.text, version: file.version };
+      const how = restoreCase(copy, disk);
+      if (how === 'clean') {
+        // It reads as the disk does: nothing to bring back, and the copy can go.
+        backups.touch(path);
+      } else {
+        host.restoreText(path, copy.text);
+        brought =
+          how === 'same'
+            ? { version: copy.version, keptOver: copy.keptOver }
+            : { version: versionToAsk(copy), stale: true, keptOver: null };
+      }
+    }
+    lsp.opened(path);
+    setFiles(byPath(path), { loading: false, agentLines: review.agentLines, ...brought });
+    return true;
   };
 
   const save = async (path: string) => {
@@ -1258,13 +1358,17 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     if (!file.dirty && file.version !== null) return;
     setFiles(byPath(path), { saving: true, saveProblem: null });
     try {
+      // A file that is gone is made again, with the folders it was in.
+      if (file.gone) await createFile(taskId, path, false).catch(() => {});
       // The language server tidies the text first when it can do so quickly; if not, the file is saved as typed.
       await lsp.format(path);
       snapshot = host?.snapshot(path) ?? snapshot;
       const result = await writeFile(taskId, path, snapshot.text, file.version);
-      setFiles(byPath(path), { version: result.file.version, stale: false, keptOver: null });
+      setFiles(byPath(path), { version: result.file.version, stale: false, keptOver: null, gone: null });
       host?.markSaved(path, snapshot.doc, result.review.runs);
       lsp.saved(path);
+      // Saved: its copy is not needed. The core throws it away too; this also stops one on its way.
+      backups.touch(path);
     } catch (error) {
       const text = message(error);
       setFiles(byPath(path), { saveProblem: text, stale: text.includes('changed on disk') });
@@ -1335,11 +1439,32 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       } else {
         setFiles(byPath(path), { stale: true, keptOver: null });
       }
-    } catch {
-      // The file is gone. A tab without edits of its own goes with it.
+      // The copy of what is not saved goes with what was learnt of the disk.
+      if (fileAt(path)?.dirty) backups.touch(path);
+    } catch (error) {
+      // The file is gone. A tab without edits of its own goes with it; one with edits says so.
       const now = fileAt(path);
       if (now && !now.dirty) void close(path);
+      else if (now) setFiles(byPath(path), 'gone', message(error));
     }
+  };
+
+  /** Gives up what was typed in a file and not saved: the file is shown as it is on disk, or its tab goes if it is gone. */
+  const discard = async (path: string) => {
+    const file = fileAt(path);
+    if (!file) return;
+    if (file.gone) {
+      const index = files.findIndex((one) => one.path === path);
+      const rest = files.filter((one) => one.path !== path);
+      host?.close(path);
+      setFiles(rest);
+      if (current() === path) setCurrent(rest[Math.max(0, index - 1)]?.path ?? null);
+      rememberTabs();
+      publish();
+    } else {
+      await refresh(path, true);
+    }
+    backups.touch(path);
   };
 
   const act = async (work: () => Promise<unknown>) => {
@@ -1413,6 +1538,8 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         lsp.changed(path);
       },
       onClosed: (path) => lsp.closed(path),
+      onText: (path) => backups.touch(path),
+      onPlace: rememberPlace,
       onSave: (path) => void save(path),
       onUserEdit: () => {
         // Two hands in one file make a mess: when the user starts typing, the agent's turn stops.
@@ -1449,6 +1576,8 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     editorEl!.addEventListener('contextmenu', onCodeMenu);
 
     const stopSaver = registerSaver(taskId, saveEverything);
+    // Asked for when the app is about to close.
+    const stopFlusher = registerFlusher(taskId, backups.flush);
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
     const stopEvents = core.onEvent((event) => {
       if (event.event === 'review.changed' && event.data.taskId === taskId) {
@@ -1461,37 +1590,69 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         const open = files.map((file) => file.path);
         for (const path of filesToRead(event.data as DiskBatch, open)) void refresh(path);
       }
+      // The core is back: whatever could not be kept while it was away is sent again.
+      if (event.event === 'link.open') {
+        for (const file of files) if (file.dirty || file.gone) backups.touch(file.path);
+        rememberPlace();
+      }
     });
     // Coming back to the window: another program may have changed the files meanwhile.
     const onFocus = () => {
       for (const file of files) void refresh(file.path);
     };
+    // The window is going, or may be about to (hidden, or closed by the system): what is not kept yet goes now.
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') void backups.flush();
+    };
+    const onPageHide = () => void backups.flush();
     const onLeave = (event: BeforeUnloadEvent) => {
-      if (files.some((file) => file.dirty)) event.preventDefault();
+      // The question is asked only when some edit is not kept by the core: everything else comes back.
+      const kept = backups.settled() && !files.some((file) => file.dirty && file.backupProblem);
+      void backups.flush();
+      if (!kept && files.some((file) => file.dirty)) event.preventDefault();
     };
     window.addEventListener('focus', onFocus);
     window.addEventListener('beforeunload', onLeave);
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onHidden);
 
-    // Open what was open the last time this task was on screen.
-    try {
-      const remembered = JSON.parse(localStorage.getItem(tabsKey) ?? 'null') as {
-        paths?: string[];
-        current?: string | null;
-      } | null;
-      const paths = (remembered?.paths ?? []).slice(0, 12);
-      restored = (async () => {
-        for (const path of paths) await open(path);
-        // A file that is gone meanwhile leaves no dead tab behind.
-        setFiles(files.filter((file) => !file.problem));
-        const wanted = remembered?.current;
-        setCurrent(wanted && fileAt(wanted) ? wanted : (files[0]?.path ?? null));
+    // Open what was open the last time this task was on screen, with what was typed and not saved.
+    restored = (async () => {
+      let kept: Awaited<ReturnType<typeof readUnsaved>> | null = null;
+      try {
+        kept = await readUnsaved(taskId);
+      } catch {
+        // The core did not answer: the tabs the browser kept, if any.
+      }
+      let noted: unknown = null;
+      try {
+        noted = JSON.parse(localStorage.getItem(tabsKey) ?? 'null');
+      } catch {
+        // Nothing the browser noted.
+      }
+      const layout = layoutToRestore(kept?.layout, noted);
+      const copies = new Map((kept?.files ?? []).map((copy) => [copy.path, copy]));
+      for (const path of tabsToOpen(layout, copies.keys())) await open(path, copies.get(path));
+      // A file that is gone meanwhile leaves no dead tab behind, unless it held text of the user's.
+      setFiles(files.filter((file) => !file.problem));
+      for (const tab of layout.tabs) {
+        const file = fileAt(tab.path);
+        if (file && !file.loading) host?.place(tab.path, tab);
+      }
+      const wanted = layout.current;
+      setCurrent(wanted && fileAt(wanted) ? wanted : (files[0]?.path ?? null));
+      if (layout.bottom) setBottomTab(layout.bottom);
+    })()
+      .catch(() => {})
+      .finally(() => {
+        tabsBack = true;
         rememberTabs();
-      })().catch(() => {});
-    } catch {
-      // Nothing remembered.
-    }
+      });
 
     onCleanup(() => {
+      // The tabs as they are, and a copy of every unsaved file: should the save below be refused
+      // (the file changed on disk meanwhile), the text is still there the next time.
+      void backups.flush();
       // Leaving the task saves what was typed: nothing is lost by walking away.
       for (const file of files) {
         const snapshot = file.dirty ? host?.snapshot(file.path) : null;
@@ -1499,9 +1660,13 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       }
       setWork(taskId, { editing: null, unsaved: 0 });
       stopSaver();
+      stopFlusher();
+      backups.dispose();
       stopEvents();
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('beforeunload', onLeave);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onHidden);
       lsp.dispose();
       host?.destroy();
       host = undefined;
@@ -1514,6 +1679,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     if (file && !file.loading && !file.problem) host?.show(file.path);
     rememberTabs();
   });
+  createEffect(on(bottomTab, rememberPlace, { defer: true }));
 
   // Something elsewhere asked to see a file: a search hit, a file named in the conversation.
   createEffect(
@@ -1652,6 +1818,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                         {
                           save,
                           close,
+                          discard: (path) => void discard(path),
                           keep,
                           undo,
                           showChanges: (path) => showChangesOf(taskId, path),
@@ -1774,11 +1941,29 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                         saveProblem: null,
                         keptOver: { version: null },
                       });
+                      backups.touch(file().path);
                       // Back to the code, so the next key press, such as the one that saves, lands there.
                       host?.focus();
                     }}
                   >
                     Keep mine
+                  </button>
+                </div>
+              </Show>
+              <Show when={file().gone && !file().stale}>
+                <div class="banner warn" role="alert" title={file().gone ?? undefined}>
+                  <span class="grow">
+                    {baseName(file().path)} is not on disk any more. What you typed in it is still here.
+                  </span>
+                  <button type="button" class="btn small" onClick={() => void save(file().path)}>
+                    Save it again
+                  </button>
+                  <button
+                    type="button"
+                    class="btn small ghost"
+                    onClick={() => void discard(file().path).then(() => host?.focus())}
+                  >
+                    Discard it
                   </button>
                 </div>
               </Show>
@@ -1836,6 +2021,12 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
               <span classList={{ unsaved: file().dirty }}>
                 {file().saving ? 'Saving' : file().dirty ? `Not saved · ${modKey}S saves` : 'Saved'}
               </span>
+              {/* Unsaved text is kept by the editor until it is saved; when it cannot be, that is said here. */}
+              <Show when={file().dirty && file().backupProblem}>
+                <span class="backup-problem" role="alert">
+                  {file().backupProblem}
+                </span>
+              </Show>
               <IndentStatus indent={host?.indentInUse(file().path)} />
               <LspStatus lsp={lsp} path={file().path} />
               <span class="grow" />
@@ -1849,7 +2040,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
           )}
         </Show>
 
-        <BottomPanel task={props.task} shown={props.shown} />
+        <BottomPanel task={props.task} shown={props.shown} tab={bottomTab} setTab={setBottomTab} />
       </section>
     </>
   );

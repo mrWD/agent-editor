@@ -3,6 +3,8 @@
 //! macOS has ready-made items for all of it, and they behave the way every Mac
 //! app does. On Windows and Linux some of those ready-made items do nothing
 //! (Quit, Minimize and Maximize on Linux), so there the app has items of its own.
+//! Quit is the app's own everywhere: it lets the window hand over what was typed
+//! and not saved before the app goes, which the ready-made one would not wait for.
 
 use crate::{window, zoom};
 use tauri::menu::{AboutMetadata, Menu, MenuEvent, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder};
@@ -11,7 +13,7 @@ use tauri::{AppHandle, Manager, Wry};
 /// What the app is called in its own menu and in About.
 const NAME: &str = "Agent Editor";
 
-// Ids of the items the app answers itself. Only the menu of Windows and Linux has them.
+// Ids of the items the app answers itself. Quit is in every menu; the others only on Windows and Linux.
 const QUIT: &str = "quit";
 const MINIMIZE: &str = "minimize";
 const MAXIMIZE: &str = "maximize";
@@ -58,7 +60,7 @@ fn for_macos(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .hide_others()
         .show_all()
         .separator()
-        .quit()
+        .item(&MenuItemBuilder::with_id(QUIT, format!("Quit {NAME}")).accelerator("Cmd+Q").build(app)?)
         .build()?;
     let file = SubmenuBuilder::new(app, "File").close_window().build()?;
     let edit = SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
@@ -83,8 +85,9 @@ fn for_windows_and_linux(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 pub fn on_event(app: &AppHandle, event: MenuEvent) {
     let main = || app.get_webview_window(window::MAIN);
     match event.id().as_ref() {
-        // Goes the same way as every other quit, so the core is stopped first.
-        QUIT => app.exit(0),
+        // What was typed and not saved is handed over first; then the app goes the way every quit
+        // does, so the core is stopped first.
+        QUIT => crate::flush_then(app, |app| app.exit(0)),
         MINIMIZE => {
             if let Some(window) = main() {
                 let _ = window.minimize();

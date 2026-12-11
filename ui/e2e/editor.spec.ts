@@ -1,8 +1,11 @@
 import type { Page } from '@playwright/test';
-import { existsSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import type { Core } from './support/core';
 import {
   AGENT_LINE,
+  App,
   APP_FILE,
   DEMO_FILE,
   DEMO_TEXT,
@@ -11,7 +14,6 @@ import {
   test,
   unique,
   writeIn,
-  type App,
   type Project,
 } from './support/fixtures';
 
@@ -866,5 +868,263 @@ test.describe('Who wrote which line, Keep and Undo', () => {
     // A known limit: without git there is nothing to compare the first edit with.
     await expect(app.page.locator('.banner.review')).toBeHidden();
     await expect(app.files.getByRole('button', { name: /^Changed/ })).toHaveText('Changed');
+  });
+});
+
+/** Every file under a folder, with its path from there. */
+function filesUnder(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name));
+}
+
+/** The copies of unsaved files the core keeps, read straight from its data folder. */
+function copiesIn(core: Core): { path: string; text: string }[] {
+  return filesUnder(path.join(core.dataDir, 'unsaved'))
+    .filter((file) => path.basename(path.dirname(file)) === 'files' && file.endsWith('.json'))
+    .map((file) => JSON.parse(readFileSync(file, 'utf8')) as { path: string; text: string })
+    .sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** The tabs the core keeps for the one task of a test. */
+function layoutIn(core: Core): { current?: string; bottom?: string; tabs?: { path: string; top: number }[] } | null {
+  const file = filesUnder(path.join(core.dataDir, 'unsaved')).find((one) => one.endsWith('layout.json'));
+  return file ? JSON.parse(readFileSync(file, 'utf8')) : null;
+}
+
+function gitStatus(folder: string): string {
+  return execFileSync('git', ['status', '--porcelain'], { cwd: folder, encoding: 'utf8' });
+}
+
+/**
+ * The editor goes away, window and all, and is started again: `quit` the way a person quits it
+ * (it has handed over everything by then), `kill` without a word, as a crash would. `meanwhile`
+ * happens while it is gone. Returns the window of the editor started again, on the same task.
+ */
+async function closeAndOpenAgain(app: App, taskId: string, how: 'quit' | 'kill', meanwhile?: () => void) {
+  const context = app.page.context();
+  if (how === 'kill') await app.core.kill();
+  await app.page.close();
+  if (how === 'quit') await app.core.stop();
+  meanwhile?.();
+  await app.core.startAgain();
+  const again = new App(await context.newPage(), app.core);
+  const uncaught: string[] = [];
+  again.page.on('pageerror', (error) => uncaught.push(error.stack || error.message));
+  await again.openTask(taskId);
+  return { again, uncaught };
+}
+
+const statusPlace = (app: App) => app.page.getByText(/^Line \d+, column \d+$/);
+const unsavedDot = (app: App, fileName: string) => app.tab(fileName).getByRole('img', { name: 'not saved' });
+
+test.describe('What was typed and not saved outlives the editor', () => {
+  // Each of these stops or kills the core, so each gets a core of its own.
+  test.use({ freshCore: true });
+
+  test('G-23 after a quit the task opens as it was left: tabs, unsaved text, caret, scroll and the panel; typing goes on in place', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const statusBefore = gitStatus(folder);
+    const long = Array.from({ length: 300 }, (_, n) => `export const line${n + 1} = ${n + 1};`).join('\n') + '\n';
+    writeIn(folder, 'src/long.ts', long);
+
+    // A long file scrolled to its end by the wheel, with the caret left at its top.
+    await app.openFile('src/long.ts');
+    await app.editor.hover();
+    await app.page.mouse.wheel(0, 20_000);
+    await expect(app.editor.getByText('export const line300 = 300;')).toBeInViewport();
+    await app.openFile('README.md');
+    await app.openFile(DEMO_FILE);
+    await app.openFile(APP_FILE);
+    await app.typeAtEndOf('return [...orders];', ' // listed');
+    await app.tab('rateLimit.ts').click();
+    await app.typeAtEndOf('windowMs', ' // mine');
+    await app.openBottom('Problems');
+    const place = await statusPlace(app).textContent();
+    expect(place).toBe('Line 2, column 31');
+
+    // A moment later the core keeps it all, and nothing of it is in the project or its git.
+    await expect.poll(() => copiesIn(app.core).map((copy) => copy.path)).toEqual([APP_FILE, DEMO_FILE]);
+    await expect.poll(() => layoutIn(app.core)?.bottom).toBe('problems');
+    expect(layoutIn(app.core)?.current).toBe(DEMO_FILE);
+    expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
+    expect(gitStatus(folder)).toBe(statusBefore + '?? src/long.ts\n');
+    expect(filesUnder(folder).filter((file) => file.includes('unsaved'))).toEqual([]);
+
+    // The first line in view of the long file, as it was left.
+    const top = layoutIn(app.core)?.tabs?.find((tab) => tab.path === 'src/long.ts')?.top ?? 0;
+    expect(top).toBeGreaterThan(200);
+    const { again, uncaught } = await closeAndOpenAgain(app, taskId, 'quit');
+    const tabs = again.page.getByRole('group', { name: 'Open files' }).getByRole('tab');
+    await expect(tabs).toHaveText(['long.ts', 'README.md', 'rateLimit.ts', 'app.ts']);
+    await expect(again.tab('rateLimit.ts')).toHaveAttribute('aria-selected', 'true');
+    await expect(again.editor).toContainText('1000, // mine');
+    await expect(again.notSaved).toBeVisible();
+    await expect(unsavedDot(again, 'rateLimit.ts')).toBeVisible();
+    await expect(unsavedDot(again, 'app.ts')).toBeVisible();
+    await expect(unsavedDot(again, 'README.md')).toBeHidden();
+    await expect(statusPlace(again)).toHaveText(place!);
+    await expect(again.bottom.getByRole('button', { name: /^Problems/ })).toHaveAttribute('aria-pressed', 'true');
+    // The lines typed are marked as the user's, as they were before.
+    await expect(yourBadge(again)).toHaveCount(1);
+
+    // Typing goes on where the caret was left.
+    await again.editor.focus();
+    await again.page.keyboard.type(' and more');
+    await expect(again.editor).toContainText('1000, // mine and more');
+    await again.saveWithKeyboard();
+    expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT.replace('1000,', '1000, // mine and more'));
+    // The saved file needs no copy any more; the other one still has its own.
+    await expect.poll(() => copiesIn(app.core).map((copy) => copy.path)).toEqual([APP_FILE]);
+
+    await again.tab('app.ts').click();
+    await expect(again.editor).toContainText('return [...orders]; // listed');
+    await again.tab('long.ts').click();
+    await expect(again.editor.getByText(`export const line${top} = ${top};`, { exact: true })).toBeInViewport();
+    await expect(again.editor.getByText('export const line1 = 1;', { exact: true })).not.toBeInViewport();
+    expect(uncaught).toEqual([]);
+  });
+
+  test('G-24 the editor killed in the middle of typing keeps what was typed up to a moment before', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    await app.openFile(DEMO_FILE);
+    await app.typeAtEndOf('windowMs', ' // first');
+    await expect.poll(() => copiesIn(app.core)[0]?.text ?? '').toContain('// first');
+
+    // Typing goes on, and the editor is killed, window and all, before the next copy is due.
+    // The window goes in the middle of it, so the typing is cut short: that is not a failure.
+    const typing = app.page.keyboard.type(' and then a few more words', { delay: 60 }).catch(() => {});
+    await app.page.waitForTimeout(300);
+    const { again, uncaught } = await closeAndOpenAgain(app, taskId, 'kill');
+    await typing;
+
+    await expect(again.tab('rateLimit.ts')).toHaveAttribute('aria-selected', 'true');
+    await expect(again.editor).toContainText('1000, // first');
+    await expect(again.notSaved).toBeVisible();
+    expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
+    expect(uncaught).toEqual([]);
+  });
+
+  test('G-25 a file changed on disk while the editor was closed asks whose version to keep and writes over nothing', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    await app.openFile(DEMO_FILE);
+    await app.typeAtEndOf('windowMs', ' // mine');
+    await expect.poll(() => copiesIn(app.core).length).toBe(1);
+
+    // A pull, another editor or an agent changes the file while the editor is closed.
+    const outside = DEMO_TEXT.replace('limit: 5,', 'limit: 50,');
+    const { again, uncaught } = await closeAndOpenAgain(app, taskId, 'quit', () => writeIn(folder, DEMO_FILE, outside));
+
+    const banner = again.page.getByRole('alert').filter({ hasText: 'changed on disk' });
+    await expect(banner).toContainText('rateLimit.ts changed on disk while you were editing it.');
+    await expect(again.editor).toContainText('1000, // mine');
+    await expect(again.notSaved).toBeVisible();
+    // A save is refused: what is on disk stays until the user says whose version to keep.
+    await again.editor.focus();
+    await again.page.keyboard.press('ControlOrMeta+s');
+    await expect(again.notSaved).toBeVisible();
+    expect(readIn(folder, DEMO_FILE)).toBe(outside);
+
+    await banner.getByRole('button', { name: 'Keep mine' }).click();
+    await expect(banner).toBeHidden();
+    await again.editor.focus();
+    await again.saveWithKeyboard();
+    expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT.replace('1000,', '1000, // mine'));
+    await expect.poll(() => copiesIn(app.core)).toEqual([]);
+    expect(uncaught).toEqual([]);
+  });
+
+  test('G-25 the version on disk can be taken instead, and then the unsaved text is given up', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    await app.openFile(DEMO_FILE);
+    await app.typeAtEndOf('windowMs', ' // mine');
+    await expect.poll(() => copiesIn(app.core).length).toBe(1);
+    const outside = DEMO_TEXT.replace('limit: 5,', 'limit: 50,');
+    const { again } = await closeAndOpenAgain(app, taskId, 'kill', () => writeIn(folder, DEMO_FILE, outside));
+
+    const banner = again.page.getByRole('alert').filter({ hasText: 'changed on disk' });
+    await banner.getByRole('button', { name: 'Load the version on disk' }).click();
+    await expect(banner).toBeHidden();
+    await expect(again.editor).toContainText('limit: 50,');
+    await expect(again.editor).not.toContainText('// mine');
+    await expect(again.saved).toBeVisible();
+    await expect.poll(() => copiesIn(app.core)).toEqual([]);
+    expect(readIn(folder, DEMO_FILE)).toBe(outside);
+  });
+
+  test('G-26 a file deleted while the editor was closed shows the unsaved text and can be saved again, folder and all', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    await app.openFile(DEMO_FILE);
+    await app.typeAtEndOf('windowMs', ' // mine');
+    await expect.poll(() => copiesIn(app.core).length).toBe(1);
+
+    const { again, uncaught } = await closeAndOpenAgain(app, taskId, 'quit', () =>
+      rmSync(path.join(folder, 'src/middleware'), { recursive: true }),
+    );
+    const banner = again.page.getByRole('alert').filter({ hasText: 'not on disk any more' });
+    await expect(banner).toContainText('rateLimit.ts is not on disk any more. What you typed in it is still here.');
+    await expect(again.editor).toContainText('1000, // mine');
+    await expect(again.notSaved).toBeVisible();
+
+    await banner.getByRole('button', { name: 'Save it again' }).click();
+    await expect(banner).toBeHidden();
+    await expect(again.saved).toBeVisible();
+    expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT.replace('1000,', '1000, // mine'));
+    await expect.poll(() => copiesIn(app.core)).toEqual([]);
+    expect(uncaught).toEqual([]);
+  });
+
+  test('G-27 unsaved edits given up from the tab are gone for good, also after a restart', async ({ app, project }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    await app.openFile(DEMO_FILE);
+    await app.typeAtEndOf('windowMs', ' // mine');
+    await expect.poll(() => copiesIn(app.core).length).toBe(1);
+
+    await app.tab('rateLimit.ts').click({ button: 'right' });
+    await app.page.getByRole('menu').getByRole('menuitem', { name: 'Discard unsaved edits', exact: true }).click();
+    await expect(app.editor).not.toContainText('// mine');
+    await expect(app.saved).toBeVisible();
+    await expect.poll(() => copiesIn(app.core)).toEqual([]);
+
+    const { again } = await closeAndOpenAgain(app, taskId, 'quit');
+    await expect(again.tab('rateLimit.ts')).toHaveAttribute('aria-selected', 'true');
+    await expect(again.editor).toContainText('windowMs: 60 * 1000,');
+    await expect(again.editor).not.toContainText('// mine');
+    await expect(again.saved).toBeVisible();
+    expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
   });
 });

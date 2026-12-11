@@ -3,7 +3,7 @@
 use crate::{Shell, links, zoom};
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::window::Color;
-use tauri::{AppHandle, Manager, Theme, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 /// The name Tauri knows the window by.
 pub const MAIN: &str = "main";
@@ -52,6 +52,18 @@ pub fn open(app: &AppHandle) -> tauri::Result<()> {
             }
         })
         .build()?;
+    // The page goes with the window: what was typed in it and not saved is handed to the core first.
+    let for_close = app.clone();
+    opened.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            crate::flush_then(&for_close, |app| {
+                if let Some(window) = app.get_webview_window(MAIN) {
+                    let _ = window.destroy();
+                }
+            });
+        }
+    });
     // The interface comes back as large as it was left. A window opened again while the app runs gets it too.
     let zoom = *shell.zoom.lock().unwrap();
     if zoom != zoom::ACTUAL
