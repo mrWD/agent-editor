@@ -105,6 +105,8 @@ export function setSettings(change: {
   acceptWith?: AcceptWith;
   /** The indentation for all files with all of its rules: what is sent takes the place of what was there. */
   indent?: Editing['indent'];
+  /** After how many characters the line for the longest line stands; `null` takes the line away. */
+  ruler?: number | null;
 }) {
   return core.request<Settings>('settings.set', change);
 }

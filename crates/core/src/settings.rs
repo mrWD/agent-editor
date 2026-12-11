@@ -18,7 +18,7 @@
 
 use crate::acp::{Connection, RpcError};
 use crate::agents::{AgentDef, Registry, Speaks, find_program};
-use crate::editing::{ACCEPT_WITH, AcceptWith, INDENT, Indent};
+use crate::editing::{ACCEPT_WITH, AcceptWith, INDENT, Indent, RULER, kept_ruler, read_ruler, ruler_word};
 use crate::store::Store;
 use crate::tasks::Manager;
 use anyhow::{Result, anyhow, bail};
@@ -561,13 +561,15 @@ impl Manager {
         }
     }
 
-    /// What the user chose for typing in the editor: the key that takes a suggestion, and the indentation.
+    /// What the user chose for typing in the editor: the key that takes a suggestion, the indentation,
+    /// and after how many characters the line for the longest line stands (`null`: there is none).
     /// The interface applies it to the files that are open.
     pub fn editing(&self) -> Value {
         let kept = |key: &str| self.store().setting(key).ok().flatten();
         json!({
             "acceptWith": AcceptWith::kept(kept(ACCEPT_WITH).as_deref()).word(),
-            "indent": Indent::kept(kept(INDENT).as_deref())
+            "indent": Indent::kept(kept(INDENT).as_deref()),
+            "ruler": kept_ruler(kept(RULER).as_deref())
         })
     }
 
@@ -622,6 +624,7 @@ impl Manager {
                 "indent" => {
                     self.store().set_setting(INDENT, Some(&serde_json::to_string(&Indent::read(value)?)?))?;
                 }
+                "ruler" => self.store().set_setting(RULER, Some(&ruler_word(read_ruler(value)?)))?,
                 other => bail!("There is no setting called {other}"),
             }
         }

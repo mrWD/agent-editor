@@ -377,6 +377,7 @@ async fn the_key_for_a_suggestion_and_the_indentation_are_kept_and_every_window_
     // What the editor comes with: Tab takes a suggestion, four spaces, two for the web, tabs for Go.
     let fresh = dispatch(&state, "settings.get", &json!({})).await.unwrap();
     assert_eq!(fresh["editor"]["acceptWith"], "tab");
+    assert_eq!(fresh["editor"]["ruler"], 100, "a line stands after 100 characters until it is moved");
     assert_eq!((&fresh["editor"]["indent"]["size"], &fresh["editor"]["indent"]["tabs"]), (&json!(4), &json!(false)));
     let rules = fresh["editor"]["indent"]["rules"].as_array().unwrap();
     assert!(
@@ -395,9 +396,10 @@ async fn the_key_for_a_suggestion_and_the_indentation_are_kept_and_every_window_
             { "extensions": ["java"], "size": 4, "tabs": true }
         ]
     });
-    let settings = set(&state, json!({ "acceptWith": "either", "indent": indent })).await;
+    let settings = set(&state, json!({ "acceptWith": "either", "indent": indent, "ruler": 88 })).await;
     let kept = json!({
         "acceptWith": "either",
+        "ruler": 88,
         "indent": {
             "size": 4,
             "tabs": false,
@@ -422,6 +424,11 @@ async fn the_key_for_a_suggestion_and_the_indentation_are_kept_and_every_window_
     let read = dispatch(&again, "settings.get", &json!({})).await.unwrap();
     assert_eq!(read["editor"]["acceptWith"], "enter");
     assert_eq!(read["editor"]["indent"], kept["indent"]);
+    assert_eq!(read["editor"]["ruler"], 88);
+    // No line at all is a choice too, and is kept as one.
+    let none = set(&again, json!({ "ruler": null })).await;
+    assert_eq!(none["editor"]["ruler"], Value::Null);
+    assert_eq!(dispatch(&again, "settings.get", &json!({})).await.unwrap()["editor"]["ruler"], Value::Null);
 
     // No rules at all is a choice, not a reason to bring the first ones back.
     let bare = set(&again, json!({ "indent": { "size": 3, "tabs": true, "rules": [] } })).await;
@@ -429,6 +436,14 @@ async fn the_key_for_a_suggestion_and_the_indentation_are_kept_and_every_window_
 
     for (change, why) in [
         (json!({ "acceptWith": "space" }), "A suggestion is accepted with \"tab\", \"enter\" or \"either\""),
+        (
+            json!({ "ruler": 5 }),
+            "The line for the longest line stands after a whole number of characters from 20 to 400, or is left out",
+        ),
+        (
+            json!({ "ruler": "wide" }),
+            "The line for the longest line stands after a whole number of characters from 20 to 400, or is left out",
+        ),
         (json!({ "indent": { "size": 0 } }), "The width of an indentation is a whole number from 1 to 8"),
         (
             json!({ "indent": { "size": 4, "rules": [{ "extensions": [], "size": 2 }] } }),
@@ -446,6 +461,7 @@ async fn the_key_for_a_suggestion_and_the_indentation_are_kept_and_every_window_
     // A change that was refused changed nothing.
     let after = dispatch(&again, "settings.get", &json!({})).await.unwrap();
     assert_eq!(after["editor"]["indent"], json!({ "size": 3, "tabs": true, "rules": [] }));
+    assert_eq!(after["editor"]["ruler"], Value::Null);
 }
 
 // ----- notifications -----

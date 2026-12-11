@@ -7641,6 +7641,10 @@ button.picked-source:hover {
   width: 56px;
   text-align: center;
 }
+.field.ruler-at {
+  width: 72px;
+  text-align: center;
+}
 .field.indent-endings {
   width: 100%;
   font-size: 12.5px;

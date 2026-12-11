@@ -28,6 +28,7 @@ import { folding } from './folding';
 import { indentInUse, type IndentInUse } from './indent';
 import type { Language } from './languages';
 import { agentLineCount, authorsField, authorsFromRuns, fromOutside, marks, setAuthors } from './marks';
+import { ruler } from './ruler';
 import { graphite } from './theme';
 
 /** What the rest of the interface wants to know about an open file as it changes. */
@@ -70,6 +71,8 @@ export class EditorHost {
   private keys = new Compartment();
   /** The indentation of a file: Settings and the file's own text decide it, file by file. */
   private indent = new Compartment();
+  /** The line that shows where a line of code gets too long, as Settings say. The same for every file. */
+  private ruler = new Compartment();
   private base: Extension;
   /** What Settings say about typing, as last heard. */
   private editing: Editing = editing();
@@ -167,7 +170,7 @@ export class EditorHost {
     this.stopEditing = onEditing((now) => this.applyEditing(now));
   }
 
-  /** Settings changed: every open file gets the new key for suggestions, and its indentation is looked at anew. */
+  /** Settings changed: every open file gets the new key for suggestions and the line for the longest line, and its indentation is looked at anew. */
   private applyEditing(now: Editing) {
     this.editing = now;
     for (const path of this.states.keys()) {
@@ -177,6 +180,7 @@ export class EditorHost {
         effects: [
           this.keys.reconfigure(completionKeys(now.acceptWith)),
           this.indent.reconfigure(this.indentOf(path, state.doc.iterLines())),
+          this.ruler.reconfigure(ruler(now.ruler)),
         ],
       });
     }
@@ -254,6 +258,7 @@ export class EditorHost {
         this.language.of([]),
         this.keys.of(completionKeys(this.editing.acceptWith)),
         this.indent.of(this.indentOf(path, text.split(/\r\n?|\n/))),
+        this.ruler.of(ruler(this.editing.ruler)),
         authorsField.init((created) => authorsFromRuns(created.doc.lines, runs)),
       ],
     });

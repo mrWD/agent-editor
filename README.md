@@ -1227,6 +1227,13 @@ Typing in the editor:
   that is indented another way already keeps its own indentation, so no file
   is ever indented two ways, and the status line under the code says which
   one is in use and why. A change in Settings reaches the open files at once.
+- **The longest line.** A thin line stands in the editor after 100
+  characters, so it is seen at a glance when a line of code gets longer.
+  Settings, "The editor", "Longest line, in characters": any number from 20 to
+  400 moves it, an empty field takes it away, and the open files follow at
+  once. It only shows: nothing is wrapped, cut or refused because of it. The
+  editor wraps lines, so where it is narrower than that many characters the
+  lines turn before they reach the line and it is not drawn.
 - **Selected code** shows on every line, whoever wrote it, also while the
   keyboard is somewhere else. The tint of your lines and of the agent's runs
   on under the line numbers, as one band from the edge of the editor.

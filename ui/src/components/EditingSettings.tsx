@@ -1,7 +1,9 @@
 import { createSignal, createUniqueId, For, Show, type JSX } from 'solid-js';
 import {
   readEndings,
+  readRuler,
   readWidth,
+  RULER_PROBLEM,
   WIDTH_PROBLEM,
   type AcceptWith,
   type Editing,
@@ -12,8 +14,8 @@ import { setSettings, type Settings } from '../core/settings';
 
 /**
  * The rows of Settings about typing in the editor: which key takes a
- * suggestion, the indentation of all files, and the rules that override it
- * for the file endings they name. Each change is sent to the core as it is
+ * suggestion, where the line for the longest line stands, the indentation of
+ * all files, and the rules that override it for the file endings they name. Each change is sent to the core as it is
  * made; what the core refuses is said next to the row it was made in.
  */
 
@@ -81,6 +83,7 @@ export function EditingSettings(props: {
   const [newEndings, setNewEndings] = createSignal('');
   const [newIndent, setNewIndent] = createSignal<Indent>({ size: 2, tabs: false });
   const acceptId = createUniqueId();
+  const rulerId = createUniqueId();
   const newId = createUniqueId();
 
   const say = (row: string, problem: string | null) => setProblems((now) => ({ ...now, [row]: problem ?? undefined }));
@@ -100,6 +103,14 @@ export function EditingSettings(props: {
     } finally {
       setBusy(false);
     }
+  };
+
+  /** The place of the line for the longest line was typed: a number moves it, an empty field takes it away. */
+  const typedRuler = (text: string) => {
+    const at = readRuler(text);
+    if (at === undefined) return say('ruler', RULER_PROBLEM);
+    say('ruler', null);
+    if (at !== props.editing.ruler) void send('ruler', { ruler: at });
   };
 
   /** The rules as they are, plain, with one of them changed or left out. */
@@ -164,6 +175,28 @@ export function EditingSettings(props: {
             )}
           </For>
         </select>
+      </div>
+
+      <div class="stage-row setting-row">
+        <div class="setting-what">
+          <label class="name" for={rulerId}>
+            Longest line, in characters
+          </label>
+          <span class="soft">
+            A thin line stands in the editor after this many characters, so it is seen at a glance when a line of code
+            gets longer. It only shows: nothing is wrapped, cut or refused. Leave the field empty for no line.
+          </span>
+          {problemOf('ruler')}
+        </div>
+        <input
+          id={rulerId}
+          class="field ruler-at mono"
+          inputmode="numeric"
+          placeholder="none"
+          disabled={busy()}
+          value={props.editing.ruler ?? ''}
+          onChange={(event) => typedRuler(event.currentTarget.value)}
+        />
       </div>
 
       <div class="stage-row setting-row" role="group" aria-label="Indentation for all files">
