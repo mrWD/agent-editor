@@ -519,8 +519,16 @@ export class EditorHost {
     shown.current = path;
     shown.view.setState(state);
     const top = this.placeTops.get(path);
+    const scroller = shown.view.scrollDOM;
+    const wanted = this.scrolls.get(path) ?? 0;
+    // Firefox, when an editor that was hidden is drawn again, goes back by itself to where it was
+    // scrolled before it was hidden: the place of the file it showed then. It gives that up only
+    // once the page has scrolled the editor itself, and setting the scroll the editor already has
+    // does not count. So the editor is scrolled a hair past the place first, and then to it.
+    // Without this a press on a line of a file just opened could land some lines below it.
+    scroller.scrollTop = wanted + 1;
     if (top === undefined || shown.mirror) {
-      shown.view.scrollDOM.scrollTop = this.scrolls.get(path) ?? 0;
+      scroller.scrollTop = wanted;
     } else {
       this.placeTops.delete(path);
       this.scrollToLine(shown.view, top);

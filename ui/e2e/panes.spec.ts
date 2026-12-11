@@ -94,6 +94,43 @@ test.describe('The code in several panes', () => {
     await expect(codeIn(right)).toContainText('true, left!');
   });
 
+  test('PN-09 with the keys of Linux and Windows a second redo in a row goes on redoing, whatever case the letter comes in', async ({
+    app,
+  }) => {
+    // The page is told it runs on Linux, so the editor binds the keys of Linux: Ctrl+Z, Ctrl+Shift+Z.
+    await app.page.addInitScript(() => {
+      Object.defineProperty(navigator, 'platform', { get: () => 'Linux x86_64' });
+    });
+    await app.page.reload();
+    await expect(app.tab('package.json')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.editor).toContainText('"name"');
+    await app.page.getByRole('button', { name: 'Split to the right' }).click();
+    const [left, right] = [paneAt(app, 1, 2), paneAt(app, 2, 2)];
+    await codeIn(right).getByText('"name"').first().click();
+    await app.page.keyboard.press('End');
+    await app.page.keyboard.type(' ');
+    await app.page.waitForTimeout(700);
+    await app.page.keyboard.type('twice');
+    await expect(codeIn(left)).toContainText('twice');
+    await codeIn(left).getByText('"name"').first().click();
+    await app.page.keyboard.press('Control+z');
+    await expect(codeIn(right)).not.toContainText('twice');
+    await app.page.keyboard.press('Control+z');
+    await expect(app.notSaved).toBeHidden();
+    // The letter of this key comes as a small z here, as it does with Caps Lock on. The editor
+    // looks a letter up without Shift first: the second press used to undo what the first redid.
+    await app.page.keyboard.press('Control+Shift+z');
+    await expect(app.notSaved).toBeVisible();
+    await app.page.keyboard.press('Control+Shift+z');
+    await expect(codeIn(right)).toContainText('twice');
+    await expect(codeIn(left)).toContainText('twice');
+    // With a capital letter, as a keyboard sends it, the same.
+    await app.page.keyboard.press('Control+z');
+    await expect(codeIn(left)).not.toContainText('twice');
+    await app.page.keyboard.press('Control+Shift+Z');
+    await expect(codeIn(right)).toContainText('twice');
+  });
+
   test('PN-02 a tab dragged to an edge of the code lights the half it would take and opens there in a pane of its own; dragged onto the tabs of another pane it joins them', async ({
     app,
   }) => {
