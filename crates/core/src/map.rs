@@ -23,7 +23,7 @@ mod go;
 mod js;
 mod lex;
 mod python;
-mod resolve;
+pub(crate) mod resolve;
 mod rust;
 mod scan;
 

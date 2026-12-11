@@ -1,7 +1,8 @@
 //! Language servers: starting one for a task, carrying messages both ways, and stopping it with nothing left behind.
 //!
-//! Only the practice language server runs here (the practice agent started with
-//! `--lsp`). No real language server is started, and none is installed.
+//! The practice language server runs here (the practice agent started with
+//! `--lsp`). The one real server started is Pyright, by one test, and only when
+//! this computer has it. Nothing is installed.
 #![cfg(unix)]
 
 mod common;
@@ -10,7 +11,7 @@ use ae_core::lsp::{Lsp, ServerDef, known_servers, practice_server};
 use ae_core::server::{AppState, dispatch};
 use common::*;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -50,9 +51,17 @@ fn practice_with_helper(marker: &str) -> ServerDef {
 
 /// A core's state whose language servers are the given ones, and a task with a file of the practice language.
 async fn task_with(sandbox: &Sandbox, table: Vec<ServerDef>, idle: Duration) -> (AppState, String, String) {
+    task_on(sandbox, |manager| Lsp::with(manager, table, idle)).await
+}
+
+/// A core's state whose language servers are the ones made here, and a task of the sandbox's project.
+async fn task_on(
+    sandbox: &Sandbox,
+    lsp: impl FnOnce(Arc<ae_core::tasks::Manager>) -> Lsp,
+) -> (AppState, String, String) {
     let manager = sandbox.manager();
     let mut state = AppState::new(manager.clone());
-    state.lsp = Arc::new(Lsp::with(manager.clone(), table, idle));
+    state.lsp = Arc::new(lsp(manager.clone()));
     std::fs::write(sandbox.project().join("notes.practice"), "one\n").unwrap();
     let project = manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
     let mut events = manager.subscribe();
@@ -144,7 +153,8 @@ async fn a_server_starts_for_a_file_answers_and_is_stopped_with_its_task() {
 
     // The server asked its client for settings right after the start; the core answered for every window.
     let configured = event(&mut events, "lsp.message", |data| data["message"]["method"] == "practice/configured").await;
-    assert_eq!(configured["message"]["params"]["answer"], json!([null]));
+    assert_eq!(configured["message"]["params"]["answer"], json!([null, null]), "not a server of Python: no Python");
+    assert!(started.get("python").is_none());
     assert_eq!((&configured["taskId"], &configured["language"]), (&json!(task_id), &json!("practice")));
 
     // A file is opened: the server says what is wrong in it.
@@ -404,4 +414,231 @@ async fn formatting_on_save_is_a_choice_kept_for_the_project() {
     assert!(dispatch(&state, "lsp.setFormatOnSave", &json!({ "projectId": project_id })).await.is_err());
     state.lsp.stop_all().await;
     none_left(&marker).await;
+}
+
+/// The known servers, with the practice server in place of the Python one and every other
+/// under a name nothing on this machine has.
+fn practice_for_python() -> Vec<ServerDef> {
+    let practice = practice_server(&mock_agent());
+    let mut table = known_servers();
+    for def in &mut table {
+        if def.language == "python" {
+            def.launches = practice.launches.clone();
+        } else {
+            for launch in &mut def.launches {
+                launch.program = format!("ae-test-no-such-{}", launch.program);
+            }
+        }
+    }
+    table
+}
+
+/// An environment in a folder, as `python -m venv` makes one, with the packages named installed in it.
+fn environment(folder: &Path, packages: &[&str]) -> PathBuf {
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(folder.join("pyvenv.cfg"), "home = /usr/bin\nversion = 3.12.11\n").unwrap();
+    for package in packages {
+        std::fs::create_dir_all(folder.join("lib/python3.12/site-packages").join(package)).unwrap();
+    }
+    fake_tool(&folder.join("bin"), "python", "exit 0")
+}
+
+/// What the server says about a file, the first time it is what is wanted.
+async fn diagnostics_until(events: &mut Receiver<Value>, uri: &str, wanted: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    let wait = async {
+        loop {
+            let found = diagnostics(events, uri).await;
+            if wanted(&found) {
+                return found;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), wait).await.expect("the server says what is wanted in time")
+}
+
+fn messages(diagnostics: &[Value]) -> Vec<String> {
+    diagnostics.iter().map(|one| one["message"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// A git project with a Python file in its commit and its environments kept out of git: a task
+/// works in a copy of its own, which has no environment.
+fn python_project(sandbox: &Sandbox, main: &str) -> PathBuf {
+    let project = git_project(sandbox);
+    std::fs::write(project.join("main.py"), main).unwrap();
+    std::fs::write(project.join(".gitignore"), "venv/\n.venv/\n").unwrap();
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "-q", "-m", "The app"]);
+    project
+}
+
+#[tokio::test]
+async fn a_python_server_is_told_the_project_environment_and_starts_again_when_it_changes() {
+    let sandbox = Sandbox::new("lsp-python");
+    let project = python_project(&sandbox, "import sqlalchemy\nimport fastapi\n");
+    let interpreter = environment(&project.join("venv"), &["sqlalchemy"]);
+    let (state, task_id, _) = task_on(&sandbox, |manager| {
+        Lsp::with(manager, practice_for_python(), Duration::from_secs(60))
+            .looking_at_python_every(Duration::from_millis(100))
+    })
+    .await;
+    let folder = state.manager.cwd(&task_id).unwrap();
+    assert_ne!(folder, project, "the task works in a copy of its own");
+    assert!(!folder.join("venv").exists(), "which has no environment");
+    let mut events = state.manager.subscribe();
+    let start = json!({ "taskId": task_id, "path": "main.py" });
+    let send_python = |message: Value| {
+        let params = json!({ "taskId": task_id, "language": "python", "window": 1, "message": message });
+        let state = state.clone();
+        async move { dispatch(&state, "lsp.send", &params).await.unwrap() }
+    };
+    let open_main = |uri: String| {
+        json!({
+            "method": "textDocument/didOpen",
+            "params": { "textDocument": { "uri": uri, "languageId": "python", "version": 1, "text": "import sqlalchemy\nimport fastapi\n" } }
+        })
+    };
+
+    // The project's environment is used, and the interface is told which it is.
+    let started = dispatch(&state, "lsp.start", &start).await.unwrap();
+    assert_eq!((&started["state"], &started["language"]), (&json!("running"), &json!("python")), "{started}");
+    assert_eq!(
+        started["python"],
+        json!({
+            "environment": "venv",
+            "interpreter": interpreter,
+            "version": "3.12.11",
+            "chosenBy": "found",
+            "inProject": true,
+            "missing": null
+        })
+    );
+    // Asked for the settings of `python`, the core names the interpreter: Pyright's way. The process
+    // has the environment first on PATH and VIRTUAL_ENV set: pylsp's way.
+    let configured = event(&mut events, "lsp.message", |data| data["message"]["method"] == "practice/configured").await;
+    let said = &configured["message"]["params"];
+    assert_eq!(said["answer"], json!([null, { "pythonPath": interpreter }]));
+    assert_eq!(said["virtualEnv"], json!(project.join("venv")));
+    assert_eq!(said["firstOnPath"], json!(project.join("venv/bin")));
+    // What only the environment has is found; what it does not have is not.
+    let uri = format!("{}/main.py", started["root"].as_str().unwrap());
+    send_python(open_main(uri.clone())).await;
+    let found = diagnostics_until(&mut events, &uri, |_| true).await;
+    assert_eq!(messages(&found), ["Import \"fastapi\" could not be resolved"]);
+
+    // While nothing changes, the server stays as it is.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(dispatch(&state, "lsp.start", &start).await.unwrap()["run"], started["run"]);
+
+    // An environment of the task's own is made, with nothing in it yet: it comes first. The server is
+    // stopped for that reason, and the next start is with the new environment.
+    environment(&folder.join(".venv"), &[]);
+    let stopped = event(&mut events, "lsp.stopped", |data| data["taskId"] == task_id.as_str()).await;
+    assert_eq!((&stopped["reason"], &stopped["run"]), (&json!("environment"), &started["run"]));
+    let again = dispatch(&state, "lsp.start", &start).await.unwrap();
+    assert_ne!(again["run"], started["run"]);
+    assert_eq!((&again["python"]["environment"], &again["python"]["inProject"]), (&json!(".venv"), &json!(false)));
+    send_python(open_main(uri.clone())).await;
+    let found = diagnostics_until(&mut events, &uri, |found| found.len() == 2).await;
+    assert_eq!(
+        messages(&found),
+        ["Import \"sqlalchemy\" could not be resolved", "Import \"fastapi\" could not be resolved"]
+    );
+
+    // `pip install sqlalchemy fastapi` in it: once the packages stop changing, the server starts again and knows them.
+    for package in ["sqlalchemy", "fastapi"] {
+        std::fs::create_dir_all(folder.join(".venv/lib/python3.12/site-packages").join(package)).unwrap();
+    }
+    let stopped = event(&mut events, "lsp.stopped", |data| data["taskId"] == task_id.as_str()).await;
+    assert_eq!((&stopped["reason"], &stopped["run"]), (&json!("environment"), &again["run"]));
+    let installed = dispatch(&state, "lsp.start", &start).await.unwrap();
+    // (What it says before its settings arrive is said again after them, as Pyright does.)
+    send_python(open_main(uri.clone())).await;
+    diagnostics_until(&mut events, &uri, <[Value]>::is_empty).await;
+
+    // Both environments are taken away: the first Python on PATH, which knows neither package.
+    std::fs::remove_dir_all(folder.join(".venv")).unwrap();
+    std::fs::remove_dir_all(project.join("venv")).unwrap();
+    let stopped = event(&mut events, "lsp.stopped", |data| data["taskId"] == task_id.as_str()).await;
+    assert_eq!((&stopped["reason"], &stopped["run"]), (&json!("environment"), &installed["run"]));
+    let plain = dispatch(&state, "lsp.start", &start).await.unwrap();
+    assert_eq!((&plain["python"]["environment"], &plain["python"]["chosenBy"]), (&Value::Null, &json!("path")));
+    let configured = event(&mut events, "lsp.message", |data| data["message"]["method"] == "practice/configured").await;
+    assert_eq!(configured["message"]["params"]["answer"], json!([null, null]), "Pyright is told nothing, as before");
+    send_python(open_main(uri.clone())).await;
+    assert_eq!(diagnostics_until(&mut events, &uri, |found| found.len() == 2).await.len(), 2);
+    state.lsp.stop_all().await;
+}
+
+/// The real Pyright, when this computer has it and a Python to make an environment with: a
+/// project whose environment holds a package that the Python on PATH does not have. Its import
+/// is not "could not be resolved"; one of a package nobody has is. The environment is made while
+/// the file is open, as one is in a project that has none yet.
+#[tokio::test]
+async fn pyright_resolves_what_only_the_project_environment_has() {
+    let sandbox = Sandbox::new("lsp-pyright");
+    let main = "import ae_only_in_the_venv\nimport ae_nowhere_at_all\n\nprint(ae_only_in_the_venv.ORDERS)\n";
+    let project = python_project(&sandbox, main);
+    let (Ok(_), Ok(python)) = (which::which("pyright-langserver"), which::which("python3")) else {
+        eprintln!("skipped: this computer has no pyright-langserver or python3");
+        return;
+    };
+    let mut table = known_servers();
+    table.retain(|def| def.language == "python");
+    table[0].launches.truncate(1);
+    let (state, task_id, _) = task_on(&sandbox, |manager| {
+        Lsp::with(manager, table, Duration::from_secs(60)).looking_at_python_every(Duration::from_millis(250))
+    })
+    .await;
+    let mut events = state.manager.subscribe();
+    let start = json!({ "taskId": task_id, "path": "main.py" });
+    let open = |uri: &str| {
+        let message = json!({
+            "method": "textDocument/didOpen",
+            "params": { "textDocument": { "uri": uri, "languageId": "python", "version": 1, "text": main } }
+        });
+        let params = json!({ "taskId": task_id, "language": "python", "window": 1, "message": message });
+        let state = state.clone();
+        async move { dispatch(&state, "lsp.send", &params).await.unwrap() }
+    };
+    let unresolved = |found: &[Value]| {
+        let mut names: Vec<String> =
+            messages(found).into_iter().filter(|message| message.contains("could not be resolved")).collect();
+        names.sort();
+        names
+    };
+    let nowhere = "Import \"ae_nowhere_at_all\" could not be resolved".to_string();
+    let only_in_venv = "Import \"ae_only_in_the_venv\" could not be resolved".to_string();
+
+    // No environment yet: Pyright resolves imports in the Python on PATH, which has neither package.
+    let started = dispatch(&state, "lsp.start", &start).await.unwrap();
+    assert_eq!(started["state"], "running", "{started}");
+    assert_eq!(started["python"]["chosenBy"], "path");
+    let uri = format!("{}/main.py", started["root"].as_str().unwrap());
+    open(&uri).await;
+    let before = diagnostics_until(&mut events, &uri, |found| unresolved(found).contains(&nowhere)).await;
+    assert_eq!(unresolved(&before), [nowhere.clone(), only_in_venv.clone()]);
+
+    // The project gets its environment, made the usual way, with the package in it. In the project's
+    // folder, not in the task's copy, where Pyright on its own would never look.
+    let venv = project.join("venv");
+    let made = std::process::Command::new(&python).args(["-m", "venv", "--without-pip"]).arg(&venv).output().unwrap();
+    assert!(made.status.success(), "python3 -m venv: {}", String::from_utf8_lossy(&made.stderr));
+    let packages = std::process::Command::new(venv.join("bin/python"))
+        .args(["-c", "import sysconfig; print(sysconfig.get_path('purelib'))"])
+        .output()
+        .unwrap();
+    let packages = PathBuf::from(String::from_utf8_lossy(&packages.stdout).trim());
+    std::fs::create_dir_all(packages.join("ae_only_in_the_venv")).unwrap();
+    std::fs::write(packages.join("ae_only_in_the_venv/__init__.py"), "ORDERS = 3\n").unwrap();
+
+    // The server starts again with it, as the interface asks once it hears why the old one stopped.
+    let stopped = event(&mut events, "lsp.stopped", |data| data["taskId"] == task_id.as_str()).await;
+    assert_eq!(stopped["reason"], "environment");
+    let again = dispatch(&state, "lsp.start", &start).await.unwrap();
+    assert_eq!((&again["python"]["environment"], &again["python"]["inProject"]), (&json!("venv"), &json!(true)));
+    assert_eq!(again["python"]["interpreter"], json!(venv.join("bin/python")));
+    open(&uri).await;
+    let after = diagnostics_until(&mut events, &uri, |found| unresolved(found).contains(&nowhere)).await;
+    assert_eq!(unresolved(&after), [nowhere], "what only the environment has is found: {after:#?}");
+    state.lsp.stop_all().await;
 }

@@ -3,21 +3,24 @@ import type { LspSession } from '../editor/lsp';
 
 /**
  * A few quiet words next to the language of the file on screen: whether a
- * language server stands behind it. Nothing is shown for a file of a language
- * no server is known for.
+ * language server stands behind it, and for Python which Python it uses.
+ * Nothing is shown for a file of a language no server is known for.
  */
 export function LspBadge(props: { lsp: LspSession; path: string }): JSX.Element {
   const status = () => props.lsp.statusOf(props.path);
   const words = () => {
     switch (status()?.state) {
       case 'running':
-        return 'Language server on';
+        // A server of Python also says which Python it uses: "Language server on · venv".
+        return status()?.detail ? `Language server on · ${status()?.detail}` : 'Language server on';
       case 'missing':
         return 'No language server';
       case 'failed':
         return 'Language server did not start';
       case 'stopped':
         return 'Language server stopped';
+      case 'restarting':
+        return 'Language server starting again';
       default:
         return null;
     }

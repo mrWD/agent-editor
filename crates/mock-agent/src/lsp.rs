@@ -24,12 +24,21 @@
 //! - `BAD-FORMAT`: formatting is refused with an error.
 //!
 //! Right after it has started it asks its client for settings, as real
-//! servers do, and says `practice/configured` when the answer arrives.
+//! servers do: its own, and the section `python` Pyright asks for. When the
+//! answer arrives it says `practice/configured`, with the answer and with the
+//! `VIRTUAL_ENV` and the first place on `PATH` it was started with.
+//!
+//! In a file whose name ends in `.py` it also does what Pyright does with
+//! imports: `import <name>` and `from <name> import …` are underlined with
+//! `Import "<name>" could not be resolved` unless the module is in the folder
+//! the server was started for, or among the packages of the Python the client
+//! named in `python.pythonPath`. Without one it knows only a few modules of
+//! the standard library, as a Python that has nothing installed.
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
@@ -49,6 +58,21 @@ const KNOWN_WORD: &str = "limits";
 const DEFINED_IN: &str = "src/limits/config.ts";
 /// The word whose definition is outside the folder the server works in.
 const OUTSIDE_WORD: &str = "outside";
+/// The modules every Python has, as far as this server knows.
+const STANDARD_MODULES: [&str; 12] = [
+    "os",
+    "sys",
+    "json",
+    "re",
+    "math",
+    "typing",
+    "pathlib",
+    "datetime",
+    "collections",
+    "functools",
+    "asyncio",
+    "logging",
+];
 
 struct Server {
     out: io::Stdout,
@@ -56,11 +80,13 @@ struct Server {
     docs: HashMap<String, String>,
     /// The folder the server was started for.
     root: Option<PathBuf>,
+    /// The interpreter the client named in `python.pythonPath`: its packages are what imports find.
+    python: Option<PathBuf>,
 }
 
 /// Runs the server until its input closes or it is told to exit.
 pub fn run() {
-    let mut server = Server { out: io::stdout(), docs: HashMap::new(), root: None };
+    let mut server = Server { out: io::stdout(), docs: HashMap::new(), root: None, python: None };
     let stdin = io::stdin();
     let mut input = stdin.lock();
     while let Some(body) = read_message(&mut input) {
@@ -182,6 +208,65 @@ fn diagnostics_of(text: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The modules a Python file imports: the dotted name, the line, and the columns it takes up.
+/// Relative imports (`from . import x`) are the file's own business and are left out.
+fn imports_of(text: &str) -> Vec<(String, usize, usize, usize)> {
+    let mut found = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        let (names, from) = if let Some(rest) = trimmed.strip_prefix("from ") {
+            (rest.split(" import").next().unwrap_or_default(), indent + "from ".len())
+        } else if let Some(rest) = trimmed.strip_prefix("import ") {
+            (rest, indent + "import ".len())
+        } else {
+            continue;
+        };
+        let mut at = from;
+        for part in names.split(',') {
+            let name = part.split_whitespace().next().unwrap_or_default();
+            let start = at + part.find(name).unwrap_or(0);
+            at += part.len() + 1;
+            if !name.is_empty() && !name.starts_with('.') {
+                found.push((name.to_string(), number, column_of(line, start), column_of(line, start + name.len())));
+            }
+        }
+    }
+    found
+}
+
+/// Where the packages of a Python are: `site-packages` of its environment.
+fn packages_of(python: &Path) -> Vec<PathBuf> {
+    let Some(prefix) = python.parent().and_then(Path::parent) else { return vec![] };
+    let mut places = vec![prefix.join("Lib").join("site-packages")];
+    if let Ok(entries) = std::fs::read_dir(prefix.join("lib")) {
+        places.extend(entries.flatten().map(|entry| entry.path().join("site-packages")));
+    }
+    places
+}
+
+/// The imports of a Python file that lead nowhere, each underlined the way Pyright does it.
+fn unresolved_imports(text: &str, root: Option<&Path>, python: Option<&Path>) -> Vec<Value> {
+    let mut places: Vec<PathBuf> = root.map(Path::to_path_buf).into_iter().collect();
+    places.extend(python.map(packages_of).unwrap_or_default());
+    imports_of(text)
+        .into_iter()
+        .filter(|(name, ..)| {
+            let top = name.split('.').next().unwrap_or_default();
+            !STANDARD_MODULES.contains(&top)
+                && !places.iter().any(|place| place.join(top).is_dir() || place.join(format!("{top}.py")).is_file())
+        })
+        .map(|(name, number, from, to)| {
+            json!({
+                "range": { "start": { "line": number, "character": from }, "end": { "line": number, "character": to } },
+                "severity": 1,
+                "source": "practice-imports",
+                "message": format!("Import \"{name}\" could not be resolved")
+            })
+        })
+        .collect()
+}
+
 /// The edit that puts `use <word>` at the top of a text, or nothing when the line is there already.
 fn use_edits(text: &str, word: &str) -> Vec<Value> {
     let line = format!("use {word}");
@@ -264,7 +349,10 @@ impl Server {
             eprintln!("practice-lsp: asked to crash");
             std::process::exit(3);
         }
-        let diagnostics = diagnostics_of(&text);
+        let mut diagnostics = diagnostics_of(&text);
+        if uri.ends_with(".py") {
+            diagnostics.extend(unresolved_imports(&text, self.root.as_deref(), self.python.as_deref()));
+        }
         self.docs.insert(uri.to_string(), text);
         self.notify("textDocument/publishDiagnostics", json!({ "uri": uri, "diagnostics": diagnostics }));
     }
@@ -328,7 +416,27 @@ impl Server {
         let Some(method) = message.get("method").and_then(Value::as_str) else {
             // An answer to the one question this server asks.
             if id == Some(json!("practice-settings")) {
-                self.notify("practice/configured", json!({ "answer": message.get("result") }));
+                let answer = message.get("result").cloned().unwrap_or(Value::Null);
+                self.python = answer.pointer("/1/pythonPath").and_then(Value::as_str).map(PathBuf::from);
+                let first_on_path = std::env::var_os("PATH")
+                    .and_then(|path| std::env::split_paths(&path).next())
+                    .map(|place| place.to_string_lossy().into_owned());
+                self.notify(
+                    "practice/configured",
+                    json!({
+                        "answer": answer,
+                        "virtualEnv": std::env::var("VIRTUAL_ENV").ok(),
+                        "firstOnPath": first_on_path
+                    }),
+                );
+                // What the Python files open so far import may be found now, as with Pyright.
+                let open: Vec<(String, String)> = (self.docs.iter())
+                    .filter(|(uri, _)| uri.ends_with(".py"))
+                    .map(|(uri, text)| (uri.clone(), text.clone()))
+                    .collect();
+                for (uri, text) in open {
+                    self.took(&uri, text);
+                }
             }
             return;
         };
@@ -359,7 +467,7 @@ impl Server {
                     "jsonrpc": "2.0",
                     "id": "practice-settings",
                     "method": "workspace/configuration",
-                    "params": { "items": [{ "section": "practice" }] }
+                    "params": { "items": [{ "section": "practice" }, { "section": "python" }] }
                 }));
             }
             ("textDocument/didOpen", _) => {
@@ -517,6 +625,41 @@ mod tests {
         // Without a folder there is no other file to reach into, and a problem of another server has no fix here.
         assert_eq!(fixes_of(uri, None, &found).len(), 1);
         assert!(fixes_of(uri, None, &[json!({ "source": "other", "range": found[0]["range"] })]).is_empty());
+    }
+
+    #[test]
+    fn imports_lead_to_the_folder_or_to_the_packages_of_the_python_named() {
+        let root = std::env::temp_dir().join(format!("ae-practice-imports-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let env = root.join("venv");
+        std::fs::create_dir_all(env.join("lib/python3.12/site-packages/sqlalchemy")).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let text = "import os\nfrom sqlalchemy.orm import Session\nfrom app import routes\nfrom . import here\n  import fastapi as api, sqlalchemy\n";
+
+        assert_eq!(
+            imports_of(text)
+                .iter()
+                .map(|(name, line, from, to)| format!("{name} {line}:{from}-{to}"))
+                .collect::<Vec<_>>(),
+            ["os 0:7-9", "sqlalchemy.orm 1:5-19", "app 2:5-8", "fastapi 4:9-16", "sqlalchemy 4:25-35"]
+        );
+        let messages = |python: Option<&Path>| {
+            unresolved_imports(text, Some(&root), python)
+                .iter()
+                .map(|one| one["message"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        // Without a Python of the project's own, its packages are unknown.
+        assert_eq!(
+            messages(None),
+            [
+                "Import \"sqlalchemy.orm\" could not be resolved",
+                "Import \"fastapi\" could not be resolved",
+                "Import \"sqlalchemy\" could not be resolved"
+            ]
+        );
+        assert_eq!(messages(Some(&env.join("bin/python"))), ["Import \"fastapi\" could not be resolved"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

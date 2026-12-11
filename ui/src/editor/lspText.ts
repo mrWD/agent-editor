@@ -310,3 +310,45 @@ export function fixesOf(answer: unknown, isThisFile: (uri: string) => boolean): 
   }
   return fixes.sort((one, other) => Number(other.preferred) - Number(one.preferred));
 }
+
+/** Which Python a server of Python uses, as the core says it (`lsp.start`, `python`). */
+export type PythonUse = {
+  /** The environment's folder from the task's or the project's folder, as `venv`; `null` without one. */
+  environment: string | null;
+  /** The interpreter: the environment's, or the first on PATH; `null` when there is none at all. */
+  interpreter: string | null;
+  version: string | null;
+  /** `pyrightconfig.json` or `pyproject.toml` when the project named it; `found`; or `path` without an environment. */
+  chosenBy: string;
+  /** Whether the environment is in the project's folder rather than the task's own copy. */
+  inProject: boolean;
+  /** An environment the project's config names that is not there. */
+  missing: { file: string; name: string } | null;
+};
+
+/**
+ * What is said about the Python a server uses: a word or two for next to
+ * "Language server on", and a sentence for whoever wants to know more.
+ */
+export function pythonWords(python: PythonUse): { short: string; sentence: string } {
+  const missing = python.missing
+    ? ` ${python.missing.file} names the environment ${python.missing.name}, which is not there.`
+    : '';
+  if (python.environment) {
+    const where = python.inProject ? ' in the project’s folder' : '';
+    const version = python.version ? `, ${python.version}` : '';
+    const chosen = python.chosenBy === 'found' ? '' : `, as ${python.chosenBy} says`;
+    return {
+      short: python.environment,
+      sentence: `It uses the Python of ${python.environment}${where}${version}${chosen}: ${python.interpreter}.${missing}`,
+    };
+  }
+  const none = 'The project has no environment (.venv or venv)';
+  if (!python.interpreter) {
+    return { short: 'no Python found', sentence: `${none}, and there is no Python on PATH.${missing}` };
+  }
+  return {
+    short: 'Python on PATH',
+    sentence: `${none}, so it uses the first Python on PATH: ${python.interpreter}. Packages installed only in an environment are not known to it.${missing}`,
+  };
+}

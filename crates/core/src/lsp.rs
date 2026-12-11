@@ -21,6 +21,13 @@
 //! A server is stopped when its task is archived or cleaned up, when the core
 //! stops, and after a while with no open file. It runs in a process group of
 //! its own, so the helpers it starts are stopped with it.
+//!
+//! A server of Python is told which Python the project uses (see `python.rs`).
+//! When that changes while it runs (an environment made or taken away, a
+//! package installed), it is stopped with the reason "environment", and the
+//! windows that had its files open start it again at once.
+
+pub mod python;
 
 use crate::acp::kill_family;
 use crate::tasks::Manager;
@@ -52,6 +59,8 @@ const STDERR_LINES: usize = 12;
 const LAST_WORDS: Duration = Duration::from_millis(300);
 /// What the ids of the core's own requests start with, to tell their answers from the interface's.
 const OWN_ID: &str = "ae-core-";
+/// How often the Python of a running server of Python is looked at again.
+pub const LOOK_AT_PYTHON: Duration = Duration::from_secs(2);
 
 // ----- framing -----
 
@@ -274,15 +283,17 @@ pub fn practice_server(program: &Path) -> ServerDef {
 
 /// The table a running core uses: the known servers, plus the practice server
 /// when the practice agent is built. `AE_MOCK_LSP_TS=1` makes the practice
-/// server stand in for the TypeScript one, so tests can try a real kind of
-/// file without a real server.
+/// server stand in for the TypeScript one, and `AE_MOCK_LSP_PY=1` for the
+/// Python one, so tests can try a real kind of file without a real server.
 fn detect() -> Vec<ServerDef> {
     let mut table = known_servers();
     if let Some(program) = crate::agents::mock_agent_path().filter(|path| path.is_file()) {
         let practice = practice_server(&program);
-        if std::env::var("AE_MOCK_LSP_TS").is_ok_and(|value| value == "1") {
-            for def in table.iter_mut().filter(|def| def.language == "typescript") {
-                def.launches = practice.launches.clone();
+        for (setting, language) in [("AE_MOCK_LSP_TS", "typescript"), ("AE_MOCK_LSP_PY", "python")] {
+            if std::env::var(setting).is_ok_and(|value| value == "1") {
+                for def in table.iter_mut().filter(|def| def.language == language) {
+                    def.launches = practice.launches.clone();
+                }
             }
         }
         table.push(practice);
@@ -351,10 +362,13 @@ struct Server {
     docs: StdMutex<HashMap<String, Doc>>,
     /// Since when no file is open.
     empty_since: StdMutex<Instant>,
+    /// The Python the server was started with, for a server of Python.
+    python: Option<python::PythonEnv>,
 }
 
 impl Server {
     /// Starts the program, says hello and returns once the server has answered.
+    #[allow(clippy::too_many_arguments)]
     async fn start(
         manager: Arc<Manager>,
         task_id: &str,
@@ -363,6 +377,7 @@ impl Server {
         args: &[String],
         cwd: &Path,
         run: u64,
+        python: Option<python::PythonEnv>,
     ) -> Result<Arc<Self>> {
         let mut command = Command::new(program);
         command
@@ -385,6 +400,13 @@ impl Server {
             if name.to_string_lossy().starts_with("AE_") {
                 command.env_remove(&name);
             }
+        }
+        // The project's environment, the way `activate` sets it: `pylsp` finds it so, and Pyright's own helpers too.
+        if let Some(env) = &python
+            && let (Some(folder), Some(path)) =
+                (&env.folder, env.path_with_programs_first(std::env::var_os("PATH").as_deref()))
+        {
+            command.env("PATH", path).env("VIRTUAL_ENV", folder).env_remove("PYTHONHOME");
         }
 
         let mut child = command.spawn().with_context(|| format!("Could not start {}", program.display()))?;
@@ -417,6 +439,7 @@ impl Server {
             info: StdMutex::new(Value::Null),
             docs: StdMutex::new(HashMap::new()),
             empty_since: StdMutex::new(Instant::now()),
+            python,
         });
 
         // Writer: the only place that touches the server's stdin.
@@ -562,6 +585,11 @@ impl Server {
         self.alive.load(Ordering::SeqCst)
     }
 
+    /// Alive and not on its way out: a file opened now is given to this server.
+    fn serving(&self) -> bool {
+        self.alive() && self.purpose.lock().unwrap().is_none()
+    }
+
     /// Puts a message on the way to the server. A server that has ended takes nothing.
     fn write(&self, message: Value) {
         if let Some(outgoing) = self.outgoing.lock().unwrap().as_ref() {
@@ -635,10 +663,12 @@ impl Server {
     /// The core's answer to something a server asks of its client. `None`: not something this client does.
     fn answer_to(&self, method: &str, params: &Value) -> Option<Value> {
         match method {
-            // No settings are kept for servers yet: each one asked for is "not set", and the server uses its own.
+            // The settings asked for, one by one. The core keeps none but the Python of a project:
+            // everything else is "not set", and the server uses its own.
             "workspace/configuration" => {
-                let asked = params.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                Some(json!(vec![Value::Null; asked]))
+                let items = params.get("items").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+                let section = |item: &Value| item.get("section").and_then(Value::as_str).map(str::to_string);
+                Some(json!(items.iter().map(|item| self.setting(section(item).as_deref())).collect::<Vec<_>>()))
             }
             "workspace/workspaceFolders" => Some(json!([{ "uri": self.root_uri, "name": self.name }])),
             "client/registerCapability"
@@ -649,6 +679,15 @@ impl Server {
             "workspace/applyEdit" => Some(json!({ "applied": false })),
             "window/showDocument" => Some(json!({ "success": false })),
             _ => None,
+        }
+    }
+
+    /// One section of settings a server asks for.
+    fn setting(&self, section: Option<&str>) -> Value {
+        match (section, &self.python) {
+            // Pyright's: `python.pythonPath` is the interpreter whose packages it resolves imports in.
+            (Some("python"), Some(python)) => python.settings(),
+            _ => Value::Null,
         }
     }
 
@@ -824,6 +863,8 @@ pub struct Lsp {
     table: Vec<ServerDef>,
     /// How long a server with no open file is kept.
     idle: Duration,
+    /// How often the Python of a server of Python is looked at again.
+    look_at_python: Duration,
     /// One lock per task and language: two windows that open a file at the same moment start one server, not two.
     starting: StdMutex<HashMap<Key, Arc<Mutex<()>>>>,
     servers: StdMutex<HashMap<Key, Arc<Server>>>,
@@ -872,6 +913,7 @@ impl Lsp {
             manager,
             table,
             idle,
+            look_at_python: LOOK_AT_PYTHON,
             starting: StdMutex::new(HashMap::new()),
             servers: StdMutex::new(HashMap::new()),
             // Zero is "no window": a command that came in some other way than from an interface.
@@ -879,6 +921,12 @@ impl Lsp {
             next_run: AtomicU64::new(1),
             closed: AtomicBool::new(false),
         }
+    }
+
+    /// Like `with`, with the Python of servers of Python looked at again this often. Tests pass a short one.
+    pub fn looking_at_python_every(mut self, every: Duration) -> Self {
+        self.look_at_python = every;
+        self
     }
 
     /// Registers a connected interface.
@@ -930,7 +978,7 @@ impl Lsp {
         let key = (task_id.to_string(), def.language.clone());
         let lock = self.starting.lock().unwrap().entry(key.clone()).or_default().clone();
         let _one_at_a_time = lock.lock().await;
-        let running = self.servers.lock().unwrap().get(&key).filter(|server| server.alive()).cloned();
+        let running = self.servers.lock().unwrap().get(&key).filter(|server| server.serving()).cloned();
         let server = match running {
             Some(server) => {
                 server.expect_a_file();
@@ -950,7 +998,14 @@ impl Lsp {
                     return Ok(answer);
                 };
                 let run = self.next_run.fetch_add(1, Ordering::SeqCst);
-                match Server::start(self.manager.clone(), task_id, def, &program, args, &cwd, run).await {
+                let project = project.map(Path::to_path_buf);
+                let python = if def.language == "python" {
+                    let (cwd, project) = (cwd.clone(), project.clone());
+                    tokio::task::spawn_blocking(move || python::environment(&cwd, project.as_deref())).await.ok()
+                } else {
+                    None
+                };
+                match Server::start(self.manager.clone(), task_id, def, &program, args, &cwd, run, python).await {
                     Ok(server) => {
                         // While it was starting, the task may have been archived or the core told to stop.
                         // Then nobody would ever stop this server, so it is not kept.
@@ -963,6 +1018,9 @@ impl Lsp {
                         tracing::info!("Started the {} server of task {task_id}: {}", def.language, program.display());
                         self.servers.lock().unwrap().insert(key, server.clone());
                         self.stop_when_idle(server.clone());
+                        if server.python.is_some() {
+                            self.follow_python(server.clone(), cwd.clone(), project);
+                        }
                         server
                     }
                     Err(error) => {
@@ -981,7 +1039,41 @@ impl Lsp {
         answer["server"] = server.info.lock().unwrap().clone();
         answer["capabilities"] = server.capabilities.lock().unwrap().clone();
         answer["formatOnSave"] = json!(self.format_on_save(&task.row.project_id));
+        if let Some(python) = &server.python {
+            answer["python"] = python.to_json();
+        }
         Ok(answer)
+    }
+
+    /// Looks at the Python of a server of Python every little while, and stops the server once
+    /// the Python is another than the one it was started with: an environment was made or taken
+    /// away, or packages were installed in it. The windows start it again with the new one.
+    ///
+    /// The change must be the same at two looks in a row: an environment being made, or a
+    /// `pip install` under way, is let finish first.
+    fn follow_python(&self, server: Arc<Server>, task_folder: PathBuf, project_folder: Option<PathBuf>) {
+        let every = self.look_at_python;
+        tokio::spawn(async move {
+            let mut last = server.python.clone();
+            while server.serving() {
+                tokio::time::sleep(every).await;
+                let (task_folder, project_folder) = (task_folder.clone(), project_folder.clone());
+                let look =
+                    tokio::task::spawn_blocking(move || python::environment(&task_folder, project_folder.as_deref()));
+                let Ok(now) = look.await else { return };
+                if last.as_ref() == Some(&now) && server.python.as_ref() != Some(&now) && server.serving() {
+                    tracing::info!(
+                        "The Python of task {} changed to {}: its {} server starts again",
+                        server.task_id,
+                        now.interpreter.as_deref().map_or("none".into(), |path| path.display().to_string()),
+                        server.language
+                    );
+                    server.stop("environment").await;
+                    return;
+                }
+                last = Some(now);
+            }
+        });
     }
 
     /// Stops a server once it has had no open file for a while.

@@ -39,6 +39,11 @@ jobs:
       - name: Keep line endings as written
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
+      # One test runs the real Pyright on a project with an environment of its own (tests/lsp.rs, Unix only).
+      # Without Pyright on the machine it is skipped, so it is put there.
+      - name: Pyright, for the test of a project's Python environment
+        if: runner.os == 'Linux'
+        run: npm install -g pyright
       # Every test file runs even after one has failed: a first run on a new system should show all of it.
       - name: Test
         run: cargo test --workspace --no-fail-fast

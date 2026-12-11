@@ -650,7 +650,7 @@ fn read_ts_paths(folder: &str, text: &str) -> TsPaths {
 }
 
 /// Takes comments and trailing commas out of JSON that allows them.
-fn loosen_json(text: &str) -> String {
+pub(crate) fn loosen_json(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut at = 0;

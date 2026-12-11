@@ -1249,6 +1249,22 @@ Typing in the editor:
   import"; Pyright has none for a name that is not defined, and brings imports
   with its suggestions instead, for modules the file or the project already
   uses.
+- **The Python of a project.** The language server of a Python file (Pyright,
+  or `pylsp`) works with the project's own environment, so a package installed
+  only there is not "could not be resolved". The environment is the one the
+  project names for Pyright (`venv`, with `venvPath`, in `pyrightconfig.json`
+  or in `[tool.pyright]` of `pyproject.toml`), else `.venv`, else `venv`: a
+  folder with `pyvenv.cfg` and its interpreter. It is looked for in the task's
+  folder and then in the project's, since a task's own copy of a git project
+  has no environment (it is kept out of git). Pyright is given the interpreter
+  as `python.pythonPath`; both servers start with the environment's programs
+  first on PATH and `VIRTUAL_ENV` set. Next to the file it says which:
+  "Language server on · venv", and the note's tooltip names the interpreter,
+  its version and who chose it. Without an environment it says "Python on
+  PATH", the one the server then takes. An environment made or taken away, or
+  packages installed in it, while the file is open, is used within a few
+  seconds: the server starts again with it ("Language server starting
+  again"), and nothing needs pressing.
 - **Folding.** The arrow between a line's number and the code folds a function,
   a block, an object or a list into its first line; a press on "⋯ 12 lines"
   or on the arrow opens it again. The keys are ⌘⌥[ and ⌘⌥] (Ctrl+Shift+[ and
@@ -1332,9 +1348,10 @@ before as one long message.
 
 Not checked: anything on Windows or Linux (the CI is written and has never
 run); GitLab and Linear against the real services; Codex and Gemini; the
-real language servers for Rust and Go (the ones for TypeScript and
-JavaScript and for Python, Pyright, were tried by hand; the tests use a
-practice server); the
+real language servers for Rust and Go, and `pylsp` for Python (the ones
+for TypeScript and JavaScript and for Python, Pyright, were tried by hand;
+the tests use a practice server, and one test of the core runs Pyright on a
+project with its own environment when the computer has it); the
 screenshot with a real browser, the real iOS simulator and Android emulator
 (the device tabs were written on a Mac with neither Xcode nor the Android
 tools; starting an emulator, touch through `adb` and `idb`, and light and
