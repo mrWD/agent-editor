@@ -134,7 +134,12 @@ impl AppState {
         if let Some(port) = port {
             manager.set_mcp_base(format!("http://127.0.0.1:{port}"));
         }
-        let terminals = Arc::new(Terminals::without(own));
+        let terminals = Terminals::without(own);
+        // Tests keep their shells out of the user's own settings and history.
+        let terminals = Arc::new(match manager.shells_apart() {
+            Some(dir) => terminals.remembering_in(&dir),
+            None => terminals,
+        });
         // An agent that does not speak the protocol runs in one of them.
         manager.lend_terminals(terminals.clone());
         let runner = Arc::new(Runner::new(terminals.clone(), manager.docker_path(), manager.data_dir().to_path_buf()));
@@ -942,8 +947,10 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             let task_id = text_param(params, "taskId")?.to_string();
             let path = text_param(params, "path")?.to_string();
             let folder = params.get("folder").and_then(Value::as_bool).unwrap_or(false);
+            // Asked for with a folder that is made inside a package of Python.
+            let with_init = params.get("withInit").and_then(Value::as_bool).unwrap_or(false);
             let manager = manager.clone();
-            tokio::task::spawn_blocking(move || manager.file_create(&task_id, &path, folder)).await?
+            tokio::task::spawn_blocking(move || manager.file_create(&task_id, &path, folder, with_init)).await?
         }
         "files.rename" => {
             let task_id = text_param(params, "taskId")?.to_string();

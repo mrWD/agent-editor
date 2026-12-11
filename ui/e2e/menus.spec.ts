@@ -239,8 +239,24 @@ test.describe('The context menu itself', () => {
     await answer.selectText();
     await rightClick(answer);
     await expect(item(app, 'Copy')).toBeVisible();
+    // The text stays marked while the menu is open and has the keyboard, also after the pointer went over an item.
+    const marked = () => app.page.evaluate(() => window.getSelection()?.toString() ?? '');
+    expect(await marked()).toContain(PLAIN_ANSWER);
+    await item(app, 'Copy').hover();
+    expect(await marked()).toContain(PLAIN_ANSWER);
     await item(app, 'Copy').click();
     expect(await copied(app)).toContain(PLAIN_ANSWER);
+
+    // Also while a button has the keyboard. A press on text then takes the keyboard from the button, and
+    // WebKit takes the selection away with it before it asks for a menu: on Linux a click alone gives a
+    // button the keyboard, so there this is every right click that follows one.
+    await app.page.keyboard.press('Escape');
+    await app.page.getByRole('button', { name: 'Hide the conversation' }).focus();
+    await answer.selectText();
+    await rightClick(answer);
+    await expect(item(app, 'Copy')).toBeVisible();
+    expect(await marked()).toContain(PLAIN_ANSWER);
+    await app.page.keyboard.press('Escape');
   });
 });
 
@@ -802,7 +818,11 @@ test.describe('The menus of Changes, the Plan and the lists of tasks', () => {
 
     // An issue: read here, started, its link copied. A link to a task has the task's menu.
     await app.page.goto(`${app.core.url}/#/issues`);
-    const issue = app.page.locator('.issue-row', { hasText: 'Login allows unlimited attempts' }).first();
+    // The issue of this test's own project: every project of the core has one of that name, and another
+    // test may have started a task on its own, which takes "Start a task on it" out of the menu.
+    const issue = app.page
+      .locator('section', { has: app.page.getByRole('heading', { level: 2, name: shop.name }) })
+      .locator('.issue-row', { hasText: 'Login allows unlimited attempts' });
     await rightClick(issue.locator('.issue-state'));
     await expect(menu(app)).toHaveAccessibleName('#12 Login allows unlimited attempts');
     expect(await shape(app)).toBe(

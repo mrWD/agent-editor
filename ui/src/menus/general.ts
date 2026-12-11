@@ -39,28 +39,23 @@ export function generalItems(clicked: Clicked, copy: (text: string) => unknown =
 /** True for an address that leaves the app: a web page or a mail address. */
 export const leavesApp = (href: string): boolean => /^(https?:|mailto:)/i.test(href);
 
-/**
- * True when a click on `el` is about the selected `range`: the click was on it, or in the text
- * it is part of. A click somewhere else on the screen is not about a selection made elsewhere.
- */
-export function clickIsOn(range: Range, el: Element): boolean {
-  const holder =
-    range.commonAncestorContainer instanceof Element
-      ? range.commonAncestorContainer
-      : range.commonAncestorContainer.parentElement;
-  return range.intersectsNode(el) || holder?.contains(el) === true;
-}
-
 /** Reads what was clicked off the page. */
 export function clickedAt(target: EventTarget | null): Clicked {
   const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
   const nothing: Clicked = { selected: '', link: null, code: null };
   if (!el) return nothing;
 
+  // The selection counts when the click was on it, or in the text it is part of: a click
+  // somewhere else on the screen is not about a selection made elsewhere.
   const selection = window.getSelection();
   let selected = '';
-  if (selection && !selection.isCollapsed && selection.rangeCount > 0 && clickIsOn(selection.getRangeAt(0), el)) {
-    selected = selection.toString();
+  if (selection && !selection.isCollapsed && selection.rangeCount > 0) {
+    const range = selection.getRangeAt(0);
+    const holder =
+      range.commonAncestorContainer instanceof Element
+        ? range.commonAncestorContainer
+        : range.commonAncestorContainer.parentElement;
+    if (range.intersectsNode(el) || holder?.contains(el)) selected = selection.toString();
   }
 
   // The address as it is written: a link inside the app is written from "#", and is not one to "open in the browser".

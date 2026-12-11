@@ -155,7 +155,20 @@ impl Sandbox {
     /// A manager whose way out to the services is the given stand-ins.
     pub fn manager_with(&self, hosts: Hosts) -> Arc<Manager> {
         let store = Store::open(&self.data().join("test.db")).unwrap();
-        Manager::with_hosts(registry(), store, self.data(), hosts)
+        let manager = Manager::with_hosts(registry(), store, self.data(), hosts);
+        manager.keep_shells_apart_in(self.shell_home());
+        manager
+    }
+
+    /// Where the shells of a test keep their settings and their history: never the home of whoever
+    /// runs the tests, whose own history would fill with the lines the tests type.
+    pub fn shell_home(&self) -> PathBuf {
+        self.0.join("shell")
+    }
+
+    /// Terminals whose shells are the test's own.
+    pub fn terminals(&self) -> Arc<ae_core::terminals::Terminals> {
+        Arc::new(ae_core::terminals::Terminals::new().remembering_in(&self.shell_home()))
     }
 }
 

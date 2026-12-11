@@ -429,7 +429,7 @@ async fn type_until(
 async fn a_terminal_runs_commands_in_the_tasks_folder() {
     let sandbox = Sandbox::new("terminal");
     std::fs::write(sandbox.project().join("marker-file.txt"), "x").unwrap();
-    let terminals = Arc::new(Terminals::new());
+    let terminals = sandbox.terminals();
     let mut events = terminals.subscribe();
 
     let info = terminals.open("task-1", &sandbox.project(), 100, 30).unwrap();
@@ -464,13 +464,70 @@ async fn a_terminal_runs_commands_in_the_tasks_folder() {
     assert!(terminals.input(info.term_id, b"x").is_err());
 }
 
+/// What was typed into a shell is in its history after the terminal is closed, and after the
+/// core itself stops: the shell is told to end the way a closed window tells it, and is given
+/// the time to write its history down. A shell that is killed outright remembers nothing.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shell_that_is_closed_remembers_what_was_typed_into_it() {
+    // Only shells that keep a history, and are installed: the user's own is one of these on a Mac and on Linux.
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    let name = Path::new(&shell).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    if !["zsh", "bash"].contains(&name.as_str()) {
+        eprintln!("skipped: {shell:?} is neither zsh nor bash");
+        return;
+    }
+    let sandbox = Sandbox::new("shell-history");
+    let remembered = || {
+        // zsh keeps it in the folder it reads its settings from, bash in the file it is told.
+        [".zsh_history", "history"]
+            .iter()
+            .filter_map(|file| std::fs::read(sandbox.shell_home().join(file)).ok())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .collect::<String>()
+    };
+    let gone = |terminals: Arc<Terminals>, task: &'static str| async move {
+        for _ in 0..400 {
+            if terminals.list(task).is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the shell of {task} did not end");
+    };
+
+    // Closed by its cross, right after the terminal changed its size, as it does when the panel is drawn.
+    let terminals = sandbox.terminals();
+    let mut events = terminals.subscribe();
+    let closed = terminals.open("task-1", &sandbox.project(), 100, 30).unwrap();
+    type_until(
+        &terminals,
+        &mut events,
+        closed.term_id,
+        "echo closed-$((6*7))-by-the-cross\n",
+        "closed-42-by-the-cross",
+    )
+    .await;
+    terminals.resize(closed.term_id, 120, 40).unwrap();
+    terminals.close(closed.term_id).unwrap();
+    gone(terminals.clone(), "task-1").await;
+    assert!(remembered().contains("echo closed-$((6*7))-by-the-cross"), "history: {:?}", remembered());
+
+    // Left open when the core stops: every shell is told to end, and writes its history as it goes.
+    let open = terminals.open("task-2", &sandbox.project(), 100, 30).unwrap();
+    type_until(&terminals, &mut events, open.term_id, "echo open-$((6*7))-at-the-end\n", "open-42-at-the-end").await;
+    terminals.close_all();
+    gone(terminals.clone(), "task-2").await;
+    assert!(remembered().contains("echo open-$((6*7))-at-the-end"), "history: {:?}", remembered());
+}
+
 /// A shell that was told not to hear a hang-up does not end when its terminal is closed with
 /// one. It is ended all the same: a terminal the user closed does not stay.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_program_that_does_not_heed_a_hang_up_is_ended_when_its_terminal_is_closed() {
     let sandbox = Sandbox::new("terminal-deaf");
-    let terminals = Arc::new(Terminals::new());
+    let terminals = sandbox.terminals();
     let mut events = terminals.subscribe();
     let info = terminals.open("task-1", &sandbox.project(), 100, 30).unwrap();
     type_until(&terminals, &mut events, info.term_id, "trap '' HUP; echo ae-$((6*7))-deaf\n", "ae-42-deaf").await;
@@ -500,7 +557,7 @@ fn is_running(command_line: &str) -> bool {
 #[tokio::test]
 async fn a_task_has_several_shells_each_with_a_number_and_the_command_that_runs_in_it() {
     let sandbox = Sandbox::new("shells");
-    let terminals = Arc::new(Terminals::new());
+    let terminals = sandbox.terminals();
     let mut events = terminals.subscribe();
     let folder = sandbox.project();
 
