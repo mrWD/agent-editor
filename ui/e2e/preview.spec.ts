@@ -799,8 +799,24 @@ test.describe('Screenshots for an agent that takes no pictures', () => {
     try {
       const preview = await openPreview(app, (await project()).dir, shop.address);
       const why = 'Practice agent does not take pictures';
-      // The same rule as for any picture.
-      await expect(app.conversation.getByRole('button', { name: 'Picture', exact: true })).toBeDisabled();
+      // The same rule as for any picture: one that is picked for the message is refused in the same words.
+      await app.conversation.getByRole('button', { name: 'Attach', exact: true }).click();
+      const dialog = app.page.waitForEvent('filechooser');
+      await app.page.getByRole('menuitem', { name: 'A file from your computer…', exact: true }).click();
+      await (
+        await dialog
+      ).setFiles({
+        name: 'shot.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+          'base64',
+        ),
+      });
+      await expect(app.conversation.getByRole('alert')).toHaveText(
+        `${why}. Say it in words, or hand the task to an agent that does.`,
+      );
+      await expect(preview.waitingPictures).toHaveCount(0);
       await expect(preview.tool('Screenshot')).toBeDisabled();
       await expect(preview.shotLine).toHaveText(why);
       await expect(preview.shotToo).toBeDisabled();
