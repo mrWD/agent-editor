@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EDITING_DEFAULT, readEndings, readWidth } from './editing';
+import { EDITING_DEFAULT, readEndings, readRuler, readWidth } from './editing';
 
 describe('readWidth', () => {
   it('reads a whole number from 1 to 8', () => {
@@ -11,6 +11,26 @@ describe('readWidth', () => {
 
   it('takes nothing else for a width', () => {
     for (const typed of ['', '0', '9', '12', '2.5', '-2', 'four', '4 spaces']) expect(readWidth(typed)).toBeNull();
+  });
+});
+
+describe('readRuler', () => {
+  it('reads a whole number of characters from 20 to 400', () => {
+    expect(readRuler('100')).toBe(100);
+    expect(readRuler(' 80 ')).toBe(80);
+    expect(readRuler('20')).toBe(20);
+    expect(readRuler('400')).toBe(400);
+  });
+
+  it('takes an empty field for no line', () => {
+    expect(readRuler('')).toBeNull();
+    expect(readRuler('   ')).toBeNull();
+  });
+
+  it('takes nothing else', () => {
+    for (const typed of ['0', '19', '401', '80.5', '-80', 'wide', '80 characters']) {
+      expect(readRuler(typed)).toBeUndefined();
+    }
   });
 });
 
@@ -29,6 +49,7 @@ describe('readEndings', () => {
 describe('what the editor comes with', () => {
   it('is four spaces, two for the web, tabs for Go and Makefile, and Tab for a suggestion', () => {
     expect(EDITING_DEFAULT.acceptWith).toBe('tab');
+    expect(EDITING_DEFAULT.ruler).toBe(100);
     expect([EDITING_DEFAULT.indent.size, EDITING_DEFAULT.indent.tabs]).toEqual([4, false]);
     const [web, tabbed] = EDITING_DEFAULT.indent.rules;
     expect(web).toMatchObject({ size: 2, tabs: false });

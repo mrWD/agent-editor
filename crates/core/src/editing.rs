@@ -1,7 +1,8 @@
 //! What the user chose for typing in the editor: which key takes a suggestion,
-//! and how files are indented.
+//! how files are indented, and after how many characters a line stands that
+//! shows where a line of code gets too long.
 //!
-//! Both are kept in the settings table and hold for every project. The
+//! All are kept in the settings table and hold for every project. The
 //! interface reads them with the other settings and applies them to the files
 //! that are open; the core itself only keeps them and says no to values that
 //! make no sense.
@@ -20,6 +21,15 @@ use serde_json::Value;
 pub(crate) const ACCEPT_WITH: &str = "editor.acceptWith";
 /// The indentation, as JSON. Absent: the indentation the editor comes with.
 pub(crate) const INDENT: &str = "editor.indent";
+
+/// After how many characters the line for the longest line stands, or "off" for no line.
+/// Absent: where the editor comes with it.
+pub(crate) const RULER: &str = "editor.ruler";
+/// Where that line stands until another place is chosen.
+const RULER_AS_IT_COMES: u64 = 100;
+/// The places it can stand at. Shorter than this no line of code is kept; longer and it is off every screen.
+const RULER_FIRST: u64 = 20;
+const RULER_LAST: u64 = 400;
 
 /// The widest indentation that can be set. Wider than this no code is written.
 const WIDEST: u64 = 8;
@@ -63,6 +73,36 @@ impl AcceptWith {
     /// Reads what was kept. Anything else than the three words is the key the editor comes with.
     pub(crate) fn kept(text: Option<&str>) -> Self {
         text.and_then(|text| Self::read(&Value::from(text)).ok()).unwrap_or_default()
+    }
+}
+
+/// Reads where the interface wants the line for the longest line: a number of characters, or
+/// nothing for no line. Says in words what is wrong with anything else.
+pub(crate) fn read_ruler(value: &Value) -> Result<Option<u64>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    value.as_u64().filter(|at| (RULER_FIRST..=RULER_LAST).contains(at)).map(Some).ok_or_else(|| {
+        anyhow!(
+            "The line for the longest line stands after a whole number of characters from {RULER_FIRST} to \
+             {RULER_LAST}, or is left out"
+        )
+    })
+}
+
+/// The line for the longest line as it is kept: the number, or "off".
+pub(crate) fn ruler_word(at: Option<u64>) -> String {
+    at.map_or_else(|| "off".to_string(), |at| at.to_string())
+}
+
+/// Reads what was kept. Nothing, or anything that is no place for the line, is where the editor comes with it.
+pub(crate) fn kept_ruler(text: Option<&str>) -> Option<u64> {
+    match text {
+        Some("off") => None,
+        Some(text) => Some(
+            text.parse::<u64>().ok().filter(|at| (RULER_FIRST..=RULER_LAST).contains(at)).unwrap_or(RULER_AS_IT_COMES),
+        ),
+        None => Some(RULER_AS_IT_COMES),
     }
 }
 
@@ -194,6 +234,25 @@ impl Indent {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_line_for_the_longest_line_stands_after_100_characters_until_moved_or_taken_away() {
+        assert_eq!(kept_ruler(None), Some(100));
+        assert_eq!(kept_ruler(Some("80")), Some(80));
+        assert_eq!(kept_ruler(Some("off")), None);
+        assert_eq!(kept_ruler(Some("wide")), Some(100), "what is no place for it is where the editor comes with it");
+        assert_eq!(kept_ruler(Some("5")), Some(100));
+        assert_eq!(read_ruler(&json!(120)).unwrap(), Some(120));
+        assert_eq!(read_ruler(&json!(20)).unwrap(), Some(20));
+        assert_eq!(read_ruler(&json!(400)).unwrap(), Some(400));
+        assert_eq!(read_ruler(&Value::Null).unwrap(), None);
+        for wrong in [json!(19), json!(401), json!(80.5), json!(-80), json!("80"), json!(true)] {
+            let why = read_ruler(&wrong).unwrap_err().to_string();
+            assert!(why.contains("a whole number of characters from 20 to 400"), "{wrong}: {why}");
+        }
+        assert_eq!(kept_ruler(Some(&ruler_word(Some(88)))), Some(88));
+        assert_eq!(kept_ruler(Some(&ruler_word(None))), None);
+    }
 
     #[test]
     fn tab_takes_a_suggestion_until_another_key_is_chosen() {

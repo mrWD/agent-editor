@@ -527,6 +527,79 @@ test.describe('Settings: the section', () => {
     await app.openTask(taskId);
     await expect(inUse).toHaveText('Indentation: 3 spaces');
   });
+
+  test('ST-11 a line in the editor shows where a line of code gets too long: its place is set in Settings, and an open file follows', async ({
+    app,
+    core,
+    project,
+  }) => {
+    type Kept = { editor: { ruler: number | null } };
+    const kept = async () => (await core.request<Kept>('settings.get')).editor.ruler;
+    const field = () => app.page.getByLabel('Longest line, in characters');
+    const line = app.page.locator('.cm-editor .cm-ruler');
+    /** How many pixels the line stands from where the character after so many others begins, in the first line. */
+    const offBy = (column: number) =>
+      app.page.evaluate((after) => {
+        const text = document.querySelector('.cm-content .cm-line')!.firstChild!;
+        const range = document.createRange();
+        range.setStart(text, after);
+        range.setEnd(text, after + 1);
+        const ruler = document.querySelector('.cm-editor .cm-ruler')!.getBoundingClientRect();
+        return Math.abs(ruler.left - range.getBoundingClientRect().left);
+      }, column);
+
+    // The editor wraps lines, so the line can only stand where the editor is wide enough for it.
+    await app.page.setViewportSize({ width: 1900, height: 900 });
+    const shop = await project();
+    shop.write('long.txt', `${'x'.repeat(150)}\nshort\n`);
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'A long line']);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile('long.txt');
+
+    // As the editor comes: one line, after 100 characters, from the top of the editor to its bottom.
+    await expect(line).toHaveCount(1);
+    expect(await offBy(100)).toBeLessThanOrEqual(1.5);
+    const tall = await line.evaluate(
+      (ruler) => ruler.getBoundingClientRect().height - ruler.closest('.cm-scroller')!.clientHeight,
+    );
+    expect(tall).toBeGreaterThanOrEqual(-1);
+
+    // Another place holds at once; what is no place is refused next to the row, and nothing changes.
+    await openSettings(app);
+    await expect(field()).toHaveValue('100');
+    await field().fill('60');
+    await field().press('Enter');
+    await expect.poll(kept).toBe(60);
+    await field().fill('wide');
+    await field().press('Enter');
+    await expect(app.page.getByRole('region', { name: 'The editor' }).getByRole('alert')).toHaveText(
+      'A whole number of characters from 20 to 400, or nothing for no line.',
+    );
+    expect(await kept()).toBe(60);
+
+    // The open file follows.
+    await app.openTask(taskId);
+    await expect(line).toHaveCount(1);
+    await expect.poll(() => offBy(60)).toBeLessThanOrEqual(1.5);
+
+    // Taken away in another window, it is gone here without a reload.
+    await core.request('settings.set', { ruler: null });
+    await expect(line).toHaveCount(0);
+
+    // An empty field says there is none; a number brings it back, and the core keeps it.
+    await openSettings(app);
+    await expect(field()).toHaveValue('');
+    await field().fill('80');
+    await field().press('Enter');
+    await expect.poll(kept).toBe(80);
+    await app.page.reload();
+    await expect(field()).toHaveValue('80');
+    await field().fill('');
+    await field().press('Enter');
+    await expect.poll(kept).toBeNull();
+  });
 });
 
 test.describe('Settings: an agent that does not start', () => {

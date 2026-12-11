@@ -33,6 +33,8 @@ const frame = EditorView.theme(
     '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-content ::selection': {
       backgroundColor: 'var(--selection)',
     },
+    // The line that shows where a line of code gets too long: seen when looked for, and not in the way of reading.
+    '.cm-ruler': { width: '0', borderLeft: '1px solid var(--line-strong)', pointerEvents: 'none' },
     '.cm-gutters': {
       backgroundColor: 'transparent',
       color: 'var(--text-3)',

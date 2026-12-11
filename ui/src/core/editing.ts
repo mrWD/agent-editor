@@ -15,11 +15,14 @@ export type Editing = {
   acceptWith: AcceptWith;
   /** The indentation of all files, and the rules that override it. */
   indent: Indent & { rules: IndentRule[] };
+  /** After how many characters the line stands that shows where a line of code gets too long. `null`: no line. */
+  ruler: number | null;
 };
 
 /** What the editor comes with. The core says the same; this holds until its answer is there. */
 export const EDITING_DEFAULT: Editing = {
   acceptWith: 'tab',
+  ruler: 100,
   indent: {
     size: 4,
     tabs: false,
@@ -63,6 +66,21 @@ export function readWidth(text: string): number | null {
   return width >= 1 && width <= WIDEST ? width : null;
 }
 
+/** The places the line for the longest line can stand at, as the core takes them. */
+const RULER_FIRST = 20;
+const RULER_LAST = 400;
+/** What is said about a place the core would refuse. */
+export const RULER_PROBLEM = `A whole number of characters from ${RULER_FIRST} to ${RULER_LAST}, or nothing for no line.`;
+
+/** Where the line for the longest line stands, as it was typed: a number, `null` for an empty field, `undefined` for neither. */
+export function readRuler(text: string): number | null | undefined {
+  const typed = text.trim();
+  if (typed === '') return null;
+  if (!/^\d+$/.test(typed)) return undefined;
+  const at = Number(typed);
+  return at >= RULER_FIRST && at <= RULER_LAST ? at : undefined;
+}
+
 /** File endings as they were typed on one line: parted by commas or spaces, with or without their dots. */
 export function readEndings(text: string): string[] {
   const endings: string[] = [];
@@ -82,8 +100,10 @@ export { editing };
 function take(now: Editing | undefined) {
   // An older core says nothing about the editor: what it comes with stays.
   if (!now?.indent || !Array.isArray(now.indent.rules)) return;
-  setEditing(now);
-  for (const listener of listeners) listener(now);
+  // A core that knows nothing of the line for the longest line leaves it where the editor comes with it.
+  const all: Editing = { ...now, ruler: now.ruler === undefined ? EDITING_DEFAULT.ruler : now.ruler };
+  setEditing(all);
+  for (const listener of listeners) listener(all);
 }
 
 /**
