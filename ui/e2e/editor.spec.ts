@@ -902,7 +902,7 @@ function gitStatus(folder: string): string {
  * (it has handed over everything by then), `kill` without a word, as a crash would. `meanwhile`
  * happens while it is gone. Returns the window of the editor started again, on the same task.
  */
-async function closeAndOpenAgain(app: App, taskId: string, how: 'quit' | 'kill', meanwhile?: () => void) {
+async function closeAndOpenAgain(app: App, taskId: string, how: 'quit' | 'kill', meanwhile?: () => void, bare = false) {
   const context = app.page.context();
   if (how === 'kill') await app.core.kill();
   await app.page.close();
@@ -912,7 +912,9 @@ async function closeAndOpenAgain(app: App, taskId: string, how: 'quit' | 'kill',
   const again = new App(await context.newPage(), app.core);
   const uncaught: string[] = [];
   again.page.on('pageerror', (error) => uncaught.push(error.stack || error.message));
-  await again.openTask(taskId);
+  // The app's window opens on the core's bare address; a browser on the address it was left at.
+  if (bare) await again.page.goto(`${app.core.url}/`);
+  else await again.openTask(taskId);
   return { again, uncaught };
 }
 
@@ -1126,5 +1128,30 @@ test.describe('What was typed and not saved outlives the editor', () => {
     await expect(again.editor).not.toContainText('// mine');
     await expect(again.saved).toBeVisible();
     expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
+  });
+
+  test('G-29 the window of the app opens on the task and the view it was left on, not on Home', async ({
+    app,
+    project,
+  }) => {
+    // The mark the app leaves on its window before the page loads (see crates/shell/src/window.rs).
+    await app.page.context().addInitScript(() => {
+      (window as unknown as { __AE_SHELL__: unknown }).__AE_SHELL__ = Object.freeze({ key: 'not-the-real-key' });
+    });
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile(DEMO_FILE);
+    await app.typeAtEndOf('windowMs', ' // mine');
+    await expect.poll(() => copiesIn(app.core).length).toBe(1);
+    // A view that leaves the unsaved text as it is (Changes and Plan save it first, to read what changed).
+    await app.showView('Checks');
+
+    const { again, uncaught } = await closeAndOpenAgain(app, taskId, 'quit', undefined, true);
+    await expect(again.page).toHaveURL(new RegExp(`#/task/${taskId}/checks$`));
+    await again.showView('Code');
+    await expect(again.editor).toContainText('1000, // mine');
+    await expect(again.notSaved).toBeVisible();
+    expect(uncaught).toEqual([]);
   });
 });

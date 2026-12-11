@@ -1,4 +1,5 @@
 import { createSignal } from 'solid-js';
+import { rememberPlace } from '../core/reopen';
 
 /** The six views of one task, in the order of the switcher. */
 export const VIEWS = ['plan', 'code', 'changes', 'preview', 'map', 'checks'] as const;
@@ -33,7 +34,12 @@ function parse(hash: string): Route {
 // The address after "#" is the whole route. It survives a reload and needs
 // nothing from the server, so it works the same in a browser and in the shell.
 const [route, setRoute] = createSignal<Route>(parse(location.hash));
-window.addEventListener('hashchange', () => setRoute(parse(location.hash)));
+// The place is noted as it changes, so the app's window can open on it again (see `reopen`).
+rememberPlace(location.hash);
+window.addEventListener('hashchange', () => {
+  setRoute(parse(location.hash));
+  rememberPlace(location.hash);
+});
 
 export { route };
 
