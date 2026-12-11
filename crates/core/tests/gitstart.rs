@@ -132,6 +132,11 @@ async fn git_started_in_a_task_is_followed_by_everything_that_reads_git() {
     manager.sweep(&id, ae_core::marks::Author::You, &[]).unwrap();
     let changed = manager.changed_files(&id).unwrap();
     assert!(changed.iter().any(|file| file.path == "main.py" && file.your_lines == 1), "{changed:?}");
+    // What the first commit left out was in the folder before git was: it is nobody's change either.
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    manager.sweep(&by_hand.row.id, ae_core::marks::Author::You, &[]).unwrap();
+    let theirs = manager.changed_files(&by_hand.row.id).unwrap();
+    assert!(!theirs.iter().any(|file| file.path == "notes.txt"), "{theirs:?}");
     manager.git_revert(&id, "main.py", None).unwrap();
     assert_eq!(std::fs::read_to_string(folder.join("main.py")).unwrap(), "print('one')\nprint('two')\n");
 

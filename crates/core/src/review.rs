@@ -26,6 +26,9 @@ const MAX_TRACKED_BYTES: u64 = 2 * 1024 * 1024;
 /// this at once is doing something line marks would not help with.
 const MAX_SWEEP: usize = 400;
 
+/// How many files left out of a repository's first commit are taken as they are.
+const MAX_LEFT_OUT: usize = 2000;
+
 /// What the editor needs to mark the lines of one file.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -269,6 +272,30 @@ impl Manager {
         }
         self.announce_review(task_id, &changed);
         Ok(changed)
+    }
+
+    /// After the first commit of a repository: what was left out of it is taken as it is. Those
+    /// files were in the folder before git was, so they are nobody's change for being new to git;
+    /// what is written in them from now on is marked against how they read today.
+    pub(crate) fn settle_left_out(&self, task_id: &str) -> Result<()> {
+        let task = self.store().task(task_id)?;
+        let root = PathBuf::from(&task.cwd);
+        for path in changed_in_git(&root)?.into_iter().take(MAX_LEFT_OUT) {
+            // A file with marks was changed through the editor: its marks stand. One the commit
+            // holds is compared with the commit, as ever.
+            if self.store().marks(task_id, &path)?.is_some() || matches!(committed_text(&root, &path), Ok(Some(_))) {
+                continue;
+            }
+            if let OnDisk::Text(text) = read_disk(&root, &path) {
+                let authors = marks::encode(&vec![Author::Base; marks::lines(&text).len()]);
+                self.store().put_marks(
+                    task_id,
+                    &path,
+                    &MarksRow { base: Some(text.clone()), seen: Some(text), authors },
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Tells every interface that the marks of these files changed.

@@ -712,7 +712,11 @@ impl Manager {
         let address = origin_of(&root).map(|address| without_secrets(&address));
         // GitHub is offered only when the tool the editor reaches it with is there and signed in.
         let github = self.hosts.tool_state(HostKind::GitHub, &[]);
-        let folder = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        // Named after the project's folder, not after the working copy a task happens to be in.
+        let task = self.store().task(task_id)?;
+        let project = self.store().project(&task.project_id).map(|project| PathBuf::from(project.path));
+        let folder =
+            project.unwrap_or(root).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         Ok(json!({
             "address": address,
             "github": github.installed && github.signed_in,
@@ -1016,6 +1020,7 @@ mod tests {
         assert!(beside.says.contains("a branch of its own"), "{}", beside.says);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_remote_that_says_nothing_is_given_up_on() {
         // A program that never answers, in place of git: only the waiting is tried here.
