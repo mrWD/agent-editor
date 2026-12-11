@@ -1152,6 +1152,9 @@ test.describe('The API of a task', () => {
       await list.getByRole('button', { name: /orders\/\{id\}/ }).click();
       await expect(answer.locator('.api-deployed')).toContainText('production median 4.2 s');
     } finally {
+      // The core is the worker's, shared with the tests after this one: Sentry is forgotten again,
+      // or the Issues screen of the next test says "GitHub, Sentry are connected" (N-01).
+      await app.core.request('sentry.connect', { token: '' });
       await new Promise((resolve) => sentry.close(resolve));
     }
   });
