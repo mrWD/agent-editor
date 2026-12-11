@@ -3374,6 +3374,20 @@ body.tree-dragging .tree-actions {
 .tree-name-rest .rest {
   color: var(--text-3);
 }
+/* The choice that goes with the name of a new folder: quiet, under the box, in line with it. */
+.tree-with {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.tree-with input {
+  margin: 0 0 0 7px;
+  accent-color: var(--accent);
+}
 .tree-problem {
   display: flex;
   align-items: center;

@@ -989,7 +989,13 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   into the box, where the name can be typed on; Enter makes the file under
   the name the box shows; a typed dot ends the suggesting, and Escape says no
   to it. Enter or F2 on a row of the tree names it anew, and Space opens
-  it. A file or a folder is moved by
+  it. A new file starts as its place says: a Java or Kotlin file with its
+  `package` line and, where the file is named like a class, with that class.
+  The package is read off the files next to it, then off those of the
+  folders above, then off the layout (`src/main/java/…`); where it cannot be
+  told, the line is left out. A new folder inside a package of Python (a
+  folder with an `__init__.py`) is offered "With __init__.py", ticked. A
+  file or a folder is moved by
   dragging it onto a folder, onto a file in that folder, or onto the empty
   ground for the top folder: where it would land is marked, a closed folder
   opens when something is held over it, Escape gives the drag up, and what

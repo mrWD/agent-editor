@@ -947,8 +947,10 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             let task_id = text_param(params, "taskId")?.to_string();
             let path = text_param(params, "path")?.to_string();
             let folder = params.get("folder").and_then(Value::as_bool).unwrap_or(false);
+            // Asked for with a folder that is made inside a package of Python.
+            let with_init = params.get("withInit").and_then(Value::as_bool).unwrap_or(false);
             let manager = manager.clone();
-            tokio::task::spawn_blocking(move || manager.file_create(&task_id, &path, folder)).await?
+            tokio::task::spawn_blocking(move || manager.file_create(&task_id, &path, folder, with_init)).await?
         }
         "files.rename" => {
             let task_id = text_param(params, "taskId")?.to_string();

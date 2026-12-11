@@ -231,6 +231,9 @@ function FileTree(props: {
   const [elsewhere, setElsewhere] = createSignal<string[]>([]);
   const [turnedDown, setTurnedDown] = createSignal(false);
   const [caretLast, setCaretLast] = createSignal(true);
+  // A folder made inside a package of Python is a package too, unless the user says otherwise.
+  const [withInit, setWithInit] = createSignal(true);
+  let initEl: HTMLInputElement | undefined;
   // The row that was pressed last, or the file that is open: what "New file" and "New folder" at
   // the head of the tree make their entry next to. Nothing picked: they make it in the top folder.
   const [picked, setPicked] = createSignal<TreeEntry | null>(null);
@@ -371,6 +374,11 @@ function FileTree(props: {
     }
     return null;
   };
+  /** True while a folder is being named inside a package of Python: one whose folder has an `__init__.py`. */
+  const inPackage = createMemo(() => {
+    const what = naming();
+    return what?.kind === 'folder' && fileNames(what.at).includes('__init__.py');
+  });
   /** What is shown after the typed name of a new file: the rest of a name, or an ending. "" for nothing. */
   const suggested = createMemo(() => {
     const what = naming();
@@ -436,6 +444,7 @@ function FileTree(props: {
     setElsewhere([]);
     setTurnedDown(false);
     setCaretLast(true);
+    setWithInit(true);
     setNaming(next);
     // A new entry is typed inside its folder, so the folder has to be open, and those it is in too.
     if (next.kind !== 'rename') openTo(next.at);
@@ -467,7 +476,7 @@ function FileTree(props: {
         toRow(to);
       } else {
         const path = [what.at, typed].filter(Boolean).join('/');
-        const made = await createFile(taskId, path, what.kind === 'folder');
+        const made = await createFile(taskId, path, what.kind === 'folder', inPackage() && withInit());
         if (what.kind === 'file') props.onOpen(made);
       }
       // Only the naming that was applied is over: another one may have been started while the core was asked.
@@ -713,62 +722,104 @@ function FileTree(props: {
    *
    * For a new file the rest of the name is suggested after what was typed. Tab takes it into
    * the box and the name can be typed on; Escape says no to it, and a second Escape gives up.
+   *
+   * Under the name of a new folder inside a package of Python stands the choice to make it a
+   * package too. It belongs to the naming: going to it does not apply the name, leaving both does.
    */
   const nameBox = (label: string, depth: number): JSX.Element => (
-    <div class="tree-line" style={{ 'padding-left': indent(depth) }}>
-      <span class="tree-name-box">
-        <input
-          class="tree-name"
-          aria-label={label}
-          aria-describedby={suggested() ? hintId : undefined}
-          spellcheck={false}
-          autocomplete="off"
-          value={name()}
-          disabled={busy()}
-          ref={(el) => {
-            nameEl = el;
-            setTimeout(() => {
-              el.focus();
-              // In a rename the name without its ending is what is usually changed.
-              const dot = el.value.lastIndexOf('.');
-              el.setSelectionRange(0, naming()?.kind === 'rename' && dot > 0 ? dot : el.value.length);
-            }, 0);
-          }}
-          onInput={(event) => {
-            setTurnedDown(false);
-            setName(event.currentTarget.value);
-            lookAtCaret(event.currentTarget);
-          }}
-          onKeyUp={(event) => lookAtCaret(event.currentTarget)}
-          onPointerUp={(event) => lookAtCaret(event.currentTarget)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') void apply();
-            else if (event.key === 'Tab' && !event.shiftKey && suggested()) {
-              // The suggestion is taken into the box, and the box stays: the name can be typed on.
-              event.preventDefault();
-              const whole = name() + suggested();
-              setName(whole);
-              event.currentTarget.value = whole;
-              event.currentTarget.setSelectionRange(whole.length, whole.length);
-            } else if (event.key === 'Escape') {
-              if (suggested()) setTurnedDown(true);
-              else stopNaming();
-            }
-          }}
-          onBlur={() => (problem() ? undefined : void apply())}
-        />
-        <Show when={suggested()}>
-          {/* Drawn over the box: the typed letters are there only to push the rest to its place. */}
-          <span class="tree-name-rest" aria-hidden="true">
-            <span class="typed">{name()}</span>
-            <span class="rest">{suggested()}</span>
+    <>
+      <div class="tree-line" style={{ 'padding-left': indent(depth) }}>
+        <span class="tree-name-box">
+          <input
+            class="tree-name"
+            aria-label={label}
+            aria-describedby={suggested() ? hintId : undefined}
+            spellcheck={false}
+            autocomplete="off"
+            value={name()}
+            disabled={busy()}
+            ref={(el) => {
+              nameEl = el;
+              setTimeout(() => {
+                // The box takes the keyboard as it appears, a moment after it is drawn. Whoever was quicker
+                // and went on to the choice under it already is left there.
+                if (document.activeElement === initEl) return;
+                el.focus();
+                // In a rename the name without its ending is what is usually changed.
+                const dot = el.value.lastIndexOf('.');
+                el.setSelectionRange(0, naming()?.kind === 'rename' && dot > 0 ? dot : el.value.length);
+              }, 0);
+            }}
+            onInput={(event) => {
+              setTurnedDown(false);
+              setName(event.currentTarget.value);
+              lookAtCaret(event.currentTarget);
+            }}
+            onKeyUp={(event) => lookAtCaret(event.currentTarget)}
+            onPointerUp={(event) => lookAtCaret(event.currentTarget)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') void apply();
+              else if (event.key === 'Tab' && !event.shiftKey && suggested()) {
+                // The suggestion is taken into the box, and the box stays: the name can be typed on.
+                event.preventDefault();
+                const whole = name() + suggested();
+                setName(whole);
+                event.currentTarget.value = whole;
+                event.currentTarget.setSelectionRange(whole.length, whole.length);
+              } else if (event.key === 'Escape') {
+                if (suggested()) setTurnedDown(true);
+                else stopNaming();
+              }
+            }}
+            onBlur={(event) => {
+              // The keyboard went to the choice that belongs to this name: the naming is not over.
+              if (event.relatedTarget === initEl || problem()) return;
+              void apply();
+            }}
+          />
+          <Show when={suggested()}>
+            {/* Drawn over the box: the typed letters are there only to push the rest to its place. */}
+            <span class="tree-name-rest" aria-hidden="true">
+              <span class="typed">{name()}</span>
+              <span class="rest">{suggested()}</span>
+            </span>
+            <span id={hintId} class="sr-only" role="status">
+              {`Suggested: ${name()}${suggested()}. Tab takes it, Escape leaves it out.`}
+            </span>
+          </Show>
+        </span>
+      </div>
+      <Show when={inPackage()}>
+        <label
+          class="tree-line tree-with"
+          style={{ 'padding-left': indent(depth) }}
+          title="The folder it is made in is a package of Python. With an __init__.py the new folder is one too."
+          // A press here must not take the keyboard from the name: leaving the name applies it.
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <input
+            type="checkbox"
+            ref={(el) => (initEl = el)}
+            checked={withInit()}
+            disabled={busy()}
+            onChange={(event) => setWithInit(event.currentTarget.checked)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                void apply();
+              } else if (event.key === 'Escape') stopNaming();
+            }}
+            onBlur={(event) => {
+              if (event.relatedTarget === nameEl || problem()) return;
+              void apply();
+            }}
+          />
+          <span>
+            With <span class="mono">__init__.py</span>
           </span>
-          <span id={hintId} class="sr-only" role="status">
-            {`Suggested: ${name()}${suggested()}. Tab takes it, Escape leaves it out.`}
-          </span>
-        </Show>
-      </span>
-    </div>
+        </label>
+      </Show>
+    </>
   );
 
   const level = (path: string, depth: number): JSX.Element => (

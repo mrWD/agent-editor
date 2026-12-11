@@ -1148,9 +1148,14 @@ export function writeFile(taskId: string, path: string, text: string, version: s
   return core.request<{ file: FileText; review: FileReview }>('files.write', { taskId, path, text, version });
 }
 
-/** Makes an empty file, or a folder, in a task. Returns its path. */
-export async function createFile(taskId: string, path: string, folder: boolean): Promise<string> {
-  return (await core.request<{ path: string }>('files.create', { taskId, path, folder })).path;
+/**
+ * Makes a file or a folder in a task. Returns its path.
+ *
+ * A file starts with what its place says (a Java or Kotlin file with its package and class) and is
+ * empty otherwise. `withInit`: the folder is a package of Python and gets its `__init__.py`.
+ */
+export async function createFile(taskId: string, path: string, folder: boolean, withInit = false): Promise<string> {
+  return (await core.request<{ path: string }>('files.create', { taskId, path, folder, withInit })).path;
 }
 
 /** Renames or moves a file or folder. Returns every file that moved. */

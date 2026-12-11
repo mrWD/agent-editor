@@ -320,6 +320,106 @@ test.describe('Naming files in the tree', () => {
     await expect(box).toHaveValue('src');
     await box.press('Escape');
   });
+
+  test('FL-19 a new Java or Kotlin file starts with its package and its class, read off the files beside it or the layout', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    shop.write('odd/Seen.kt', 'package org.example.seen\n');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'A Kotlin file']);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const box = app.files.getByRole('textbox', { name: 'Name of the new file' });
+    const code = app.page.locator('.editor .cm-content');
+
+    // With no file to read, the layout of the folders says the package.
+    await pressGround(app);
+    await app.files.getByRole('button', { name: 'New file', exact: true }).click();
+    await box.fill('app/src/main/java/com/shop/Wallet.java');
+    await box.press('Enter');
+    await expect(app.tab('Wallet.java')).toHaveAttribute('aria-selected', 'true');
+    await expect(code).toContainText('package com.shop;');
+    await expect(code).toContainText('public class Wallet {');
+    expect(readIn(folder, 'app/src/main/java/com/shop/Wallet.java')).toBe(
+      'package com.shop;\n\npublic class Wallet {\n}\n',
+    );
+
+    // Next to a file that names its package, the new one is in the same.
+    await app.files.getByRole('button', { name: 'New file in odd', exact: true }).click();
+    await box.fill('Entry.kt');
+    await box.press('Enter');
+    await expect(app.tab('Entry.kt')).toHaveAttribute('aria-selected', 'true');
+    await expect(code).toContainText('package org.example.seen');
+    expect(readIn(folder, 'odd/Entry.kt')).toBe('package org.example.seen\n\nclass Entry\n');
+
+    // A file of another kind starts empty.
+    await app.files.getByRole('button', { name: 'New file in odd', exact: true }).click();
+    await box.fill('notes.md');
+    await box.press('Enter');
+    await expect(app.tab('notes.md')).toHaveAttribute('aria-selected', 'true');
+    expect(readIn(folder, 'odd/notes.md')).toBe('');
+  });
+
+  test('FL-20 a new folder inside a package of Python is offered its __init__.py, and gets it unless the tick is taken away', async ({
+    app,
+    project,
+    browserName,
+  }) => {
+    const shop = await project();
+    shop.write('app/__init__.py', '');
+    shop.write('app/main.py', '');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'A package']);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const box = app.files.getByRole('textbox', { name: 'Name of the new folder' });
+    const tick = app.files.getByRole('checkbox', { name: 'With __init__.py' });
+    await app.files.getByRole('button', { name: 'app', exact: true }).click();
+
+    // Inside the package the choice is there and ticked: the folder is made with the file.
+    await app.files.getByRole('button', { name: 'New folder in app', exact: true }).click();
+    await expect(tick).toBeChecked();
+    await box.fill('repository');
+    await box.press('Enter');
+    await expect(app.files.getByRole('button', { name: 'repository', exact: true })).toBeVisible();
+    await expect.poll(() => existsSync(path.join(folder, 'app/repository/__init__.py'))).toBe(true);
+
+    // A press on the tick takes it away and does not apply the name; the folder is then made bare.
+    await app.files.getByRole('button', { name: 'New folder in app', exact: true }).click();
+    await box.fill('assets');
+    await tick.click();
+    await expect(tick).not.toBeChecked();
+    await expect(box).toBeFocused();
+    expect(existsSync(path.join(folder, 'app/assets'))).toBe(false);
+    await box.press('Enter');
+    await expect(app.files.getByRole('button', { name: 'assets', exact: true })).toBeVisible();
+    expect(existsSync(path.join(folder, 'app/assets/__init__.py'))).toBe(false);
+
+    // From the keyboard: Tab goes to the tick without applying, Space ticks, Enter makes the folder.
+    await app.files.getByRole('button', { name: 'New folder in app', exact: true }).click();
+    await box.fill('service');
+    // WebKit on a Mac passes over a tick with Tab alone, as the system is set; with Option it stops at it.
+    await box.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
+    await expect(tick).toBeFocused();
+    expect(existsSync(path.join(folder, 'app/service'))).toBe(false);
+    await app.page.keyboard.press('Space');
+    await expect(tick).not.toBeChecked();
+    await app.page.keyboard.press('Space');
+    await expect(tick).toBeChecked();
+    await app.page.keyboard.press('Enter');
+    await expect.poll(() => existsSync(path.join(folder, 'app/service/__init__.py'))).toBe(true);
+
+    // Outside of a package nothing is offered.
+    await pressGround(app);
+    await app.files.getByRole('button', { name: 'New folder', exact: true }).click();
+    await expect(box).toBeFocused();
+    await expect(tick).toHaveCount(0);
+    await app.page.keyboard.press('Escape');
+  });
 });
 
 test.describe('The tree follows what happens on disk from outside the editor', () => {
