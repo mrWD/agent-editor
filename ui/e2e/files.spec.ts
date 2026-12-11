@@ -206,6 +206,122 @@ test.describe('What the tree draws in front of a name', () => {
 /** How soon the tree shows what happened on disk. The promise is "about a second". */
 const SOON = { timeout: 3000 };
 
+test.describe('Naming files in the tree', () => {
+  test('FL-17 the name of a new file is suggested as it is typed: the ending of the folder, then a name used elsewhere; Tab takes it, Enter makes the file', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    for (const file of ['app/api/operations.py', 'app/service/operations.py', 'app/service/wallets.py']) {
+      shop.write(file, '');
+    }
+    for (const file of ['app/repository/__init__.py', 'app/repository/wallet.py']) shop.write(file, '');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'A small Python app']);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const box = app.files.getByRole('textbox', { name: 'Name of the new file' });
+    const rest = app.files.locator('.tree-name-rest .rest');
+    const newIn = async (name: string) => {
+      await app.files.getByRole('button', { name: `New file in ${name}`, exact: true }).click();
+      await expect(box).toBeFocused();
+    };
+    await app.files.getByRole('button', { name: 'app', exact: true }).click();
+    await app.files.getByRole('button', { name: 'repository', exact: true }).click();
+
+    // The first letters get the ending the files of the folder have.
+    await newIn('app/repository');
+    await expect(rest).toHaveCount(0);
+    await box.pressSequentially('tr');
+    await expect(rest).toHaveText('.py');
+    await expect(box).toHaveAccessibleDescription('Suggested: tr.py. Tab takes it, Escape leaves it out.');
+    // Enter makes the file under the name the box shows.
+    await box.pressSequentially('ansfer');
+    await expect(rest).toHaveText('.py');
+    await box.press('Enter');
+    await expect(app.tab('transfer.py')).toHaveAttribute('aria-selected', 'true');
+    expect(existsSync(path.join(folder, 'app/repository/transfer.py'))).toBe(true);
+
+    // From the third letter a name that other folders use is suggested whole. A name the folder has is not.
+    await newIn('app/repository');
+    await box.pressSequentially('ope');
+    await expect(rest).toHaveText('rations.py');
+    // Tab takes it into the box, and the box stays: the name can be typed on.
+    await box.press('Tab');
+    await expect(box).toHaveValue('operations.py');
+    await expect(box).toBeFocused();
+    await expect(rest).toHaveCount(0);
+    // With a dot typed the ending is the user's own, and nothing is suggested.
+    await box.fill('operation.j');
+    await expect(rest).toHaveCount(0);
+    await box.fill('operation');
+    await expect(rest).toHaveText('s.py');
+    await box.fill('wal');
+    await expect(rest).toHaveText('lets.py');
+
+    // Escape says no to what is suggested and leaves the box; the file gets the name as typed.
+    await box.fill('Notes');
+    await expect(rest).toHaveText('.py');
+    await box.press('Escape');
+    await expect(rest).toHaveCount(0);
+    await expect(box).toBeFocused();
+    await box.press('Enter');
+    await expect(app.tab('Notes')).toHaveAttribute('aria-selected', 'true');
+    expect(existsSync(path.join(folder, 'app/repository/Notes'))).toBe(true);
+    expect(existsSync(path.join(folder, 'app/repository/Notes.py'))).toBe(false);
+
+    // A name that is whole without an ending gets none, and a folder is named as typed.
+    await newIn('app/repository');
+    await box.pressSequentially('Makefile');
+    await expect(rest).toHaveCount(0);
+    await box.press('Escape');
+    await app.files.getByRole('button', { name: 'New folder in app/repository', exact: true }).click();
+    await app.files.getByRole('textbox', { name: 'Name of the new folder' }).pressSequentially('ope');
+    await expect(rest).toHaveCount(0);
+    await app.page.keyboard.press('Escape');
+  });
+
+  test('FL-18 Enter on a row of the tree names it anew, and so does F2; Space opens it', async ({ app, project }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const row = (name: string) =>
+      app.files.getByRole('button', { name: new RegExp(`^${name.replace(/[.]/g, '\\.')}`) });
+    const box = app.files.getByRole('textbox', { name: /^(Rename|New name)/ });
+
+    // A press on a file opens it and leaves the keyboard on its row; Enter then asks for its new name.
+    await row('README.md').click();
+    await expect(app.tab('README.md')).toHaveAttribute('aria-selected', 'true');
+    await expect(row('README.md')).toBeFocused();
+    await app.page.keyboard.press('Enter');
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue('README.md');
+    await box.fill('GUIDE.md');
+    await box.press('Enter');
+    await expect(app.tab('GUIDE.md')).toBeVisible();
+    expect(existsSync(path.join(folder, 'GUIDE.md'))).toBe(true);
+    expect(existsSync(path.join(folder, 'README.md'))).toBe(false);
+    // The keyboard is on the row under its new name: F2 does the same, and Escape gives up and stays there.
+    await expect(row('GUIDE.md')).toBeFocused();
+    await app.page.keyboard.press('F2');
+    await expect(box).toHaveValue('GUIDE.md');
+    await box.press('Escape');
+    await expect(box).toHaveCount(0);
+    await expect(row('GUIDE.md')).toBeFocused();
+    expect(existsSync(path.join(folder, 'GUIDE.md'))).toBe(true);
+
+    // A folder is named anew the same way; Space opens it.
+    await row('src').focus();
+    await app.page.keyboard.press('Space');
+    await expect(row('src')).toHaveAttribute('aria-expanded', 'true');
+    await app.page.keyboard.press('Enter');
+    await expect(box).toHaveValue('src');
+    await box.press('Escape');
+  });
+});
+
 test.describe('The tree follows what happens on disk from outside the editor', () => {
   test('FL-09 what a terminal or another program makes, renames and removes shows in the tree and in "Changed", and nothing folds', async ({
     app,

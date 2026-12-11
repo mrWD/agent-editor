@@ -3344,6 +3344,32 @@ body.tree-dragging .tree-actions {
   font-family: var(--sans);
   font-size: 13px;
 }
+/* The box and, drawn over it, the rest of the name that is suggested after what was typed. */
+.tree-name-box {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.tree-name-rest {
+  position: absolute;
+  inset: 1px 0;
+  /* The box's own padding and its border. */
+  padding: 0 7px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: pre;
+  pointer-events: none;
+  font-family: var(--sans);
+  font-size: 13px;
+}
+.tree-name-rest .typed {
+  visibility: hidden;
+}
+.tree-name-rest .rest {
+  color: var(--text-3);
+}
 .tree-problem {
   display: flex;
   align-items: center;
