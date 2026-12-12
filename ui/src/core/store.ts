@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { batch, createSignal } from 'solid-js';
 import { createStore, produce, reconcile } from 'solid-js/store';
 import { namesFrom, type AttachedName, type AttachedToSend, type Command } from './attached';
 import { core, type CoreEvent } from './client';
@@ -738,30 +738,34 @@ async function reload() {
     core.request<TaskInfo[]>('tasks.list'),
     core.request<{ chats: ChatInfo[] }>('chats.list'),
   ]);
-  setState({ app, agents });
-  setState('projects', reconcile(projects));
+  // One round for everything the first answers hold. Told task by task, every list that counts tasks is
+  // counted again for each of them, and with some hundreds of tasks Home stays blank for seconds.
+  batch(() => {
+    setState({ app, agents });
+    setState('projects', reconcile(projects));
 
-  // Tasks that are gone from the core (archived elsewhere) leave the interface too.
-  const alive = new Set(tasks.map((task) => task.id));
-  for (const id of Object.keys(state.tasks)) {
-    if (!alive.has(id)) setState('tasks', id, undefined!);
-  }
-  for (const info of tasks) {
-    const known = Boolean(state.tasks[info.id]);
-    addTask(info);
-    setState('tasks', info.id, 'info', info);
-    if (known) void loadChanged(info.id);
-  }
-  // The chats beside the tasks' own conversations: the ones that are gone leave, the others are read anew.
-  const open = new Set(chats.map((chat) => chat.id));
-  for (const id of Object.keys(state.chats)) {
-    if (!open.has(id)) removeChatHere(id);
-  }
-  for (const info of chats) {
-    addChatHere(info);
-    updateChatHere(info);
-    if (state.chats[info.id]) setState('chats', info.id, 'info', 'config', info.config ?? null);
-  }
+    // Tasks that are gone from the core (archived elsewhere) leave the interface too.
+    const alive = new Set(tasks.map((task) => task.id));
+    for (const id of Object.keys(state.tasks)) {
+      if (!alive.has(id)) setState('tasks', id, undefined!);
+    }
+    for (const info of tasks) {
+      const known = Boolean(state.tasks[info.id]);
+      addTask(info);
+      setState('tasks', info.id, 'info', info);
+      if (known) void loadChanged(info.id);
+    }
+    // The chats beside the tasks' own conversations: the ones that are gone leave, the others are read anew.
+    const open = new Set(chats.map((chat) => chat.id));
+    for (const id of Object.keys(state.chats)) {
+      if (!open.has(id)) removeChatHere(id);
+    }
+    for (const info of chats) {
+      addChatHere(info);
+      updateChatHere(info);
+      if (state.chats[info.id]) setState('chats', info.id, 'info', 'config', info.config ?? null);
+    }
+  });
   await Promise.all([
     ...tasks.map((info) => loadHistory(info.id, info.state)),
     ...chats.map((info) => loadChatHistory(info.id, info.state)),
