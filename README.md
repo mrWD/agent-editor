@@ -1016,7 +1016,12 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   long command is its first line until it is pressed. What the agent
   thought is inside the folds. A question that waits for you is never
   folded. **All steps** in the head shows everything one under another.
-  Answers in Markdown are shown as meant. A picture is attached, pasted or
+  Answers in Markdown are shown as meant. A file the agent names opens in the
+  editor at the line it names, whether it is named in backticks or linked,
+  from the task's folder or by its full path; a file outside the task's
+  folder says so instead. Your own message stands in the conversation the
+  moment it is sent, marked as on its way until the agent has it. A picture
+  is attached, pasted or
   dropped into a message and goes to agents that take images; files and
   folders of the project, any file from the computer, long pasted text, the
   problems, what a terminal printed, the changes so far and a commit go along
@@ -1068,6 +1073,7 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   "Changed" list shows the changed files as one list with their whole paths
   or, by the switch in its head, as a tree of their folders, which fold; a
   folder that holds one folder and nothing else stands on one row with it.
+  Its rows have the colours and letters of git that the tree of all files has.
   Files and folders are made, renamed and
   deleted from the tree; a deleted one can be put back. A new file or folder
   goes where it was asked for: the row of a folder has a button for each,
