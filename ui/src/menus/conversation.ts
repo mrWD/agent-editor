@@ -61,14 +61,8 @@ export function stepItems(
 /** A file and, if named, a line of it. */
 export type FileRef = { path: string; line?: number };
 
-/** The file a link in an answer leads to, when the click was on such a link. `read` tells a file from other text. */
-export function fileLinkAt(target: EventTarget | null, read: (text: string) => FileRef | null): FileRef | null {
+/** The file a link in an answer leads to, when the click was on such a link. `read` takes it from the link. */
+export function fileLinkAt(target: EventTarget | null, read: (link: Element) => FileRef | null): FileRef | null {
   const link = target instanceof Element ? target.closest('a.file-link') : null;
-  const href = link?.getAttribute('href');
-  if (!href) return null;
-  try {
-    return read(decodeURI(href));
-  } catch {
-    return read(href);
-  }
+  return link ? read(link) : null;
 }

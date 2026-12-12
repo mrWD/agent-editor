@@ -122,6 +122,29 @@ test.describe("The agent's settings, its context and what it writes", () => {
     await expect(app.page.getByText('Line 3, column 1', { exact: false })).toBeVisible();
     await expect(app.editor).toContainText(DEMO_TEXT.split('\n')[2]!.trim());
   });
+  test('AG-14 a link the agent wrote by the full path of a file opens it, and one to a file outside the task says so', async ({
+    app,
+    project,
+  }) => {
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: (await project()).dir });
+    await app.messageBox.fill('Name the files by their full paths');
+    await app.sendButton.click();
+    await app.turnEnds();
+
+    // The whole path, with the line after a colon, as Codex writes it: the file opens at that line.
+    const answer = app.conversation.getByRole('article').last();
+    await answer.getByRole('link', { name: 'rateLimit.ts' }).click();
+    await expect(app.tab('rateLimit.ts')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByText('Line 3, column 1', { exact: false })).toBeVisible();
+    // The app is where it was: the link took it nowhere.
+    expect(app.taskId()).not.toBe('');
+
+    // A file that is not in the task's folder cannot be opened here, and the pane says so.
+    await answer.getByRole('link', { name: 'the hosts file' }).click();
+    await expect(app.conversation.getByText('hosts is not in this task’s folder')).toBeVisible();
+    await expect(app.tab('rateLimit.ts')).toHaveAttribute('aria-selected', 'true');
+  });
 });
 
 /** The smallest PNG there is: one transparent pixel, 70 bytes. */

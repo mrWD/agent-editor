@@ -20,6 +20,7 @@ import {
   answerPermission,
   chatsOf,
   closeChat,
+  inTask,
   isByHand,
   cancelTurn,
   sendPrompt,
@@ -50,7 +51,7 @@ import { hideSince, sinceOf } from '../core/visits';
 import { Timeline } from '../screens/LookBack';
 import { PlanAbout, planAboutText, PlanProposals, showBlock } from '../screens/Plan';
 import { ago, Check, Chip, clock, Icon, money, Ring, RingDot, sideKeys } from './bits';
-import { fileIn, Markdown } from './Markdown';
+import { fileAt, Markdown } from './Markdown';
 import { fileItems, fileLinkAt, saidItems, stepItems } from '../menus/conversation';
 import { showMenu } from '../menus/show';
 import { isLongPaste, pastedText, toSend, type Entry } from '../core/attached';
@@ -234,7 +235,13 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   const work = () => workOf(taskId());
 
   /** Shows a file of this task in the editor. Paths outside the task's folder are not links. */
-  const showFile = (path: string, line?: number) => {
+  const showFile = (named: string, line?: number) => {
+    // An agent names a file by its full path as often as from the task's folder.
+    const path = inTask(props.task.info.cwd, named);
+    if (/^([\\/]|[a-z]:[\\/])/i.test(path)) {
+      setProblem(`${baseName(path)} is not in this task’s folder, so the editor cannot open it: ${path}`);
+      return;
+    }
     const current = route();
     if (current.page !== 'task' || current.view !== 'code') go(taskHref(taskId(), 'code'));
     setTimeout(() => openInEditor(taskId(), path, line), 0);
@@ -601,7 +608,9 @@ export function AgentPane(props: { task: Task }): JSX.Element {
     showMenu(event, fileItems({ path }, cwd(), { open: showFile }, gone), path);
   /** On something that was said: copy it, and what the file under the pointer offers when a link to one was clicked. */
   const saidMenu = (event: MouseEvent, what: 'message' | 'answer' | 'note', text: string) => {
-    const file = fileLinkAt(event.target, fileIn);
+    // An agent names a file by its full path as often as from the task's folder.
+    const named = fileLinkAt(event.target, fileAt);
+    const file = named && { ...named, path: inTask(cwd(), named.path) };
     showMenu(
       event,
       [...(file ? fileItems(file, cwd(), { open: showFile }) : []), ...saidItems(what, text)],
