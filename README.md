@@ -661,7 +661,14 @@ the system how busy all processors are, and how much processor time the
 processes of each task used: the agent with every command it started, the
 task's terminals, the checks of "Done when". The time of children that have
 ended is counted with their parent, so a build made of a thousand short
-compiler runs is not mistaken for an idle one. The containers of a task's
+compiler runs is not mistaken for an idle one. What an agent or a terminal
+leaves running in the background is the task's as well, though nothing
+ties it to them any more: everything the editor starts for a task carries
+the task's id in its environment (`AE_TASK`), and a process with that mark
+is counted with the task, as "what it left running in the background". (A
+real agent runs each command in a session of its own, so a server it sends
+to the background would otherwise look like somebody else's program, and
+the editor would have nobody to ask.) The containers of a task's
 services count as the task's too: Docker is asked what they take, every few
 looks, and only about the compose project the Run tab started for a task.
 Everything else on the computer is one number. The load is the average over half a minute, so a

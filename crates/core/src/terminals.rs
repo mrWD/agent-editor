@@ -604,6 +604,9 @@ impl Terminals {
         for (name, value) in &self.given {
             command.env(name, value);
         }
+        // What is started in a terminal of a task is the task's, also when it leaves the terminal
+        // behind: a server sent to the background with `nohup`, for one (see `load::measure`).
+        command.env(crate::load::measure::MARK, task_id);
         let mut child = pair.slave.spawn_command(command).with_context(|| format!("Could not start: {title}"))?;
         // The program holds its own end; ours is no longer needed.
         drop(pair.slave);

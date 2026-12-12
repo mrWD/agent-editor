@@ -383,7 +383,7 @@ impl Manager {
     async fn wake_chat(self: &Arc<Self>, chat: &ChatRow, task: &TaskRow) -> Result<(Arc<Side>, bool)> {
         let agent = self.chat_agent(&chat.agent_id)?;
         let (live, incoming, init, loaded) =
-            self.start_agent(&agent, Path::new(&task.cwd), chat.agent_session.as_deref(), None).await?;
+            self.start_agent(&agent, Path::new(&task.cwd), chat.agent_session.as_deref(), None, &task.id).await?;
         if chat.agent_session.as_deref() != Some(live.acp_session_id.as_str()) {
             self.store.set_chat_session(&chat.id, Some(&live.acp_session_id))?;
         }

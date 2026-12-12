@@ -589,17 +589,24 @@ impl Manager {
     /// `tools_for` is the task whose agent this is to be: it is given the editor's own tools.
     /// There is one key to those per task, so the agent of a chat beside the task's own
     /// conversation is started without (`None`): a key made for it would take the task's away.
+    ///
+    /// `task_id` is the task the agent works for, its own or a chat's: the agent and everything it
+    /// starts carry it in their environment, so the load of what it leaves running is known to be
+    /// the task's (see `load::measure`).
     async fn start_agent(
         &self,
         agent: &AgentDef,
         cwd: &Path,
         resume: Option<&str>,
         tools_for: Option<&str>,
+        task_id: &str,
     ) -> Result<(Arc<Live>, mpsc::UnboundedReceiver<Incoming>, Value, bool)> {
         if !cwd.is_dir() {
             bail!("The task's folder is gone: {}", cwd.display());
         }
-        let (conn, mut incoming) = Connection::spawn(&agent.program, &agent.args, cwd, &agent.env)?;
+        let mut env = agent.env.clone();
+        env.push((crate::load::measure::MARK.to_string(), task_id.to_string()));
+        let (conn, mut incoming) = Connection::spawn(&agent.program, &agent.args, cwd, &env)?;
 
         let handshake = async {
             let init = conn
@@ -977,7 +984,7 @@ impl Manager {
         };
 
         let (cwd, branch, base_branch) = self.prepare_folder(&project, &id, &title, on.as_ref()).await?;
-        let (live, incoming, init, _) = match self.start_agent(&agent, &cwd, None, Some(&id)).await {
+        let (live, incoming, init, _) = match self.start_agent(&agent, &cwd, None, Some(&id), &id).await {
             Ok(started) => started,
             Err(error) => {
                 self.drop_folder(&project, &cwd, branch.as_deref(), on.is_some()).await;
@@ -1024,7 +1031,7 @@ impl Manager {
     async fn wake(self: &Arc<Self>, row: &TaskRow) -> Result<(Arc<Live>, bool)> {
         let agent = self.agent(&row.agent_id)?;
         let (live, incoming, init, loaded) =
-            self.start_agent(&agent, Path::new(&row.cwd), row.agent_session.as_deref(), Some(&row.id)).await?;
+            self.start_agent(&agent, Path::new(&row.cwd), row.agent_session.as_deref(), Some(&row.id), &row.id).await?;
         if row.agent_session.as_deref() != Some(live.acp_session_id.as_str()) {
             self.store.set_agent_session(&row.id, &live.acp_session_id)?;
         }
