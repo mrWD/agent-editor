@@ -1187,7 +1187,11 @@ mod tests {
         steps(runner, root, wanted, Path::new("/tmp/r"))
             .into_iter()
             .map(|step| match &step.report {
-                Some(report) => step.command.replace(&*report.to_string_lossy(), "REPORT"),
+                // The name is taken out with its quotes: Windows writes a path with them, a Unix path needs none.
+                Some(report) => {
+                    let name = report.to_string_lossy();
+                    step.command.replace(&quoted(&name), "REPORT").replace(&*name, "REPORT")
+                }
                 None => step.command,
             })
             .collect()
@@ -1264,7 +1268,8 @@ mod tests {
         write(&project, "venv/bin/python", "");
         write(&project, "venv/Scripts/python.exe", "");
         let runner = runner_for(&dir, Some(&project), "tests/test_demo.py").unwrap();
-        let python = project.join(if cfg!(windows) { "venv/Scripts/python.exe" } else { "venv/bin/python" });
+        // Put together the way the environment is read, so that the signs between the folders are the same.
+        let python = project.join("venv").join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
         assert_eq!(runner.program, format!("{} -m pytest", quoted(&python.to_string_lossy())));
     }
 

@@ -153,7 +153,10 @@ test.describe('What the tree draws in front of a name', () => {
     await app.openHome();
     const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
     const tree = app.page.getByRole('region', { name: 'Files of this task' });
-    const row = (name: string) => tree.getByRole('button', { name, exact: true });
+    // What git says of a file comes after its name, and for a new file it comes when the watch tells of it:
+    // at once on Linux, a moment later on a Mac. A row is found either way.
+    const row = (name: string) =>
+      tree.getByRole('button', { name: new RegExp(`^${name.replaceAll('.', '\\.')}${AFTER_NAME}$`) });
     const toneOf = (name: string) => row(name).locator('.file-icon').getAttribute('data-tone');
     const whatOf = (name: string) => row(name).locator('.file-icon-wrap').getAttribute('title');
 
