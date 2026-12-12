@@ -1,6 +1,8 @@
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Locator } from '@playwright/test';
+import { AGENT_BINARY } from './support/core';
 import { expect, test, unique, writeIn, type App } from './support/fixtures';
 
 const KEY = 'Bearer shop-key';
@@ -278,6 +280,27 @@ async function startGraphql(ofTask: boolean): Promise<{ address: string; server:
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   return { address: `127.0.0.1:${(server.address() as AddressInfo).port}`, server, asked };
+}
+
+/**
+ * The practice service that speaks gRPC: a real server over HTTP/2 with reflection, started as a
+ * program of its own on a free port. `--base` is the shop as it was before the task.
+ */
+async function startGrpc(...flags: string[]): Promise<{ address: string; child: ChildProcess }> {
+  const child = spawn(AGENT_BINARY, ['grpc', ...flags], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const address = await new Promise<string>((resolve, reject) => {
+    let said = '';
+    child.stdout!.on('data', (chunk: Buffer) => {
+      said += chunk.toString();
+      const found = /listening on (\S+)/.exec(said);
+      if (found) resolve(found[1]!);
+    });
+    child.once('error', reject);
+    child.once('exit', (code) =>
+      reject(new Error(`The practice service of gRPC ended with ${code} before it listened`)),
+    );
+  });
+  return { address, child };
 }
 
 /** A task with the API of the Preview on show. */
@@ -1295,6 +1318,137 @@ test.describe('The API of a task', () => {
       ]);
     } finally {
       await Promise.all([shop, before].map((one) => new Promise((resolve) => one.server.close(resolve))));
+    }
+  });
+
+  test('API-35 API-36 a service that speaks gRPC is listed by its methods, a request is a message written as JSON, an answer that failed is shown with the status of gRPC, a stream is shown as a list, and what the service offers is compared with the base', async ({
+    app,
+    project,
+  }) => {
+    const [shop, before] = await Promise.all([startGrpc(), startGrpc('--base')]);
+    try {
+      const view = await openApi(app, (await project()).dir);
+      await view.getByLabel('Address of the service').fill(shop.address);
+      await view.getByLabel('Address of the service').press('Enter');
+      await expect(view).toContainText('gRPC, as the service says what it offers by reflection (grpc.reflection.v1)');
+      // A method goes by the name gRPC calls it by, and the service that answered the question is not listed.
+      const list = view.getByRole('navigation', { name: 'What the API offers' });
+      await expect(list.locator('.api-row')).toHaveText([
+        /^unary\s*shop\.Orders\/GetOrder$/,
+        /^unary\s*shop\.Orders\/PlaceOrder$/,
+        /^stream\s*shop\.Orders\/ListOrders$/,
+        /^stream\s*shop\.Orders\/ImportOrders$/,
+        /^stream\s*shop\.Orders\/Talk$/,
+        /^unary\s*shop\.Orders\/CancelOrder$/,
+        'Any request',
+      ]);
+      await expect(list).not.toContainText('reflection');
+
+      // The request is the message the method takes, written as JSON.
+      const request = view.getByRole('region', { name: 'Request' });
+      const answer = request.getByRole('region', { name: 'Answer' });
+      // The box the message is written in: once an answer is on show, its body has "Body" in its name too.
+      const message = request.getByRole('textbox', { name: /^Body/ });
+      await expect(request.getByRole('heading')).toHaveText('unaryshop.Orders/GetOrder');
+      await expect(request).toContainText('Takes shop.GetOrderRequest and gives shop.Order.');
+      await expect(message).toHaveValue('{\n  "id": ""\n}');
+      await expect(request.getByLabel('Where the request goes')).toHaveText(
+        `POST http://${shop.address}/shop.Orders/GetOrder`,
+      );
+      await message.fill('{id: 7}');
+      await expect(request.getByRole('button', { name: 'Send' })).toBeDisabled();
+      await expect(request).toContainText('The body is not JSON');
+
+      // A status that is not OK is an answer that failed, in the words of the service, and not an error of the editor.
+      await message.fill('{"id": "8"}');
+      await request.getByRole('button', { name: 'Send' }).click();
+      await expect(answer.locator('.tag')).toHaveText('NOT_FOUND');
+      await expect(answer.locator('.tag')).toHaveAttribute('data-tone', 'refused');
+      await expect(answer.getByRole('alert')).toHaveText(
+        'The service answered NOT_FOUND and said: No order has the id "8"',
+      );
+      await answer.getByText('Headers of the answer').click();
+      await expect(answer.locator('.api-headers')).toContainText('x-looked-in');
+      await answer.getByRole('button', { name: 'Show it to the agent' }).click();
+      await expect(
+        app.conversation.getByRole('region', { name: 'From the preview: shop.Orders/GetOrder answered NOT_FOUND' }),
+      ).toContainText('Answered NOT_FOUND ("No order has the id "8"")');
+
+      // Asked for an order there is, the answer is the message that came back, as JSON.
+      await message.fill('{"id": "7"}');
+      await request.getByRole('button', { name: 'Send' }).click();
+      await expect(answer.locator('.tag')).toHaveText('OK');
+      await expect(answer.locator('.tag')).toHaveAttribute('data-tone', 'good');
+      await expect(answer.getByRole('alert')).toHaveCount(0);
+      await expect(answer).toContainText(/\d+ ms · \d+ B/);
+      const body = answer.getByLabel('Body of the answer');
+      await expect(body).toContainText('"state": "PAID"');
+      await expect(body).toContainText('"totalCents": "1250"');
+      await expect(body).toContainText('"placed": "2023-11-14T22:13:20Z"');
+      await expect(answer.locator('.api-headers')).toContainText('x-served-by');
+
+      // A method that gives a stream: its messages are shown as a list, and how many there were is said.
+      await list.getByRole('button', { name: /ListOrders/ }).click();
+      await expect(request.getByRole('heading')).toHaveText('streamshop.Orders/ListOrders');
+      await expect(message).toHaveValue('{\n  "state": "STATE_UNKNOWN",\n  "first": 0\n}');
+      await message.fill('{"first": 2, "state": "PAID"}');
+      await request.getByRole('button', { name: 'Send' }).click();
+      await expect(answer.locator('.tag')).toHaveText('OK');
+      await expect(answer).toContainText(/\d+ ms · \d+ B · 2 messages/);
+      await expect(body).toHaveText(/^\[\s*\{\s*"id": "1",[^]*"id": "2",[^]*\}\s*\]$/);
+      // What was typed for one method waited while another was tried.
+      await list.getByRole('button', { name: /GetOrder/ }).click();
+      await expect(message).toHaveValue('{"id": "7"}');
+      await expect(answer.locator('.tag')).toHaveText('OK');
+      // It is not kept in a set: a set is sent the way requests of HTTP are.
+      await request.getByRole('button', { name: 'Add to a set' }).click();
+      const adding = request.getByRole('form', { name: 'Add the request to a set' });
+      await expect(adding).toContainText('A request of gRPC cannot be kept in a set yet.');
+      await expect(adding.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
+      await adding.getByRole('button', { name: 'Cancel' }).click();
+
+      // A method that takes a stream is listed, and said plainly not to be sent from here yet.
+      await list.getByRole('button', { name: /Talk/ }).click();
+      await expect(request).toContainText('Takes a stream of shop.Note and gives a stream of shop.Note.');
+      await expect(request.getByRole('button', { name: 'Send' })).toBeDisabled();
+      await expect(request).toContainText(
+        'This method takes a stream of messages, and a stream cannot be sent from here yet.',
+      );
+
+      // Against a service that runs the base, what the two offer is compared: a message is said once, under its name.
+      await view.getByRole('button', { name: 'Set up' }).click();
+      const setup = view.getByRole('form', { name: 'How the API is read' });
+      await setup.getByLabel('A service that runs the base branch').fill(before.address);
+      await setup.getByRole('button', { name: 'Save' }).click();
+      await view.getByRole('button', { name: '1 breaking, 1 to check, 2 safe' }).click();
+      const contract = view.getByRole('region', { name: 'What the task changes in the contract' });
+      await expect(contract.getByRole('listitem')).toHaveText([
+        'message shop.Ordertotal is gone',
+        'enum shop.StateIt can now be SENT',
+        'shop.Orders/CancelOrderIt is new',
+        'message shop.NewOrdercount is new',
+      ]);
+      // What takes or gives a message that changed is marked, and says which message it was.
+      const scope = list.getByRole('group', { name: 'Which operations to list' });
+      await expect(scope.getByRole('button', { name: 'Changed 5' })).toHaveAttribute('aria-pressed', 'true');
+      await expect(list.locator('.api-row')).toHaveText([
+        /GetOrder\s*changed$/,
+        /PlaceOrder\s*changed$/,
+        /ListOrders\s*changed$/,
+        /ImportOrders\s*changed$/,
+        /CancelOrder\s*new$/,
+        'Any request',
+      ]);
+      await contract.getByRole('button', { name: 'shop.Orders/CancelOrder' }).click();
+      await expect(request.getByRole('heading')).toHaveText('unaryshop.Orders/CancelOrder');
+      await list.getByRole('button', { name: /PlaceOrder/ }).click();
+      await expect(request.getByRole('list', { name: 'What the task changed here' }).getByRole('listitem')).toHaveText([
+        'Breaks clientsmessage shop.Ordertotal is gone',
+        'Worth a lookenum shop.StateIt can now be SENT',
+        'Safemessage shop.NewOrdercount is new',
+      ]);
+    } finally {
+      for (const one of [shop, before]) one.child.kill();
     }
   });
 });

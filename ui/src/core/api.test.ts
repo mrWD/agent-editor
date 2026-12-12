@@ -20,8 +20,11 @@ import {
   graphqlAsks,
   graphqlOf,
   graphqlRequest,
+  grpcFailure,
+  grpcRefusal,
   matching,
   msWords,
+  operationName,
   operationShown,
   parseIgnore,
   profileChange,
@@ -49,6 +52,9 @@ import {
   splitWords,
   spread,
   statusTone,
+  statusWords,
+  statusesWords,
+  streamWords,
   taskFromMeasure,
   tasksFromMeasure,
   timeChange,
@@ -439,6 +445,131 @@ describe('a service that speaks GraphQL', () => {
     expect(text).toContain("  The task's answer says it failed: Not signed in");
     expect(text).toContain('Not sent, because they change data: mutation placeOrder.');
     expect(text).not.toContain('POST /graphql');
+  });
+});
+
+describe('a service that speaks gRPC', () => {
+  const getting = operation({
+    id: 'shop.Orders/GetOrder',
+    method: 'POST',
+    path: '/shop.Orders/GetOrder',
+    summary: 'Takes shop.GetOrderRequest and gives shop.Order.',
+    tags: [],
+    parameters: [],
+    body: { kind: 'application/json', required: true, example: '{\n  "id": ""\n}' },
+    responses: [],
+    grpc: 'unary',
+  });
+  const listing = operation({
+    ...getting,
+    id: 'shop.Orders/ListOrders',
+    path: '/shop.Orders/ListOrders',
+    grpc: 'server',
+  });
+  const importing = operation({ ...getting, id: 'shop.Orders/ImportOrders', grpc: 'client' });
+  const talking = operation({ ...getting, id: 'shop.Orders/Talk', grpc: 'both' });
+  const said = (over: Partial<NonNullable<ApiAnswer['grpc']>> = {}): NonNullable<ApiAnswer['grpc']> => ({
+    code: 'OK',
+    message: '',
+    stream: false,
+    messages: 1,
+    cut: null,
+    listened: 10,
+    ...over,
+  });
+  const got = (over: Partial<ApiAnswer> = {}) =>
+    answer({
+      status: 0,
+      reason: 'OK',
+      body: '{"id":"7"}',
+      grpc: said(),
+      sent: { method: 'POST', url: 'http://127.0.0.1:50051/shop.Orders/GetOrder' },
+      ...over,
+    });
+
+  it('shows a method by the name gRPC calls it by, and whether it gives one message or a stream', () => {
+    expect(operationShown(getting)).toEqual({ tag: 'unary', tone: 'POST', name: 'shop.Orders/GetOrder' });
+    expect(operationShown(listing)).toEqual({ tag: 'stream', tone: 'POST', name: 'shop.Orders/ListOrders' });
+    // One that cannot be sent from here has no colour.
+    expect(operationShown(importing)).toEqual({ tag: 'stream', tone: '', name: 'shop.Orders/ImportOrders' });
+    expect(operationName(getting)).toBe('shop.Orders/GetOrder');
+    expect(operationName(operation())).toBe('GET /orders/{id}');
+    expect(matching([getting, listing], 'listorders').map((one) => one.id)).toEqual(['shop.Orders/ListOrders']);
+    expect(matching([getting, listing], 'post')).toEqual([]);
+  });
+
+  it('starts from the message the method takes, and does not say of it that it is JSON on the wire', () => {
+    expect(draftOf(getting)).toEqual({ values: {}, headers: '', body: '{\n  "id": ""\n}' });
+    expect(requestHeaders(getting, { ...draftOf(getting), headers: 'X-Trace: t-1' })).toEqual({
+      headers: [['X-Trace', 't-1']],
+      problem: null,
+    });
+  });
+
+  it('says plainly that a method which takes a stream cannot be sent yet', () => {
+    expect([grpcRefusal(getting), grpcRefusal(listing), grpcRefusal(operation())]).toEqual([null, null, null]);
+    for (const one of [importing, talking])
+      expect(grpcRefusal(one)).toBe(
+        'This method takes a stream of messages, and a stream cannot be sent from here yet',
+      );
+  });
+
+  it('reads the status of gRPC where the status of HTTP stands for the others', () => {
+    const missing = got({
+      status: 5,
+      reason: 'NOT_FOUND',
+      body: '',
+      grpc: said({ code: 'NOT_FOUND', message: 'No order has the id "8"', messages: 0 }),
+    });
+    expect([statusWords(got()), statusWords(missing), statusWords(answer())]).toEqual([
+      'OK',
+      'NOT_FOUND',
+      '500 Internal Server Error',
+    ]);
+    // 5 is NOT_FOUND here, and not a status of HTTP that says all is well.
+    expect([answerTone(got()), answerTone(missing)]).toEqual(['good', 'refused']);
+    expect(answerTone(got({ status: 13, reason: 'INTERNAL', grpc: said({ code: 'INTERNAL' }) }))).toBe('failed');
+    expect(grpcFailure(got())).toBeNull();
+    expect(grpcFailure(answer())).toBeNull();
+    expect(grpcFailure(missing)).toBe('The service answered NOT_FOUND and said: No order has the id "8"');
+    expect(grpcFailure(got({ grpc: said({ code: 'UNAVAILABLE' }) }))).toBe(
+      'The service answered UNAVAILABLE and said nothing more.',
+    );
+    expect(statusesWords(got({ statuses: [0, 5, 99] }))).toBe('OK, NOT_FOUND, 99');
+    expect(statusesWords(answer({ statuses: [200, 404] }))).toBe('200, 404');
+
+    const made = answerForAgent(
+      missing,
+      { headers: [], body: '{"id":"8"}' },
+      [],
+      null,
+      null,
+      null,
+      'shop.Orders/GetOrder',
+    );
+    expect(made.title).toBe('shop.Orders/GetOrder answered NOT_FOUND');
+    expect(made.text).toContain('(gRPC: the message is written here as JSON and went as protobuf)');
+    expect(made.text).toContain('Answered NOT_FOUND ("No order has the id "8"") in 12 ms:');
+    expect(answerForAgent(got(), { headers: [], body: '' }, [], null, null, null, 'shop.Orders/GetOrder').title).toBe(
+      'shop.Orders/GetOrder answered OK',
+    );
+  });
+
+  it('says how much of a stream is shown, and makes up no status for one that was left', () => {
+    expect(streamWords(got())).toBeNull();
+    expect(streamWords(answer())).toBeNull();
+    expect(streamWords(got({ grpc: said({ stream: true, messages: 3 }) }))).toBe('3 messages');
+    expect(streamWords(got({ grpc: said({ stream: true, messages: 1 }) }))).toBe('1 message');
+    const long = got({ reason: '', cut: true, grpc: said({ code: null, stream: true, messages: 200, cut: 'count' }) });
+    expect(streamWords(long)).toBe('the first 200 messages; the stream had more');
+    expect([statusWords(long), answerTone(long)]).toEqual(['no status', 'moved']);
+    expect(grpcFailure(long)).toBeNull();
+    expect(streamWords(got({ grpc: said({ code: null, stream: true, messages: 4, cut: 'time' }) }))).toBe(
+      '4 messages in 10 seconds; the stream was still going',
+    );
+    const made = answerForAgent(long, { headers: [], body: '{}' }, [], null, null, null, 'shop.Orders/ListOrders');
+    expect(made.title).toBe('shop.Orders/ListOrders answered no status');
+    expect(made.text).toContain('Answered no status in 12 ms, the first 200 messages; the stream had more:');
   });
 });
 
