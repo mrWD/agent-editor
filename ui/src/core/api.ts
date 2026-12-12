@@ -31,6 +31,12 @@ export type ApiOperation = {
    * `query orders`; its method and its path are those of every other operation of the service.
    */
   graphql?: 'query' | 'mutation';
+  /**
+   * For a method of gRPC: how it takes and gives its messages. `server` gives a stream, `client`
+   * takes one, `both` does both. Its `id` is the name gRPC calls it by, `shop.Orders/ListOrders`,
+   * and its body is the message it takes, written as JSON.
+   */
+  grpc?: 'unary' | 'server' | 'client' | 'both';
 };
 
 export type ContractChange = { operation: string; level: 'breaking' | 'careful' | 'safe'; text: string };
@@ -38,8 +44,11 @@ export type ContractChange = { operation: string; level: 'breaking' | 'careful' 
 export type ApiState = {
   /** Where requests go. `null` when no service is known. */
   address: string | null;
-  /** `graphql` is a running service that was asked for its schema, at the path `where`. */
-  source: { kind: 'file' | 'service' | 'graphql'; where: string } | null;
+  /**
+   * `graphql` is a running service that was asked for its schema, at the path `where`. `grpc` is
+   * one that was asked what it offers by the reflection of gRPC: `where` is the name of the protocol it answered to.
+   */
+  source: { kind: 'file' | 'service' | 'graphql' | 'grpc'; where: string } | null;
   title: string;
   version: string;
   /** What stands before every path of the description. */
@@ -120,6 +129,22 @@ export type ApiAnswer = {
   trace?: string | null;
   /** What an answer of GraphQL says went wrong, in its body. `null` when it says nothing did. */
   errors?: string[] | null;
+  /**
+   * What an answer of gRPC says of itself. `status` and `reason` are then the status of gRPC, 5
+   * and `NOT_FOUND`, and `body` is the message that came back written as JSON: for a method that
+   * gives a stream, its messages as a list.
+   */
+  grpc?: {
+    /** The status by its name. `null` for a stream that was left before its end: it has none. */
+    code: string | null;
+    /** What the service said of a status that is not `OK`. */
+    message: string;
+    stream: boolean;
+    messages: number;
+    /** Why a stream was left: it had more messages than are shown, more bytes, or went on for longer than `listened` seconds. */
+    cut: 'count' | 'size' | 'time' | null;
+    listened: number;
+  } | null;
   /** When the request went out and when its answer was read, in microseconds since 1970: of many sendings, the first and the last. */
   at?: { from: number; to: number } | null;
   sent: { method: string; url: string };
@@ -423,9 +448,90 @@ const asGraphql = (kind: string, field: string): ApiShown => ({
   name: field,
 });
 
-export function operationShown(operation: Pick<ApiOperation, 'id' | 'method' | 'path' | 'graphql'>): ApiShown {
+export function operationShown(operation: Pick<ApiOperation, 'id' | 'method' | 'path' | 'graphql' | 'grpc'>): ApiShown {
   if (operation.graphql) return asGraphql(operation.graphql, operation.id.slice(operation.graphql.length + 1));
+  // A method of gRPC goes by its name. One that cannot be sent from here has no colour.
+  if (operation.grpc)
+    return {
+      tag: operation.grpc === 'unary' ? 'unary' : 'stream',
+      tone: grpcRefusal(operation) ? '' : 'POST',
+      name: operation.id,
+    };
   return { tag: operation.method, tone: operation.method, name: operation.path };
+}
+
+/** What an operation is called in a sentence: "GET /orders/7", "query orders", or the name of a method of gRPC alone. */
+export const operationName = (operation: Pick<ApiOperation, 'id' | 'method' | 'path' | 'graphql' | 'grpc'>) =>
+  operation.grpc ? operation.id : shownName(operationShown(operation));
+
+// ----- a request of gRPC -----
+
+/** Why a method of gRPC cannot be sent from here, or `null`: one that takes a stream cannot yet. */
+export function grpcRefusal(operation: Pick<ApiOperation, 'grpc'>): string | null {
+  return operation.grpc === 'client' || operation.grpc === 'both'
+    ? 'This method takes a stream of messages, and a stream cannot be sent from here yet'
+    : null;
+}
+
+/** The statuses of gRPC by their numbers, as its specification names them. */
+export const GRPC_CODES = [
+  'OK',
+  'CANCELLED',
+  'UNKNOWN',
+  'INVALID_ARGUMENT',
+  'DEADLINE_EXCEEDED',
+  'NOT_FOUND',
+  'ALREADY_EXISTS',
+  'PERMISSION_DENIED',
+  'RESOURCE_EXHAUSTED',
+  'FAILED_PRECONDITION',
+  'ABORTED',
+  'OUT_OF_RANGE',
+  'UNIMPLEMENTED',
+  'INTERNAL',
+  'UNAVAILABLE',
+  'DATA_LOSS',
+  'UNAUTHENTICATED',
+];
+
+/** The statuses of gRPC that say the service failed, and not that the request was wrong. */
+const GRPC_FAILED = ['UNKNOWN', 'DEADLINE_EXCEEDED', 'UNIMPLEMENTED', 'INTERNAL', 'UNAVAILABLE', 'DATA_LOSS'];
+
+/**
+ * The status of an answer as it is said: "200 OK", and for an answer of gRPC the name of its
+ * status alone, "NOT_FOUND". A stream that was left before its end has none.
+ */
+export function statusWords(answer: Pick<ApiAnswer, 'status' | 'reason' | 'grpc'>): string {
+  if (answer.grpc) return answer.grpc.code ?? 'no status';
+  return `${answer.status}${answer.reason ? ` ${answer.reason}` : ''}`;
+}
+
+/** Every status that came to a request sent many times: by number, and for gRPC by name. */
+export function statusesWords(answer: Pick<ApiAnswer, 'statuses' | 'grpc'>, between = ', '): string {
+  const all = answer.statuses ?? [];
+  return all.map((status) => (answer.grpc ? (GRPC_CODES[status] ?? String(status)) : String(status))).join(between);
+}
+
+/** What the service said of an answer of gRPC that failed, in a sentence. `null` for one that did not fail. */
+export function grpcFailure(answer: Pick<ApiAnswer, 'grpc'>): string | null {
+  const said = answer.grpc;
+  if (!said || said.code === null || said.code === 'OK') return null;
+  return said.message.trim() === ''
+    ? `The service answered ${said.code} and said nothing more.`
+    : `The service answered ${said.code} and said: ${said.message.trim()}`;
+}
+
+/**
+ * How much of a stream of gRPC is shown: "3 messages", or the first of them with why no more
+ * are shown. `null` for an answer that is no stream.
+ */
+export function streamWords(answer: Pick<ApiAnswer, 'grpc'>): string | null {
+  const said = answer.grpc;
+  if (!said?.stream) return null;
+  const count = said.messages === 1 ? '1 message' : `${said.messages} messages`;
+  if (said.cut === 'time') return `${count} in ${said.listened} seconds; the stream was still going`;
+  if (said.cut) return `the first ${count}; the stream had more`;
+  return count;
 }
 
 export function requestShown(request: Pick<ApiRequest, 'method' | 'path' | 'body'>): ApiShown {
@@ -449,7 +555,13 @@ export const errorsWords = (errors: string[]) => (errors.length === 1 ? '1 error
  * How an answer stands. One of GraphQL that says in its body that it failed did not work,
  * whatever its status: such a service answers 200 to a request it refused.
  */
-export function answerTone(answer: Pick<ApiAnswer, 'status' | 'errors'>): ReturnType<typeof statusTone> {
+export function answerTone(answer: Pick<ApiAnswer, 'status' | 'errors' | 'grpc'>): ReturnType<typeof statusTone> {
+  // The statuses of gRPC are not those of HTTP: 5 is NOT_FOUND there. A stream that was left neither worked nor failed.
+  if (answer.grpc) {
+    const code = answer.grpc.code;
+    if (code === null) return 'moved';
+    return code === 'OK' ? 'good' : GRPC_FAILED.includes(code) ? 'failed' : 'refused';
+  }
   const tone = statusTone(answer.status);
   return (answer.errors ?? []).length > 0 && tone === 'good' ? 'refused' : tone;
 }
@@ -503,8 +615,10 @@ export function requestHeaders(
     headers.push([line.slice(0, at).trim(), line.slice(at + 1).trim()]);
   }
   // A body is said to be what the description says it is, unless the user said otherwise.
+  // Not for gRPC: the message is written as JSON here and goes as protobuf, and gRPC says so itself.
   const said = headers.some(([name]) => name.toLowerCase() === 'content-type');
-  if (!said && draft.body.trim() !== '') headers.push(['Content-Type', operation?.body?.kind ?? guessKind(draft.body)]);
+  if (!said && draft.body.trim() !== '' && !operation?.grpc)
+    headers.push(['Content-Type', operation?.body?.kind ?? guessKind(draft.body)]);
   return { headers, problem: null };
 }
 
@@ -605,13 +719,14 @@ export function shownBody(answer: Pick<ApiAnswer, 'kind' | 'body'>): string {
 
 /**
  * The operations that match what was typed into the filter: every word is in the method, the path,
- * the summary or a tag, or in the kind and the field of an operation of GraphQL.
+ * the summary or a tag, or in the kind and the field of an operation of GraphQL, or in the name
+ * of a method of gRPC.
  */
 export function matching(operations: ApiOperation[], filter: string): ApiOperation[] {
   const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return operations;
   return operations.filter((operation) => {
-    const named = operation.graphql ? operation.id : `${operation.method} ${operation.path}`;
+    const named = operation.graphql || operation.grpc ? operation.id : `${operation.method} ${operation.path}`;
     const text = `${named} ${operation.summary} ${operation.tags.join(' ')}`.toLowerCase();
     return words.every((word) => text.includes(word));
   });
@@ -639,10 +754,10 @@ export const levelWord: Record<ContractChange['level'], string> = {
 };
 
 /** ", the last of 10 sendings (median 12 ms, 9.1–31 ms over 10)": said of an answer to a request that was sent many times. */
-function sentMany(answer: Pick<ApiAnswer, 'runs' | 'statuses'>): string {
+function sentMany(answer: Pick<ApiAnswer, 'runs' | 'statuses' | 'grpc'>): string {
   const runs = answer.runs ?? [];
   if (runs.length < 2) return '';
-  const statuses = (answer.statuses ?? []).length > 1 ? `; the statuses were ${answer.statuses!.join(' and ')}` : '';
+  const statuses = (answer.statuses ?? []).length > 1 ? `; the statuses were ${statusesWords(answer, ' and ')}` : '';
   return `, the last of ${runs.length} sendings (${runsWords(runs)}${statuses})`;
 }
 
@@ -665,15 +780,20 @@ export function answerForAgent(
 ): { title: string; text: string } {
   const secret = new Set(kept.map(([name]) => name.toLowerCase()));
   const lines = [`${answer.sent.method} ${answer.sent.url}`];
+  if (answer.grpc) lines.push('(gRPC: the message is written here as JSON and went as protobuf)');
   for (const [name] of kept) lines.push(`${name}: (kept for the project, not shown)`);
   for (const [name, value] of sent.headers) if (!secret.has(name.toLowerCase())) lines.push(`${name}: ${value}`);
   if (sent.body.trim() !== '') lines.push('', sent.body.trim());
   const body = answer.kind === 'binary' ? `(${sizeWords(answer.size)} that are not text)` : shownBody(answer);
   const failed = (answer.errors ?? []).length > 0;
   const cut = body.length > MOST_FOR_AGENT;
+  // What gRPC says of the answer: why it failed, in the service's words, and how much of a stream this is.
+  const said = grpcFailure(answer) ? (answer.grpc?.message.trim() ?? '') : '';
+  const refused = said === '' ? '' : ` ("${said}")`;
+  const stream = streamWords(answer);
   lines.push(
     '',
-    `Answered ${answer.status}${answer.reason ? ` ${answer.reason}` : ''}${failed ? `, with ${errorsWords(answer.errors!)} in the body,` : ''} in ${tookWords(answer.took)}${sentMany(answer)}:`,
+    `Answered ${statusWords(answer)}${refused}${failed ? `, with ${errorsWords(answer.errors!)} in the body,` : ''} in ${tookWords(answer.took)}${stream ? `, ${stream}` : ''}${sentMany(answer)}:`,
     cut ? `${body.slice(0, MOST_FOR_AGENT)}\n… (cut: the answer is ${sizeWords(answer.size)})` : body,
   );
   if (breakdown) lines.push('', ...breakdownForAgent(breakdown));
@@ -681,7 +801,8 @@ export function answerForAgent(
   if (against) lines.push('', ...profileChangeForAgent(against));
   const where = answer.sent.url.replace(/^https?:\/\/[^/]+/, '');
   const name = called ?? `${answer.sent.method} ${where.split('?')[0]}`;
-  return { title: `${name} answered ${failed ? 'with errors' : answer.status}`, text: lines.join('\n') };
+  const how = failed ? 'with errors' : answer.grpc ? statusWords(answer) : answer.status;
+  return { title: `${name} answered ${how}`, text: lines.join('\n') };
 }
 
 // ----- a request sent many times, and a set of requests against the base -----

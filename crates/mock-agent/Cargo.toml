@@ -13,3 +13,11 @@ path = "src/main.rs"
 [dependencies]
 serde_json.workspace = true
 ureq = { version = "3", features = ["json"] }
+# The practice service of gRPC: a real server with reflection, for the tests of the API view.
+# Its messages and its description are written by hand, so a build needs no protoc.
+tokio.workspace = true
+tonic = { version = "0.14", default-features = false, features = ["server", "router", "codegen"] }
+tonic-prost = "0.14"
+tonic-reflection = "0.14"
+prost = "0.14"
+prost-types = "0.14"

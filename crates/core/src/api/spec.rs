@@ -302,6 +302,11 @@ pub struct Operation {
     /// of its `id`, and not by its method and its path, which all of them share.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graphql: Option<&'static str>,
+    /// For a method of gRPC, how it takes and gives its messages: "unary", "server" for one that
+    /// gives a stream, "client" for one that takes a stream, "both". Its `id` is the name gRPC
+    /// calls it by, `shop.Orders/ListOrders`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grpc: Option<&'static str>,
 }
 
 /// The parameters of one operation: those of its path, with its own in place of the ones they repeat.
@@ -462,6 +467,7 @@ pub fn operations(spec: &Value) -> Vec<Operation> {
                     .unwrap_or_default(),
                 change: None,
                 graphql: None,
+                grpc: None,
             });
         }
     }

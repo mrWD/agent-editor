@@ -395,6 +395,7 @@ pub fn operations(schema: &Schema, path: &str) -> Vec<Operation> {
                 responses: Vec::new(),
                 change: None,
                 graphql: Some(word),
+                grpc: None,
             });
         }
     }

@@ -38,6 +38,13 @@ uuid = { version = "1", features = ["v4"] }
 which = "8"
 serde_yaml_ng = "0.10.0"
 notify = "8"
+# gRPC, for the API view: the core's own client of HTTP, ureq, speaks HTTP/1.1 alone.
+# Nothing here is generated at build time, so a build needs no protoc.
+# TLS is for a base that runs somewhere else: with the provider and the roots ureq already brings.
+tonic = { version = "0.14", default-features = false, features = ["channel", "tls-ring", "tls-webpki-roots"] }
+prost = "0.14"
+prost-types = "0.14"
+prost-reflect = { version = "0.16", features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

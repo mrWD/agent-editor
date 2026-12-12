@@ -11,17 +11,22 @@ import {
   draftOf,
   errorsWords,
   graphqlRequest,
+  grpcFailure,
+  grpcRefusal,
   guessKind,
   levelWord,
   matching,
+  operationName,
   operationShown,
   profileChange,
   requestHeaders,
   requestPath,
   runsWords,
   shownBody,
-  shownName,
   sizeWords,
+  statusesWords,
+  statusWords,
+  streamWords,
   taskFromMeasure,
   tasksFromMeasure,
   tookWords,
@@ -307,6 +312,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
         taskId,
         address,
         base: true,
+        grpc: Boolean(got.grpc),
         method: got.sent.method,
         path: got.sent.url.replace(/^https?:\/\/[^/]+/, ''),
         headers: sent.headers,
@@ -328,19 +334,22 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
   const request = createMemo(() => {
     const one = operation();
     if (!one) return { method: free().method, path: free().path.trim(), missing: [] as string[] };
-    // Every operation of GraphQL goes to the one path its schema was asked at.
-    if (one.graphql) return { method: 'POST', path: one.path, missing: [] as string[] };
+    // Every operation of GraphQL goes to the one path its schema was asked at, and a method of
+    // gRPC to the path of its own name: neither has blanks to fill.
+    if (one.graphql || one.grpc) return { method: 'POST', path: one.path, missing: [] as string[] };
     return { method: one.method, ...requestPath(api()?.prefix ?? '', one, draft()) };
   });
   /** The operation on show is one of GraphQL: it is written as a document and variables, not as a path and a body. */
   const asGraphql = () => Boolean(operation()?.graphql);
+  /** The operation on show is a method of gRPC: its body is a message written as JSON, and it goes as protobuf. */
+  const asGrpc = () => Boolean(operation()?.grpc);
   /** What the draft on show asks, for an operation of GraphQL. */
   const asked = createMemo(() => graphqlRequest(draft()));
   const takesBody = () => (operation() ? operation()!.body !== null : !['GET', 'HEAD'].includes(free().method));
   /** The body the request on show goes with. */
   const bodyNow = () => (asGraphql() ? asked().body : takesBody() ? draft().body : '');
   /** What the request on show is called when its method and its path do not tell it. */
-  const called = () => (operation()?.graphql ? shownName(operationShown(operation()!)) : null);
+  const called = () => (operation()?.graphql || operation()?.grpc ? operationName(operation()!) : null);
   /** Why the request cannot be sent yet, in words. `null` when it can. */
   const refusal = (): string | null => {
     if (!api()?.address) return 'Give the address of the service first';
@@ -349,6 +358,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     const made = requestHeaders(operation(), draft());
     if (made.problem) return made.problem;
     if (asGraphql()) return asked().problem;
+    if (asGrpc()) return grpcRefusal(operation()!) ?? bodyProblem('application/json', draft().body);
     const kind = made.headers.find(([name]) => name.toLowerCase() === 'content-type')?.[1] ?? guessKind(draft().body);
     return takesBody() ? bodyProblem(kind, draft().body) : null;
   };
@@ -362,6 +372,8 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     const { headers } = requestHeaders(operation(), { ...draft(), body });
     // A request of GraphQL is given to the core as what it is: the core then reads the answer as one.
     const graphql = asGraphql() ? { query: asked().query, variables: asked().variables } : undefined;
+    // And so is one of gRPC: the core sends the body as the message the method takes.
+    const grpc = asGrpc() || undefined;
     setSending(true);
     setSendProblem(null);
     setHanded(null);
@@ -374,6 +386,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
         headers,
         body,
         graphql,
+        grpc,
         times: times(),
       });
       setAnswers((before) => ({ ...before, [at]: got }));
@@ -387,9 +400,10 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
           .catch(() => undefined);
       // And what Sentry has of the same endpoint where the app is deployed, for a project joined to one of Sentry's.
       // Not for GraphQL: every operation of it is one endpoint there, and its time says nothing of this one.
+      // Nor for gRPC: a method is not looked up there by a path of HTTP.
       const template = operation() ? `${api()?.prefix ?? ''}${operation()!.path}` : '';
       const sentTo = `${got.sent.method} ${got.sent.url}`;
-      if (!graphql)
+      if (!graphql && !grpc)
         void core
           .request<ApiDeployed>('sentry.times', { taskId, method, path, template })
           .then((found) => setDeployed((before) => ({ ...before, [at]: { found, of: sentTo } })))
@@ -431,6 +445,8 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
   const cannotKeep = (): string | null => {
     if (request().missing.length > 0) return `Fill in ${request().missing.join(', ')} in the path`;
     if (!request().path.startsWith('/')) return 'The path starts with /';
+    // A set is sent the way requests of HTTP are, and compared field by field: gRPC is not sent that way yet.
+    if (asGrpc()) return 'A request of gRPC cannot be kept in a set yet';
     return requestHeaders(operation(), draft()).problem ?? (asGraphql() ? asked().problem : null);
   };
   const startAdding = () => {
@@ -579,6 +595,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     if (!source) return null;
     const named = [api()!.title, api()!.version].filter(Boolean).join(' ');
     if (source.kind === 'graphql') return `GraphQL, as the service gives its schema at ${source.where}`;
+    if (source.kind === 'grpc') return `gRPC, as the service says what it offers by reflection (${source.where})`;
     const from = source.kind === 'file' ? `read from ${source.where}` : `as the service gives it at ${source.where}`;
     return `${named || 'The API'}, ${from}`;
   };
@@ -813,7 +830,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
       <Show when={takesBody() && !asGraphql()}>
         <label class="api-label" for={`api-body-${taskId}`}>
           Body
-          <span class="fine"> {operation()?.body?.kind ?? ''}</span>
+          <span class="fine"> {asGrpc() ? 'the message, written as JSON' : (operation()?.body?.kind ?? '')}</span>
         </label>
         <textarea
           id={`api-body-${taskId}`}
@@ -949,17 +966,17 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
           <section class="api-answer" aria-label="Answer">
             <div class="api-answer-head">
               <span class="tag mono" data-tone={answerTone(got())}>
-                {got().status} {got().reason}
+                {statusWords(got())}
                 {(got().errors ?? []).length > 0 ? `, ${errorsWords(got().errors!)}` : ''}
               </span>
               <span class="fine">
                 {(got().runs ?? []).length > 1 ? runsWords(got().runs!) : tookWords(got().took)} ·{' '}
                 {sizeWords(got().size)}
-                {got().cut ? ', the start of it' : ''}
+                {streamWords(got()) ? ` · ${streamWords(got())}` : got().cut ? ', the start of it' : ''}
               </span>
               <Show when={(got().statuses ?? []).length > 1}>
                 <span class="tag" data-tone="refused">
-                  statuses {got().statuses!.join(', ')}
+                  statuses {statusesWords(got())}
                 </span>
               </Show>
               <span class="grow" />
@@ -979,6 +996,13 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                   </ul>
                 </span>
               </div>
+            </Show>
+            <Show when={grpcFailure(got())}>
+              {(words) => (
+                <p class="banner danger api-errors" role="alert">
+                  <span class="grow">{words()}</span>
+                </p>
+              )}
             </Show>
             <Show when={deployedLine()}>{(line) => <p class="fine api-deployed">{line()}</p>}</Show>
             <Show when={traced()}>
@@ -1043,7 +1067,15 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
               when={got().kind !== 'binary'}
               fallback={<p class="soft">The answer is {sizeWords(got().size)} that are not text.</p>}
             >
-              <Show when={got().body !== ''} fallback={<p class="soft">The answer has no body.</p>}>
+              <Show
+                when={got().body !== ''}
+                fallback={
+                  // An answer of gRPC that failed has said all it has to say above.
+                  <Show when={!grpcFailure(got())}>
+                    <p class="soft">{got().grpc ? 'The answer has no message.' : 'The answer has no body.'}</p>
+                  </Show>
+                }
+              >
                 <pre class="api-body mono" tabindex="0" aria-label="Body of the answer">
                   {shownBody(got())}
                 </pre>
@@ -1133,7 +1165,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
             id={`api-spec-${taskId}`}
             class="field mono"
             spellcheck={false}
-            placeholder="found by itself: openapi.json in the project, /openapi.json or /graphql on the service"
+            placeholder="found by itself: openapi.json in the project, /openapi.json or /graphql on the service, or the reflection of gRPC"
             value={specAt()}
             onInput={(event) => setSpecAt(event.currentTarget.value)}
           />
