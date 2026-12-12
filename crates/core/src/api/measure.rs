@@ -667,6 +667,7 @@ mod tests {
             bytes: body.as_bytes().to_vec(),
             cut: false,
             took: Duration::from_millis(3),
+            grpc: None,
         };
         side.take(got, &mut 0);
         side
@@ -680,6 +681,7 @@ mod tests {
             bytes: body.as_bytes().to_vec(),
             cut: false,
             took: Duration::from_millis(4),
+            grpc: None,
         };
         side.take(got, &mut 0);
     }
@@ -733,8 +735,15 @@ mod tests {
     #[test]
     fn an_answer_too_long_to_hold_is_said_not_to_have_been_compared() {
         let mut long = Side::default();
-        let got =
-            Got { status: 200, reason: "", headers: Vec::new(), bytes: vec![b'x'; 8], cut: true, took: Duration::ZERO };
+        let got = Got {
+            status: 200,
+            reason: "",
+            headers: Vec::new(),
+            bytes: vec![b'x'; 8],
+            cut: true,
+            took: Duration::ZERO,
+            grpc: None,
+        };
         long.take(got, &mut 0);
         let found = compare(&long, &side(200, "x"), &[]);
         assert_eq!(found.answers, "unknown");

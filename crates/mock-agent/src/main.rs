@@ -40,7 +40,9 @@
 //!
 //! Started with `--lsp`, the same program is a practice language server instead: see `lsp.rs`.
 //! Started with `--terminal`, it is an agent that speaks no protocol and talks in a terminal: see `terminal.rs`.
+//! Started as `ae-mock-agent grpc`, it is no agent at all but a practice service that speaks gRPC: see `grpc.rs`.
 
+mod grpc;
 mod lsp;
 mod terminal;
 
@@ -285,6 +287,10 @@ fn main() {
     }
     if std::env::args().any(|arg| arg == "--terminal") {
         return terminal::run();
+    }
+    // `ae-mock-agent grpc` is not an agent at all: it is a practice service that speaks gRPC.
+    if std::env::args().nth(1).as_deref() == Some("grpc") {
+        return grpc::run();
     }
     let delay_ms = std::env::var("AE_MOCK_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(35);
 

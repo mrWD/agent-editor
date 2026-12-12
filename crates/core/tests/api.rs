@@ -489,7 +489,7 @@ async fn the_path_of_graphql_can_be_given_and_a_service_that_keeps_its_schema_to
     assert_eq!(unfound["source"], Value::Null);
     let note = unfound["note"].as_str().unwrap();
     assert!(note.contains("gave no description of its API"), "{note}");
-    assert!(note.ends_with("and for a schema of GraphQL at /graphql."), "{note}");
+    assert!(note.ends_with("for a schema of GraphQL at /graphql, and by the reflection of gRPC."), "{note}");
     asked(&state, "api.set", json!({ "taskId": task_id, "spec": "/api/query" })).await.unwrap();
     let found = asked(&state, "api.get", json!({ "taskId": task_id, "guess": [aside] })).await.unwrap();
     assert_eq!(found["source"], json!({ "kind": "graphql", "where": "/api/query" }));

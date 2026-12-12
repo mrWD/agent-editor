@@ -15,7 +15,9 @@
 //!
 //! A service that gives no such description may speak GraphQL: it is then
 //! asked for its schema in its own language, at `/graphql`, and the list is
-//! made of that (see `graphql`).
+//! made of that (see `graphql`). And one that answers neither may speak
+//! gRPC: it is asked what it offers by the reflection of gRPC, and the list is
+//! made of its methods (see `grpc`).
 //!
 //! The description of the base is found the same way: the same file as it was
 //! where the task's branch started, or a service that runs the base branch,
@@ -50,6 +52,7 @@ pub mod budget;
 pub mod contract;
 pub mod described;
 pub mod graphql;
+pub mod grpc;
 pub mod measure;
 pub mod otlp;
 pub mod profile;
@@ -63,6 +66,7 @@ use crate::server::AppState;
 use crate::tasks::Manager;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -143,6 +147,8 @@ enum Source {
     Service(String),
     /// The running service, asked for its schema in GraphQL at this path.
     Graphql(String),
+    /// The running service, asked what it offers by the reflection of gRPC, under this name of the protocol.
+    Grpc(&'static str),
 }
 
 impl Source {
@@ -151,6 +157,7 @@ impl Source {
             Source::File(path) => json!({ "kind": "file", "where": path }),
             Source::Service(path) => json!({ "kind": "service", "where": path }),
             Source::Graphql(path) => json!({ "kind": "graphql", "where": path }),
+            Source::Grpc(reflection) => json!({ "kind": "grpc", "where": reflection }),
         }
     }
 }
@@ -250,26 +257,49 @@ enum Said {
     Schema(String, graphql::Schema),
     /// GraphQL is spoken at this path, and the schema was not given. With what the service said.
     Refused(String, String),
+    /// What a service of gRPC offers, as its reflection gave it.
+    Methods(grpc::Offered),
+    /// gRPC is spoken, and the question of reflection was not answered. With what the service said.
+    Mute(String),
     Nothing,
 }
 
-/// Asks a running service what it offers: for a description first, then for a schema of GraphQL.
-/// `Err` when nothing answers at the address, or not in time.
+/// Asks a running service what it offers: for a description first, then for a schema of GraphQL,
+/// then by the reflection of gRPC. `Err` when nothing answers at the address, or not in time.
 fn from_running(origin: &str, path: Option<&str>, headers: &[(String, String)], follow: bool) -> Result<Said> {
-    if let Some((path, spec)) = from_service(origin, path, headers, follow)? {
-        return Ok(Said::Described(path, spec));
+    let in_http = || -> Result<Said> {
+        if let Some((path, spec)) = from_service(origin, path, headers, follow)? {
+            return Ok(Said::Described(path, spec));
+        }
+        Ok(match graphql::from_service(origin, path, headers, follow)? {
+            graphql::Found::Schema(path, schema) => Said::Schema(path, schema),
+            graphql::Found::Refused(path, why) => Said::Refused(path, why),
+            graphql::Found::Nothing => Said::Nothing,
+        })
+    };
+    let said = in_http();
+    // A service of gRPC speaks HTTP/2 alone: asked the way the two above are asked, it hangs up,
+    // which reads as nothing being there, or says it knows no such path.
+    let unanswered = match &said {
+        Ok(Said::Nothing) => true,
+        Err(why) => !why.is::<TooSlow>(),
+        Ok(_) => false,
+    };
+    if unanswered {
+        match grpc::from_service(origin, headers) {
+            grpc::Found::Offered(offered) => return Ok(Said::Methods(offered)),
+            grpc::Found::Mute(why) => return Ok(Said::Mute(why)),
+            grpc::Found::Nothing => {}
+        }
     }
-    Ok(match graphql::from_service(origin, path, headers, follow)? {
-        graphql::Found::Schema(path, schema) => Said::Schema(path, schema),
-        graphql::Found::Refused(path, why) => Said::Refused(path, why),
-        graphql::Found::Nothing => Said::Nothing,
-    })
+    said
 }
 
 /// What the list of operations is made of.
 enum Offered {
     Described(Value),
     Schema(graphql::Schema),
+    Methods(grpc::Offered),
 }
 
 /// A path inside the task's folder, as the user may type it. Nothing that leads out of the folder.
@@ -407,15 +437,7 @@ fn of_schema(schema: &graphql::Schema, source: &Source, the_base: &str) -> Value
         match asked {
             Ok(base) => {
                 let compared = graphql::compare(&base, schema);
-                for operation in &mut operations {
-                    let mine: Vec<_> = compared.changes.iter().filter(|one| one.operation == operation.id).collect();
-                    operation.change = match mine.as_slice() {
-                        [only] if only.text == "It is new" => Some("new"),
-                        // A type it gives or takes changed, though nothing of its own did.
-                        [] if !compared.touches.contains_key(&operation.id) => None,
-                        _ => Some("changed"),
-                    };
-                }
+                mark(&mut operations, &compared.changes, &compared.touches);
                 contract = json!({ "against": the_base, "changes": compared.changes, "touches": compared.touches });
             }
             Err(error) => contract_note = Some(format!("{error:#}")),
@@ -432,6 +454,70 @@ fn of_schema(schema: &graphql::Schema, source: &Source, the_base: &str) -> Value
         "contract": contract,
         "contractNote": contract_note
     })
+}
+
+/// Marks the operations a comparison found new or changed. `touches` has, by operation, the types
+/// that changed among what it takes and gives: a change of a type is said once, under the type.
+fn mark(operations: &mut [spec::Operation], changes: &[contract::Change], touches: &BTreeMap<String, Vec<String>>) {
+    for operation in operations {
+        let mine: Vec<_> = changes.iter().filter(|one| one.operation == operation.id).collect();
+        operation.change = match mine.as_slice() {
+            [only] if only.text == "It is new" => Some("new"),
+            // A type it gives or takes changed, though nothing of its own did.
+            [] if !touches.contains_key(&operation.id) => None,
+            _ => Some("changed"),
+        };
+    }
+}
+
+/// What the view shows of a service that speaks gRPC: its methods, and what the task changed in
+/// them against a service that runs the base, which is asked what it offers the same way.
+fn of_methods(offered: &grpc::Offered, source: &Source, the_base: &str) -> Value {
+    let mut operations = grpc::operations(&offered.pool);
+    let mut contract_note: Option<String> = None;
+    let mut contract = Value::Null;
+    if the_base.is_empty() {
+        contract_note = Some(
+            "To see what this task changes in what the service offers, give the address of a service that runs the \
+             base branch: the project's own folder on another port."
+                .into(),
+        );
+    } else {
+        let asked = base_address(the_base).and_then(|(origin, _)| match grpc::from_service(&origin, &[]) {
+            grpc::Found::Offered(base) => Ok(base),
+            grpc::Found::Mute(why) => {
+                bail!(
+                    "The service at {the_base} speaks gRPC and did not answer the reflection question{}",
+                    in_brackets(&why)
+                )
+            }
+            grpc::Found::Nothing => bail!("Nothing answers in gRPC at {the_base}, where the base should run"),
+        });
+        match asked {
+            Ok(base) => {
+                let compared = grpc::compare(&base.pool, &offered.pool);
+                mark(&mut operations, &compared.changes, &compared.touches);
+                contract = json!({ "against": the_base, "changes": compared.changes, "touches": compared.touches });
+            }
+            Err(error) => contract_note = Some(format!("{error:#}")),
+        }
+    }
+    operations.sort_by_key(|operation| operation.change.is_none());
+    json!({
+        "source": source.shown(),
+        "title": "",
+        "version": "",
+        "prefix": "",
+        "operations": operations,
+        "note": null,
+        "contract": contract,
+        "contractNote": contract_note
+    })
+}
+
+/// " (words)", or nothing when there are no words.
+fn in_brackets(words: &str) -> String {
+    if words.is_empty() { String::new() } else { format!(" ({words})") }
 }
 
 /// Everything the API view of a task shows.
@@ -502,6 +588,19 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
                 found = Some((Source::Graphql(path), Offered::Schema(schema)));
                 break;
             }
+            Ok(Said::Methods(offered)) => {
+                address = Some(target.authority());
+                found = Some((Source::Grpc(offered.reflection), Offered::Methods(offered)));
+                break;
+            }
+            Ok(Said::Mute(why)) if note.is_none() => {
+                note = Some(format!(
+                    "The service at {} speaks gRPC and does not answer the reflection question{}, so its methods \
+                     cannot be listed. Turn reflection on in the service: files of .proto are not read yet.",
+                    target.authority(),
+                    in_brackets(&why)
+                ));
+            }
             Ok(Said::Refused(path, why)) if note.is_none() => {
                 note = Some(format!(
                     "The service at {} speaks GraphQL at {path} and did not give its schema: {why}. \
@@ -515,9 +614,10 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
                     "The service at {} gave no description of its API. It was asked at {looked}{}.",
                     target.authority(),
                     match on_service {
-                        Some(_) => ", for a description and for a schema of GraphQL".to_string(),
+                        Some(_) =>
+                            ", for a description and for a schema of GraphQL, and by the reflection of gRPC".to_string(),
                         None => format!(
-                            " and other usual paths, and for a schema of GraphQL at {}",
+                            " and other usual paths, for a schema of GraphQL at {}, and by the reflection of gRPC",
                             graphql::USUAL_PATHS[0]
                         ),
                     }
@@ -570,9 +670,13 @@ fn get(manager: &Manager, params: &Value) -> Result<Value> {
     };
     let branch = match offered {
         Offered::Described(branch) => branch,
-        // A service that speaks GraphQL has its own list and its own comparison.
-        Offered::Schema(schema) => {
-            let mut answer = of_schema(&schema, &source, &the_base);
+        // A service that speaks GraphQL or gRPC has its own list and its own comparison.
+        other => {
+            let mut answer = match &other {
+                Offered::Methods(offered) => of_methods(offered, &source, &the_base),
+                Offered::Schema(schema) => of_schema(schema, &source, &the_base),
+                Offered::Described(_) => json!({}),
+            };
             for (name, value) in [
                 ("address", json!(address)),
                 ("settings", settings),
@@ -829,6 +933,9 @@ struct Got {
     /// There was more of it than was read.
     cut: bool,
     took: Duration,
+    /// What an answer of gRPC says of itself: `status` and `reason` are then the status of gRPC,
+    /// and the bytes are its messages written as JSON.
+    grpc: Option<grpc::Said>,
 }
 
 /// Why a request got no answer.
@@ -899,6 +1006,7 @@ fn call(
         bytes,
         cut,
         took,
+        grpc: None,
     })
 }
 
@@ -947,8 +1055,12 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
     };
     // A request of GraphQL is a document and its variables: it goes by POST, as JSON.
     let asked = params.get("graphql").filter(|asked| !asked.is_null());
+    // A request of gRPC is a message written as JSON: it goes by POST over HTTP/2, as protobuf,
+    // to the path of its method.
+    let as_grpc = params.get("grpc").and_then(Value::as_bool).unwrap_or(false);
     let method = match asked {
         Some(_) => "POST".to_string(),
+        None if as_grpc => "POST".to_string(),
         None => request_method(text(params, "method")?)?,
     };
     let path = text(params, "path")?;
@@ -970,6 +1082,11 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
         let _ = manager.store().set_setting(&went_key(task_id), Some(&target.authority()));
     }
     let agent = sender(SEND_PATIENCE);
+    // The service is asked what the method takes once, however many times the request goes.
+    let mut ready = match as_grpc {
+        true => Some(grpc::ready(&target.origin(), &target.authority(), path, body, &headers)?),
+        false => None,
+    };
     let mut runs: Vec<f64> = Vec::new();
     let mut statuses: Vec<u16> = Vec::new();
     let mut last: Option<Got> = None;
@@ -991,7 +1108,11 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
         if turn == 1 {
             first_sent_at = last_sent_at;
         }
-        match call(&agent, &method, &url, &headers, body, MAX_ANSWER) {
+        let sent = match ready.as_mut() {
+            Some(ready) => ready.call(&headers),
+            None => call(&agent, &method, &url, &headers, body, MAX_ANSWER),
+        };
+        match sent {
             Ok(got) => {
                 runs.push(millis(got.took));
                 if !statuses.contains(&got.status) {
@@ -1023,7 +1144,8 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
         Err(error) if got.cut => &got.bytes[..error.valid_up_to()],
         _ => &got.bytes[..],
     };
-    let is_text = readable(&kind, whole);
+    let said = got.grpc.as_ref();
+    let is_text = said.is_some() || readable(&kind, whole);
     // An answer of GraphQL that failed says so in its body, under a status that says all is well.
     let errors = asked
         .filter(|_| !got.cut)
@@ -1035,8 +1157,9 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
         "reason": got.reason,
         "headers": got.headers,
         "body": if is_text { String::from_utf8_lossy(whole).into_owned() } else { String::new() },
-        "kind": if !is_text { "binary" } else if kind.contains("json") { "json" } else { "text" },
-        "size": got.bytes.len(),
+        "kind": if !is_text { "binary" } else if said.is_some() || kind.contains("json") { "json" } else { "text" },
+        // Of an answer of gRPC, the size is that of its messages as they came, and not as they are shown.
+        "size": said.map_or(got.bytes.len(), |said| said.size),
         "cut": got.cut,
         "took": got.took.as_millis() as u64,
         // The time of each sending, and every status that came: only when it was sent more than once.
@@ -1044,6 +1167,7 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
         "statuses": if times > 1 { json!(statuses) } else { Value::Null },
         "trace": trace,
         "errors": errors,
+        "grpc": said.map(grpc::Said::shown),
         // In microseconds since 1970: a number of that size is whole in every language.
         "at": { "from": first_sent_at, "to": last_sent_at + got.took.as_micros() as u64 },
         "sent": { "method": method, "url": url }
@@ -1106,11 +1230,16 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
 /// - `api.get { taskId, guess? }` gives the address, the operations and what the task changed.
 ///   `guess` is the addresses of the services that run, to ask when the user gave none.
 /// - `api.set { taskId, address?, spec?, base?, headers? }` keeps a choice.
-/// - `api.send { taskId, address, method, path, headers?, body?, times?, base?, graphql? }` gives the
-///   answer of the service; with `times`, the last of that many, and the time of each. With `base`,
+/// - `api.send { taskId, address, method, path, headers?, body?, times?, base?, graphql?, grpc? }` gives
+///   the answer of the service; with `times`, the last of that many, and the time of each. With `base`,
 ///   the request goes to the service that runs the base. With `graphql { query, variables? }`, the
 ///   request is one of GraphQL: it goes by `POST` with the two as its body, and `errors` in the
-///   answer has what the service said went wrong, whatever the status.
+///   answer has what the service said went wrong, whatever the status. With `grpc: true`, the
+///   request is one of gRPC: `path` is the method, `/shop.Orders/ListOrders`, `body` is the message
+///   it takes written as JSON, and the headers go as metadata. `status` and `reason` in the answer
+///   are then the status of gRPC, `5` and `NOT_FOUND`, `body` is the message that came back as
+///   JSON (the messages of a stream as a list), and `grpc` has what the service said of a status
+///   that is not `OK`, and whether a stream was left before its end.
 /// - `api.keepSet { taskId, name, was?, requests, ignore? }` keeps requests together under a name,
 ///   for the project. `was` is the name the set had, when it is given another.
 /// - `api.dropSet { taskId, name }` forgets a set.
