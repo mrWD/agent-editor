@@ -117,3 +117,61 @@ test.describe('The conversation while the agent works', () => {
     await expect(app.conversation.locator('.fold-now')).toHaveCount(0);
   });
 });
+
+test.describe('A message on its way', () => {
+  test('CV-08 a message stands in the conversation the moment it is sent, and leaves nothing when it is refused', async ({
+    app,
+    project,
+  }) => {
+    // The page talks to the core through this test, which holds a message back on its way there,
+    // as a core does that first wakes the agent and looks at the code.
+    let holding = false;
+    const held: { id: number; letThrough: () => void; refuse: (why: string) => void }[] = [];
+    await app.page.routeWebSocket(/\/ws$/, (socket) => {
+      const toCore = socket.connectToServer();
+      socket.onMessage((message) => {
+        const sent = typeof message === 'string' ? (JSON.parse(message) as { id: number; method?: string }) : null;
+        if (!holding || sent?.method !== 'tasks.prompt') return toCore.send(message);
+        held.push({
+          id: sent.id,
+          letThrough: () => toCore.send(message),
+          refuse: (why) => socket.send(JSON.stringify({ id: sent.id, error: { message: why } })),
+        });
+      });
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Explain the limiter'), folder: (await project()).dir });
+    const onItsWay = app.conversation.locator('.said-now');
+    const bubbles = app.conversation.locator('.bubble');
+    await expect(bubbles).toHaveCount(1);
+
+    // Sent, and the core has not heard of it yet: it stands at the end of the conversation all the
+    // same, the box is empty, and nobody is told it is their turn.
+    holding = true;
+    await app.messageBox.fill('And what does it answer after that?');
+    await app.sendButton.click();
+    await expect(onItsWay.locator('.bubble')).toHaveText('And what does it answer after that?');
+    await expect(onItsWay).toContainText('On its way to Practice agent.');
+    await expect(app.messageBox).toHaveValue('');
+    await expect(app.conversation.getByText('finished this turn.')).toHaveCount(0);
+    await expect.poll(() => held.length).toBe(1);
+
+    // The core takes it and says it itself: it stands there once, on its way no longer.
+    held.shift()!.letThrough();
+    await expect(onItsWay).toHaveCount(0);
+    await expect(bubbles).toHaveCount(2);
+    await expect(bubbles.last()).toHaveText('And what does it answer after that?');
+    await app.turnEnds();
+
+    // A message the core refuses leaves nothing in the conversation, and its words are back in the box.
+    await app.messageBox.fill('One more thing');
+    await app.sendButton.click();
+    await expect(onItsWay.locator('.bubble')).toHaveText('One more thing');
+    await expect.poll(() => held.length).toBe(1);
+    held.shift()!.refuse('The agent is still working. Wait for it or stop the turn.');
+    await expect(onItsWay).toHaveCount(0);
+    await expect(bubbles).toHaveCount(2);
+    await expect(app.messageBox).toHaveValue('One more thing');
+    await expect(app.conversation.getByText('The agent is still working.')).toBeVisible();
+  });
+});
