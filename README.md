@@ -279,6 +279,28 @@ things to look at, next to Web and the two devices.
   introspection turned off is said to have it off; a schema kept as a file
   (`schema.graphql`) is not read, and neither are subscriptions.
 
+  And a service that answers neither question may speak **gRPC**. It is then
+  asked what it offers by the reflection of gRPC (under its newer name,
+  `grpc.reflection.v1`, and then under the older, `v1alpha`), and every
+  method of its services is an operation, shown by the name gRPC calls it
+  by: `shop.Orders/ListOrders`. The body of a request is the **message** the
+  method takes, written as JSON and sent as protobuf: it starts with the
+  fields that are always sent standing empty, two messages down, while a
+  field that may be left out or is one of several is left for you. The
+  headers go as metadata. The answer comes back as JSON the same way, and
+  **the status of gRPC** stands where the status of HTTP stands for the
+  others: `OK`, or `NOT_FOUND` with what the service said, shown as an answer
+  that failed. A method that gives a stream is read for up to 200 messages,
+  2 MB or ten seconds, and shown as a list that says where it was left. A
+  method that takes a stream is listed and cannot be sent yet, and the tab
+  says so. Contract compares what the task's service offers with what a
+  service that runs the base branch offers: a method that is gone or new, a
+  field that is gone, moved to another number or of another kind, a value of
+  an enum. A service with reflection turned off is said to have it off:
+  files of `.proto` are not read. A request of gRPC is not kept in a set, so
+  it is not compared against the base field by field, and its time is not
+  measured in rounds; "Send 10 times" works as for the others.
+
   A change that makes a service faster has two things to show: that it is
   faster, and that it answers as before. For the first, **Send** can send a
   request 5, 10, 20 or 50 times and say the middle time and how far the times
@@ -1511,7 +1533,9 @@ views for a service against a real project in FastAPI, Django or Rails (the
 API view is tested against a server of the tests' own that describes itself
 as FastAPI does, and against one that answers the introspection query with a
 schema written for the tests in the form the GraphQL specification gives: no
-real GraphQL server was asked; the reading of migrations and the finding of jobs, on files
+real GraphQL server was asked; gRPC is tested against the practice service,
+`ae-mock-agent grpc`, a real server over HTTP/2 built with the same library
+as the client, and no server in Go, Java or Python was asked; the reading of migrations and the finding of jobs, on files
 written for the tests; a job was never put on a real Celery queue); a
 database in a real container (Docker is off on this Mac; the tests use a
 stand-in that answers as `psql` in a container would) and MySQL at all (its
