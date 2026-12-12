@@ -485,6 +485,50 @@ test.describe('Naming files in the tree', () => {
     expect(colours).not.toContain(await colourOf('README.md'));
   });
 
+  test('FL-26 the list of changed files shows what git says of each file the same way, as one list and as a tree of folders', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    // Another program changes a file that is in the last commit and makes a new one in a new folder.
+    writeFileSync(path.join(folder, 'README.md'), '# Shop\n\nChanged by hand.\n');
+    mkdirSync(path.join(folder, 'app/api'), { recursive: true });
+    writeFileSync(path.join(folder, 'app/api/wallets.py'), 'x = 1\n');
+    await app.files.getByRole('button', { name: /^Changed/ }).click();
+    // The rows of the list that is shown: the tree of all files stays behind it, out of sight.
+    const row = (name: string) =>
+      app.files.locator('.tree-row:visible', { has: app.page.getByText(name, { exact: true }) });
+    const colourOf = (name: string) =>
+      row(name)
+        .locator('.label')
+        .evaluate((label) => getComputedStyle(label).color);
+
+    // One list: the changed file and the new one, each in its colour and with its letter.
+    await expect(row('README.md')).toHaveAttribute('data-git', 'modified');
+    await expect(row('README.md').getByRole('img', { name: 'Changed since the last commit' })).toHaveText('M');
+    await expect(row('app/api/wallets.py')).toHaveAttribute('data-git', 'added');
+    await expect(row('app/api/wallets.py').getByRole('img', { name: 'New: not in the last commit' })).toHaveText('N');
+    expect(await colourOf('README.md')).not.toBe(await colourOf('app/api/wallets.py'));
+
+    // A tree: the file under its folder keeps its colour and letter, and the folder has the colour of what it holds.
+    await app.files
+      .getByRole('group', { name: 'Show the changed files as' })
+      .getByRole('button', { name: 'Tree' })
+      .click();
+    await expect(row('wallets.py')).toHaveAttribute('data-git', 'added');
+    await expect(row('wallets.py').getByRole('img', { name: 'New: not in the last commit' })).toHaveText('N');
+    await expect(row('app/api')).toHaveAttribute('data-git', 'added');
+    await expect(row('app/api').getByRole('img')).toHaveCount(0);
+    expect(await colourOf('app/api')).toBe(await colourOf('wallets.py'));
+    await app.files
+      .getByRole('group', { name: 'Show the changed files as' })
+      .getByRole('button', { name: 'List' })
+      .click();
+  });
+
   test('FL-21 the tree is as it was left: open folders are open again after Home, after Settings and after a reload', async ({
     app,
     project,

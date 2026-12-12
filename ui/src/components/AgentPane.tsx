@@ -20,6 +20,7 @@ import {
   answerPermission,
   chatsOf,
   closeChat,
+  inTask,
   isByHand,
   cancelTurn,
   sendPrompt,
@@ -38,6 +39,7 @@ import {
   type Task,
 } from '../core/store';
 import { agentForNewChat, chatAgents, frontChat, showChat, stateWord } from '../core/chats';
+import { alongInWords, doneSending, sendingIn, showSending } from '../core/sending';
 import { openInEditor, saveAll, setWork, workOf, type Quote } from '../core/work';
 import { teamOf, watchTeam } from '../core/team';
 import { createKept } from '../core/kept';
@@ -49,7 +51,7 @@ import { hideSince, sinceOf } from '../core/visits';
 import { Timeline } from '../screens/LookBack';
 import { PlanAbout, planAboutText, PlanProposals, showBlock } from '../screens/Plan';
 import { ago, Check, Chip, clock, Icon, money, Ring, RingDot, sideKeys } from './bits';
-import { fileIn, Markdown } from './Markdown';
+import { fileAt, Markdown } from './Markdown';
 import { fileItems, fileLinkAt, saidItems, stepItems } from '../menus/conversation';
 import { showMenu } from '../menus/show';
 import { isLongPaste, pastedText, toSend, type Entry } from '../core/attached';
@@ -215,6 +217,8 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   const talk = (): Task => side() ?? props.task;
   /** What the pane keeps for a conversation is kept under this: the chat's id, and the task's for the main chat. */
   const talkId = () => chatId() ?? taskId();
+  /** The message the user sent to this conversation that the core has not said yet. */
+  const onItsWay = () => sendingIn(talkId());
 
   const agent = () => agentOf(talk());
   // A task that is worked on by hand has no agent: nobody was started for it, and nobody is until
@@ -231,7 +235,13 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   const work = () => workOf(taskId());
 
   /** Shows a file of this task in the editor. Paths outside the task's folder are not links. */
-  const showFile = (path: string, line?: number) => {
+  const showFile = (named: string, line?: number) => {
+    // An agent names a file by its full path as often as from the task's folder.
+    const path = inTask(props.task.info.cwd, named);
+    if (/^([\\/]|[a-z]:[\\/])/i.test(path)) {
+      setProblem(`${baseName(path)} is not in this task’s folder, so the editor cannot open it: ${path}`);
+      return;
+    }
     const current = route();
     if (current.page !== 'task' || current.view !== 'code') go(taskHref(taskId(), 'code'));
     setTimeout(() => openInEditor(taskId(), path, line), 0);
@@ -325,7 +335,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   };
   createEffect(
     on(
-      () => [talk().lastSeq, talkId(), Boolean(workOf(props.task.info.id).editing)],
+      () => [talk().lastSeq, talkId(), Boolean(workOf(props.task.info.id).editing), Boolean(onItsWay())],
       () => {
         if (feedEl && pinnedToEnd) feedEl.scrollTop = feedEl.scrollHeight;
       },
@@ -431,9 +441,18 @@ export function AgentPane(props: { task: Task }): JSX.Element {
     pinnedToEnd = true;
     // Waking a sleeping task starts an agent first, which can take a while.
     setStarting(sessionState() === 'asleep');
+    // The message stands in the conversation at once, as one on its way: the core says it only
+    // after the files are saved, the agent is awake and the code was looked at.
+    showSending(chat ?? task, { text, pictures, things });
     void act(async () => {
-      // What was typed in the code is saved first, so the agent works on what the user sees.
-      await saveAll(task);
+      try {
+        // What was typed in the code is saved first, so the agent works on what the user sees.
+        await saveAll(task);
+      } catch (error) {
+        doneSending(chat ?? task);
+        if (instead === undefined && draft(id) === '') setDraft(typed, id);
+        throw error;
+      }
       const shown = pictures > 0 ? takePictures(task) : [];
       const along = things > 0 ? takeAttached(task) : [];
       try {
@@ -589,7 +608,9 @@ export function AgentPane(props: { task: Task }): JSX.Element {
     showMenu(event, fileItems({ path }, cwd(), { open: showFile }, gone), path);
   /** On something that was said: copy it, and what the file under the pointer offers when a link to one was clicked. */
   const saidMenu = (event: MouseEvent, what: 'message' | 'answer' | 'note', text: string) => {
-    const file = fileLinkAt(event.target, fileIn);
+    // An agent names a file by its full path as often as from the task's folder.
+    const named = fileLinkAt(event.target, fileAt);
+    const file = named && { ...named, path: inTask(cwd(), named.path) };
     showMenu(
       event,
       [...(file ? fileItems(file, cwd(), { open: showFile }) : []), ...saidItems(what, text)],
@@ -1271,7 +1292,15 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             </section>
           </Match>
           {/* An agent in a terminal says this in the line over its terminal: a card would take the terminal's room. */}
-          <Match when={sessionState() === 'idle' && !inTerminal() && talk().feed.length > 0 && !props.task.info.race}>
+          <Match
+            when={
+              sessionState() === 'idle' &&
+              !inTerminal() &&
+              talk().feed.length > 0 &&
+              !props.task.info.race &&
+              !onItsWay()
+            }
+          >
             <section class="card pinned slim">
               <h2>Your turn</h2>
               <p>{name()} finished this turn. Say what to do next.</p>
@@ -1337,6 +1366,20 @@ export function AgentPane(props: { task: Task }): JSX.Element {
 
         <div class="feed" classList={{ beside: inTerminal() }} ref={feedEl} onScroll={onScroll}>
           <For each={rows()}>{(row) => (row.kind === 'fold' ? <Fold row={row} /> : item(row.entry, row.lead))}</For>
+          {/* What the user just sent stands here at once; the core's own word takes its place when it comes. */}
+          <Show when={onItsWay()}>
+            {(message) => (
+              <div class="said-now" role="status">
+                <Show when={message().text !== ''}>
+                  <p class="bubble">{message().text}</p>
+                </Show>
+                <p class="fine sent-with">
+                  On its way to {name()}
+                  {alongInWords(message()) ? `, with ${alongInWords(message())}` : ''}.
+                </p>
+              </div>
+            )}
+          </Show>
           {/* What the user is typing in the code is said in the main chat, whose agent it stops. */}
           <Show when={!side() && work().editing}>
             {(editing) => (

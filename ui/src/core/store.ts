@@ -4,6 +4,7 @@ import { namesFrom, type AttachedName, type AttachedToSend, type Command } from 
 import { core, type CoreEvent } from './client';
 import type { ClaudeSession } from './imports';
 import { forget } from './kept';
+import { doneSending, sendingIn, showSending } from './sending';
 import { setWork } from './work';
 
 export type AgentDef = {
@@ -773,6 +774,14 @@ async function reload() {
   setState('ready', true);
 }
 
+/**
+ * True for the event with which the core says the user's message itself, so the one shown as on its
+ * way gives way to it. The end of a turn says the same in any case: nothing is on its way after it.
+ */
+function saysTheMessage(event: { type?: unknown }): boolean {
+  return event.type === 'user_message' || event.type === 'turn_end';
+}
+
 function onEvent(event: CoreEvent) {
   switch (event.event) {
     case 'link.open':
@@ -780,6 +789,7 @@ function onEvent(event: CoreEvent) {
       void reload();
       return;
     case 'task.event': {
+      if (saysTheMessage(event.data)) doneSending(event.data.taskId);
       const held = waitingForHistory.get(event.data.taskId);
       if (held) held.push(event.data);
       else applyTo(event.data.taskId, [event.data]);
@@ -787,6 +797,7 @@ function onEvent(event: CoreEvent) {
     }
     case 'chat.event': {
       const chatId = String(event.data.chatId);
+      if (saysTheMessage(event.data)) doneSending(chatId);
       const held = waitingForHistory.get(chatId);
       if (held) held.push(event.data);
       else if (state.chats[chatId]) {
@@ -1018,13 +1029,23 @@ export function sendPrompt(
   attached: AttachedToSend[] = [],
   chatId: string | null = null,
 ) {
-  return core.request(chatId ? 'chats.prompt' : 'tasks.prompt', {
-    taskId,
-    ...(chatId ? { chatId } : {}),
-    text,
-    ...(images.length > 0 ? { images } : {}),
-    ...(attached.length > 0 ? { attached } : {}),
-  });
+  // The conversation shows the message from now on: the core says it only when the agent is awake
+  // and the code was looked at, which can take seconds. Whoever sent it may have shown it already.
+  const talk = chatId ?? taskId;
+  if (!sendingIn(talk)) showSending(talk, { text, pictures: images.length, things: attached.length });
+  return core
+    .request(chatId ? 'chats.prompt' : 'tasks.prompt', {
+      taskId,
+      ...(chatId ? { chatId } : {}),
+      text,
+      ...(images.length > 0 ? { images } : {}),
+      ...(attached.length > 0 ? { attached } : {}),
+    })
+    .catch((error: unknown) => {
+      // A message that was refused leaves nothing in the conversation.
+      doneSending(talk);
+      throw error;
+    });
 }
 
 /** Where the core serves a file or a text that was sent along with a message. */

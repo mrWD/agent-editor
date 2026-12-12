@@ -10,6 +10,7 @@
 //!   really changes one file in the session's folder. The file is the one the
 //!   prompt names, else `src/middleware/rateLimit.ts`, else a new `NOTES.md`;
 //! - if the prompt asks for "markdown": an answer with a heading, a list, code and a link;
+//! - if the prompt asks for "full paths": an answer that links a file of the task by its whole path, and one outside it;
 //! - if the prompt asks for a "commit message": a subject line, an empty line and a reason;
 //! - if the prompt asks to end with a "VERDICT:" line: a short review and that line, and nothing is edited;
 //! - if the prompt says "leave a note", "read the notes", "list the tasks" or "report a problem": the
@@ -912,6 +913,12 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
             .to_string()
     } else if flow {
         flow_answer(&folder)
+    } else if last_paragraph(&text).to_lowercase().contains("full paths") {
+        // Some agents link a file by its whole path, with the line after a colon; one of these is not in the task at all.
+        format!(
+            "The limit is set in [rateLimit.ts]({}/{DEMO_FILE}:3), and names are looked up in [the hosts file](/etc/hosts).",
+            folder.display()
+        )
     } else if last_paragraph(&text).to_lowercase().contains("markdown") {
         MARKDOWN_ANSWER.to_string()
     } else if !edit {

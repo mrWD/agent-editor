@@ -1183,6 +1183,8 @@ function ChangedList(props: {
   onOpen: (path: string) => void;
   onPutBack: (path: string) => void;
   review: FileReviewing;
+  /** What git says of each file and folder since the last commit, as in the tree of all files. */
+  marks: GitMarks;
 }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
   const taskId = props.task.info.id;
@@ -1239,6 +1241,7 @@ function ChangedList(props: {
       <button
         type="button"
         class="tree-row"
+        data-git={props.marks.files.get(file.path)}
         style={{ 'padding-left': indent(depth) }}
         aria-current={file.path === props.current ? 'true' : undefined}
         onClick={() => props.onOpen(file.path)}
@@ -1252,6 +1255,14 @@ function ChangedList(props: {
         <span class="label" title={file.path}>
           {name}
         </span>
+        {/* What git says of the file is in the colour of its name; the letter says it without colour. */}
+        <Show when={props.marks.files.get(file.path)}>
+          {(mark) => (
+            <span class="git-letter" role="img" aria-label={MARK_WORDS[mark()].says} title={MARK_WORDS[mark()].says}>
+              {MARK_WORDS[mark()].letter}
+            </span>
+          )}
+        </Show>
         <ChangeBadges review={file} task={props.task} />
       </button>
     </Show>
@@ -1266,6 +1277,7 @@ function ChangedList(props: {
             <button
               type="button"
               class="tree-row"
+              data-git={props.marks.folders.get(node.path)}
               style={{ 'padding-left': indent(depth) }}
               aria-expanded={!folded().has(node.path)}
               title={node.path}
@@ -2970,6 +2982,7 @@ function CodeView(props: {
             onOpen={(path) => void open(path)}
             onPutBack={(path) => void undo(path)}
             review={reviewing}
+            marks={treeMarks()}
           />
         </Show>
         <Show when={listing() === 'search'}>

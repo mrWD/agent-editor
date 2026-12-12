@@ -14,6 +14,20 @@
 //! process groups: a server that was sent to the background keeps its group
 //! when it loses its parent.
 //!
+//! That is not enough for what an agent leaves behind. Claude Code runs every command in a
+//! session and a group of its own, so a server it sends to the background is in a group the
+//! tree no longer reaches once the shell that started it is gone, and its parent is the
+//! system. Everything the editor starts for a task therefore carries the task's id in its
+//! environment (`MARK`), which whatever it starts inherits, however it is started. A process
+//! with a task's mark that is in none of the task's trees is counted with the task all the
+//! same. The environment of a process is read once, when the process is first seen, and only
+//! the mark is taken from it.
+//!
+//! macOS does not show the environment of the programs it ships itself (`/bin/sh`, `sleep`,
+//! `make`). For those the groups help: a group that was seen in a task's tree stays the task's
+//! for as long as anything is in it, so what such a shell left behind is found when the shell
+//! was there at one look at least.
+//!
 //! Memory is asked about in the same breath: how much of the computer's memory
 //! is taken (what is neither free nor given up at once when asked for: on
 //! macOS the free and the inactive pages count as there to have, on Linux
@@ -35,6 +49,9 @@ pub struct Proc {
     pub pid: u32,
     pub parent: u32,
     pub group: u32,
+    /// When it started, as the system counts it. Only ever compared with itself: two processes
+    /// with one number and different starts are different processes.
+    pub started: u64,
     /// Processor seconds it has used itself since it started. `None` when the system does not
     /// say: a process of another user.
     pub own: Option<f64>,
@@ -42,6 +59,46 @@ pub struct Proc {
     pub ended: Option<f64>,
     /// What it holds in memory, in bytes, when the system says.
     pub memory: Option<u64>,
+}
+
+/// The name of the variable in which everything the editor starts for a task carries the task's id.
+pub const MARK: &str = "AE_TASK";
+
+/// What a task's processes are called that are in none of its trees any more.
+pub const LEFT: &str = "what it left running in the background";
+
+/// The task a list of `NAME=value` entries is marked for. A mark is an id: short, and of
+/// letters, digits, `-` and `_` alone. Anything else is not one.
+fn mark_among<'a>(entries: impl Iterator<Item = &'a [u8]>) -> Option<String> {
+    let prefix = format!("{MARK}=");
+    let mut entries = entries;
+    // The first one counts, as it does for the program itself.
+    let value = entries.find_map(|entry| entry.strip_prefix(prefix.as_bytes()))?;
+    let fine = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'-' || *byte == b'_';
+    (!value.is_empty() && value.len() <= 80 && value.iter().all(fine))
+        .then(|| String::from_utf8_lossy(value).into_owned())
+}
+
+/// The mark in what Linux keeps as `/proc/<pid>/environ`: the entries, each ended by a zero.
+#[cfg(any(target_os = "linux", test))]
+fn mark_in_environ(environ: &[u8]) -> Option<String> {
+    mark_among(environ.split(|byte| *byte == 0))
+}
+
+/// The mark in what macOS answers to `KERN_PROCARGS2`: the number of arguments, the path of the
+/// program, zeroes up to a word's edge, the arguments, then the environment, each ended by a zero.
+#[cfg(any(target_os = "macos", test))]
+fn mark_in_procargs(answer: &[u8]) -> Option<String> {
+    let count = i32::from_ne_bytes(answer.get(..4)?.try_into().ok()?);
+    let mut rest = answer.get(4..)?;
+    // The path, and the zeroes after it.
+    rest = rest.get(rest.iter().position(|byte| *byte == 0)?..)?;
+    rest = rest.get(rest.iter().position(|byte| *byte != 0)?..)?;
+    for _ in 0..count.max(0) {
+        rest = rest.get(rest.iter().position(|byte| *byte == 0)? + 1..)?;
+    }
+    // The environment ends at the first empty entry.
+    mark_among(rest.split(|byte| *byte == 0).take_while(|entry| !entry.is_empty()))
 }
 
 /// Something the editor started for a task: the process at the head of a tree, and what it is called.
@@ -143,6 +200,7 @@ fn stat_line(text: &str, ticks_a_second: f64, page: u64) -> Option<Proc> {
         pid,
         parent: rest.get(1)?.parse().ok()?,
         group: rest.get(2)?.parse().ok()?,
+        started: number(19).unwrap_or(0),
         own: seconds(11, 12),
         ended: seconds(13, 14),
         // The pages it has in memory right now.
@@ -269,10 +327,39 @@ mod system {
             pid: pid as u32,
             parent: info.pbi_ppid,
             group: info.pbi_pgid,
+            started: info.pbi_start_tvsec.wrapping_mul(1_000_000).wrapping_add(info.pbi_start_tvusec),
             own: seconds(used.ri_user_time, used.ri_system_time),
             ended: seconds(used.ri_child_user_time, used.ri_child_system_time),
             memory: known.then_some(used.ri_phys_footprint),
         })
+    }
+
+    /// The task a process is marked for, read from its environment. `None` for a process of
+    /// another user, for one that is gone, and for one without a mark.
+    pub fn mark(pid: u32) -> Option<String> {
+        static LONGEST: OnceLock<usize> = OnceLock::new();
+        // The system says how long the arguments and the environment of a process can be together.
+        let longest = *LONGEST.get_or_init(|| {
+            let mut most: libc::c_int = 0;
+            let mut size = size_of::<libc::c_int>();
+            let mut name = [libc::CTL_KERN, libc::KERN_ARGMAX];
+            // SAFETY: the name is two numbers long, and the buffer is the one number `size` says it is.
+            let read = unsafe {
+                libc::sysctl(name.as_mut_ptr(), 2, (&raw mut most).cast(), &raw mut size, std::ptr::null_mut(), 0)
+            };
+            if read == 0 && most > 0 { most as usize } else { 1 << 20 }
+        });
+        let mut answer = vec![0u8; longest];
+        let mut size = answer.len();
+        let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+        // SAFETY: the name is three numbers long, the buffer is `size` bytes long, and no more than that is written.
+        let read = unsafe {
+            libc::sysctl(name.as_mut_ptr(), 3, answer.as_mut_ptr().cast(), &raw mut size, std::ptr::null_mut(), 0)
+        };
+        if read != 0 {
+            return None;
+        }
+        super::mark_in_procargs(answer.get(..size)?)
     }
 }
 
@@ -308,6 +395,12 @@ mod system {
             })
             .collect()
     }
+
+    /// The task a process is marked for, read from its environment. `None` for a process of
+    /// another user, for one that is gone, and for one without a mark.
+    pub fn mark(pid: u32) -> Option<String> {
+        super::mark_in_environ(&std::fs::read(format!("/proc/{pid}/environ")).ok()?)
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -324,6 +417,10 @@ mod system {
 
     pub fn processes() -> Vec<Proc> {
         vec![]
+    }
+
+    pub fn mark(_pid: u32) -> Option<String> {
+        None
     }
 }
 
@@ -434,6 +531,18 @@ fn tree(table: &[Proc], root: u32, not: u32) -> Vec<usize> {
     found
 }
 
+/// A list of named amounts with each name once: amounts of one name are added up, in the order the names came.
+fn summed<T: Copy + std::ops::AddAssign>(parts: Vec<(String, T)>) -> Vec<(String, T)> {
+    let mut once: Vec<(String, T)> = Vec::with_capacity(parts.len());
+    for (name, amount) in parts {
+        match once.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, sum)) => *sum += amount,
+            None => once.push((name, amount)),
+        }
+    }
+    once
+}
+
 /// Remembers the last look, so the next one can say what happened in between.
 #[derive(Default)]
 pub struct Probe {
@@ -443,6 +552,10 @@ pub struct Probe {
     trees: HashMap<(String, u32), f64>,
     /// What each process had used itself at the last look.
     own: HashMap<u32, f64>,
+    /// The task each process is marked for, with when the process started: its environment is read once.
+    marks: HashMap<u32, (u64, Option<String>)>,
+    /// The groups that were in each task's trees at the last look.
+    groups: HashMap<String, HashSet<u32>>,
     /// How many looks there were, and what the last question about the power said.
     looks: u32,
     on_battery: Option<bool>,
@@ -457,7 +570,8 @@ impl Probe {
         let now = Instant::now();
         let busy = self.ticks.replace(ticks).and_then(|earlier| ticks.busy_since(&earlier));
         let seconds = self.at.replace(now).map(|earlier| now.duration_since(earlier).as_secs_f64());
-        let tasks = self.shares(&table, roots, seconds.map(|seconds| seconds * processors()));
+        let marked = self.marked(&table, system::mark);
+        let tasks = self.shares(&table, roots, &marked, seconds.map(|seconds| seconds * processors()));
         // What it draws its power from is asked now and then: it changes when a plug is pulled.
         if self.looks.is_multiple_of(POWER_EVERY) {
             self.on_battery = on_battery();
@@ -466,23 +580,74 @@ impl Probe {
         Some(Measured { busy: busy?, tasks, memory: system::memory(), docker: None, on_battery: self.on_battery })
     }
 
+    /// The task each process is marked for. `read` asks the system about one process, and is asked
+    /// once for each: a process that was there at the last look is remembered, as long as it is
+    /// the same process and not a new one that was given its number.
+    fn marked(&mut self, table: &[Proc], read: impl Fn(u32) -> Option<String>) -> HashMap<u32, String> {
+        let mut marks = HashMap::with_capacity(table.len());
+        for process in table {
+            let known = self.marks.remove(&process.pid).filter(|(started, _)| *started == process.started);
+            // A process of another user says nothing of how much it used, and nothing of its environment either.
+            let mark = known.map_or_else(|| process.own.and_then(|_| read(process.pid)), |(_, mark)| mark);
+            marks.insert(process.pid, (process.started, mark));
+        }
+        self.marks = marks;
+        self.marks.iter().filter_map(|(pid, (_, mark))| Some((*pid, mark.clone()?))).collect()
+    }
+
     /// What each task's trees used since the last look, as shares of `capacity`: the processor
     /// seconds all processors together had in that time. Without a capacity (the first look) every
-    /// share is zero, and the look only notes where each tree stands.
+    /// share is zero, and the look only notes where each tree stands. `marked` says which task a
+    /// process carries the mark of: what has a task's mark and is in none of its trees is a tree
+    /// of the task all the same, called `LEFT`.
     fn shares(
         &mut self,
         table: &[Proc],
         roots: &HashMap<String, Vec<Root>>,
+        marked: &HashMap<u32, String>,
         capacity: Option<f64>,
     ) -> HashMap<String, TaskUse> {
         let own_group = table.iter().find(|process| process.pid == std::process::id()).map_or(0, |me| me.group);
         let share = |seconds: f64| capacity.filter(|all| *all > 0.0).map_or(0.0, |all| (seconds / all).min(1.0));
         let mut tasks = HashMap::new();
         let mut trees_now = HashMap::new();
-        for (task_id, task_roots) in roots {
+        let mut groups_now = HashMap::new();
+        // A task whose agent sleeps has no tree, and may still have left something running.
+        let mut task_ids: Vec<&String> = roots.keys().chain(marked.values()).collect();
+        task_ids.sort_unstable();
+        task_ids.dedup();
+        for task_id in task_ids {
             let mut used = TaskUse::default();
             let mut counted: HashSet<u32> = HashSet::new();
-            for root in task_roots {
+            let mut heads: Vec<Root> = roots.get(task_id).cloned().unwrap_or_default();
+            let given = heads.len();
+            let mut at = 0;
+            loop {
+                if at == given {
+                    // The trees are counted. What else carries the task's mark was started by one of
+                    // them and has left it: each such process that was not started by another is a head.
+                    // So is what sits in a group that was in one of the trees a look ago.
+                    let groups = self.groups.get(task_id);
+                    let of_task = |process: &Proc| {
+                        marked.get(&process.pid) == Some(task_id)
+                            || (process.group != own_group
+                                && groups.is_some_and(|known| known.contains(&process.group)))
+                    };
+                    let left: HashSet<u32> = table
+                        .iter()
+                        .filter(|process| of_task(process) && !counted.contains(&process.pid))
+                        .map(|process| process.pid)
+                        .collect();
+                    let mut more: Vec<u32> = table
+                        .iter()
+                        .filter(|process| left.contains(&process.pid) && !left.contains(&process.parent))
+                        .map(|process| process.pid)
+                        .collect();
+                    more.sort_unstable();
+                    heads.extend(more.into_iter().map(|pid| Root { name: LEFT.into(), pid, agent: false }));
+                }
+                let Some(root) = heads.get(at).cloned() else { break };
+                at += 1;
                 // Two heads of one task may share processes; each process is counted once.
                 let members: Vec<Proc> = tree(table, root.pid, own_group)
                     .into_iter()
@@ -538,10 +703,24 @@ impl Probe {
                 used.all.extend(members.iter().map(|process| process.pid).filter(|pid| !spared(pid)));
             }
             used.share = used.share.min(1.0);
-            tasks.insert(task_id.clone(), used);
+            let in_trees: HashSet<u32> = table
+                .iter()
+                .filter(|process| counted.contains(&process.pid) && process.group != own_group && process.group != 0)
+                .map(|process| process.group)
+                .collect();
+            if !in_trees.is_empty() {
+                groups_now.insert(task_id.clone(), in_trees);
+            }
+            // Several things left running are one line, not one each.
+            used.parts = summed(used.parts);
+            used.memory_parts = summed(used.memory_parts);
+            if given > 0 || !used.all.is_empty() {
+                tasks.insert(task_id.clone(), used);
+            }
         }
         // Trees and processes that are gone are forgotten.
         self.trees = trees_now;
+        self.groups = groups_now;
         self.own = table.iter().filter_map(|process| Some((process.pid, process.own?))).collect();
         tasks
     }
@@ -553,7 +732,7 @@ mod tests {
 
     fn process(pid: u32, parent: u32, group: u32, own: f64, ended: f64) -> Proc {
         // Every process of these tables holds a megabyte for each of its number.
-        Proc { pid, parent, group, own: Some(own), ended: Some(ended), memory: Some(u64::from(pid) << 20) }
+        Proc { pid, parent, group, started: 1, own: Some(own), ended: Some(ended), memory: Some(u64::from(pid) << 20) }
     }
 
     fn pids(table: &[Proc], root: u32) -> Vec<u32> {
@@ -603,7 +782,7 @@ mod tests {
             process(20, 1, 20, 2.0, 0.0),
             process(30, 1, 30, 0.5, 0.0),
         ];
-        let noted = probe.shares(&first, &roots, None);
+        let noted = probe.shares(&first, &roots, &HashMap::new(), None);
         assert_eq!(noted["a"].share, 0.0, "the first look only notes where each tree stands");
 
         // Ten seconds on four processors: forty processor seconds to share.
@@ -616,7 +795,7 @@ mod tests {
             process(20, 1, 20, 2.4, 0.0),
             process(30, 1, 30, 0.5, 0.0),
         ];
-        let used = probe.shares(&second, &roots, Some(40.0));
+        let used = probe.shares(&second, &roots, &HashMap::new(), Some(40.0));
         assert!((used["a"].share - 0.25).abs() < 1e-9, "{:?}", used["a"]);
         assert_eq!(used["a"].parts.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["agent", "Terminal 1"]);
         assert!((used["b"].share - 0.01).abs() < 1e-9);
@@ -631,17 +810,170 @@ mod tests {
         // A child that has ended and is not yet with its parent: the tree's total dips. Nothing is negative,
         // and nothing is counted twice when the total is back.
         let dip = [process(10, 1, 10, 1.2, 0.0), process(11, 10, 10, 5.0, 106.0), process(20, 1, 20, 2.4, 0.0)];
-        assert_eq!(probe.shares(&dip, &roots, Some(40.0))["a"].share, 0.0);
+        assert_eq!(probe.shares(&dip, &roots, &HashMap::new(), Some(40.0))["a"].share, 0.0);
         let back = [process(10, 1, 10, 1.2, 0.0), process(11, 10, 10, 5.0, 109.8), process(20, 1, 20, 2.4, 0.0)];
-        assert_eq!(probe.shares(&back, &roots, Some(40.0))["a"].share, 0.0);
+        assert_eq!(probe.shares(&back, &roots, &HashMap::new(), Some(40.0))["a"].share, 0.0);
+    }
+
+    #[test]
+    fn what_a_task_left_running_outside_its_trees_is_counted_by_its_mark() {
+        let roots = HashMap::from([("a".to_string(), vec![Root { name: "agent".into(), pid: 10, agent: true }])]);
+        let mark = |pid: u32, task: &str| (pid, task.to_string());
+        // The agent and a command of it; a benchmark with a worker and a server, both started by
+        // shells of the agent that are gone, each in the group of its shell; something task b left
+        // running, whose agent sleeps; and somebody else's program, which has no mark.
+        let marked =
+            HashMap::from([mark(10, "a"), mark(12, "a"), mark(40, "a"), mark(41, "a"), mark(45, "a"), mark(50, "b")]);
+        let table = |command: f64, worker: f64, server: f64, of_b: f64, other: f64| {
+            [
+                process(1, 0, 1, 0.0, 0.0),
+                process(10, 1, 10, 1.0, 0.0),
+                process(12, 10, 12, command, 0.0),
+                process(40, 1, 39, 0.0, 0.0),
+                process(41, 40, 39, worker, 0.0),
+                process(45, 1, 44, server, 0.0),
+                process(50, 1, 49, of_b, 0.0),
+                process(60, 1, 60, other, 0.0),
+            ]
+        };
+        let mut probe = Probe::default();
+        probe.shares(&table(0.0, 0.0, 0.0, 0.0, 0.0), &roots, &marked, None);
+        let used = probe.shares(&table(0.4, 8.0, 4.0, 2.0, 20.0), &roots, &marked, Some(40.0));
+
+        // The command is in the agent's tree; the benchmark and the server are not, and are the task's all the same.
+        assert!((used["a"].share - 0.31).abs() < 1e-9, "{:?}", used["a"]);
+        let parts: Vec<(&str, i64)> =
+            used["a"].parts.iter().map(|(name, part)| (name.as_str(), (part * 1000.0).round() as i64)).collect();
+        assert_eq!(parts, [("agent", 10), (LEFT, 300)], "what was left running is one line, however many it is");
+        // All of it can be slowed down and put back, the worker with the benchmark that started it.
+        assert_eq!(used["a"].hot, vec![12, 40, 41, 45]);
+        assert_eq!(used["a"].all, vec![12, 40, 41, 45]);
+        assert_eq!(used["a"].memory, (10 + 12 + 40 + 41 + 45) << 20);
+
+        // A task without an agent has no tree, and what it left running is still its own.
+        assert!((used["b"].share - 0.05).abs() < 1e-9, "{:?}", used["b"]);
+        assert_eq!(used["b"].all, vec![50]);
+        // A program the system ships shows no mark. Its group does: the shell that started it was in the
+        // agent's tree at the last look, so what is left in that group is the task's at this one.
+        let mut probe_of_groups = Probe::default();
+        let with_shell = [process(1, 0, 1, 0.0, 0.0), process(10, 1, 10, 1.0, 0.0), process(30, 10, 30, 0.0, 0.0)];
+        probe_of_groups.shares(&with_shell, &roots, &HashMap::new(), None);
+        let shell_gone = [process(1, 0, 1, 0.0, 0.0), process(10, 1, 10, 1.0, 0.0), process(31, 1, 30, 4.0, 0.0)];
+        let found = probe_of_groups.shares(&shell_gone, &roots, &HashMap::new(), Some(40.0));
+        assert_eq!(found["a"].all, vec![31]);
+        // It is seen for the first time, so what it used is known from the next look on, and its group is kept.
+        let later = [process(1, 0, 1, 0.0, 0.0), process(10, 1, 10, 1.0, 0.0), process(31, 1, 30, 8.0, 0.0)];
+        let found = probe_of_groups.shares(&later, &roots, &HashMap::new(), Some(40.0));
+        assert!((found["a"].share - 0.1).abs() < 1e-9, "{:?}", found["a"]);
+
+        // A program without a mark is nobody's, and a mark alone makes no task out of nothing.
+        assert_eq!(used.len(), 2);
+        assert!(!probe.shares(&table(0.4, 8.0, 4.0, 2.0, 20.0), &roots, &HashMap::new(), Some(40.0)).contains_key("b"));
+    }
+
+    #[test]
+    fn the_mark_of_a_process_is_read_once_and_again_for_a_new_process_with_its_number() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = |pid: u32| {
+            asked.borrow_mut().push(pid);
+            (pid == 40).then(|| "a".to_string())
+        };
+        let mut probe = Probe::default();
+        let mut other_user = process(70, 1, 70, 0.0, 0.0);
+        other_user.own = None;
+        let table = [process(10, 1, 10, 0.0, 0.0), process(40, 1, 39, 0.0, 0.0), other_user];
+        assert_eq!(probe.marked(&table, read), HashMap::from([(40, "a".to_string())]));
+        // A process of another user says nothing about itself and is not asked.
+        asked.borrow_mut().sort_unstable();
+        assert_eq!(*asked.borrow(), [10, 40]);
+
+        // The same processes at the next look: nothing is read again, and the mark is still known.
+        asked.borrow_mut().clear();
+        assert_eq!(probe.marked(&table, read), HashMap::from([(40, "a".to_string())]));
+        assert!(asked.borrow().is_empty());
+
+        // Process 10 ended and another one was given its number: that one is asked.
+        let mut again = process(10, 1, 10, 0.0, 0.0);
+        again.started = 2;
+        assert_eq!(probe.marked(&[again, process(40, 1, 39, 0.0, 0.0)], read).len(), 1);
+        assert_eq!(*asked.borrow(), [10]);
+    }
+
+    #[test]
+    fn the_mark_is_found_in_what_each_system_says_of_a_process() {
+        // Linux: the entries of the environment, each ended by a zero.
+        assert_eq!(mark_in_environ(b"PATH=/usr/bin\0AE_TASK=7c9e-1f\0HOME=/home/me\0"), Some("7c9e-1f".to_string()));
+        assert_eq!(mark_in_environ(b"PATH=/usr/bin\0NOT_AE_TASK=x\0"), None);
+        assert_eq!(mark_in_environ(b""), None);
+        // What is not an id is not a mark: nothing a program wrote there is taken for a task.
+        assert_eq!(mark_in_environ(b"AE_TASK=\0"), None);
+        assert_eq!(mark_in_environ(b"AE_TASK=../../etc\0"), None);
+        assert_eq!(mark_in_environ(format!("AE_TASK={}\0", "a".repeat(81)).as_bytes()), None);
+
+        // macOS: the number of arguments, the path, zeroes, the arguments, then the environment.
+        let mut answer = 2i32.to_ne_bytes().to_vec();
+        answer.extend_from_slice(
+            b"/usr/bin/python3\0\0\0\0python3\0AE_TASK=an-argument\0PATH=/usr/bin\0AE_TASK=7c9e-1f\0\0\0",
+        );
+        assert_eq!(
+            mark_in_procargs(&answer),
+            Some("7c9e-1f".to_string()),
+            "an argument that looks like the mark is not it"
+        );
+        let mut none = 1i32.to_ne_bytes().to_vec();
+        none.extend_from_slice(b"/bin/sh\0sh\0PATH=/usr/bin\0\0AE_TASK=after-the-end\0");
+        assert_eq!(mark_in_procargs(&none), None);
+        assert_eq!(mark_in_procargs(b"\x01"), None, "an answer cut short");
+    }
+
+    /// Stands in for a program an agent leaves running: it waits and does nothing. Run only by the test below.
+    #[test]
+    #[ignore = "a program for another test to start"]
+    fn a_program_that_only_waits() {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+
+    /// Asks the real system: a shell with the mark in its environment sends a program to the
+    /// background and ends, as an agent's command does. The program's parent is the system
+    /// then, and the mark is still read from it. The program is this test binary itself:
+    /// macOS does not show the environment of the programs it ships, such as `sleep`.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn this_system_says_the_mark_of_a_process_that_lost_its_parent() {
+        let waits = r#""$TEST_BINARY" --ignored --exact load::measure::tests::a_program_that_only_waits >/dev/null 2>&1 & echo $!"#;
+        let said = std::process::Command::new("sh")
+            .args(["-c", waits])
+            .env("TEST_BINARY", std::env::current_exe().unwrap())
+            .env(MARK, "the-mark-of-this-test")
+            .output()
+            .unwrap();
+        let pid: u32 = String::from_utf8_lossy(&said.stdout).trim().parse().unwrap();
+        // The shell is gone; the program may need a moment to become itself.
+        let mut mark = None;
+        for _ in 0..50 {
+            mark = system::mark(pid);
+            if mark.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // SAFETY: only sends a signal, to the one process this test started.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        assert_eq!(mark, Some("the-mark-of-this-test".to_string()));
+        assert_eq!(system::mark(u32::MAX >> 1), None, "no such process");
     }
 
     #[test]
     fn a_terminal_that_is_busy_is_slowed_as_a_whole() {
         let roots = HashMap::from([("a".to_string(), vec![Root { name: "web".into(), pid: 30, agent: false }])]);
         let mut probe = Probe::default();
-        probe.shares(&[process(30, 1, 30, 0.0, 0.0), process(31, 30, 31, 0.0, 0.0)], &roots, None);
-        let used = probe.shares(&[process(30, 1, 30, 0.0, 0.0), process(31, 30, 31, 2.0, 0.0)], &roots, Some(40.0));
+        probe.shares(&[process(30, 1, 30, 0.0, 0.0), process(31, 30, 31, 0.0, 0.0)], &roots, &HashMap::new(), None);
+        let used = probe.shares(
+            &[process(30, 1, 30, 0.0, 0.0), process(31, 30, 31, 2.0, 0.0)],
+            &roots,
+            &HashMap::new(),
+            Some(40.0),
+        );
         // The shell too: what it starts next is then slow from its first moment.
         assert_eq!(used["a"].hot, vec![30, 31]);
     }
@@ -697,6 +1029,7 @@ mod tests {
                 pid: 4242,
                 parent: 1,
                 group: 4242,
+                started: 100,
                 own: Some(3.0),
                 ended: Some(15.0),
                 memory: Some(10 * 4096)

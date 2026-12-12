@@ -2323,6 +2323,16 @@ body.pane-resizing.rows * {
   align-self: flex-end;
   margin-top: -6px;
 }
+/* A message on its way to the agent: where it will stand, a little paler until the core says it. */
+.said-now {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: none;
+}
+.said-now .bubble {
+  opacity: 0.7;
+}
 .fine {
   font-size: 12px;
   color: var(--text-3);
