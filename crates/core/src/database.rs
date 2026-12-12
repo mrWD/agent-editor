@@ -311,6 +311,35 @@ fn databases_of(runner: &Runner, place: &Place) -> Vec<Db> {
     found
 }
 
+/// What every file of SQLite begins with.
+const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+
+/// A file anywhere in the task's folder, as a database, when it is a file of SQLite: told by how
+/// it begins, not by its name. An empty file with a name of SQLite counts too: that is a database
+/// nothing was put into yet.
+fn sqlite_file(root: &Path, name: &str) -> Option<Db> {
+    use std::io::Read;
+    let file = crate::files::resolve(root, name).ok()?;
+    if !file.is_file() {
+        return None;
+    }
+    let mut start = [0u8; 16];
+    let read = std::fs::File::open(&file).and_then(|mut opened| opened.read(&mut start)).ok()?;
+    let named = SQLITE_ENDS.iter().any(|end| name.ends_with(end));
+    if !(read == start.len() && &start == SQLITE_MAGIC || read == 0 && named) {
+        return None;
+    }
+    Some(Db {
+        id: format!("file:{name}"),
+        name: name.to_string(),
+        engine: Engine::Sqlite,
+        ready: true,
+        note: None,
+        way: Way::File(file),
+        shared: false,
+    })
+}
+
 // ----- asking a database -----
 
 /// What a query gave.
@@ -1020,6 +1049,8 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
         databases_of(runner, &place)
             .into_iter()
             .find(|db| db.id == id)
+            // A file of SQLite that is opened from the tree need not lie where databases are looked for.
+            .or_else(|| id.strip_prefix("file:").and_then(|name| sqlite_file(&place.root, name)))
             .ok_or_else(|| anyhow!("This task has no database {id}"))
     };
     match method {

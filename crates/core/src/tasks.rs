@@ -11,8 +11,15 @@
 //!
 //! An agent speaks ACP, and what follows here is about that. One that does
 //! not runs in a terminal instead: see `terminal`.
+//!
+//! A task can have more chats beside its own conversation, each with an agent
+//! of its own: see `chats`. Nothing here knows of them but the few places that
+//! must stop their agents with the task's.
 
+mod chats;
 mod terminal;
+
+pub use chats::ChatInfo;
 
 use crate::acp::{Connection, Incoming, RpcError};
 use crate::agents::{AgentDef, Registry, Speaks};
@@ -235,6 +242,8 @@ pub struct Manager {
     store: Store,
     data_dir: PathBuf,
     live: RwLock<HashMap<String, Arc<Live>>>,
+    /// The chats beside the tasks' own conversations, and their running agents.
+    chats: chats::Chats,
     /// The agents that run in a terminal because they do not speak the protocol, by task.
     seated: RwLock<HashMap<String, Arc<terminal::Seat>>>,
     /// The terminals such agents run in, lent by the server once it has them.
@@ -253,6 +262,8 @@ pub struct Manager {
     pub(crate) hand_edits: Mutex<std::collections::HashSet<String>>,
     /// The checks that were run in each task, and how they ended.
     pub checks: crate::checks::Checks,
+    /// The tests that were run in each task from the code, and how each went.
+    pub tests: crate::testrun::Tests,
     /// Where the core's own web server listens, once it does. Agents are given this address for the editor's tools.
     pub(crate) mcp_base: Mutex<Option<String>>,
     /// The keys agents call the editor's tools with, each with the task it was made for.
@@ -309,6 +320,7 @@ impl Manager {
             store,
             data_dir,
             live: RwLock::new(HashMap::new()),
+            chats: Default::default(),
             seated: RwLock::new(HashMap::new()),
             terminals: OnceLock::new(),
             terminal_quiet_ms: Default::default(),
@@ -318,6 +330,7 @@ impl Manager {
             hand_edits: Mutex::new(Default::default()),
             sentry: Default::default(),
             checks: Default::default(),
+            tests: Default::default(),
             mcp_base: Mutex::new(None),
             mcp_keys: Mutex::new(HashMap::new()),
             pictures: Mutex::new(HashMap::new()),
@@ -354,27 +367,14 @@ impl Manager {
     /// records that the task is asleep. Call once, before serving.
     pub fn recover(&self) -> Result<()> {
         for row in self.store.tasks()? {
-            let events = self.store.events(&row.id)?;
-            let mut open: Vec<String> = Vec::new();
-            let mut last_state: Option<String> = None;
-            for event in &events {
-                let request = event.get("requestId").and_then(Value::as_str);
-                match (event.get("type").and_then(Value::as_str), request) {
-                    (Some("permission_request"), Some(id)) => open.push(id.to_string()),
-                    (Some("permission_resolved"), Some(id)) => open.retain(|other| other != id),
-                    (Some("state"), _) => {
-                        last_state = event.get("state").and_then(Value::as_str).map(str::to_string);
-                    }
-                    _ => {}
-                }
-            }
+            let (open, was_awake) = left_open(&self.store.events(&row.id)?);
             for request_id in open {
                 self.emit(
                     &row.id,
                     json!({ "type": "permission_resolved", "requestId": request_id, "optionId": Value::Null }),
                 );
             }
-            if last_state.is_some_and(|state| state != "asleep") {
+            if was_awake {
                 // The last run ended without a word. The task says so, not only that it sleeps.
                 self.emit(
                     &row.id,
@@ -386,6 +386,8 @@ impl Manager {
                 self.emit(&row.id, json!({ "type": "state", "state": TaskState::Asleep }));
             }
         }
+        // The chats beside the tasks' own conversations are put right the same way.
+        self.recover_chats()?;
         // Deleted files are kept for a while, not for ever; so is what was not saved in tasks that are archived.
         self.empty_old_trash();
         self.unsaved_empty_old();
@@ -583,12 +585,16 @@ impl Manager {
     /// of a new one: the agent then remembers the conversation by itself.
     /// Returns the agent, what it sends, its answer to `initialize`, and whether
     /// the old session was picked up.
+    ///
+    /// `tools_for` is the task whose agent this is to be: it is given the editor's own tools.
+    /// There is one key to those per task, so the agent of a chat beside the task's own
+    /// conversation is started without (`None`): a key made for it would take the task's away.
     async fn start_agent(
         &self,
         agent: &AgentDef,
         cwd: &Path,
         resume: Option<&str>,
-        task_id: &str,
+        tools_for: Option<&str>,
     ) -> Result<(Arc<Live>, mpsc::UnboundedReceiver<Incoming>, Value, bool)> {
         if !cwd.is_dir() {
             bail!("The task's folder is gone: {}", cwd.display());
@@ -617,8 +623,10 @@ impl Manager {
             // The editor's own tools, for an agent that can reach a tool server by address.
             let can_reach =
                 init.pointer("/agentCapabilities/mcpCapabilities/http").and_then(Value::as_bool).unwrap_or(false);
-            let mut servers: Vec<Value> =
-                if can_reach { self.mcp_server_for(task_id).into_iter().collect() } else { vec![] };
+            let mut servers: Vec<Value> = match tools_for {
+                Some(task_id) if can_reach => self.mcp_server_for(task_id).into_iter().collect(),
+                _ => vec![],
+            };
             // Then the tool servers of the user's own, as far as this agent can reach them.
             let can_sse =
                 init.pointer("/agentCapabilities/mcpCapabilities/sse").and_then(Value::as_bool).unwrap_or(false);
@@ -969,7 +977,7 @@ impl Manager {
         };
 
         let (cwd, branch, base_branch) = self.prepare_folder(&project, &id, &title, on.as_ref()).await?;
-        let (live, incoming, init, _) = match self.start_agent(&agent, &cwd, None, &id).await {
+        let (live, incoming, init, _) = match self.start_agent(&agent, &cwd, None, Some(&id)).await {
             Ok(started) => started,
             Err(error) => {
                 self.drop_folder(&project, &cwd, branch.as_deref(), on.is_some()).await;
@@ -1016,7 +1024,7 @@ impl Manager {
     async fn wake(self: &Arc<Self>, row: &TaskRow) -> Result<(Arc<Live>, bool)> {
         let agent = self.agent(&row.agent_id)?;
         let (live, incoming, init, loaded) =
-            self.start_agent(&agent, Path::new(&row.cwd), row.agent_session.as_deref(), &row.id).await?;
+            self.start_agent(&agent, Path::new(&row.cwd), row.agent_session.as_deref(), Some(&row.id)).await?;
         if row.agent_session.as_deref() != Some(live.acp_session_id.as_str()) {
             self.store.set_agent_session(&row.id, &live.acp_session_id)?;
         }
@@ -1456,6 +1464,8 @@ impl Manager {
     /// Takes a task off every list. Its agent is stopped; its folder and branch stay.
     pub async fn archive(&self, task_id: &str) -> Result<()> {
         self.stop_agent(task_id).await?;
+        // The chats beside its own conversation go with it: their agents are stopped, what was said stays stored.
+        self.stop_chats_of(task_id).await;
         // Its copies of unsaved files are kept for a while: the task cannot be found once it is archived.
         self.unsaved_archived(task_id);
         self.store.archive_task(task_id, now_ms())?;
@@ -1480,6 +1490,7 @@ impl Manager {
             );
         }
         self.stop_checks(None);
+        self.tests.stop(None);
         // Nothing of the core's may outlive it, the helper that keeps the computer awake least of all.
         self.awake.stop();
         // What was slowed down is put back before it is stopped: nothing of that may be left behind either.
@@ -1488,8 +1499,26 @@ impl Manager {
         for live in all {
             live.conn.kill().await;
         }
+        self.stop_all_chats().await;
         self.stop_all_seated();
     }
+}
+
+/// What a conversation whose agent is gone still says is going on: the questions nobody
+/// answered, and whether its last word on its state was anything but "asleep".
+fn left_open(events: &[Value]) -> (Vec<String>, bool) {
+    let mut open: Vec<String> = Vec::new();
+    let mut last_state: Option<&str> = None;
+    for event in events {
+        let request = event.get("requestId").and_then(Value::as_str);
+        match (event.get("type").and_then(Value::as_str), request) {
+            (Some("permission_request"), Some(id)) => open.push(id.to_string()),
+            (Some("permission_resolved"), Some(id)) => open.retain(|other| other != id),
+            (Some("state"), _) => last_state = event.get("state").and_then(Value::as_str),
+            _ => {}
+        }
+    }
+    (open, last_state.is_some_and(|state| state != "asleep"))
 }
 
 /// What the agent is told when the user changed files by hand since its last turn.
@@ -1631,6 +1660,22 @@ mod tests {
         assert!(text.starts_with("(earlier part left out)"));
         assert!(text.ends_with("message number 399"));
         assert!(text.chars().count() < RECAP_LIMIT + 40);
+    }
+
+    #[test]
+    fn what_a_stopped_agent_left_open_is_found() {
+        let events = vec![
+            json!({ "type": "state", "state": "running" }),
+            json!({ "type": "permission_request", "requestId": "a" }),
+            json!({ "type": "permission_resolved", "requestId": "a" }),
+            json!({ "type": "permission_request", "requestId": "b" }),
+            json!({ "type": "state", "state": "waiting_permission" }),
+        ];
+        assert_eq!(left_open(&events), (vec!["b".to_string()], true));
+        let asleep =
+            vec![json!({ "type": "state", "state": "running" }), json!({ "type": "state", "state": "asleep" })];
+        assert_eq!(left_open(&asleep), (vec![], false));
+        assert_eq!(left_open(&[]), (vec![], false), "a conversation with nothing in it was never awake");
     }
 
     #[test]

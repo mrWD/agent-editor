@@ -1234,6 +1234,18 @@ impl Lsp {
                 self.set_format_on_save(text("projectId")?, on)?;
                 Ok(json!({ "on": on }))
             }
+            // What a task can `import` by name, for the editor's own suggestions: see `python::modules`.
+            "lsp.pythonModules" => {
+                let task = self.manager.task(text("taskId")?)?;
+                let cwd = PathBuf::from(&task.row.cwd);
+                let project =
+                    self.manager.store().project(&task.row.project_id).ok().map(|one| PathBuf::from(one.path));
+                let found = tokio::task::spawn_blocking(move || {
+                    python::modules(python::environment(&cwd, project.as_deref()).folder.as_deref(), &cwd)
+                })
+                .await?;
+                Ok(json!({ "modules": found }))
+            }
             other => bail!("Unknown method: {other}"),
         }
     }

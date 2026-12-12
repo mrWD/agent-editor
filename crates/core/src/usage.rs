@@ -51,15 +51,17 @@ impl Manager {
         let mut agent_of: HashMap<String, String> = HashMap::new();
         for row in self.store().usage_events()? {
             let event = &row.body;
+            // Each conversation has sessions of its own: the task's own, and every chat beside it.
+            let talk = row.chat_id.as_ref().unwrap_or(&row.task_id);
             if event["type"] == "agent_started" {
                 if let Some(agent) = event["agentId"].as_str() {
-                    agent_of.insert(row.task_id.clone(), agent.to_string());
+                    agent_of.insert(talk.clone(), agent.to_string());
                 }
                 // An agent that picked its session up may go on counting where it was, or from zero.
                 continue;
             }
             let update = &event["update"];
-            let agent = agent_of.get(&row.task_id).cloned().unwrap_or_else(|| row.agent_id.clone());
+            let agent = agent_of.get(talk).cloned().unwrap_or_else(|| row.agent_id.clone());
             if let Some(limit) = update.pointer("/_meta/_claude~1rateLimit").filter(|limit| limit.is_object()) {
                 limits.insert(agent.clone(), (row.at, limit.clone()));
             }
@@ -67,7 +69,7 @@ impl Manager {
             if let Some(name) = update.pointer("/cost/currency").and_then(Value::as_str) {
                 currency = name.to_string();
             }
-            let before = last.insert(row.task_id.clone(), amount).unwrap_or(0.0);
+            let before = last.insert(talk.clone(), amount).unwrap_or(0.0);
             let step = if amount >= before { amount - before } else { amount };
             if step <= 0.0 {
                 continue;

@@ -13,6 +13,11 @@ import { deflateSync } from 'node:zlib';
  * are never reached.
  * Each one writes every call to `<name>.log` next to itself and keeps what it
  * "knows" in files under `state/`.
+ *
+ * Two more stand in for the runners of tests, and live in a project, where the real ones do: the
+ * Python of an environment that knows `-m pytest` (`writePythonEnv`), and `vitest` among a
+ * project's installed packages (`writeVitest`). They run nothing: they read the files of tests
+ * and write the report the real runner would.
  */
 
 /** The pull request `gh pr create` makes when a project has no template of its own. */
@@ -603,6 +608,148 @@ export function writeBuiltApk(folder: string, apk: string, applicationId?: strin
 export function standInNote(dir: string, tool: 'xcrun' | 'adb', file: string): string {
   const target = path.join(dir, 'state', tool, file);
   return existsSync(target) ? readFileSync(target, 'utf8').trim() : '';
+}
+
+/**
+ * The Python of a project's environment, which knows one thing: `-m pytest`. It takes every
+ * `def test…` at the start of a line of the files it is asked for (or of every `test_*.py`) for a
+ * test, fails the ones that hold an `assert` marked `# fails`, and writes the JUnit file pytest
+ * would, with the line of that `assert`. A file marked `# slow` takes it a very long time.
+ */
+const PYTHON = String.raw`#!/bin/sh
+[ "$1" = "-m" ] && [ "$2" = "pytest" ] || { echo "stand-in python: only -m pytest is known" >&2; exit 2; }
+shift 2
+report=""; ids=""
+for word in "$@"; do
+  case "$word" in
+    --junitxml=*) report=$(printf '%s' "$word" | sed 's/^--junitxml=//') ;;
+    -*) ;;
+    *) ids="$ids $word" ;;
+  esac
+done
+[ -n "$ids" ] || ids=$(find . -name 'test_*.py' | sed 's|^\./||' | sort | tr '\n' ' ')
+echo "============================= test session starts =============================="
+environment="$VIRTUAL_ENV"; [ -n "$environment" ] || environment="no environment"
+echo "stand-in pytest in $(basename "$(pwd)") with $environment"
+cases=""
+for id in $ids; do
+  file=$(printf '%s' "$id" | sed 's/::.*//'); only=""
+  case "$id" in *::*) only=$(printf '%s' "$id" | sed 's/^[^:]*:://') ;; esac
+  [ -f "$file" ] || { echo "ERROR: file or directory not found: $file"; exit 4; }
+  if grep -q '# slow' "$file"; then sleep 2718; fi
+  module=$(printf '%s' "$file" | sed 's/\.py$//' | tr '/' '.')
+  found=$(awk -v only="$only" -v module="$module" -v file="$file" '
+    function done_with() {
+      if (name != "" && (only == "" || only == name)) {
+        if (bad) printf "<testcase classname=\"%s\" name=\"%s\" time=\"0.001\"><failure message=\"%s\">%s:%d: AssertionError</failure></testcase>\n", module, name, said, file, bad
+        else printf "<testcase classname=\"%s\" name=\"%s\" time=\"0.001\" />\n", module, name
+      }
+      name = ""
+    }
+    /^def test/ { done_with(); name = $2; sub(/\(.*/, "", name); bad = 0; next }
+    /^[^ \t]/ { done_with() }
+    name != "" && /assert/ && /# fails/ { bad = NR; said = $0; sub(/^[ \t]*/, "", said); sub(/[ \t]*# fails.*/, "", said); gsub(/"/, "\\&quot;", said) }
+    END { done_with() }' "$file")
+  cases="$cases$found
+"
+done
+failed=$(printf '%s' "$cases" | grep -c '<failure')
+total=$(printf '%s' "$cases" | grep -c '<testcase')
+if [ -n "$report" ]; then
+  printf '<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" tests="%s" failures="%s">%s</testsuite></testsuites>' "$total" "$failed" "$cases" > "$report"
+fi
+echo "=============== $failed failed, $((total - failed)) passed in 0.01s ==============="
+[ "$failed" -eq 0 ] || exit 1
+`;
+
+/**
+ * Gives a project an environment of Python, as `python -m venv venv` leaves one, whose Python
+ * and `pytest` are stand-ins. It is in the project's folder and stays out of git, as real ones do.
+ */
+export function writePythonEnv(projectDir: string) {
+  const programs = path.join(projectDir, 'venv', 'bin');
+  mkdirSync(programs, { recursive: true });
+  writeFileSync(path.join(projectDir, 'venv', 'pyvenv.cfg'), 'home = /usr/bin\nversion = 3.12.11\n');
+  writeFileSync(path.join(programs, 'python'), PYTHON);
+  writeFileSync(path.join(programs, 'pytest'), '#!/bin/sh\nexec "$(dirname "$0")/python" -m pytest "$@"\n');
+  for (const name of ['python', 'pytest']) chmodSync(path.join(programs, name), 0o755);
+}
+
+/**
+ * `vitest` as a project has it among its installed packages. It reads the files it is asked for
+ * (or every `*.test.ts`), takes `describe(`, `it(` and `test(` with a name in quotes for groups
+ * and tests, by how far in each stands, fails the tests whose text holds `// fails`, leaves out
+ * the ones `-t` does not match the way vitest does, by calling them skipped, and writes vitest's JSON.
+ */
+const VITEST = String.raw`#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+let pattern = null;
+let report = null;
+let files = [];
+for (let at = 0; at < args.length; at++) {
+  const word = args[at];
+  if (word === 'run') continue;
+  if (word === '-t') pattern = new RegExp(args[++at]);
+  else if (word.startsWith('--outputFile.json=')) report = word.slice('--outputFile.json='.length);
+  else if (!word.startsWith('-')) files.push(word);
+}
+const walk = (dir) =>
+  fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.name === 'node_modules' || entry.name.startsWith('.')) return [];
+    const whole = path.join(dir, entry.name);
+    return entry.isDirectory() ? walk(whole) : /\.test\.[jt]sx?$/.test(entry.name) ? [whole] : [];
+  });
+if (files.length === 0) files = walk('.').sort();
+let failed = 0;
+let passed = 0;
+const testResults = files.map((file) => {
+  const whole = path.resolve(file);
+  const groups = [];
+  const tests = [];
+  fs.readFileSync(whole, 'utf8').split('\n').forEach((line, index) => {
+    const found = /^(\s*)(describe|it|test)\(\s*(['"])(.*?)\3/.exec(line);
+    const last = tests[tests.length - 1];
+    if (!found) {
+      if (last && last.open && /\/\/ fails/.test(line)) last.failedAt = index + 1;
+      if (last && /^\s*\}\);/.test(line) && line.search(/\S/) === last.indent) last.open = false;
+      return;
+    }
+    const indent = found[1].length;
+    while (groups.length > 0 && groups[groups.length - 1].indent >= indent) groups.pop();
+    if (found[2] === 'describe') groups.push({ indent, name: found[4] });
+    else tests.push({ indent, title: found[4], ancestorTitles: groups.map((group) => group.name), open: !/\}\);\s*$/.test(line) });
+  });
+  const assertionResults = tests.map((test) => {
+    const fullName = [...test.ancestorTitles, test.title].join(' > ');
+    const base = { ancestorTitles: test.ancestorTitles, fullName, title: test.title, failureMessages: [] };
+    if (pattern && !pattern.test(fullName)) return { ...base, status: 'skipped' };
+    if (!test.failedAt) {
+      passed += 1;
+      return { ...base, status: 'passed', duration: 1 };
+    }
+    failed += 1;
+    const said = 'AssertionError: expected 3 to be 4 // Object.is equality\n    at ' + whole + ':' + test.failedAt + ':5';
+    return { ...base, status: 'failed', duration: 2, failureMessages: [said] };
+  });
+  const status = assertionResults.some((one) => one.status === 'failed') ? 'failed' : 'passed';
+  return { assertionResults, status, message: '', name: whole };
+});
+console.log(' RUN  stand-in vitest ' + files.join(' ') + (pattern ? ' -t ' + pattern.source : ''));
+console.log('      Tests  ' + failed + ' failed | ' + passed + ' passed (' + (failed + passed) + ')');
+if (report) fs.writeFileSync(report, JSON.stringify({ numFailedTests: failed, numPassedTests: passed, success: failed === 0, testResults }));
+process.exit(failed === 0 ? 0 : 1);
+`;
+
+/** Gives a project `vitest` among its installed packages: the stand-in. */
+export function writeVitest(projectDir: string) {
+  const programs = path.join(projectDir, 'node_modules', '.bin');
+  mkdirSync(programs, { recursive: true });
+  // The stand-in is CommonJS whatever the project's own package says.
+  writeFileSync(path.join(programs, 'package.json'), '{ "type": "commonjs" }\n');
+  writeFileSync(path.join(programs, 'vitest'), VITEST);
+  chmodSync(path.join(programs, 'vitest'), 0o755);
 }
 
 /** Writes the stand-ins into `dir` and makes them runnable. */

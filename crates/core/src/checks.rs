@@ -3,7 +3,8 @@
 //! Two kinds of lines make up "Done when":
 //! - checks a machine can run: the project's own lint, types, format and test
 //!   commands, found in its files (`package.json`, `Cargo.toml`, `go.mod`,
-//!   `pyproject.toml`, a `Makefile`), plus commands the user adds;
+//!   `pyproject.toml` or what else says a project of Python is tested with pytest,
+//!   a `Makefile`), plus commands the user adds;
 //! - lines only a person can confirm, taken from the task's issue or added by hand.
 //!
 //! A check is a command that passes when it ends with code 0. Its output is
@@ -125,6 +126,13 @@ pub fn detect(root: &Path) -> Vec<CheckDef> {
         if (text.contains("[tool.pytest") || text.contains("pytest")) && !has(&found, "test") {
             found.push(def("test", "Unit tests pass", "pytest".into(), "test", "pyproject.toml"));
         }
+    }
+    // A project of Python that says nothing of pytest in `pyproject.toml` is still tested with it
+    // when pytest is among what it installs, or its files of tests are named pytest's way.
+    if !has(&found, "test")
+        && let Some(from) = crate::testrun::runners::pytest_named_in(root)
+    {
+        found.push(def("test", "Unit tests pass", "pytest".into(), "test", &from));
     }
     if let Ok(text) = std::fs::read_to_string(root.join("Makefile")) {
         for (kind, title) in [("lint", "Lint is clean"), ("test", "Unit tests pass")] {
@@ -268,15 +276,154 @@ pub fn problems_in(output: &str, root: &Path) -> Vec<Problem> {
     problems
 }
 
-/// One run of a check: what it printed and how it ended.
-struct Run {
-    started_at: u64,
+/// One run of a command: what it printed and how it ended. A check is one; so is each command a
+/// run of tests is made of (see `testrun`).
+pub(crate) struct Run {
+    pub(crate) started_at: u64,
     /// The end of what the command printed, both streams together.
-    output: Mutex<Vec<u8>>,
+    pub(crate) output: Mutex<Vec<u8>>,
     /// The exit code and how long it took, once it has ended. A stopped run has no verdict.
-    ended: Mutex<Option<(i32, u64)>>,
-    pid: Mutex<Option<u32>>,
-    stopped: std::sync::atomic::AtomicBool,
+    pub(crate) ended: Mutex<Option<(i32, u64)>>,
+    pub(crate) pid: Mutex<Option<u32>>,
+    pub(crate) stopped: std::sync::atomic::AtomicBool,
+}
+
+impl Run {
+    /// What the command printed so far, without the codes a terminal would read.
+    pub(crate) fn plain_output(&self) -> String {
+        crate::terminals::strip_codes(&String::from_utf8_lossy(&self.output.lock().unwrap()))
+    }
+
+    /// Stops the command and everything it started. It gets no verdict.
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(pid) = *self.pid.lock().unwrap() {
+            kill_family(pid);
+        }
+    }
+}
+
+/// The last lines of a text: as many as travel to the interface.
+pub(crate) fn tail_of(plain: &str) -> String {
+    let lines: Vec<&str> = plain.lines().collect();
+    lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n")
+}
+
+/// The shells whose commands may begin with `export NAME=value;`.
+const EXPORTING_SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
+
+/// One word of a command, written so that the shell reads it as one word.
+pub(crate) fn quoted(word: &str) -> String {
+    let plain = |sign: char| sign.is_ascii_alphanumeric() || "_@%+=:,./-".contains(sign);
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.to_string();
+    }
+    if cfg!(windows) {
+        format!("\"{}\"", word.replace('"', "\\\""))
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// Starts a command of the project's the way the user's terminal would: in a login shell, so
+/// tools from version managers are found, in `root`, with nothing of the core's own settings.
+/// With `python`, the project's own Python environment is the first place programs are looked
+/// for in, as after `activate`: a project's `pytest` and `ruff` live there.
+pub(crate) fn spawn_command(
+    command_line: &str,
+    root: &Path,
+    scrub: &[String],
+    python: Option<&crate::lsp::python::PythonEnv>,
+) -> Result<(Arc<Run>, std::process::Child)> {
+    let programs = python.filter(|env| env.folder.is_some()).and_then(|env| env.interpreter.as_deref()?.parent());
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()));
+        command.args(["/C", command_line]);
+        command
+    } else {
+        // A login shell, so tools from version managers are found as in the user's terminal.
+        let shell = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+        let mut line = command_line.to_string();
+        // A login shell puts PATH together anew, so the environment is put first after it did:
+        // in the command itself, for the shells that read `export` this way.
+        if let (Some(programs), Some(folder)) = (programs, python.and_then(|env| env.folder.as_deref()))
+            && Path::new(&shell).file_name().is_some_and(|name| EXPORTING_SHELLS.iter().any(|known| name == *known))
+        {
+            line = format!(
+                "export VIRTUAL_ENV={} PATH={}:\"$PATH\"; {line}",
+                quoted(&folder.to_string_lossy()),
+                quoted(&programs.to_string_lossy())
+            );
+        }
+        let mut command = Command::new(shell);
+        command.args(["-l", "-c", &line]);
+        command
+    };
+    command.current_dir(root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Plain text, and a run that ends: with no terminal, test runners do not sit and watch.
+    command.env("NO_COLOR", "1").env("FORCE_COLOR", "0");
+    if let (Some(env), Some(folder)) = (python, python.and_then(|env| env.folder.as_deref())) {
+        command.env("VIRTUAL_ENV", folder);
+        if let Some(path) = env.path_with_programs_first(std::env::var_os("PATH").as_deref()) {
+            command.env("PATH", path);
+        }
+    }
+    for name in scrub {
+        command.env_remove(name);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+        // SAFETY: the function only calls `fcntl`, which is safe between `fork` and `exec`.
+        unsafe { command.pre_exec(crate::acp::leave_others_streams) };
+    }
+    let child = command.spawn().map_err(|error| anyhow!("Could not start `{command_line}`: {error}"))?;
+    let run = Arc::new(Run {
+        started_at: now_ms(),
+        output: Mutex::new(Vec::new()),
+        ended: Mutex::new(None),
+        pid: Mutex::new(Some(child.id())),
+        stopped: Default::default(),
+    });
+    Ok((run, child))
+}
+
+/// Reads what a started command prints until it ends, and notes how it ended. Returns its exit code.
+pub(crate) fn wait_for(run: &Arc<Run>, mut child: std::process::Child) -> i32 {
+    // Both streams go into one text, in the order they are read.
+    let mut readers = Vec::new();
+    for stream in [
+        child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let run = run.clone();
+        readers.push(std::thread::spawn(move || {
+            let mut stream = stream;
+            let mut buffer = [0u8; 8192];
+            while let Ok(n) = stream.read(&mut buffer) {
+                if n == 0 {
+                    break;
+                }
+                let mut output = run.output.lock().unwrap();
+                output.extend_from_slice(&buffer[..n]);
+                let extra = output.len().saturating_sub(KEPT_BYTES);
+                output.drain(..extra);
+            }
+        }));
+    }
+    let code = child.wait().ok().and_then(|status| status.code()).unwrap_or(1);
+    for reader in readers {
+        let _ = reader.join();
+    }
+    *run.pid.lock().unwrap() = None;
+    if !run.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+        *run.ended.lock().unwrap() = Some((code, now_ms().saturating_sub(run.started_at)));
+    }
+    code
 }
 
 /// The runs of every task's checks, the newest of each.
@@ -292,6 +439,11 @@ pub struct Checks {
 impl Checks {
     pub fn set_scrub(&self, names: Vec<String>) {
         *self.scrub.lock().unwrap() = names;
+    }
+
+    /// The settings of the core's own that no command of a project is started with.
+    pub(crate) fn scrub(&self) -> Vec<String> {
+        self.scrub.lock().unwrap().clone()
     }
 
     /// The checks of a task that are running as a program of their own right now: (check, process).
@@ -462,10 +614,8 @@ impl Manager {
             entry["state"] = json!("none");
             if let Some(run) = run {
                 let ended = *run.ended.lock().unwrap();
-                let output = String::from_utf8_lossy(&run.output.lock().unwrap()).into_owned();
-                let plain = crate::terminals::strip_codes(&output);
-                let lines: Vec<&str> = plain.lines().collect();
-                entry["tail"] = json!(lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n"));
+                let plain = run.plain_output();
+                entry["tail"] = json!(tail_of(&plain));
                 entry["at"] = json!(run.started_at);
                 match ended {
                     None if run.stopped.load(std::sync::atomic::Ordering::SeqCst) => {}
@@ -531,78 +681,25 @@ impl Manager {
         if check.kind == REQUESTS {
             return self.start_requests_check(task_id, key, &check);
         }
-        let mut command = if cfg!(windows) {
-            let mut command = Command::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()));
-            command.args(["/C", &check.command]);
-            command
-        } else {
-            // A login shell, so tools from version managers are found as in the user's terminal.
-            let shell =
-                std::env::var("SHELL").ok().filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-            let mut command = Command::new(shell);
-            command.args(["-l", "-c", &check.command]);
-            command
-        };
-        command.current_dir(root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        // Plain text, and a run that ends: with no terminal, test runners do not sit and watch.
-        command.env("NO_COLOR", "1").env("FORCE_COLOR", "0");
-        for name in self.checks.scrub.lock().unwrap().iter() {
-            command.env_remove(name);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-            // SAFETY: the function only calls `fcntl`, which is safe between `fork` and `exec`.
-            unsafe { command.pre_exec(crate::acp::leave_others_streams) };
-        }
-        let mut child = command.spawn().map_err(|error| anyhow!("Could not start `{}`: {error}", check.command))?;
-        let run = Arc::new(Run {
-            started_at: now_ms(),
-            output: Mutex::new(Vec::new()),
-            ended: Mutex::new(None),
-            pid: Mutex::new(Some(child.id())),
-            stopped: Default::default(),
-        });
+        // A project of Python keeps its tools in an environment of its own: they are found there first.
+        let python = self.python_of(task_id, root);
+        let (run, child) = spawn_command(&check.command, root, &self.checks.scrub(), python.as_ref())?;
         self.checks.runs.lock().unwrap().insert(key, run.clone());
-
-        // Both streams go into one text, in the order they are read.
-        let mut readers = Vec::new();
-        for stream in [
-            child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-            child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let run = run.clone();
-            readers.push(std::thread::spawn(move || {
-                let mut stream = stream;
-                let mut buffer = [0u8; 8192];
-                while let Ok(n) = stream.read(&mut buffer) {
-                    if n == 0 {
-                        break;
-                    }
-                    let mut output = run.output.lock().unwrap();
-                    output.extend_from_slice(&buffer[..n]);
-                    let extra = output.len().saturating_sub(KEPT_BYTES);
-                    output.drain(..extra);
-                }
-            }));
-        }
         let (manager, task_id) = (self.clone(), task_id.to_string());
         std::thread::spawn(move || {
-            let code = child.wait().ok().and_then(|status| status.code()).unwrap_or(1);
-            for reader in readers {
-                let _ = reader.join();
-            }
-            *run.pid.lock().unwrap() = None;
-            if !run.stopped.load(std::sync::atomic::Ordering::SeqCst) {
-                *run.ended.lock().unwrap() = Some((code, now_ms().saturating_sub(run.started_at)));
-            }
+            wait_for(&run, child);
             manager.broadcast("checks.changed", json!({ "taskId": task_id }));
         });
         Ok(())
+    }
+
+    /// The Python environment of a task's project, when it has one: looked for in the task's
+    /// folder and then in the project's, as for its language server.
+    pub(crate) fn python_of(&self, task_id: &str, root: &Path) -> Option<crate::lsp::python::PythonEnv> {
+        let project = self.store().task(task_id).ok().and_then(|task| self.store().project(&task.project_id).ok());
+        let project = project.as_ref().map(|project| Path::new(&project.path));
+        let env = crate::lsp::python::environment(root, project);
+        env.folder.is_some().then_some(env)
     }
 
     /// Runs a budget over a set of requests: the core sends the set itself, and what it finds is
@@ -644,9 +741,7 @@ impl Manager {
             if run.pid.lock().unwrap().is_none() && run.ended.lock().unwrap().is_none() {
                 let _ = crate::api::measure::stop(&json!({ "taskId": task_id }));
             }
-            if let Some(pid) = *run.pid.lock().unwrap() {
-                kill_family(pid);
-            }
+            run.stop();
         }
         self.broadcast("checks.changed", json!({ "taskId": task_id }));
         Ok(())
@@ -664,10 +759,7 @@ impl Manager {
             .map(|(_, run)| run.clone())
             .collect();
         for run in runs {
-            run.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-            if let Some(pid) = *run.pid.lock().unwrap() {
-                kill_family(pid);
-            }
+            run.stop();
         }
     }
 

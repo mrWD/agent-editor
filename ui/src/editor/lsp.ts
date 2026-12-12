@@ -8,7 +8,7 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from '@codemirror/autocomplete';
-import { indentUnit } from '@codemirror/language';
+import { indentUnit, syntaxTree } from '@codemirror/language';
 import { linter, lintGutter, setDiagnostics, type Diagnostic } from '@codemirror/lint';
 import {
   Compartment,
@@ -23,6 +23,7 @@ import { createSignal, type Accessor } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { toHtml } from '../components/Markdown';
 import { blocksOf } from './blocks';
+import { importedNames, importLine, importPlace, modulesToOffer } from './pythonImports';
 import { colourBlocks, coloured } from './coloured';
 import { core, type CoreEvent } from '../core/client';
 import { setProblems, type Problem } from '../core/problems';
@@ -751,12 +752,84 @@ export class LspSession {
   private async complete(file: FileLink, server: Server, context: CompletionContext): Promise<CompletionResult | null> {
     const fromServer = await this.completeFromServer(file, server, context).catch(() => null);
     if (context.aborted) return null;
-    if (!fromServer) return completeAsBefore(context);
-    // Whole blocks (`try` with its `except`) stand beside what the server suggests for a word of its own.
     const word = context.matchBefore(/[\w$]+/);
     const alone = word && (word.from === 0 || !/[.\w$]/.test(context.state.sliceDoc(word.from - 1, word.from)));
+    // Modules of Python the file does not import yet: the server offers one only after it has read it.
+    const modules = alone && file.language === 'python' ? await this.modulesToImport(context, word.from) : [];
+    if (context.aborted) return null;
+    if (!fromServer) {
+      return modules.length > 0 ? { from: word!.from, options: modules, validFor: /^\w*$/ } : completeAsBefore(context);
+    }
+    // Whole blocks (`try` with its `except`) stand beside what the server suggests for a word of its own.
     if (!alone || word.from !== fromServer.from) return fromServer;
-    return { ...fromServer, options: [...fromServer.options, ...blocksOf(context.state, true)] };
+    const offered = new Set(fromServer.options.map((option) => option.label));
+    return {
+      ...fromServer,
+      options: [
+        ...fromServer.options,
+        ...modules.filter((module) => !offered.has(module.label)),
+        ...blocksOf(context.state, true),
+      ],
+    };
+  }
+
+  /** What the task can import by name, as the core last listed it. Asked for anew after a while: packages get installed. */
+  private importable: { at: number; names: string[]; asking: Promise<string[]> | null } = {
+    at: 0,
+    names: [],
+    asking: null,
+  };
+
+  private importableModules(): Promise<string[]> {
+    if (Date.now() - this.importable.at < 30_000) return Promise.resolve(this.importable.names);
+    this.importable.asking ??= core
+      .request<{ modules: string[] }>('lsp.pythonModules', { taskId: this.options.taskId })
+      .then(
+        (answer) => {
+          this.importable = { at: Date.now(), names: answer.modules, asking: null };
+          return answer.modules;
+        },
+        () => {
+          // The core is away: what was known still stands, and the next key asks again.
+          this.importable.asking = null;
+          return this.importable.names;
+        },
+      );
+    return this.importable.asking;
+  }
+
+  /**
+   * The modules to offer for the word being typed, each with the `import` line it needs. Not on a
+   * line that is itself an import (the server names modules there), and not inside a text or a comment.
+   */
+  private async modulesToImport(context: CompletionContext, from: number): Promise<Completion[]> {
+    const { state, pos } = context;
+    const typed = state.sliceDoc(from, pos);
+    if (typed.length < 2 || /^\s*(import|from)\s/.test(state.doc.lineAt(pos).text)) return [];
+    if (/String|Comment/.test(syntaxTree(state).resolveInner(pos, -1).name)) return [];
+    const names = await this.importableModules();
+    const taken = importedNames(state.doc.toString());
+    return modulesToOffer(typed, names, taken).map((name): Completion => ({
+      label: name,
+      detail: 'Auto-import',
+      type: 'namespace',
+      // After what the server knows of the file itself.
+      boost: -10,
+      apply: (view, completion, start, end) => {
+        const text = view.state.doc.toString();
+        const place = importPlace(text);
+        const changes = view.state.changes([
+          { from: place, insert: importLine(text, place, name) },
+          { from: start, to: end, insert: name },
+        ]);
+        view.dispatch({
+          changes,
+          selection: { anchor: changes.mapPos(end, 1) },
+          userEvent: 'input.complete',
+          annotations: pickedCompletion.of(completion),
+        });
+      },
+    }));
   }
 
   private async completeFromServer(

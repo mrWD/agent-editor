@@ -7,6 +7,7 @@ import {
   Compartment,
   EditorSelection,
   EditorState,
+  Prec,
   Text,
   Transaction,
   type Annotation as AnnotationValue,
@@ -36,6 +37,7 @@ import { indentInUse, type IndentInUse } from './indent';
 import type { Language } from './languages';
 import { agentLineCount, authorsField, authorsFromRuns, fromOutside, marks, setAuthors } from './marks';
 import { ruler } from './ruler';
+import { onTestMark, setTestMarks, testAtCaret, testsBase, testsColumn, type TestMark } from './tests';
 import { graphite } from './theme';
 
 /** What the rest of the interface wants to know about an open file as it changes. */
@@ -82,6 +84,8 @@ export type HostOptions = {
   onPlace?: (path: string) => void;
   /** The key that cuts the code into two panes was pressed in a pane. */
   onSplit?: (side: 'right' | 'down') => void;
+  /** The mark of a test was pressed, or the key that runs the test the caret is in. */
+  onTest?: (path: string, mark: TestMark) => void;
 };
 
 /**
@@ -103,6 +107,8 @@ export class EditorHost {
   private byView = new WeakMap<EditorView, Shown>();
   /** The pane the user is in. */
   private frontId: string | null = null;
+  /** Whether Shift was held when the last key went down. */
+  private shiftHeld = false;
   private states = new Map<string, EditorState>();
   private saved = new Map<string, Text>();
   /** What the state of each held file was made of, and its language once that is fetched: to make it anew with its steps of undo. */
@@ -119,6 +125,10 @@ export class EditorHost {
   private indent = new Compartment();
   /** The line that shows where a line of code gets too long, as Settings say. The same for every file. */
   private ruler = new Compartment();
+  /** The column with the marks of the tests: only a file that holds tests has it. */
+  private tests = new Compartment();
+  /** The marks each file was last given, to tell a change from the same again. */
+  private testMarks = new Map<string, string>();
   private base: Extension;
   /** What Settings say about typing, as last heard. */
   private editing: Editing = editing();
@@ -139,6 +149,11 @@ export class EditorHost {
     this.base = [
       marks(options.short),
       lineNumbers(),
+      testsBase,
+      onTestMark.of((view, mark) => {
+        const path = this.byView.get(view)?.current;
+        if (path) this.options.onTest?.(path, mark);
+      }),
       folding(),
       highlightActiveLineGutter(),
       history(),
@@ -186,20 +201,46 @@ export class EditorHost {
             return true;
           },
         },
+        {
+          // Runs the test the caret is in: what a press on its mark does, for who keeps to the keys.
+          key: 'Mod-Shift-Enter',
+          preventDefault: true,
+          run: (view) => {
+            const path = this.byView.get(view)?.current;
+            const mark = testAtCaret(view.state);
+            if (!path || !mark) return false;
+            this.options.onTest?.(path, mark);
+            return true;
+          },
+        },
         // The code is cut into two panes: this file is in both.
         { key: 'Mod-\\', preventDefault: true, run: () => (this.options.onSplit?.('right'), true) },
         { key: 'Mod-Alt-\\', preventDefault: true, run: () => (this.options.onSplit?.('down'), true) },
         // Undo belongs to the file, not to the pane: in a second pane of a file it takes back the
         // file's last change, as it does in the first.
-        { key: 'Mod-z', preventDefault: true, run: (view) => this.history(view, undo) },
+        // With Shift held the key is redo, whatever case its letter comes in: the editor looks a
+        // letter up without Shift first, and with Caps Lock on (or from a test) the letter of
+        // Ctrl+Shift+Z is a small one, which would undo instead.
+        { key: 'Mod-z', preventDefault: true, run: (view) => !this.shiftHeld && this.history(view, undo) },
         { key: 'Mod-y', mac: 'Mod-Shift-z', preventDefault: true, run: (view) => this.history(view, redo) },
         { linux: 'Ctrl-Shift-z', preventDefault: true, run: (view) => this.history(view, redo) },
         ...closeBracketsKeymap,
         ...defaultKeymap,
         ...searchKeymap,
-        ...historyKeymap,
+        // Undo and redo are bound above, for the file and not for the pane: the ready-made bindings
+        // of the two would act on the pane's own history, and take a key meant for the other.
+        ...historyKeymap.filter((binding) => binding.run !== undo && binding.run !== redo),
         indentWithTab,
       ]),
+      // Whether Shift is held is noted before the keys are looked up: see the binding of undo.
+      Prec.highest(
+        EditorView.domEventHandlers({
+          keydown: (event) => {
+            this.shiftHeld = event.shiftKey;
+            return false;
+          },
+        }),
+      ),
       graphite,
       EditorView.contentAttributes.of({ 'aria-label': 'Code' }),
       EditorView.updateListener.of((update) => {
@@ -468,6 +509,7 @@ export class EditorHost {
       this.keys.of(completionKeys(this.editing.acceptWith)),
       this.indent.of(this.indentOf(path, text.split(/\r\n?|\n/))),
       this.ruler.of(ruler(this.editing.ruler)),
+      this.tests.of([]),
       guides(isOffside(path)),
       authorsField.init((created) => authorsFromRuns(created.doc.lines, runs)),
     ];
@@ -502,8 +544,16 @@ export class EditorHost {
     shown.current = path;
     shown.view.setState(state);
     const top = this.placeTops.get(path);
+    const scroller = shown.view.scrollDOM;
+    const wanted = this.scrolls.get(path) ?? 0;
+    // Firefox, when an editor that was hidden is drawn again, goes back by itself to where it was
+    // scrolled before it was hidden: the place of the file it showed then. It gives that up only
+    // once the page has scrolled the editor itself, and setting the scroll the editor already has
+    // does not count. So the editor is scrolled a hair past the place first, and then to it.
+    // Without this a press on a line of a file just opened could land some lines below it.
+    scroller.scrollTop = wanted + 1;
     if (top === undefined || shown.mirror) {
-      shown.view.scrollDOM.scrollTop = this.scrolls.get(path) ?? 0;
+      scroller.scrollTop = wanted;
     } else {
       this.placeTops.delete(path);
       this.scrollToLine(shown.view, top);
@@ -632,6 +682,8 @@ export class EditorHost {
     next = next.update({ effects, annotations: [restoring.of(true), Transaction.addToHistory.of(false)] }).state;
     this.states.set(path, next);
     for (const shown of this.shown.values()) if (shown.current === path) shown.view.setState(next);
+    // A state made anew holds no marks of tests: whoever gives them is to give them again.
+    this.testMarks.delete(path);
     this.options.onMeta(path, this.metaOf(path, next));
     return true;
   }
@@ -647,6 +699,7 @@ export class EditorHost {
     this.states.delete(path);
     this.saved.delete(path);
     this.made.delete(path);
+    this.testMarks.delete(path);
     this.scrolls.delete(path);
     this.tops.delete(path);
     this.placeTops.delete(path);
@@ -712,6 +765,23 @@ export class EditorHost {
     if (!state) return;
     const authors = state.field(authorsField).map((author) => (author === 'a' ? 'b' : author));
     this.change(path, { effects: setAuthors.of(authors) });
+  }
+
+  /**
+   * Says where the tests of a file are and how each stands. Every pane that shows the file gets
+   * the marks. The same marks given again change nothing.
+   */
+  setTests(path: string, marks: TestMark[]) {
+    const state = this.stateOf(path);
+    if (!state) return;
+    const written = JSON.stringify(marks);
+    if ((this.testMarks.get(path) ?? '[]') === written) return;
+    this.testMarks.set(path, written);
+    const effects: StateEffect<unknown>[] = [setTestMarks.of(marks)];
+    // The column is there while there is a mark to show in it.
+    const shown = this.tests.get(state) === testsColumn;
+    if (shown !== marks.length > 0) effects.push(this.tests.reconfigure(marks.length > 0 ? testsColumn : []));
+    this.change(path, { effects });
   }
 
   /** Moves the caret to a place in the file the user's pane shows and brings it into view. */

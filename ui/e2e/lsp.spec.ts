@@ -752,4 +752,52 @@ test.describe('Language servers: the practice server in place of the Python one'
     await app.typeAtEndOf('engine = create_engine("sqlite://")', '\nimport fastapi');
     await expect(underlines(app)).toHaveText('fastapi');
   });
+  test('LS-23 a module of Python that the file does not import yet is offered by name, and taking it writes the import', async ({
+    app,
+    project,
+  }) => {
+    // An environment with a package in it that no file of the project imports yet.
+    const shop = await project();
+    shop.write('.gitignore', 'node_modules/\nignored.log\nvenv/\n');
+    shop.write('tests/conftest.py', 'import os\nfrom app import db\n\n\ndef client():\n    yield 1\n');
+    shop.write('app/__init__.py', 'db = None\n');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'The tests']);
+    shop.write('venv/pyvenv.cfg', 'home = /usr/bin\nversion = 3.12.11\n');
+    shop.write('venv/lib/python3.12/site-packages/pytest/__init__.py', 'def fixture(*args, **kwargs): ...\n');
+    shop.write('venv/lib/python3.12/site-packages/_pytest/__init__.py', '');
+    const python = path.join(shop.dir, 'venv', 'bin', 'python');
+    mkdirSync(path.dirname(python), { recursive: true });
+    writeFileSync(python, '#!/bin/sh\nexit 0\n');
+    chmodSync(python, 0o755);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the tests'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    await app.openFile('tests/conftest.py');
+    await expect(app.page.locator('.tabs .lsp-state')).toHaveText('Language server on · venv', { timeout: 15_000 });
+
+    // The server does not know the module: nothing imports it. The editor offers it all the same, and says what taking it does.
+    await app.editor.getByText('def client():').click();
+    await app.page.keyboard.press('Home');
+    await app.page.keyboard.type('@pyt');
+    const offered = completions(app).filter({ hasText: 'pytest' });
+    await expect(offered).toHaveText(/pytest.*Auto-import/);
+    // Its private twin, and what the file imports already, are not offered that way.
+    await expect(completions(app).filter({ hasText: '_pytest' })).toHaveCount(0);
+    await app.page.waitForTimeout(250);
+    await offered.click();
+    await expect(app.editor).toContainText('@pytest');
+    await app.page.keyboard.type('.fixture()');
+    await app.page.keyboard.press('Enter');
+    await app.saveWithKeyboard();
+    // The import stands under the imports the file had, and the name where it was typed.
+    expect(readIn(folder, 'tests/conftest.py')).toBe(
+      'import os\nfrom app import db\nimport pytest\n\n\n@pytest.fixture()\ndef client():\n    yield 1\n',
+    );
+
+    // Imported now, it is not offered to be imported a second time.
+    await app.page.keyboard.press('ControlOrMeta+End');
+    await app.page.keyboard.type('\npyt');
+    await expect(completions(app).filter({ hasText: 'Auto-import' }).filter({ hasText: 'pytest' })).toHaveCount(0);
+  });
 });

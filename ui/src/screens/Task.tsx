@@ -39,6 +39,7 @@ import { middleClick } from '../core/middleClick';
 import { onboardingOpen } from '../core/onboarding';
 import { LspBadge, LspStatus } from '../components/LspStatus';
 import { ProblemsTab } from '../components/ProblemsTab';
+import { TestSign, TestsTab } from '../components/TestsTab';
 import { RunTab } from '../components/RunTab';
 import { runCount } from '../core/run';
 import { Chip, Icon, modKey, onMac, sideKeys } from '../components/bits';
@@ -51,6 +52,21 @@ import { checksOf, watchChecks } from '../core/checks';
 import { commitShown } from '../core/commits';
 import { planOf, watchPlan } from '../core/plan';
 import { problemCount } from '../core/problems';
+import {
+  failingIn,
+  failingWords,
+  forgetTests,
+  foundIn,
+  lookForTests,
+  markLabel,
+  mayHoldTests,
+  runTests,
+  separatorOf,
+  standing,
+  testsOf,
+  watchTests,
+  type Failing,
+} from '../core/tests';
 import { watchShells } from '../core/shells';
 import { arrive, leave } from '../core/visits';
 import {
@@ -126,6 +142,9 @@ import { leftToSystem, showMenu } from '../menus/show';
 import { shellItems } from '../menus/terminal';
 import { addWaiting, aimAt, aimedAt } from '../components/Attached';
 import { codeDropOf, registerCodeDrop } from '../core/codeDrop';
+import { gitMarks, MARK_WORDS, type GitMarks } from '../core/gitMarks';
+import { forgetClosed, hasClosed, isReopenKey, noteClosed, takeClosed } from '../core/closedTabs';
+import { namedSqlite, SqliteFile } from '../components/SqliteFile';
 import {
   evenSash,
   gridFrom,
@@ -257,9 +276,15 @@ function FileTree(props: {
   review: FileReviewing;
   /** Shows the search of the whole project, set to look in one folder. */
   onFindIn: (folder: string) => void;
+  /** What git says of the files since the last commit: new, changed, in conflict. */
+  marks: GitMarks;
+  /** The files with a failing test, and the folders that hold them. */
+  failing: Failing;
 }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
   const taskId = props.task.info.id;
+  const markOf = (entry: TreeEntry) => (entry.isDir ? props.marks.folders : props.marks.files).get(entry.path);
+  const failingOf = (entry: TreeEntry) => (entry.isDir ? props.failing.folders : props.failing.files).get(entry.path);
   let treeEl: HTMLDivElement | undefined;
   const [folders, setFolders] = createStore<Record<string, Folder>>({});
   const [naming, setNaming] = createSignal<Naming | null>(null);
@@ -934,6 +959,8 @@ function FileTree(props: {
                           cut: cut()?.path === entry.path,
                           lifted: dragged()?.entry.path === entry.path,
                         }}
+                        data-git={markOf(entry)}
+                        data-tests={failingOf(entry)}
                         style={{ 'padding-left': indent(depth) }}
                         data-path={entry.path}
                         data-dir={entry.isDir}
@@ -959,6 +986,33 @@ function FileTree(props: {
                         <span class="label" title={entry.path}>
                           {entry.name}
                         </span>
+                        {/* A failing test in the file, or under the folder: a drawing of its own beside what git says. */}
+                        <Show when={failingOf(entry)}>
+                          {(mark) => (
+                            <span
+                              class="test-letter"
+                              classList={{ stale: mark() === 'stale' }}
+                              role="img"
+                              aria-label={failingWords(mark(), entry.isDir)}
+                              title={failingWords(mark(), entry.isDir)}
+                            >
+                              <TestSign state="failed" />
+                            </span>
+                          )}
+                        </Show>
+                        {/* What git says of the file is in the colour of its name; the letter says it without colour. */}
+                        <Show when={!entry.isDir && markOf(entry)}>
+                          {(mark) => (
+                            <span
+                              class="git-letter"
+                              role="img"
+                              aria-label={MARK_WORDS[mark()].says}
+                              title={MARK_WORDS[mark()].says}
+                            >
+                              {MARK_WORDS[mark()].letter}
+                            </span>
+                          )}
+                        </Show>
                         <Show when={!entry.isDir}>
                           <ChangeBadges review={reviewed(entry.path)} task={props.task} />
                         </Show>
@@ -1312,7 +1366,10 @@ const blank: Omit<OpenFile, 'path' | 'language'> = {
   passing: false,
 };
 
-/** The panel under the code: the task's terminals, what the project runs, and its problems. */
+/**
+ * The panel under the views of a task: its terminals, what the project runs, its tests and its problems.
+ * There is one for the task, whatever view is on show.
+ */
 function BottomPanel(props: {
   task: Task;
   shown: boolean;
@@ -1342,7 +1399,7 @@ function BottomPanel(props: {
     setTab('terminal');
     setBottomOpen(true);
   };
-  /** With one shell and another tab in front, the shell's tab has no ×: the row reads "Terminal, Run, Problems". */
+  /** With one shell and another tab in front, the shell's tab has no ×: the row reads "Terminal, Run, Tests, Problems". */
   const closable = (key: number) => shellOn(key) || shells.tabs.length > 1;
   /** What a right click on a terminal or on its tab offers besides the clipboard. */
   const shellMenu = (key: number) =>
@@ -1385,7 +1442,7 @@ function BottomPanel(props: {
   );
 
   return (
-    <section class="bottom" aria-label="Terminal, run and problems">
+    <section class="bottom" aria-label="Terminal, run, tests and problems">
       <Show when={bottomOpen()}>
         <div
           class="bottom-grip"
@@ -1414,7 +1471,7 @@ function BottomPanel(props: {
               >
                 {shells.nameOf(shell)}
               </button>
-              {/* With one shell and another tab in front, the row reads "Terminal, Run, Problems" and no more. */}
+              {/* With one shell and another tab in front, the row reads "Terminal, Run, Tests, Problems" and no more. */}
               <Show when={closable(shell.key)}>
                 <button
                   type="button"
@@ -1449,6 +1506,11 @@ function BottomPanel(props: {
               )}
             </Show>
           </>,
+        )}
+        {/* The number is how many tests are failing, as far as the last runs know. */}
+        {tabButton(
+          'tests',
+          (testsOf(props.task.info.id)?.failed ?? 0) > 0 ? `Tests ${testsOf(props.task.info.id)!.failed}` : 'Tests',
         )}
         {tabButton(
           'problems',
@@ -1510,6 +1572,14 @@ function BottomPanel(props: {
             <RunTab task={props.task} visible={props.shown && bottomOpen() && tab() === 'run'} />
           </div>
         </Show>
+        <Show when={tab() === 'tests'}>
+          <div class="bottom-fill scroll">
+            <TestsTab
+              taskId={props.task.info.id}
+              onOpen={(path, line) => openInEditor(props.task.info.id, path, line)}
+            />
+          </div>
+        </Show>
         <Show when={tab() === 'problems'}>
           <div class="bottom-fill scroll">
             <ProblemsTab
@@ -1523,7 +1593,13 @@ function BottomPanel(props: {
   );
 }
 
-function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Element {
+function CodeView(props: {
+  task: Task;
+  shown: boolean;
+  git: GitWatch;
+  /** Where the panel with the terminals stands while a view other than the code is on show. */
+  under: () => HTMLElement | undefined;
+}): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task, so the id never changes under it
   const taskId = props.task.info.id;
   const agent = () => agentOf(props.task);
@@ -1583,6 +1659,66 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
 
   const byPath = (path: string) => (file: OpenFile) => file.path === path;
   const fileAt = (path: string | null) => (path ? files.find((file) => file.path === path) : undefined);
+
+  // The tests of the open files: where they are is asked of the core a moment after the text
+  // stops changing, with the text as the editor has it.
+  const testLooks = new Map<string, number>();
+  const lookForTestsIn = (path: string, wait = 250) => {
+    if (!mayHoldTests(path)) return;
+    window.clearTimeout(testLooks.get(path));
+    testLooks.set(
+      path,
+      window.setTimeout(() => {
+        testLooks.delete(path);
+        const text = host?.snapshot(path)?.text;
+        if (text !== undefined) void lookForTests(taskId, path, text);
+      }, wait),
+    );
+  };
+  onCleanup(() => {
+    for (const timer of testLooks.values()) window.clearTimeout(timer);
+  });
+  // Each mark is where its test is, and says how the test stands: asked for, running, or as it last went.
+  createEffect(() => {
+    const known = testsOf(taskId);
+    for (const file of files) {
+      const found = file.loading ? undefined : foundIn(taskId, file.path);
+      const separator = found?.separator ?? separatorOf(file.path);
+      host?.setTests(
+        file.path,
+        (found?.tests ?? []).map((test) => {
+          const stands = standing(known, file.path, test, separator);
+          return {
+            line: test.line,
+            endLine: test.endLine,
+            name: test.name,
+            group: test.group,
+            state: stands.state,
+            stale: stands.stale,
+            label: markLabel(test.title, stands),
+            message: stands.message,
+          };
+        }),
+      );
+    }
+  });
+  /** Runs a test from the code. What cannot be started is said above the code, where it was asked for. */
+  const runTest = (path: string, name: string, group: boolean) => {
+    askedAfter = testsOf(taskId)?.run?.at ?? 0;
+    void runTests(taskId, { path, name, group }).catch((error: unknown) => {
+      askedAfter = null;
+      setProblem(message(error));
+    });
+  };
+  // A run asked for from the code that could not tell how the tests went leaves the marks as they
+  // were, which says nothing. So the Tests tab comes to the front: what the runner printed is there.
+  let askedAfter: number | null = null;
+  createEffect(() => {
+    const run = testsOf(taskId)?.run;
+    if (askedAfter === null || !run || run.at === askedAfter || run.state === 'running') return;
+    askedAfter = null;
+    if (run.problem) showTestsTab();
+  });
   const shown = createMemo(() => fileAt(current()));
 
   // The message box offers the open files first, and the problems of the one in front.
@@ -1615,6 +1751,10 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     bottomPicked = true;
     setBottomTab(tab);
   };
+  const showTestsTab = () => {
+    pickBottomTab('tests');
+    setBottomOpen(true);
+  };
 
   /** Every file with a tab, in the order the tabs are read: pane after pane, each named once. */
   const openTabs = () => [...new Set(panesOf(grid()).flatMap((one) => one.tabs))];
@@ -1628,7 +1768,8 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     send: (put) => putUnsaved(taskId, put),
     layout: (): Layout => ({
       tabs: openTabs()
-        .filter((path) => !fileAt(path)?.problem)
+        // A file that cannot be read leaves no tab to come back to; a database is not read as text, and is shown.
+        .filter((path) => !fileAt(path)?.problem || namedSqlite(path))
         .map((path) => ({ path, ...(host?.placeOf(path) ?? { anchor: 0, head: 0, top: 1 }) })),
       current: current(),
       bottom: bottomTab(),
@@ -1741,6 +1882,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       host.restoreText(path, copy.text);
       host.restoreUndo(path, copy.text, copy.undo);
       lsp.opened(path);
+      lookForTestsIn(path, 0);
       setFiles(byPath(path), { loading: false, version: null, gone: message(error) });
       return true;
     }
@@ -1766,6 +1908,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       }
     }
     lsp.opened(path);
+    lookForTestsIn(path, 0);
     setFiles(byPath(path), { loading: false, agentLines: review.agentLines, ...brought });
     return true;
   };
@@ -1809,6 +1952,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     if (!files.some((file) => gone.has(file.path))) return;
     for (const file of files.filter((one) => gone.has(one.path))) host?.close(file.path);
     setFiles(files.filter((file) => !gone.has(file.path)));
+    forgetClosed(taskId, paths);
     // What was not saved in them goes too: it was taken away on purpose, it must not come back at the next start.
     for (const path of gone) backups.touch(path);
     const next = mapPanes(grid(), (one) => paths.reduce<Pane>((left, path) => withoutTab(left, path), one));
@@ -1860,13 +2004,25 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
   const close = async (path: string, from?: string) => {
     if (from !== undefined && panesWith(grid(), path).some((one) => one.id !== from)) {
       settle(mapPane(grid(), from, (one) => withoutTab(one, path)));
+      noteClosed(taskId, { path, pane: from });
       rememberTabs();
       return;
     }
     // What was typed is never thrown away: closing a tab saves it first.
     if (fileAt(path)?.dirty) await save(path);
     if (fileAt(path)?.dirty) return; // the save was refused; the tab stays so nothing is lost
+    // Closed by the user: the key that opens the closed tab again brings it back where it stood.
+    for (const one of panesWith(grid(), path)) noteClosed(taskId, { path, pane: one.id });
     forget(path);
+  };
+
+  const openInItsPane = (tab: { path: string; pane: string }) => tabsOf(tab.pane).includes(tab.path);
+  /** Opens again the tab that was closed last, in the pane it stood in while that pane is there. */
+  const reopen = async () => {
+    const tab = takeClosed(taskId, openInItsPane);
+    if (!tab) return;
+    await open(tab.path, undefined, false, tab.pane);
+    focusSoon();
   };
 
   /** Looks at a file on disk again and brings the editor in line with it. */
@@ -2128,6 +2284,11 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     }),
   );
 
+  /** What git says of each file and folder, for the tree: read anew whenever git is. */
+  const treeMarks = createMemo(() => gitMarks(props.git.state()?.files ?? []));
+  /** The files with a failing test, for the tree: known anew after every run and every change. */
+  const failing = createMemo(() => failingIn(testsOf(taskId)?.tests ?? []));
+
   /** What the lists of files and the tabs borrow for their menus. */
   const reviewing: FileReviewing = { keep, undo, dirty: (path) => fileAt(path)?.dirty ?? false };
 
@@ -2144,8 +2305,15 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
         publish();
         lsp.changed(path);
       },
-      onClosed: (path) => lsp.closed(path),
-      onText: (path) => backups.touch(path),
+      onClosed: (path) => {
+        lsp.closed(path);
+        forgetTests(taskId, path);
+      },
+      onText: (path) => {
+        backups.touch(path);
+        lookForTestsIn(path);
+      },
+      onTest: (path, mark) => runTest(path, mark.name, mark.group),
       onPlace: rememberPlace,
       onSave: (path) => void save(path),
       onUserEdit: () => {
@@ -2223,6 +2391,18 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       void backups.flush();
       if (!kept && files.some((file) => file.dirty)) event.preventDefault();
     };
+    // The key that opens the closed tab again, pressed anywhere in the task: it is taken on its way
+    // down, before the code or a terminal makes something else of it.
+    const onReopenKey = (event: KeyboardEvent) => {
+      if (!isReopenKey(event, onMac)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      // Something lies over the task and has the keyboard, or the task is looked at as it was: not now.
+      if (document.querySelector('[role="dialog"]') || workOf(taskId).lookBack !== null) return;
+      if (!props.shown) go(taskHref(taskId, 'code'));
+      void reopen();
+    };
+    window.addEventListener('keydown', onReopenKey, true);
     window.addEventListener('focus', onFocus);
     window.addEventListener('beforeunload', onLeave);
     window.addEventListener('pagehide', onPageHide);
@@ -2240,8 +2420,9 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       const copies = new Map((kept?.files ?? []).map((copy) => [copy.path, copy]));
       for (const path of tabsToOpen(layout, copies.keys())) await open(path, copies.get(path));
       // A file that is gone meanwhile leaves no dead tab behind, unless it held text of the user's.
-      const dead = files.filter((file) => file.problem).map((file) => file.path);
-      setFiles(files.filter((file) => !file.problem));
+      // A database is not read as text either, but it is shown: its tab stays.
+      const dead = files.filter((file) => file.problem && !namedSqlite(file.path)).map((file) => file.path);
+      setFiles(files.filter((file) => !dead.includes(file.path)));
       let next = mapPanes(grid(), (one) => dead.reduce<Pane>((left, path) => withoutTab(left, path), one));
       for (const tab of layout.tabs) {
         const file = fileAt(tab.path);
@@ -2296,6 +2477,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
       stopFlusher();
       backups.dispose();
       stopEvents();
+      window.removeEventListener('keydown', onReopenKey, true);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('beforeunload', onLeave);
       window.removeEventListener('pagehide', onPageHide);
@@ -2415,6 +2597,7 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
                           save,
                           close: (path) => close(path, p.id),
                           split: (path, side) => splitOff(p.id, side, path),
+                          reopen: { can: hasClosed(taskId, openInItsPane), run: reopen },
                           discard: (path) => void discard(path),
                           keep,
                           undo,
@@ -2610,10 +2793,22 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
             </div>
           </Match>
           <Match when={showing()?.problem}>
-            <div class="center-note">
-              <h2>This file cannot be shown</h2>
-              <p>{showing()?.problem}</p>
-            </div>
+            {/* A file that is not text may be a database of SQLite: then its tables are shown. Made anew for each file. */}
+            <Show when={showing()!.path} keyed>
+              {(path) => (
+                <SqliteFile
+                  taskId={taskId}
+                  path={path}
+                  toQueries={() => go(taskHref(taskId, 'preview'))}
+                  otherwise={
+                    <div class="center-note">
+                      <h2>This file cannot be shown</h2>
+                      <p>{showing()?.problem}</p>
+                    </div>
+                  }
+                />
+              )}
+            </Show>
           </Match>
           <Match when={showing()?.loading}>
             <div class="center-note">
@@ -2694,6 +2889,17 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
     );
   };
 
+  // The terminals, what the project runs and its problems are wanted under every view, not only
+  // under the code. The panel is made once and moved: under the code it stands in the middle
+  // column, as it always did; with another view on show it stands under that view. Being one and
+  // the same, a terminal shows after the move what it showed before it.
+  let underCode: HTMLDivElement | undefined;
+  const panel = (<BottomPanel task={props.task} shown tab={bottomTab} setTab={pickBottomTab} />) as HTMLElement;
+  createEffect(() => {
+    const place = props.shown ? underCode : props.under();
+    if (place && panel.parentElement !== place) place.append(panel);
+  });
+
   const editorVisible = () => {
     const file = shown();
     return Boolean(file && !file.loading && !file.problem);
@@ -2747,6 +2953,8 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
           <FileTree
             task={props.task}
             current={current()}
+            marks={treeMarks()}
+            failing={failing()}
             onOpen={(path) => void open(path)}
             onLook={(path) => void open(path, undefined, true)}
             onMoved={(moved) => void follow(moved)}
@@ -2853,7 +3061,8 @@ function CodeView(props: { task: Task; shown: boolean; git: GitWatch }): JSX.Ele
           )}
         </Show>
 
-        <BottomPanel task={props.task} shown={props.shown} tab={bottomTab} setTab={pickBottomTab} />
+        {/* The panel with the terminals stands here while the code is on show: see `panel`. */}
+        <div class="bottom-place" ref={underCode} />
       </section>
     </>
   );
@@ -2869,73 +3078,82 @@ function TaskViews(props: { task: Task; view: View }): JSX.Element {
   createEffect(() => setUncommitted(props.task.info.id, git.state()?.files.length ?? 0));
   const lookingBack = () => workOf(props.task.info.id).lookBack !== null;
   const changesMode = () => workOf(props.task.info.id).changes;
+  const [under, setUnder] = createSignal<HTMLElement>();
   // The checks are kept current for as long as the task is on screen: their count is in the switcher.
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
   onCleanup(watchChecks(props.task.info.id));
+  // And the tests that were run from the code: the tree and the tab under the views show how they stand.
+  // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
+  onCleanup(watchTests(props.task.info.id));
   // The plan too: its count is in the switcher, and what an agent proposes shows in the conversation.
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
   onCleanup(watchPlan(props.task.info.id));
 
   return (
-    <>
-      {/* The code view stays alive under the other views, so open files and unsaved edits survive. */}
-      <CodeView task={props.task} shown={props.view === 'code' && !lookingBack()} git={git} />
-      <Show when={lookingBack()}>
-        <LookBackView task={props.task} />
-      </Show>
-      <Show when={props.view === 'changes' && !lookingBack()}>
-        {/* A commit picked in the search is shown in place of the changes, until the user goes back to them.
-            The view is made anew for each commit: what it reads late always belongs to the commit it was made for. */}
+    <div class="task-middle">
+      <div class="task-views">
+        {/* The code view stays alive under the other views, so open files and unsaved edits survive. */}
+        <CodeView task={props.task} shown={props.view === 'code' && !lookingBack()} git={git} under={under} />
+        <Show when={lookingBack()}>
+          <LookBackView task={props.task} />
+        </Show>
+        <Show when={props.view === 'changes' && !lookingBack()}>
+          {/* A commit picked in the search is shown in place of the changes, until the user goes back to them.
+                The view is made anew for each commit: what it reads late always belongs to the commit it was made for. */}
+          <Show
+            keyed
+            when={commitShown(props.task.info.id)}
+            fallback={
+              <Show when={changesMode() === 'visit'} fallback={<ChangesView task={props.task} git={git} />}>
+                <SpanView task={props.task} git={git} />
+              </Show>
+            }
+          >
+            {(hash) => <CommitView task={props.task} hash={hash} />}
+          </Show>
+        </Show>
+        <Show when={props.view === 'checks' && !lookingBack()}>
+          <ChecksView task={props.task} />
+        </Show>
+        <Show when={props.view === 'map' && !lookingBack()}>
+          <MapView task={props.task} />
+        </Show>
+        <Show when={props.view === 'preview' && !lookingBack()}>
+          <PreviewView task={props.task} />
+        </Show>
+        <Show when={props.view === RACE_VIEW && !lookingBack()}>
+          <CompareView task={props.task} />
+        </Show>
+        <Show when={props.view === 'plan' && !lookingBack()}>
+          <PlanView task={props.task} />
+        </Show>
         <Show
-          keyed
-          when={commitShown(props.task.info.id)}
-          fallback={
-            <Show when={changesMode() === 'visit'} fallback={<ChangesView task={props.task} git={git} />}>
-              <SpanView task={props.task} git={git} />
-            </Show>
+          when={
+            props.view !== 'code' &&
+            props.view !== 'changes' &&
+            props.view !== 'checks' &&
+            props.view !== 'map' &&
+            props.view !== 'preview' &&
+            props.view !== RACE_VIEW &&
+            props.view !== 'plan' &&
+            !lookingBack()
           }
         >
-          {(hash) => <CommitView task={props.task} hash={hash} />}
+          <section class="center">
+            <div class="center-note">
+              <h2>{viewNames[props.view]} is not built yet</h2>
+              <p>{notBuilt[props.view]?.what}</p>
+              <p>
+                It arrives with milestone {notBuilt[props.view]?.milestone}. The conversation on the right already
+                works.
+              </p>
+            </div>
+          </section>
         </Show>
-      </Show>
-      <Show when={props.view === 'checks' && !lookingBack()}>
-        <ChecksView task={props.task} />
-      </Show>
-      <Show when={props.view === 'map' && !lookingBack()}>
-        <MapView task={props.task} />
-      </Show>
-      <Show when={props.view === 'preview' && !lookingBack()}>
-        <PreviewView task={props.task} />
-      </Show>
-      <Show when={props.view === RACE_VIEW && !lookingBack()}>
-        <CompareView task={props.task} />
-      </Show>
-      <Show when={props.view === 'plan' && !lookingBack()}>
-        <PlanView task={props.task} />
-      </Show>
-      <Show
-        when={
-          props.view !== 'code' &&
-          props.view !== 'changes' &&
-          props.view !== 'checks' &&
-          props.view !== 'map' &&
-          props.view !== 'preview' &&
-          props.view !== RACE_VIEW &&
-          props.view !== 'plan' &&
-          !lookingBack()
-        }
-      >
-        <section class="center">
-          <div class="center-note">
-            <h2>{viewNames[props.view]} is not built yet</h2>
-            <p>{notBuilt[props.view]?.what}</p>
-            <p>
-              It arrives with milestone {notBuilt[props.view]?.milestone}. The conversation on the right already works.
-            </p>
-          </div>
-        </section>
-      </Show>
-    </>
+      </div>
+      {/* The panel with the terminals, while a view other than the code is on show. The code view puts it here. */}
+      <div class="bottom-place" ref={setUnder} />
+    </div>
   );
 }
 

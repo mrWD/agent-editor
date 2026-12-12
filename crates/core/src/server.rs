@@ -164,6 +164,7 @@ impl AppState {
     pub(crate) async fn stop_everything(&self, task_id: &str) {
         self.terminals.close_task(task_id);
         self.manager.stop_checks(Some(task_id));
+        self.manager.tests.stop(Some(task_id));
         self.lsp.stop_task(task_id).await;
         self.previews.close(task_id).await;
         // The copy of the base that was kept to measure the task against goes with it.
@@ -699,6 +700,13 @@ fn lane_of(method: &str, params: &Value) -> String {
     if method == "agents.try" {
         return format!("agents.try:{}", params.get("id").and_then(Value::as_str).unwrap_or_default());
     }
+    // Each chat beside a task's own conversation has a lane of its own: starting the agent of
+    // one can take minutes, and must keep neither the other chats nor the list of them waiting.
+    if kind == "chats"
+        && let Some(chat) = params.get("chatId").and_then(Value::as_str)
+    {
+        return format!("chats:{chat}");
+    }
     let task = params.get("taskId").and_then(Value::as_str).unwrap_or_default();
     // A look through the whole project may take a while on a large one. It has a lane of its
     // own, so the quick search of the same task is never kept waiting behind it.
@@ -938,6 +946,54 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             let task_id = text_param(params, "taskId")?;
             state.stop_everything(task_id).await;
             manager.archive(task_id).await?;
+            Ok(json!({}))
+        }
+        // The chats beside a task's own conversation: see `tasks::chats`.
+        "chats.list" => {
+            let task_id = params.get("taskId").and_then(Value::as_str);
+            Ok(json!({ "chats": manager.chats(task_id)? }))
+        }
+        "chats.add" => {
+            let agent_id = params.get("agentId").and_then(Value::as_str);
+            Ok(json!(manager.add_chat(text_param(params, "taskId")?, agent_id)?))
+        }
+        "chats.history" => Ok(json!({ "events": manager.chat_history(text_param(params, "chatId")?)? })),
+        "chats.prompt" => {
+            let text = params.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
+            let pictures = crate::pictures::Picture::list_from(params)?;
+            let attached = crate::attached::Attached::list_from(params)?;
+            manager.prompt_chat(text_param(params, "chatId")?, text, pictures, attached).await?;
+            Ok(json!({}))
+        }
+        "chats.permission" => {
+            let option = params.get("optionId").and_then(Value::as_str).map(str::to_string);
+            manager.answer_chat_permission(text_param(params, "chatId")?, text_param(params, "requestId")?, option)?;
+            Ok(json!({}))
+        }
+        "chats.setOption" => {
+            let config = manager
+                .set_chat_option(
+                    text_param(params, "chatId")?,
+                    text_param(params, "optionId")?,
+                    text_param(params, "value")?,
+                )
+                .await?;
+            Ok(json!({ "config": config }))
+        }
+        "chats.setAgent" => {
+            Ok(json!(manager.set_chat_agent(text_param(params, "chatId")?, text_param(params, "agentId")?).await?))
+        }
+        "chats.setWrites" => {
+            let writes =
+                params.get("writes").and_then(Value::as_bool).ok_or_else(|| anyhow!("Missing parameter: writes"))?;
+            Ok(json!(manager.set_chat_writes(text_param(params, "chatId")?, writes).await?))
+        }
+        "chats.cancel" => {
+            manager.cancel_chat(text_param(params, "chatId")?)?;
+            Ok(json!({}))
+        }
+        "chats.close" => {
+            manager.close_chat(text_param(params, "chatId")?).await?;
             Ok(json!({}))
         }
         "tasks.seen" => {
@@ -1540,6 +1596,33 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             manager.line_remove(text_param(params, "taskId")?, text_param(params, "id")?)?;
             Ok(json!({}))
         }
+        "tests.state" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.tests_state(&task_id)).await?
+        }
+        "tests.find" => {
+            let (task_id, path) = (text_param(params, "taskId")?.to_string(), text_param(params, "path")?.to_string());
+            let text = params.get("text").and_then(Value::as_str).map(str::to_string);
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.tests_find(&task_id, &path, text.as_deref())).await?
+        }
+        "tests.run" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let text = |name: &str| params.get(name).and_then(Value::as_str).map(str::to_string);
+            let flag = |name: &str| params.get(name).and_then(Value::as_bool).unwrap_or(false);
+            let (path, name, group, failed) = (text("path"), text("name"), flag("group"), flag("failed"));
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || {
+                manager.tests_run(&task_id, path.as_deref(), name.as_deref(), group, failed)
+            })
+            .await??;
+            Ok(json!({}))
+        }
+        "tests.stop" => {
+            manager.tests_stop(text_param(params, "taskId")?)?;
+            Ok(json!({}))
+        }
         "plan.get" | "plan.add" | "plan.edit" | "plan.connect" | "plan.disconnect" | "plan.remove" | "plan.take"
         | "plan.accept" | "plan.decline" | "plan.only" | "plan.dismiss" | "plan.build" | "plan.draft" => {
             manager.plan_command(method, params).await
@@ -1593,7 +1676,9 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             crate::runner::command(state, method, params).await
         }
 
-        "lsp.start" | "lsp.send" | "lsp.setFormatOnSave" => state.lsp.command(method, params).await,
+        "lsp.start" | "lsp.send" | "lsp.setFormatOnSave" | "lsp.pythonModules" => {
+            state.lsp.command(method, params).await
+        }
         "preview.state" | "preview.open" | "preview.close" | "preview.remember" => {
             crate::preview::command(&state.previews, manager, method, params).await
         }
@@ -1762,5 +1847,25 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
 
         "" => bail!("Missing method"),
         other => bail!("Unknown method: {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_chat_of_a_task_has_a_lane_of_its_own() {
+        // What is asked of a task runs in the task's lane for that kind of command, as ever.
+        assert_eq!(lane_of("tasks.prompt", &json!({ "taskId": "t1" })), "tasks:t1");
+        // A message to one chat must not wait behind the start of another chat's agent…
+        let one = lane_of("chats.prompt", &json!({ "chatId": "c1" }));
+        let other = lane_of("chats.prompt", &json!({ "chatId": "c2" }));
+        assert_ne!(one, other);
+        // …while what is asked of one chat keeps its order.
+        assert_eq!(lane_of("chats.cancel", &json!({ "chatId": "c1" })), one);
+        // The list of a task's chats and adding one name no chat: they share the task's lane for chats.
+        assert_eq!(lane_of("chats.list", &json!({ "taskId": "t1" })), "chats:t1");
+        assert_eq!(lane_of("chats.add", &json!({ "taskId": "t1" })), "chats:t1");
     }
 }

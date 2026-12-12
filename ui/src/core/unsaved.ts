@@ -26,7 +26,7 @@ export type FileCopy = {
 /** Where a tab was left: the selection, and the first line in view. */
 export type TabPlace = { path: string; anchor: number; head: number; top: number };
 
-export type BottomTab = 'terminal' | 'run' | 'problems';
+export type BottomTab = 'terminal' | 'run' | 'tests' | 'problems';
 
 /** The tabs of a task as they were left. */
 export type Layout = {
@@ -73,7 +73,9 @@ export function layoutFrom(kept: unknown): Layout {
     for (const path of given.paths) if (typeof path === 'string') tabs.push({ path, anchor: 0, head: 0, top: 1 });
   }
   const bottom =
-    given.bottom === 'terminal' || given.bottom === 'run' || given.bottom === 'problems' ? given.bottom : undefined;
+    given.bottom === 'terminal' || given.bottom === 'run' || given.bottom === 'tests' || given.bottom === 'problems'
+      ? given.bottom
+      : undefined;
   const at = typeof given.at === 'number' && Number.isFinite(given.at) ? given.at : undefined;
   const panes = given.panes && typeof given.panes === 'object' ? { panes: given.panes } : {};
   const front = typeof given.front === 'string' ? { front: given.front } : {};

@@ -48,6 +48,51 @@ test.describe('The terminal of a task', () => {
     await expect(app.terminal).toContainText('still-kept');
   });
 
+  test('J-10 the panel stands under every view of the task: the terminal shows there what it showed under the code, and takes keys', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openTerminal();
+    await app.runInTerminal('echo under-$((6*7)); marker=kept');
+    await expect(app.terminal).toContainText('under-42');
+    const underCode = (await app.bottom.boundingBox())!;
+
+    for (const view of ['Changes', 'Preview', 'Map', 'Checks', 'Plan'] as const) {
+      await app.showView(view);
+      // One panel, at the foot of the view, with the same shell in it.
+      await expect(app.bottom).toHaveCount(1);
+      await expect(app.bottom).toBeVisible();
+      await expect(app.terminal).toContainText('under-42');
+      const box = (await app.bottom.boundingBox())!;
+      expect(Math.abs(box.y + box.height - (underCode.y + underCode.height))).toBeLessThan(2);
+      // Under the code it has the width of the code; here, of the whole view.
+      expect(box.width).toBeGreaterThan(underCode.width + 50);
+    }
+    // It is the same shell, and it is typed into where it stands.
+    await app.runInTerminal('echo "here-$marker"');
+    await expect(app.terminal).toContainText('here-kept');
+    // The other tabs of the panel are there too.
+    await app.openBottom('Run');
+    await expect(app.services).toBeVisible();
+    await app.openBottom('Problems');
+    await app.openBottom('Terminal');
+
+    // Hidden under one view, it is hidden under all; shown again, it is back under the code as it was.
+    await app.bottom.getByRole('button', { name: 'Hide' }).click();
+    await expect(app.terminal).toBeHidden();
+    await app.showView('Changes');
+    await expect(app.terminal).toBeHidden();
+    await app.showView('Code');
+    await app.openTerminal();
+    await expect(app.terminal).toContainText('here-kept');
+    const back = (await app.bottom.boundingBox())!;
+    expect(Math.abs(back.width - underCode.width)).toBeLessThan(2);
+    expect(Math.abs(back.x - underCode.x)).toBeLessThan(2);
+  });
+
   test('J-03 the shell learns the new size when the panel is resized', async ({ app, project }) => {
     const shop = await project();
     await app.openHome();
@@ -241,7 +286,7 @@ test.describe('Several terminals in one task', () => {
     const folder = path.basename(await app.folderOf(taskId));
 
     // Closed, the row reads as it always did, with the plus next to the terminal.
-    await expect(app.bottom.getByRole('button')).toHaveText(['Terminal', '', 'Run', 'Problems']);
+    await expect(app.bottom.getByRole('button')).toHaveText(['Terminal', '', 'Run', 'Tests', 'Problems']);
     await app.openTerminal();
     await runInShown(app, 'mark=first; echo one-$((6*7))');
     await expect(shown(app)).toContainText('one-42');
@@ -398,7 +443,7 @@ test.describe('Several terminals in one task', () => {
     await expect(shown(app)).toHaveCount(0);
     await expect(app.bottom.getByRole('button', { name: 'Hide' })).toHaveCount(0);
     await expect.poll(() => shellsOf(app, taskId)).toEqual([]);
-    await expect(app.bottom.getByRole('button')).toHaveText(['Terminal', '', 'Run', 'Problems']);
+    await expect(app.bottom.getByRole('button')).toHaveText(['Terminal', '', 'Run', 'Tests', 'Problems']);
 
     // Opening the terminal again starts a new shell on an empty screen.
     await app.openTerminal();

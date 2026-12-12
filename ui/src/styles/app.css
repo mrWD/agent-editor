@@ -763,6 +763,28 @@ textarea::placeholder {
   min-height: 0;
   display: flex;
 }
+/* The views of a task: side by side what the view on show is made of, and under it the place of
+   the panel with the terminals, which every view but the code shares. */
+.task-middle {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.task-views {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+/* Where the panel with the terminals stands: empty, it takes no room. */
+.bottom-place {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
 .files {
   /* How wide it is comes from the user: see the edge next to it. */
   flex: 0 1 230px;
@@ -923,6 +945,29 @@ textarea::placeholder {
 }
 .tree:hover .tree-inside::before {
   background: var(--line-strong);
+}
+/* What git says of a file since the last commit, in the colour of its name: new, changed, in
+   conflict. A folder has the colour of what it holds. */
+.tree-row[data-git='added'] .label,
+.tree-row[data-git='added'] .git-letter {
+  color: var(--green);
+}
+.tree-row[data-git='modified'] .label,
+.tree-row[data-git='modified'] .git-letter {
+  color: var(--accent);
+}
+.tree-row[data-git='conflict'] .label,
+.tree-row[data-git='conflict'] .git-letter {
+  color: var(--red);
+}
+/* The same, as a letter after the name, for whoever does not tell the colours apart. */
+.git-letter {
+  flex: none;
+  min-width: 12px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
 }
 .tree-row .label {
   flex-grow: 1;
@@ -1104,6 +1149,132 @@ textarea::placeholder {
   display: flex;
   flex-direction: column;
   background: var(--ground-deep);
+}
+/* The chats of the task, in a row over the conversation: the main one first, then the others, then "+". */
+.chat-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 8px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.chat-tab {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  /* A long first message is cut, so that three chats fit a pane of the usual width in one row or two. */
+  max-width: 180px;
+  height: 30px;
+  border-radius: 8px 8px 0 0;
+  color: var(--text-2);
+}
+.chat-tab.on {
+  background: var(--raised);
+  color: var(--text);
+}
+.chat-open {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+}
+.chat-open:hover {
+  color: var(--text);
+}
+.chat-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* What the chat is doing, in a word, after its name. */
+.chat-state {
+  flex: none;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+.chat-close,
+.chat-add {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+}
+.chat-close:hover,
+.chat-add:hover {
+  color: var(--text);
+  background: var(--pressed);
+}
+.chat-close {
+  width: 20px;
+  height: 20px;
+  margin: 0 6px 0 -4px;
+}
+.chat-add {
+  width: 28px;
+  height: 28px;
+  color: var(--text-2);
+}
+/* A question about the chat in front: close it while its agent works, let it change files. */
+.chat-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.chat-note .grow {
+  flex: 1 1 200px;
+}
+/* What a chat beside the main one may do, with the switch that changes it. */
+.chat-reads {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.chat-reads-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.chat-reads-row .grow {
+  flex: 1 1 200px;
+}
+.chat-reads strong {
+  color: var(--text);
+  font-weight: 500;
+}
+.chat-reads .chat-note {
+  border-top: 1px solid var(--line-soft);
+  border-bottom: 0;
+}
+.chat-writes {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  white-space: nowrap;
 }
 .agent-head {
   display: flex;
@@ -1824,6 +1995,77 @@ button.what.cut:hover {
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--line-soft);
   color: var(--text-2);
+}
+/* A file of SQLite opened like any other file: its tables at the left, the rows of one beside them. */
+.sqlite {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sqlite-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.sqlite-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+}
+.sqlite-tables {
+  flex: 0 0 180px;
+  margin: 0;
+  padding: 8px 6px;
+  overflow: auto;
+  list-style: none;
+  border-right: 1px solid var(--line-soft);
+}
+.sqlite-tables button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.sqlite-tables button:hover {
+  color: var(--text);
+}
+.sqlite-tables button[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--text);
+}
+.sqlite-table {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  overflow: auto;
+}
+.sqlite-table .db-rows {
+  max-height: none;
+  flex: 0 1 auto;
+}
+.sqlite-columns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  font-size: 12px;
 }
 /* The button at the end of the tabs that cuts the pane in two. */
 .pane-split {
@@ -3677,6 +3919,113 @@ body.tree-dragging .tree-actions {
   flex: 1 1 0;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* ---------- Tests ---------- */
+
+.tests {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 4px 8px;
+}
+.tests-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 2px 6px 8px;
+}
+.test-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+.test-row {
+  flex: 1 1 0;
+  min-width: 0;
+}
+/* How a test went, drawn: a tick, a cross, a dash, a ring that is not closed. The shape says it; the colour only helps. */
+.test-sign {
+  flex: none;
+  align-self: center;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--text-3);
+}
+.test-sign.passed {
+  color: var(--green);
+}
+.test-sign.failed {
+  color: var(--red);
+}
+.test-sign.running {
+  color: var(--accent);
+  animation: test-turn 0.9s linear infinite;
+}
+@keyframes test-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .test-sign.running {
+    animation: none;
+  }
+}
+/* A verdict from before the last change: its ring is broken, as its word is. */
+.test-row.stale .test-sign circle {
+  stroke-dasharray: 2.4 2;
+}
+.test-said {
+  color: var(--text-2);
+}
+.test-again {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+}
+.test-again:hover:not(:disabled) {
+  background: var(--panel);
+  color: var(--text);
+}
+.test-again:disabled {
+  opacity: 0.4;
+}
+.test-again svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+.tests-output {
+  margin: 8px 6px 4px;
+}
+.tests-output summary {
+  margin-bottom: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+/* In the tree: a file with a failing test, and the folders it is in. It stands beside what git says. */
+.test-letter {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+.test-letter.stale .test-sign circle {
+  stroke-dasharray: 2.4 2;
 }
 .sr-only {
   position: absolute;

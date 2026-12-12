@@ -256,11 +256,11 @@ export class App {
   // ----- the panel under the code -----
 
   get bottom(): Locator {
-    return this.page.getByRole('region', { name: 'Terminal, run and problems' });
+    return this.page.getByRole('region', { name: 'Terminal, run, tests and problems' });
   }
 
-  async openBottom(tab: 'Terminal' | 'Run' | 'Problems') {
-    // A tab may carry a count after its name: "Run 1 of 2", "Problems 3".
+  async openBottom(tab: 'Terminal' | 'Run' | 'Tests' | 'Problems') {
+    // A tab may carry a count after its name: "Run 1 of 2", "Tests 1", "Problems 3".
     const button = this.bottom.getByRole('button', { name: new RegExp(`^${tab}( \\d|$)`) });
     if ((await button.getAttribute('aria-pressed')) !== 'true') await button.click();
     await expect(button).toHaveAttribute('aria-pressed', 'true');

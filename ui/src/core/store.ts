@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { batch, createSignal } from 'solid-js';
 import { createStore, produce, reconcile } from 'solid-js/store';
 import { namesFrom, type AttachedName, type AttachedToSend, type Command } from './attached';
 import { core, type CoreEvent } from './client';
@@ -190,6 +190,27 @@ export type Task = {
   spentBefore: number;
 };
 
+/** A chat beside a task's own conversation, as the core describes it: a conversation of its own, with its own agent. */
+export type ChatInfo = {
+  id: string;
+  taskId: string;
+  /** "Chat 2" until the first message, then the first line of that message. */
+  title: string;
+  agentId: string;
+  /** True when the user let its agent change files. A chat only reads until then. */
+  writes: boolean;
+  createdAt: number;
+  state: TaskState;
+  config?: TaskConfig | null;
+};
+
+/**
+ * A chat as the interface holds it. It is shaped like a task, so the pane shows the main chat and
+ * any other with the same code: `info` is the task's, with the chat's own name, agent, state and
+ * settings in place of the task's, and `feed` is built from the chat's own events.
+ */
+export type Chat = Task & { chat: { id: string; taskId: string; writes: boolean } };
+
 /** What a task has cost so far, in every session it has had. */
 export function spentOn(task: Task): number {
   return task.spentBefore + (task.usage?.cost ?? 0);
@@ -210,7 +231,9 @@ const [state, setState] = createStore<{
   agents: AgentDef[];
   projects: Project[];
   tasks: Record<string, Task>;
-}>({ ready: false, app: null, agents: [], projects: [], tasks: {} });
+  /** The chats beside the tasks' own conversations, by their own ids. */
+  chats: Record<string, Chat>;
+}>({ ready: false, app: null, agents: [], projects: [], tasks: {}, chats: {} });
 
 export { state };
 
@@ -310,7 +333,7 @@ export function applyEvent(task: Task, event: any) {
       task.usage = null;
       feed.push({
         kind: 'notice',
-        text: `The task was handed from ${event.fromName ?? event.from} to ${event.toName ?? event.to}. With your next message ${event.toName ?? event.to} is told what was said so far.`,
+        text: `${event.chat ? 'This chat' : 'The task'} was handed from ${event.fromName ?? event.from} to ${event.toName ?? event.to}. With your next message ${event.toName ?? event.to} is told what was said so far.`,
         tone: 'muted',
         at,
       });
@@ -592,6 +615,115 @@ async function loadHistory(taskId: string, current: TaskState) {
   );
 }
 
+// ----- the chats beside a task's own conversation -----
+
+/** A chat as a conversation of its task: the task's folder and project, the chat's own name, agent, state and settings. */
+function talkInfo(chat: ChatInfo, of: TaskInfo): TaskInfo {
+  return {
+    id: of.id,
+    projectId: of.projectId,
+    title: chat.title,
+    agentId: chat.agentId,
+    cwd: of.cwd,
+    branch: of.branch,
+    createdAt: chat.createdAt,
+    seenSeq: -1,
+    state: chat.state,
+    config: chat.config ?? null,
+  };
+}
+
+function addChatHere(info: ChatInfo) {
+  const task = state.tasks[info.taskId];
+  if (!task || state.chats[info.id]) return;
+  waitingForHistory.set(info.id, []);
+  setState('chats', info.id, {
+    info: talkInfo(info, task.info),
+    feed: [],
+    lastSeq: -1,
+    lastAt: info.createdAt,
+    changed: [],
+    usage: null,
+    spentBefore: 0,
+    chat: { id: info.id, taskId: info.taskId, writes: info.writes },
+  });
+}
+
+/** Takes in what the core says a chat is now: its name, its agent, whether it may change files. */
+function updateChatHere(info: ChatInfo) {
+  if (!state.chats[info.id]) return;
+  setState(
+    'chats',
+    info.id,
+    produce((chat: Chat) => {
+      chat.info.title = info.title;
+      chat.info.agentId = info.agentId;
+      chat.chat.writes = info.writes;
+    }),
+  );
+}
+
+function removeChatHere(chatId: string) {
+  waitingForHistory.delete(chatId);
+  if (state.chats[chatId]) setState('chats', chatId, undefined!);
+}
+
+/** Rebuilds a chat's feed from its stored history, the way `loadHistory` does for a task. */
+async function loadChatHistory(chatId: string, current: TaskState) {
+  if (!waitingForHistory.has(chatId)) waitingForHistory.set(chatId, []);
+  const history = await core.request<{ events: any[] }>('chats.history', { chatId });
+  const live = waitingForHistory.get(chatId) ?? [];
+  waitingForHistory.delete(chatId);
+  if (!state.chats[chatId]) return;
+  setState(
+    'chats',
+    chatId,
+    produce((chat: Chat) => {
+      chat.feed = [];
+      chat.lastSeq = -1;
+      chat.usage = null;
+      chat.spentBefore = 0;
+      const config = chat.info.config;
+      chat.info.state = current;
+      for (const event of history.events) applyEvent(chat, event);
+      if (chat.info.state !== 'asleep') chat.info.config = config;
+      for (const event of live) applyEvent(chat, event);
+    }),
+  );
+}
+
+/** The chats of a task beside its own conversation, oldest first. */
+export function chatsOf(taskId: string): Chat[] {
+  return Object.values(state.chats)
+    .filter((chat) => chat.chat.taskId === taskId)
+    .sort((a, b) => a.info.createdAt - b.info.createdAt);
+}
+
+/** Adds a chat to a task, with the agent named. No agent is started yet: the first message starts it. */
+export async function addChat(taskId: string, agentId: string): Promise<string> {
+  const info = await core.request<ChatInfo>('chats.add', { taskId, agentId });
+  if (!state.chats[info.id]) {
+    addChatHere(info);
+    void loadChatHistory(info.id, info.state);
+  }
+  return info.id;
+}
+
+/** Closes a chat. Its agent is stopped; what was said in it stays stored, but is not shown again. */
+export function closeChat(chatId: string) {
+  return core.request('chats.close', { chatId });
+}
+
+/** Gives a chat to another agent. The new one is told what was said in the chat with the next message. */
+export async function setChatAgent(chatId: string, agentId: string) {
+  updateChatHere(await core.request<ChatInfo>('chats.setAgent', { chatId, agentId }));
+}
+
+/** Says whether a chat's agent may change files. */
+export async function setChatWrites(chatId: string, writes: boolean) {
+  updateChatHere(await core.request<ChatInfo>('chats.setWrites', { chatId, writes }));
+}
+
 async function reloadProjects() {
   setState('projects', reconcile(await core.request<Project[]>('projects.list')));
 }
@@ -599,27 +731,45 @@ async function reloadProjects() {
 async function reload() {
   // The core cannot know where the user's day begins; "every day at 03:00" is counted on this clock.
   void core.request('automations.clock', { utcOffsetMinutes: -new Date().getTimezoneOffset() }).catch(() => {});
-  const [app, agents, projects, tasks] = await Promise.all([
+  const [app, agents, projects, tasks, { chats }] = await Promise.all([
     core.request<AppInfo>('app.info'),
     core.request<AgentDef[]>('agents.list'),
     core.request<Project[]>('projects.list'),
     core.request<TaskInfo[]>('tasks.list'),
+    core.request<{ chats: ChatInfo[] }>('chats.list'),
   ]);
-  setState({ app, agents });
-  setState('projects', reconcile(projects));
+  // One round for everything the first answers hold. Told task by task, every list that counts tasks is
+  // counted again for each of them, and with some hundreds of tasks Home stays blank for seconds.
+  batch(() => {
+    setState({ app, agents });
+    setState('projects', reconcile(projects));
 
-  // Tasks that are gone from the core (archived elsewhere) leave the interface too.
-  const alive = new Set(tasks.map((task) => task.id));
-  for (const id of Object.keys(state.tasks)) {
-    if (!alive.has(id)) setState('tasks', id, undefined!);
-  }
-  for (const info of tasks) {
-    const known = Boolean(state.tasks[info.id]);
-    addTask(info);
-    setState('tasks', info.id, 'info', info);
-    if (known) void loadChanged(info.id);
-  }
-  await Promise.all(tasks.map((info) => loadHistory(info.id, info.state)));
+    // Tasks that are gone from the core (archived elsewhere) leave the interface too.
+    const alive = new Set(tasks.map((task) => task.id));
+    for (const id of Object.keys(state.tasks)) {
+      if (!alive.has(id)) setState('tasks', id, undefined!);
+    }
+    for (const info of tasks) {
+      const known = Boolean(state.tasks[info.id]);
+      addTask(info);
+      setState('tasks', info.id, 'info', info);
+      if (known) void loadChanged(info.id);
+    }
+    // The chats beside the tasks' own conversations: the ones that are gone leave, the others are read anew.
+    const open = new Set(chats.map((chat) => chat.id));
+    for (const id of Object.keys(state.chats)) {
+      if (!open.has(id)) removeChatHere(id);
+    }
+    for (const info of chats) {
+      addChatHere(info);
+      updateChatHere(info);
+      if (state.chats[info.id]) setState('chats', info.id, 'info', 'config', info.config ?? null);
+    }
+  });
+  await Promise.all([
+    ...tasks.map((info) => loadHistory(info.id, info.state)),
+    ...chats.map((info) => loadChatHistory(info.id, info.state)),
+  ]);
   setState('ready', true);
 }
 
@@ -635,6 +785,35 @@ function onEvent(event: CoreEvent) {
       else applyTo(event.data.taskId, [event.data]);
       return;
     }
+    case 'chat.event': {
+      const chatId = String(event.data.chatId);
+      const held = waitingForHistory.get(chatId);
+      if (held) held.push(event.data);
+      else if (state.chats[chatId]) {
+        setState(
+          'chats',
+          chatId,
+          produce((chat: Chat) => applyEvent(chat, event.data)),
+        );
+      }
+      return;
+    }
+    case 'chat.added': {
+      const info = event.data as ChatInfo;
+      if (state.chats[info.id]) return;
+      addChatHere(info);
+      if (state.chats[info.id]) void loadChatHistory(info.id, info.state);
+      return;
+    }
+    case 'chat.updated':
+      updateChatHere(event.data as ChatInfo);
+      return;
+    case 'chat.config':
+      if (state.chats[event.data.chatId]) setState('chats', event.data.chatId, 'info', 'config', event.data.config);
+      return;
+    case 'chat.closed':
+      removeChatHere(String(event.data.chatId));
+      return;
     case 'task.created': {
       const info = event.data as TaskInfo;
       // Which agent a new task starts with follows the one that was used last: the core knows it anew.
@@ -680,6 +859,8 @@ function onEvent(event: CoreEvent) {
     case 'task.archived':
       forget(`task:${event.data.taskId}:`);
       waitingForHistory.delete(event.data.taskId);
+      // Its chats go with it.
+      for (const chat of chatsOf(event.data.taskId)) removeChatHere(chat.chat.id);
       setState('tasks', event.data.taskId, undefined!);
       void reloadAgents().catch(() => {});
       return;
@@ -829,14 +1010,17 @@ export async function raceAgain(raceId: string): Promise<StartedRace> {
   return takeIn(await core.request<StartedRace>('race.again', { raceId }));
 }
 
+/** Sends a message to a task's agent, or, with `chatId`, to the agent of a chat beside the task's own conversation. */
 export function sendPrompt(
   taskId: string,
   text: string,
   images: PictureToSend[] = [],
   attached: AttachedToSend[] = [],
+  chatId: string | null = null,
 ) {
-  return core.request('tasks.prompt', {
+  return core.request(chatId ? 'chats.prompt' : 'tasks.prompt', {
     taskId,
+    ...(chatId ? { chatId } : {}),
     text,
     ...(images.length > 0 ? { images } : {}),
     ...(attached.length > 0 ? { attached } : {}),
@@ -866,16 +1050,28 @@ export function pictureUrl(taskId: string, picture: PictureName): string {
   return `/api/picture/${encodeURIComponent(taskId)}/${encodeURIComponent(picture.id)}`;
 }
 
-export function answerPermission(taskId: string, requestId: string, optionId: string | null) {
+export function answerPermission(
+  taskId: string,
+  requestId: string,
+  optionId: string | null,
+  chatId: string | null = null,
+) {
+  if (chatId) return core.request('chats.permission', { taskId, chatId, requestId, optionId });
   return core.request('tasks.permission', { taskId, requestId, optionId });
 }
 
-export function cancelTurn(taskId: string) {
+export function cancelTurn(taskId: string, chatId: string | null = null) {
+  if (chatId) return core.request('chats.cancel', { taskId, chatId });
   return core.request('tasks.cancel', { taskId });
 }
 
-/** Changes one setting of a task's running agent, such as its model. */
-export async function setTaskOption(taskId: string, optionId: string, value: string) {
+/** Changes one setting of a task's running agent, such as its model; with `chatId`, of that chat's agent. */
+export async function setTaskOption(taskId: string, optionId: string, value: string, chatId: string | null = null) {
+  if (chatId) {
+    const result = await core.request<{ config: TaskConfig }>('chats.setOption', { taskId, chatId, optionId, value });
+    if (state.chats[chatId]) setState('chats', chatId, 'info', 'config', result.config);
+    return;
+  }
   const result = await core.request<{ config: TaskConfig }>('tasks.setOption', { taskId, optionId, value });
   if (state.tasks[taskId]) setState('tasks', taskId, 'info', 'config', result.config);
 }
@@ -1212,6 +1408,8 @@ export type GitFile = {
   binary: boolean;
   /** How many separate changes the file has; each can be committed or reverted on its own. */
   changes: number;
+  /** A merge left the file with both sides in it. Not there for a file without a conflict. */
+  conflict?: boolean;
 };
 
 export type GitCommit = { hash: string; short: string; subject: string; author: string; at: number; pushed: boolean };
