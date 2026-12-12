@@ -69,6 +69,8 @@ pub const LEFT: &str = "what it left running in the background";
 
 /// The task a list of `NAME=value` entries is marked for. A mark is an id: short, and of
 /// letters, digits, `-` and `_` alone. Anything else is not one.
+// A system that cannot be measured reads no environment.
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", test)), allow(dead_code))]
 fn mark_among<'a>(entries: impl Iterator<Item = &'a [u8]>) -> Option<String> {
     let prefix = format!("{MARK}=");
     let mut entries = entries;

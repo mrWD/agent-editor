@@ -205,7 +205,8 @@ test.describe('What the tree draws in front of a name', () => {
     expect(await toneOf('plan.md')).toBe('words');
     // And the list under "Changed" draws the same icons.
     await tree.getByRole('button', { name: /^Changed/ }).click();
-    const changed = tree.getByRole('button', { name: 'notes/plan.md', exact: true });
+    // Its row there says what git says of it too, after the name.
+    const changed = tree.getByRole('button', { name: new RegExp(`^notes/plan\\.md${AFTER_NAME}$`) });
     await expect(changed.locator('.file-icon')).toHaveAttribute('data-tone', 'words');
     expect(taskId).toBeTruthy();
   });
