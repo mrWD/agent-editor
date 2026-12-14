@@ -998,7 +998,7 @@ export function Issues(): JSX.Element {
           <>
             <div class="scrim" onClick={() => setUnderWay(null)} />
             <section
-              class="ask"
+              class="ask-dialog"
               role="dialog"
               aria-modal="true"
               aria-label={`${found().issue.key} has work under way`}

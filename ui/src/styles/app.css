@@ -2358,7 +2358,9 @@ body.pane-resizing.rows * {
   background: var(--scrim);
 }
 /* A question that has to be answered before something starts: a card over the screen. */
-.ask {
+/* Named apart from `.ask`, which a question in a flow chart is called: the two once shared the name,
+   and the question was moved half its width to the left by what is meant for this dialog. */
+.ask-dialog {
   position: fixed;
   top: 120px;
   left: 50%;

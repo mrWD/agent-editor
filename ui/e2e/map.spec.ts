@@ -216,6 +216,9 @@ test.describe('Map: pictures of what a task changed', () => {
     const question = (await button(chart, 'Over the limit?').boundingBox())!;
     const yes = (await changedStep.boundingBox())!;
     expect(question.y).toBeGreaterThan(first.y + first.height);
+    // The question stands under the step that leads to it, in the middle of its column, and all of it is inside the chart.
+    expect(Math.abs(question.x + question.width / 2 - (first.x + first.width / 2))).toBeLessThan(1);
+    expect(question.x).toBeGreaterThanOrEqual((await chart.boundingBox())!.x);
     expect(yes.x).toBeGreaterThan(question.x + question.width);
     expect(Math.abs(yes.y + yes.height / 2 - (question.y + question.height / 2))).toBeLessThan(1);
     // Drawing a flow asks nothing and changes no file.
