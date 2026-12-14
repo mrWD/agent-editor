@@ -1089,10 +1089,11 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   folder after a press on the empty ground). While the name of a new file
   is typed, the rest of it is suggested in grey after the letters: the
   ending the files of the folder have, and from the third letter the rest of
-  a name that other folders of the project use. Tab takes the suggestion
-  into the box, where the name can be typed on; Enter makes the file under
-  the name the box shows; a typed dot ends the suggesting, and Escape says no
-  to it. Enter or F2 on a row of the tree names it anew, and Space opens
+  a name that other folders of the project use. Only Tab takes the suggestion:
+  it goes into the box, where the name can be typed on. Enter makes the file
+  under the name as it was typed, so a name without an ending stays without
+  one in a folder of `.py` files; a typed dot ends the suggesting, and Escape hides
+  it. Enter or F2 on a row of the tree names it anew, and Space opens
   it. A new file starts as its place says: a Java or Kotlin file with its
   `package` line and, where the file is named like a class, with that class.
   The package is read off the files next to it, then off those of the

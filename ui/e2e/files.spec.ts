@@ -216,7 +216,7 @@ test.describe('What the tree draws in front of a name', () => {
 const SOON = { timeout: 3000 };
 
 test.describe('Naming files in the tree', () => {
-  test('FL-17 the name of a new file is suggested as it is typed: the ending of the folder, then a name used elsewhere; Tab takes it, Enter makes the file', async ({
+  test('FL-17 the name of a new file is suggested as it is typed: the ending of the folder, then a name used elsewhere; only Tab takes it, Enter makes the file as typed', async ({
     app,
     project,
   }) => {
@@ -244,13 +244,24 @@ test.describe('Naming files in the tree', () => {
     await expect(rest).toHaveCount(0);
     await box.pressSequentially('tr');
     await expect(rest).toHaveText('.py');
-    await expect(box).toHaveAccessibleDescription('Suggested: tr.py. Tab takes it, Escape leaves it out.');
-    // Enter makes the file under the name the box shows.
+    await expect(box).toHaveAccessibleDescription('Suggested: tr.py. Tab takes it; Enter keeps the name as typed.');
+    // Tab takes the ending, and Enter then makes the file under the name that stands in the box.
     await box.pressSequentially('ansfer');
     await expect(rest).toHaveText('.py');
+    await box.press('Tab');
+    await expect(box).toHaveValue('transfer.py');
     await box.press('Enter');
     await expect(app.tab('transfer.py')).toHaveAttribute('aria-selected', 'true');
     expect(existsSync(path.join(folder, 'app/repository/transfer.py'))).toBe(true);
+
+    // Enter alone takes nothing: a name without an ending is made as it was typed, though an ending was on offer.
+    await newIn('app/repository');
+    await box.pressSequentially('Docker');
+    await expect(rest).toHaveText('.py');
+    await box.press('Enter');
+    await expect(app.tab('Docker')).toHaveAttribute('aria-selected', 'true');
+    expect(existsSync(path.join(folder, 'app/repository/Docker'))).toBe(true);
+    expect(existsSync(path.join(folder, 'app/repository/Docker.py'))).toBe(false);
 
     // From the third letter a name that other folders use is suggested whole. A name the folder has is not.
     await newIn('app/repository');
@@ -269,7 +280,7 @@ test.describe('Naming files in the tree', () => {
     await box.fill('wal');
     await expect(rest).toHaveText('lets.py');
 
-    // Escape says no to what is suggested and leaves the box; the file gets the name as typed.
+    // Escape hides what is suggested and leaves the box; the file gets the name as typed.
     await box.fill('Notes');
     await expect(rest).toHaveText('.py');
     await box.press('Escape');

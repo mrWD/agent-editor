@@ -539,8 +539,10 @@ function FileTree(props: {
 
   const apply = async () => {
     const what = naming();
-    // The file is made under the name the box shows: what was typed and what is suggested after it.
-    const typed = (name() + suggested()).trim();
+    // The file is made under the name that was typed. What is suggested after it is taken only with
+    // Tab: taken with Enter as well, a name without an ending could not be made in a folder whose
+    // files have one.
+    const typed = name().trim();
     if (!what || busy()) return;
     if (typed === '') return stopNaming();
     setBusy(true);
@@ -806,7 +808,8 @@ function FileTree(props: {
    * The box a name is typed in. Enter applies, Escape gives up, leaving the box applies too.
    *
    * For a new file the rest of the name is suggested after what was typed. Tab takes it into
-   * the box and the name can be typed on; Escape says no to it, and a second Escape gives up.
+   * the box and the name can be typed on. Nothing else takes it: Enter and leaving the box make
+   * the file under the name as typed. Escape hides the suggestion, and a second Escape gives up.
    *
    * Under the name of a new folder inside a package of Python stands the choice to make it a
    * package too. It belongs to the naming: going to it does not apply the name, leaving both does.
@@ -869,7 +872,7 @@ function FileTree(props: {
               <span class="rest">{suggested()}</span>
             </span>
             <span id={hintId} class="sr-only" role="status">
-              {`Suggested: ${name()}${suggested()}. Tab takes it, Escape leaves it out.`}
+              {`Suggested: ${name()}${suggested()}. Tab takes it; Enter keeps the name as typed.`}
             </span>
           </Show>
         </span>
