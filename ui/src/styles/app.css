@@ -5976,6 +5976,72 @@ button.api-change-op:hover {
   gap: 8px;
 }
 
+/* The whole site of a task, in Checks: what a search robot makes of it */
+.site-check {
+  /* What stands in a row here is laid out by the room the list has, not the window. */
+  container-type: inline-size;
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.site-check > *,
+.site-part > * {
+  /* As high as what they hold: the list scrolls, its parts are not squeezed. */
+  flex: none;
+  margin: 0;
+}
+.site-check .api-level {
+  margin: 6px 0 4px;
+}
+.site-part {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.site-lines {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-2);
+}
+/* A table may be wider than the room it has: it scrolls by itself, the list around it does not. */
+.site-table-room {
+  overflow-x: auto;
+}
+.site-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.site-table th,
+.site-table td {
+  padding: 4px 10px 4px 0;
+  border-bottom: 1px solid var(--line-soft);
+  font-weight: 400;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.site-table thead th {
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.site-table tbody th {
+  min-width: 140px;
+}
+.site-table tr.bad th:first-child {
+  box-shadow: inset 2px 0 0 var(--red);
+  padding-left: 8px;
+}
+.site-table .count {
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.site-table .count.bad {
+  color: var(--red);
+}
+
 /* Where the time of a request went */
 .api-trace {
   display: flex;

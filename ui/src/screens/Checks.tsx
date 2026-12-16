@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Match, Show, Switch, type JSX } from 'solid-js';
 import { go, taskHref } from '../app/router';
 import { ago } from '../components/bits';
+import { createIndexing, IndexingPanel } from '../components/ChecksIndexing';
 import {
   addCheck,
   addLine,
@@ -15,6 +16,7 @@ import {
   type Check,
   type DoneLine,
 } from '../core/checks';
+import { indexMark, indexNote } from '../core/indexing';
 import { agentOf, sendPrompt, type Task } from '../core/store';
 import { openInEditor } from '../core/work';
 import { checkItems, doneLineItems } from '../menus/lists';
@@ -45,9 +47,15 @@ export function failedPrompt(check: Check): string {
   return `The check “${check.title}” (\`${check.command}\`) failed with exit code ${check.exitCode ?? 1}. The end of what it printed:\n\n\`\`\`\n${end}\n\`\`\`\n\nFix what it complains about, then say what you changed.`;
 }
 
+/** What is looked at of the site a task serves, beside the lines of "Done when". */
+type SiteCheck = 'indexing';
+
 /**
  * The Checks view of a task: "Done when". Lines a machine can check are the
- * project's own commands; the others wait for the user's OK.
+ * project's own commands; the others wait for the user's OK. Under them
+ * stands what is looked at of the site the task serves: whether a search
+ * robot can index it. That is no line of "Done when": the site is gone
+ * through when asked, and what was found is shown in the middle.
  */
 export function ChecksView(props: { task: Task }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
@@ -60,6 +68,7 @@ export function ChecksView(props: { task: Task }): JSX.Element {
   const [busy, setBusy] = createSignal(false);
   const [draft, setDraft] = createSignal('');
   const [why, setWhy] = createSignal<string | null>(null);
+  const indexing = createIndexing(taskId);
 
   const act = async (work: () => Promise<unknown>) => {
     if (busy()) return;
@@ -75,10 +84,11 @@ export function ChecksView(props: { task: Task }): JSX.Element {
   };
 
   // The line shown in the middle: the one picked, else the first that needs a look.
-  const shown = createMemo<{ check?: Check; line?: DoneLine } | null>(() => {
+  const shown = createMemo<{ check?: Check; line?: DoneLine; site?: SiteCheck } | null>(() => {
+    const id = picked();
+    if (id === 's:indexing') return { site: 'indexing' };
     const known = state();
     if (!known) return null;
-    const id = picked();
     const check = known.checks.find((one) => `c:${one.id}` === id);
     if (check) return { check };
     const line = known.lines.find((one) => `l:${one.id}` === id);
@@ -90,7 +100,11 @@ export function ChecksView(props: { task: Task }): JSX.Element {
     if (first) return { check: first };
     return known.lines[0] ? { line: known.lines[0] } : null;
   });
-  const isShown = (id: string) => (shown()?.check ? `c:${shown()!.check!.id}` : `l:${shown()?.line?.id}`) === id;
+  const isShown = (id: string) => {
+    const now = shown();
+    if (now?.site) return id === `s:${now.site}`;
+    return (now?.check ? `c:${now.check.id}` : `l:${now?.line?.id}`) === id;
+  };
   const anyOn = () => (state()?.checks ?? []).some((check) => check.on);
   const everRun = () => (state()?.checks ?? []).some((check) => check.state !== 'none');
 
@@ -211,6 +225,27 @@ export function ChecksView(props: { task: Task }): JSX.Element {
           </For>
         </div>
 
+        <div class="git-block" role="group" aria-labelledby={`site-checks-${taskId}`}>
+          <h3 class="pane-title" id={`site-checks-${taskId}`}>
+            The site this task serves
+          </h3>
+          <div class="check-list">
+            <button
+              type="button"
+              class="check-row"
+              aria-current={isShown('s:indexing') ? 'true' : undefined}
+              onClick={() => setPicked('s:indexing')}
+            >
+              <Mark state={indexMark(indexing.state())} />
+              <span class="check-title">Indexing</span>
+              <span class="fine">{indexNote(indexing.state())}</span>
+            </button>
+          </div>
+          <span class="fine">
+            Gone through when you ask, on this task's own service. It does not count toward “Done when”.
+          </span>
+        </div>
+
         <div class="git-block">
           <label class="pane-title" for={`check-add-${taskId}`}>
             Add a line
@@ -258,6 +293,9 @@ export function ChecksView(props: { task: Task }): JSX.Element {
             </div>
           }
         >
+          <Match when={shown()?.site === 'indexing'}>
+            <IndexingPanel indexing={indexing} taskId={taskId} cwd={props.task.info.cwd} />
+          </Match>
           <Match when={shown()?.check}>
             {(check) => (
               <>
