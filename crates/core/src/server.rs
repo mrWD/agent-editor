@@ -1698,6 +1698,9 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         "emails.has" | "emails.list" | "emails.get" | "emails.value" | "emails.forget" => {
             crate::emails::command(state, method, params).await
         }
+        "seo.get" | "seo.set" | "seo.base" | "seo.check" | "seo.forget" => {
+            crate::seo::command(state, method, params).await
+        }
         "db.get" | "db.set" | "db.schema" | "db.query" | "db.try" | "db.catalogue" | "db.explain"
         | "db.keepSnapshot" | "db.restore" => crate::database::command(state, method, params).await,
         "package.has" | "package.get" | "package.run" | "package.state" | "package.stop" => {

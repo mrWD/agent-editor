@@ -72,9 +72,16 @@ const NEW_FOLDER = '__new__';
 /**
  * What a measurement in the API view left for the next task: its line, its text, and the task it
  * was measured in. `more` are the other tasks written from the same measurement, one for each
- * thing it found: they wait behind this one.
+ * thing it found: they wait behind this one. `what` is 'found' for a task that was written from
+ * what a check found on a page, where nothing was measured.
  */
-type FromMeasure = { title: string; text: string; taskId: string; more?: { title: string; text: string }[] };
+type FromMeasure = {
+  title: string;
+  text: string;
+  taskId: string;
+  more?: { title: string; text: string }[];
+  what?: 'found';
+};
 
 function NewTask(): JSX.Element {
   // A task written from a measurement: its numbers come along as the text of the task, under the
@@ -507,8 +514,9 @@ function NewTask(): JSX.Element {
         {(from) => (
           <section class="new-task-measured" aria-label="What goes with the task">
             <span class="fine grow">
-              What was measured goes to the agent with the task, under the line above. Every number in it came from the
-              measurement.
+              {from().what === 'found'
+                ? 'What was found goes to the agent with the task, under the line above. Every line of it was read off the page.'
+                : 'What was measured goes to the agent with the task, under the line above. Every number in it came from the measurement.'}
             </span>
             <button type="button" class="btn tiny ghost" onClick={() => setMeasured(null)}>
               Leave it out
@@ -528,7 +536,11 @@ function NewTask(): JSX.Element {
             </Show>
             <details>
               <summary>Read it</summary>
-              <pre class="api-body mono" tabindex="0" aria-label="What was measured">
+              <pre
+                class="api-body mono"
+                tabindex="0"
+                aria-label={from().what === 'found' ? 'What was found' : 'What was measured'}
+              >
                 {from().text}
               </pre>
             </details>

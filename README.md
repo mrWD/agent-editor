@@ -648,6 +648,100 @@ system is dark. A mail client that darkens messages by itself is not
 imitated, and neither is the way one client or another draws a table:
 nothing is sent, and no mail client is asked.
 
+## SEO of a page in Preview
+
+A task that works on a site changes how search robots see it, and nobody
+looks: a title goes missing, a page that used to arrive whole now builds
+itself in the browser. In Preview, under **App** and **Web**, the tools have
+one more button, **SEO**, with the number of findings of the page on show.
+It works on the task's own service on this computer, never on the published
+site, and it asks no model: everything is read off the HTML of the page and
+off the answers of the addresses the page names. The page is checked when it
+loads and again when the code changes, so the number is that of what you are
+looking at.
+
+A page is taken two ways. **As the server sends it**: the core asks the
+task's service for the page itself and runs none of its scripts, the way
+most robots do; it keeps the status, the redirects on the way, and what the
+headers tell robots. **As it stands**: the document after its scripts ran,
+which the page writes out of the frame that is open (the narrowest one on
+show; what the tags of a page say does not depend on its width). The
+findings are those of the page as it stands, since that is what a robot
+that runs scripts indexes. Each is an error or a warning:
+
+- the **title**: none or empty, or the same as on another page of the task
+  that was looked at, is an error; under 15 or over about 60 characters is a
+  warning;
+- the **description**: none, two of them, the same as on another page, or
+  over about 160 characters is a warning;
+- the **canonical address**: one that points at another host, at a page
+  that is not there, or at a redirect is an error; none is a warning;
+- what **robots are told**: `nofollow` for the whole page, in a tag or in
+  the `X-Robots-Tag` header, is a warning;
+- **headings**: no `<h1>` is an error; several, or levels that skip
+  (`<h2>` to `<h4>`), are warnings;
+- **language**: no `<html lang>` is an error, as is an `hreflang` with a
+  code that is none (`en-UK`) or a page in another language that does not
+  name this one in return; several languages without `x-default` is a
+  warning;
+- a **picture** that carries meaning and has no `alt` is a warning;
+- the tags for **shared links**: no `og:title`, `og:description` or
+  `og:image` is a warning; a picture of theirs that does not answer 200 is
+  an error;
+- the **viewport**: none is an error, `user-scalable=no` a warning;
+- **schema.org**, as JSON-LD or microdata: a block that cannot be read, or a
+  Product, Article, FAQPage, Organization, Person, BreadcrumbList or WebSite
+  without a field it cannot do without, is an error; a type that is not
+  known is a warning. What is known of schema.org is a table beside the
+  code (`crates/core/src/seo/schema.json`), a part of it and not all.
+
+Beside each finding stands the tag it is about and where that tag was
+written, with **Open in code**. The place is known in two ways and no
+third: the page says so, as it does for "Pick an element" (frameworks and
+build plugins leave it on elements in development), or the server sent a
+file of the project byte for byte, as a static site does, and the line is
+the line of that file. What is missing has no tag: its place is that of the
+`<head>` or `<body>` it would be written in, and is said to be around it.
+Without either, the finding says **No file is known**; nothing is guessed.
+
+**Without JavaScript** sets the page as it was sent against the page as it
+stands. It says how much of the text a reader sees is in the HTML the
+server sends ("12% of the page's text is in the HTML"), and lists what
+exists only after JavaScript: the title, the description, the canonical
+address, what robots are told, headings, paragraphs, links and JSON-LD; a
+link that has no address and works only through a script; and, as an error,
+a script that says otherwise than the server did about the index or the
+canonical address. Beside the list stands the page as it was sent, in a
+frame that runs nothing. **Asked as** asks for the page under the name of a
+browser, of Googlebot or of GPTBot: a site may answer a robot with another
+page.
+
+With a **base** running on this computer, the same page of the base is
+read the same way, and the list leads with what the task did: **New with
+this task**, then **Fixed by this task**; what was wrong before the task,
+**As before**, is folded under them. The base is the one Run started for a
+service, or the address the API view has, or one given here; its page is shown in a frame nobody sees, to be
+asked how it stands. A page the base does not have is new altogether. Under
+Without JavaScript the base says whether the task moved text out of the
+HTML into the browser: what the base sent, the task no longer sends, and
+the page still shows. Without a base, one line says so and the findings
+stand as they are.
+
+A site names itself by its published address (`https://shop.example/tea`
+as its canonical), which on this computer is another host. Give **where
+the site is published** and such an address is taken for the site's own
+and asked on the task's service. Other sites are not asked anything unless
+you allow it; then at most 6 addresses of a page are asked whether they
+answer, each with a wait of 5 seconds: the picture for shared links and the
+page in other languages, nothing else.
+
+**Show it to the agent** puts the findings, or what is missing without
+JavaScript, before the agent with your next message, each with its file;
+**Write a task from this** makes them the text of a new task. One page at a
+time is checked: going through a whole site, its robots.txt and its
+sitemap, is not here yet, and neither is `noindex` on a page that is in
+the sitemap.
+
 ## A limit on the processor
 
 Several tasks at work are several agents, and each starts things of its own:

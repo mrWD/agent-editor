@@ -5807,6 +5807,175 @@ button.api-change-op:hover {
   white-space: nowrap;
 }
 
+/* The number on the SEO button keeps its room whatever it says: 7, 12, or nothing yet. */
+.switcher .seo-count {
+  display: inline-block;
+  min-width: 2ch;
+  text-align: left;
+}
+.switcher .seo-count.none {
+  color: var(--text-3);
+}
+/* What a search robot finds wrong with the page on show */
+.seo {
+  /* What stands in a row here is laid out by the room the list has, not the window. */
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 55%;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  overflow-y: auto;
+  font-size: 13px;
+}
+.seo > *,
+.seo-lacks > * {
+  /* As high as what they hold: the panel scrolls, its parts are not squeezed. */
+  flex: none;
+  margin: 0;
+}
+.seo .api-level {
+  margin: 6px 0 4px;
+}
+.seo-asks {
+  margin-right: -4px;
+}
+.seo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* The level, what is wrong, and where it was written: the place keeps to the right while there is room. */
+.seo-list li {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px 10px;
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+}
+.seo-list li.error {
+  border-left-color: var(--red);
+}
+.seo-list .tag {
+  justify-self: start;
+}
+.seo-said {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.seo-tag {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-2);
+}
+.seo-place {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  max-width: 340px;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 640px) {
+  .seo-list li {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+  .seo-place {
+    grid-column: 2;
+    justify-content: flex-start;
+    max-width: none;
+  }
+}
+/* The page as the server sends it stands beside what is missing from it. */
+.seo-without {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+.seo-lacks {
+  flex: 1 1 320px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.seo-share {
+  font-size: 14px;
+  font-weight: 600;
+}
+.seo-moved {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-2);
+}
+.seo-sent {
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 55%;
+  margin: 0;
+  overflow-x: auto;
+}
+/* A page is drawn on white unless it says otherwise, as in a browser. */
+.seo-sent iframe {
+  box-sizing: content-box;
+  display: block;
+  height: 420px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: #fff;
+}
+/* The page of the base is asked how it stands, and never looked at. */
+.seo-base-frame {
+  position: fixed;
+  left: -100000px;
+  top: 0;
+  height: 900px;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+/* What the base has too, folded: its heading and its line stand in the row that unfolds it. */
+.seo-before summary {
+  cursor: default;
+}
+.seo-before summary > * {
+  display: inline;
+  margin: 0 8px 0 0;
+}
+.seo-before[open] summary {
+  margin-bottom: 4px;
+}
+.seo-kept summary {
+  color: var(--text-2);
+  cursor: default;
+}
+.seo-kept[open] summary {
+  margin-bottom: 8px;
+}
+.seo-kept > * + * {
+  margin-top: 6px;
+}
+.seo-fields {
+  display: grid;
+  grid-template-columns: auto minmax(160px, 360px);
+  align-items: center;
+  gap: 6px 12px;
+}
+.seo-outside {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Where the time of a request went */
 .api-trace {
   display: flex;

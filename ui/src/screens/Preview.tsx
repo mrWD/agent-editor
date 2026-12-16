@@ -25,10 +25,12 @@ import { InfraView } from '../components/PreviewInfra';
 import { PackageView } from '../components/PreviewPackage';
 import { JobsView } from '../components/PreviewJobs';
 import { PerfView } from '../components/PreviewPerf';
+import { createSeo, SeoPanel, type SeoFrame } from '../components/PreviewSeo';
 import { ScreenRequests } from '../components/ScreenRequests';
 import { core } from '../core/client';
 import { MAX_PICTURES } from '../core/pictures';
 import { readRequests, type PageRequest } from '../core/screen';
+import { seoBadge } from '../core/seo';
 import {
   BEZEL,
   cornerRadius,
@@ -37,6 +39,7 @@ import {
   type DeviceShows,
   frameHeight,
   frameLabel,
+  FROM_PAGE,
   joinAddress,
   layoutFrames,
   markLabel,
@@ -56,6 +59,7 @@ import {
   splitAddress,
   themeNote,
   themeOf,
+  TO_PAGE,
   defaultSettings,
   MAX_WIDTH,
   MIN_WIDTH,
@@ -67,10 +71,6 @@ import { addDrawing, parentAsked, pointedOf, setLive, setPicked, setShooter } fr
 import { agentOf, runStart, runState, type RunState, type Task } from '../core/store';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-/** Marks on every message between the interface and the script in the page. */
-const TO_PAGE = 'ae-preview';
-const FROM_PAGE = 'ae-preview-page';
 
 type Relay = { port: number; target: string };
 type Tool = 'none' | 'pick' | 'draw';
@@ -566,6 +566,30 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     }, 700);
   };
   onCleanup(() => clearInterval(askAgain));
+
+  // ----- what a search robot makes of the page -----
+
+  /**
+   * The frame whose page is checked: the narrowest one on show that answers, as "Requests" has it.
+   * What the tags of a page say does not depend on its width, so one frame stands for all.
+   */
+  const seoFrame = (): SeoFrame | null => {
+    if (!webOn() || !pageUrl()) return null;
+    const width = shown().find((one) => frames[String(one)]?.ready) ?? shown()[0];
+    if (width === undefined) return null;
+    const state = frames[String(width)];
+    return {
+      width,
+      window: iframes.get(width)?.contentWindow ?? null,
+      ready: state?.ready === true,
+      silent: state?.silent === true,
+      loads: state?.loads ?? 0,
+      // A page that answers says where it is. One that does not is taken to be where the frame was
+      // sent: what the frame knew of the page before it says nothing of this one.
+      path: state?.silent ? (parts()?.path ?? '/') : (state?.path ?? null),
+    };
+  };
+  const seo = createSeo({ taskId, origin, frame: seoFrame, host: frameHost });
 
   const onMessage = (event: MessageEvent) => {
     const data = event.data as { source?: string; type?: string; [key: string]: unknown } | null;
@@ -1261,6 +1285,22 @@ export function PreviewView(props: { task: Task }): JSX.Element {
             </button>
             <button
               type="button"
+              aria-pressed={seo.open()}
+              disabled={!pageUrl()}
+              title="What a search robot finds wrong with the page on show, and what it does not get of it without JavaScript"
+              onClick={() => seo.setOpen(!seo.open())}
+            >
+              SEO
+              {/* Always there and always as wide, so the frames below do not move when the page has been checked. */}
+              <span
+                class="count seo-count"
+                classList={{ bad: seoBadge(seo.result()).bad, none: seoBadge(seo.result()).count === 0 }}
+              >
+                {seo.result() ? seoBadge(seo.result()).count : '–'}
+              </span>
+            </button>
+            <button
+              type="button"
               disabled={
                 !pageUrl() || shotRefused() !== null || shooting() || shotPlan(shown(), shotRoom()).take.length === 0
               }
@@ -1298,6 +1338,13 @@ export function PreviewView(props: { task: Task }): JSX.Element {
             reload(width, false);
           }}
         />
+      </Show>
+      <Show when={webOn() && loaded() && pageUrl() && seo.open()}>
+        <SeoPanel seo={seo} taskId={taskId} cwd={props.task.info.cwd} origin={origin()} />
+      </Show>
+      <Show when={webOn() && pageUrl()}>
+        {/* The same page of the base, while there is a base to set this one against. Nobody sees it. */}
+        <seo.BaseFrame />
       </Show>
       <Show when={!isData() && (widthProblem() ?? problem())}>
         <p class="banner danger flush" role="alert">

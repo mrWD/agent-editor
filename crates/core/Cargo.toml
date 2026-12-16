@@ -45,6 +45,11 @@ tonic = { version = "0.14", default-features = false, features = ["channel", "tl
 prost = "0.14"
 prost-types = "0.14"
 prost-reflect = { version = "0.16", features = ["serde"] }
+# A page is read for the SEO checks by the rules a browser reads it by, which are those of this
+# parser. The desktop app has it already, through its window.
+html5ever = "0.40"
+# The addresses a page names are made whole with this. ureq brings it already.
+url = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
