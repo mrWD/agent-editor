@@ -338,6 +338,12 @@ async fn a_walk_and_a_look_for_ai_search_leave_what_they_found_where_their_panel
         summary.lines().find(|line| line.starts_with("- Indexing of the site, ")).expect("the walk is in the summary");
     assert!(walk_line.contains(": no errors, ") && walk_line.contains(" → no errors, "), "{summary}");
     assert!(summary.contains("\n- AI search: "), "{summary}");
+    // The request card offers it as the description, under what the commits say. The branch was
+    // never pushed, so no code host is asked for anything.
+    let folder = state.manager.cwd(&task_id).unwrap();
+    git(&folder, &["remote", "add", "origin", "git@github.com:x/shop.git"]);
+    let card = asked(&state, "mr.get", json!({ "taskId": task_id })).await.unwrap();
+    assert_eq!(card["defaults"]["body"], format!("{summary}\n"));
     // Looked at before the newest commit, it says so.
     let later = ae_core::sitechecks::summary(&state.manager, &task_id, Some(u64::MAX)).unwrap();
     assert!(later.lines().filter(|line| line.ends_with(", checked before the last commit")).count() >= 2, "{later}");

@@ -669,6 +669,15 @@ impl Manager {
             let word = if issue.source == "sentry" { "Fixes" } else { "Closes" };
             body.push_str(&format!("{word} {}.\n", issue.key));
         }
+        // How the site stood on the base and how it stands now, when the task looked at it.
+        let last_commit = commits.first().map(|commit| commit.at);
+        if let Some(summary) = crate::sitechecks::summary(self, &task.id, last_commit) {
+            if !body.is_empty() {
+                body.push('\n');
+            }
+            body.push_str(&summary);
+            body.push('\n');
+        }
         (title, body)
     }
 
