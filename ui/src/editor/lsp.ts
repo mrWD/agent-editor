@@ -948,7 +948,8 @@ export class LspSession {
     view.dispatch(
       // The other edits first: where one of them meets the completion, as an import on the first
       // line of a file does with a name typed there, it goes in front of the completion.
-      ...(along.length > 0 ? [{ changes: along }] : []),
+      // Marked as part of the completion: a fold these edits land in, such as folded imports, opens for them.
+      ...(along.length > 0 ? [{ changes: along, userEvent: 'input.complete' }] : []),
       {
         ...insertCompletionText(view.state, insert.text, insert.from, insert.to),
         annotations: pickedCompletion.of(completion),

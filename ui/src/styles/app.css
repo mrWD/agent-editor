@@ -4640,6 +4640,17 @@ button.map-step:hover {
   text-decoration: underline dotted var(--text-3);
   text-underline-offset: 3px;
 }
+/* A problem in folded lines: the same wavy line, under the words the lines are folded into. */
+.editor .cm-fold-problem-error .cm-foldPlaceholder {
+  text-decoration: underline wavy var(--red);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 3px;
+}
+.editor .cm-fold-problem-warning .cm-foldPlaceholder {
+  text-decoration: underline wavy var(--accent);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 3px;
+}
 .editor .cm-gutter-lint {
   width: 14px;
 }

@@ -1,6 +1,7 @@
 //! What the user chose for typing in the editor: which key takes a suggestion,
-//! how files are indented, and after how many characters a line stands that
-//! shows where a line of code gets too long.
+//! how files are indented, after how many characters a line stands that
+//! shows where a line of code gets too long, and whether a file opens with
+//! its imports folded.
 //!
 //! All are kept in the settings table and hold for every project. The
 //! interface reads them with the other settings and applies them to the files
@@ -30,6 +31,9 @@ const RULER_AS_IT_COMES: u64 = 100;
 /// The places it can stand at. Shorter than this no line of code is kept; longer and it is off every screen.
 const RULER_FIRST: u64 = 20;
 const RULER_LAST: u64 = 400;
+
+/// "on" when a file opens with the imports at its head folded into one line. Absent: they are open.
+pub(crate) const FOLD_IMPORTS: &str = "editor.foldImports";
 
 /// The widest indentation that can be set. Wider than this no code is written.
 const WIDEST: u64 = 8;
@@ -104,6 +108,16 @@ pub(crate) fn kept_ruler(text: Option<&str>) -> Option<u64> {
         ),
         None => Some(RULER_AS_IT_COMES),
     }
+}
+
+/// Reads a switch of the editor the interface sent: on or off, and nothing else.
+pub(crate) fn read_switch(name: &str, value: &Value) -> Result<bool> {
+    value.as_bool().ok_or_else(|| anyhow!("{name} is on or off"))
+}
+
+/// A switch that is off until it is turned on, as it is kept: "on", or nothing at all.
+pub(crate) fn off_unless_kept(text: Option<&str>) -> bool {
+    text == Some("on")
 }
 
 /// The indentation of the files a rule names.
@@ -252,6 +266,18 @@ mod tests {
         }
         assert_eq!(kept_ruler(Some(&ruler_word(Some(88)))), Some(88));
         assert_eq!(kept_ruler(Some(&ruler_word(None))), None);
+    }
+
+    #[test]
+    fn a_file_opens_with_its_imports_open_until_the_switch_is_turned_on() {
+        assert!(!off_unless_kept(None));
+        assert!(off_unless_kept(Some("on")));
+        assert!(!off_unless_kept(Some("yes")), "a word nobody knows is the switch as it comes");
+        assert!(read_switch("foldImports", &json!(true)).unwrap());
+        assert!(!read_switch("foldImports", &json!(false)).unwrap());
+        for wrong in [json!("on"), json!(1), Value::Null] {
+            assert_eq!(read_switch("foldImports", &wrong).unwrap_err().to_string(), "foldImports is on or off");
+        }
     }
 
     #[test]

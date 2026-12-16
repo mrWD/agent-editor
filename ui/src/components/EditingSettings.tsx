@@ -11,12 +11,14 @@ import {
   type IndentRule,
 } from '../core/editing';
 import { setSettings, type Settings } from '../core/settings';
+import { Switch } from './bits';
 
 /**
  * The rows of Settings about typing in the editor: which key takes a
- * suggestion, where the line for the longest line stands, the indentation of
- * all files, and the rules that override it for the file endings they name. Each change is sent to the core as it is
- * made; what the core refuses is said next to the row it was made in.
+ * suggestion, where the line for the longest line stands, whether a file opens
+ * with its imports folded, the indentation of all files, and the rules that
+ * override it for the file endings they name. Each change is sent to the core
+ * as it is made; what the core refuses is said next to the row it was made in.
  */
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -196,6 +198,23 @@ export function EditingSettings(props: {
           disabled={busy()}
           value={props.editing.ruler ?? ''}
           onChange={(event) => typedRuler(event.currentTarget.value)}
+        />
+      </div>
+
+      <div class="stage-row setting-row">
+        <div class="setting-what">
+          <span class="name">Fold imports when a file opens</span>
+          <span class="soft">
+            The imports at the head of a file are folded into one line as the file opens, so the code starts at the top
+            of the screen. They open with their arrow, and by themselves when a search or a jump lands in them.
+          </span>
+          {problemOf('foldImports')}
+        </div>
+        <Switch
+          on={props.editing.foldImports}
+          label="Fold imports when a file opens"
+          disabled={busy()}
+          onChange={(on) => void send('foldImports', { foldImports: on })}
         />
       </div>
 

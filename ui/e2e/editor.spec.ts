@@ -734,6 +734,109 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await expect(indentation(app)).toHaveText('Indentation: 2 spaces, as the file is written');
   });
 
+  test('G-37 the imports at the head of a file fold into one line; Settings open a file with them folded; a search and a jump to a definition open them; a problem in folded lines shows on their line', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const imports = [
+      "import { one } from './one';",
+      '// what may be asked for',
+      "import { limits } from './limits';",
+      "import { three } from './three';",
+      '',
+      'export const all = [one, limits, three];',
+      '',
+    ].join('\n');
+    const shop = withFiles(await project(), {
+      'src/limits/config.ts': imports,
+      'src/more.ts': "import { one } from './one';\nimport { two } from './two';\n\nexport const both = [one, two];\n",
+      'src/single.ts': "import { one } from './one';\n\nexport const only = one;\n",
+      'inner.py': 'def main():\n    import os\n    import sys\n    return os, sys\n',
+      'notes.practice': 'limits\n',
+      'steps.practice': 'steps:\n  FIXME write them down\nlast\n',
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const mac = process.platform === 'darwin';
+
+    // The line of the first import has the arrow of a line that folds, and no other line has one.
+    await app.openFile('src/limits/config.ts');
+    await expect(codeLine(app, 3)).toHaveText("import { limits } from './limits';");
+    await expect(foldArrows(app)).toHaveCount(1);
+    await pressFoldArrow(app, 1);
+    await expect(folded(app)).toHaveText('⋯ 3 lines');
+    await expect(codeLine(app, 1)).toContainText("import { one } from './one';");
+    await expect(app.editor).not.toContainText("from './three'");
+    await expect(codeLine(app, 3)).toHaveText('export const all = [one, limits, three];');
+    // A press on the folded lines opens them; the keys fold and open the block from its first line, as they do a function.
+    await folded(app).click();
+    await expect(folded(app)).toHaveCount(0);
+    await app.editor.getByText("from './one'").click();
+    await app.page.keyboard.press(mac ? 'Meta+Alt+BracketLeft' : 'Control+Shift+BracketLeft');
+    await expect(folded(app)).toHaveText('⋯ 3 lines');
+    await app.page.keyboard.press(mac ? 'Meta+Alt+BracketRight' : 'Control+Shift+BracketRight');
+    await expect(folded(app)).toHaveCount(0);
+
+    // One import is nothing to fold away; imports inside a function belong to the function.
+    await app.openFile('src/single.ts');
+    await expect(codeLine(app, 3)).toHaveText('export const only = one;');
+    await expect(foldArrows(app)).toHaveCount(0);
+    await app.openFile('inner.py');
+    await expect(app.editor.locator('span', { hasText: /^def$/ })).toBeVisible();
+    await expect(foldArrows(app)).toHaveCount(1);
+    await pressFoldArrow(app, 1);
+    await expect(folded(app)).toHaveCount(1);
+    await expect(codeLine(app, 1)).toContainText('def main():');
+    await expect(app.editor).not.toContainText('import sys');
+
+    // Settings: a file opens with its imports folded. A file that is open already stays as it is.
+    await core.request('settings.set', { foldImports: true });
+    await app.openFile('src/more.ts');
+    await expect(folded(app)).toHaveText('⋯ 1 line');
+    await expect(codeLine(app, 1)).toContainText("import { one } from './one';");
+    await expect(app.editor).not.toContainText("from './two'");
+    await app.tab('config.ts').click();
+    await expect(codeLine(app, 4)).toHaveText("import { three } from './three';");
+    await expect(folded(app)).toHaveCount(0);
+
+    // A search inside the file that finds something among the folded imports opens them.
+    await app.tab('more.ts').click();
+    await app.editor.getByText('export const both').click();
+    await app.page.keyboard.press('ControlOrMeta+f');
+    const find = app.page.getByRole('textbox', { name: 'Find' });
+    await find.pressSequentially('./two');
+    await find.press('Enter');
+    await expect(folded(app)).toHaveCount(0);
+    await expect(app.editor.locator('.cm-searchMatch')).toHaveText('./two');
+    await find.press('Escape');
+
+    // Opened anew the file is folded; a jump to a definition that is one of its imports opens it.
+    await app.page.getByRole('button', { name: 'Close config.ts' }).click();
+    await app.openFile('src/limits/config.ts');
+    await expect(folded(app)).toHaveText('⋯ 3 lines');
+    await app.openFile('notes.practice');
+    await expect(app.page.getByText('Language server on', { exact: true })).toBeVisible();
+    await codeLine(app, 1).click({ position: { x: 24, y: 9 } });
+    await app.page.keyboard.press('F12');
+    await expect(app.tab('config.ts')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByText('Line 3, column 10', { exact: true })).toBeVisible();
+    await expect(folded(app)).toHaveCount(0);
+    await expect(codeLine(app, 3)).toHaveText("import { limits } from './limits';");
+
+    // A problem in folded lines is not lost from sight: the line they are folded into is underlined for it.
+    await app.openFile('steps.practice');
+    await expect(app.editor.locator('.cm-lintRange-error')).toHaveText('FIXME');
+    await expect(app.editor.locator('.cm-fold-problem')).toHaveCount(0);
+    await pressFoldArrow(app, 1);
+    await expect(folded(app)).toHaveText('⋯ 1 line');
+    await expect(app.editor.locator('.cm-lintRange-error')).toHaveCount(0);
+    await expect(app.editor.locator('.cm-fold-problem-error')).toHaveText('steps:⋯ 1 line');
+    await expect(folded(app)).toHaveCSS('text-decoration-style', 'wavy');
+    await folded(app).click();
+    await expect(app.editor.locator('.cm-fold-problem')).toHaveCount(0);
+  });
+
   test('G-23 thin lines show how deep each line of code is, and run on through the empty lines of a block', async ({
     app,
     project,

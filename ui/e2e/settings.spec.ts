@@ -600,6 +600,57 @@ test.describe('Settings: the section', () => {
     await field().press('Enter');
     await expect.poll(kept).toBeNull();
   });
+
+  test('ST-12 a switch in Settings makes files open with their imports folded, and the core keeps it', async ({
+    app,
+    core,
+    project,
+  }) => {
+    type Kept = { editor: { foldImports: boolean } };
+    const kept = async () => (await core.request<Kept>('settings.get')).editor.foldImports;
+    const editorPart = () => app.page.getByRole('region', { name: 'The editor' });
+    const folded = app.editor.getByRole('button', { name: /lines? folded/ });
+    const shop = await project();
+    const code =
+      "import { a } from './a';\nimport { b } from './b';\nimport { c } from './c';\n\nexport const all = [a, b, c];\n";
+    shop.write('src/first.ts', code);
+    shop.write('src/second.ts', code);
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'Two files with imports']);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+
+    // As the editor comes: a file opens with its imports open.
+    await app.openFile('src/first.ts');
+    await expect(app.editor).toContainText("from './c'");
+    await expect(folded).toHaveCount(0);
+    expect(await kept()).toBe(false);
+
+    await openSettings(app);
+    await editorPart().getByRole('button', { name: 'Fold imports when a file opens: off' }).click();
+    await expect(editorPart().getByRole('button', { name: 'Fold imports when a file opens: on' })).toBeVisible();
+    await expect.poll(kept).toBe(true);
+
+    // Back in the task its files are opened anew: the one from before and the next one both open folded.
+    await app.openTask(taskId);
+    await expect(folded).toHaveText('⋯ 2 lines');
+    await expect(app.editor).toContainText("import { a } from './a';");
+    await expect(app.editor).not.toContainText("from './c'");
+    await app.openFile('src/second.ts');
+    await expect(folded).toHaveText('⋯ 2 lines');
+    // The arrow of the first import opens them again.
+    await folded.click();
+    await expect(app.editor).toContainText("from './c'");
+
+    // The switch is kept: Settings read anew show it on. Turned off there, files open as they did before.
+    await openSettings(app);
+    await app.page.reload();
+    await editorPart().getByRole('button', { name: 'Fold imports when a file opens: on' }).click();
+    await expect.poll(kept).toBe(false);
+    await app.openTask(taskId);
+    await expect(app.editor).toContainText("from './c'");
+    await expect(folded).toHaveCount(0);
+  });
 });
 
 test.describe('Settings: an agent that does not start', () => {

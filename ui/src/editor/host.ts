@@ -1,6 +1,6 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands';
-import { bracketMatching, indentOnInput, indentUnit } from '@codemirror/language';
+import { bracketMatching, foldedRanges, foldEffect, indentOnInput, indentUnit } from '@codemirror/language';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
 import {
   Annotation,
@@ -33,6 +33,7 @@ import { completionKeys } from './accept';
 import { blockSource } from './blocks';
 import { folding } from './folding';
 import { guides, isOffside } from './guides';
+import { importFolding, importKindOf, withImportsFolded } from './importBlock';
 import { indentInUse, type IndentInUse } from './indent';
 import type { Language } from './languages';
 import { agentLineCount, authorsField, authorsFromRuns, fromOutside, marks, setAuthors } from './marks';
@@ -511,9 +512,12 @@ export class EditorHost {
       this.ruler.of(ruler(this.editing.ruler)),
       this.tests.of([]),
       guides(isOffside(path)),
+      importFolding(importKindOf(path)),
       authorsField.init((created) => authorsFromRuns(created.doc.lines, runs)),
     ];
-    const state = EditorState.create({ doc: text, extensions });
+    const created = EditorState.create({ doc: text, extensions });
+    // Settings may ask for a file to open with its imports out of the way. A file that is open keeps its folds as they are.
+    const state = this.editing.foldImports ? withImportsFolded(created) : created;
     this.states.set(path, state);
     this.saved.set(path, state.doc);
     const made: { extensions: Extension[]; language: Extension | null } = { extensions, language: null };
@@ -676,8 +680,9 @@ export class EditorHost {
     } catch {
       return false;
     }
-    // The lines keep the authors the bringing back gave them, and the file its language.
+    // The lines keep the authors the bringing back gave them, and the file its language and its folds.
     const effects: StateEffect<unknown>[] = [setAuthors.of(state.field(authorsField))];
+    foldedRanges(state).between(0, state.doc.length, (from, to) => void effects.push(foldEffect.of({ from, to })));
     if (made.language) effects.push(this.language.reconfigure(made.language));
     next = next.update({ effects, annotations: [restoring.of(true), Transaction.addToHistory.of(false)] }).state;
     this.states.set(path, next);

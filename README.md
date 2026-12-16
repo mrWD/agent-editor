@@ -1435,6 +1435,25 @@ Typing in the editor:
   ] elsewhere), and Ctrl+Alt+[ and ] for everything at once. A language the
   editor only colours (shell, TOML, Ruby and the like) and plain text fold by
   indentation. Each open file keeps its folds until its tab is closed.
+  Folded lines open by themselves when the caret is put among them, as a
+  search inside the file or a jump to a definition does, and when a
+  suggestion or a fix writes among them. A problem a language server found in
+  folded lines is underlined on the line they are folded into.
+- **Folding the imports.** The imports at the head of a file fold as one
+  block, from the arrow at the first of them: `import datetime` and "⋯ 6
+  lines". The block is every import in a row, with the empty lines and
+  comments in between. What stands before them and is no import is passed
+  over and stays in sight: the line that names the program, the text that
+  describes a Python module, `from __future__`, `"use strict"`, `package`,
+  the guard of a C header. One import alone does not fold, and an import
+  further down, inside a function or under a condition, is no part of the
+  block. Python, JavaScript and TypeScript (`import`, `import type`, a
+  leading `require`), Java, Kotlin, Go, Rust (`use`, `extern crate`), Swift,
+  C and C++ (`#include`); the imports are told by how their lines begin, so
+  it works before the language of the file is loaded and where the editor has
+  no grammar. Settings, "The editor", "Fold imports when a file opens" (off
+  out of the box) opens every file with the block folded. Not there: the
+  imports inside `<script>` of a Vue or Svelte file, and `use` of PHP.
 - **Indentation.** Settings, "The editor": how wide and with what (spaces or
   tabs) all files are indented, and rules for the file endings they name, which
   are added, changed and removed there. Out of the box: four spaces; two for

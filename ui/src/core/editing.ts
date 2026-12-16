@@ -17,12 +17,15 @@ export type Editing = {
   indent: Indent & { rules: IndentRule[] };
   /** After how many characters the line stands that shows where a line of code gets too long. `null`: no line. */
   ruler: number | null;
+  /** Whether a file opens with the imports at its head folded into one line. */
+  foldImports: boolean;
 };
 
 /** What the editor comes with. The core says the same; this holds until its answer is there. */
 export const EDITING_DEFAULT: Editing = {
   acceptWith: 'tab',
   ruler: 100,
+  foldImports: false,
   indent: {
     size: 4,
     tabs: false,
@@ -100,8 +103,12 @@ export { editing };
 function take(now: Editing | undefined) {
   // An older core says nothing about the editor: what it comes with stays.
   if (!now?.indent || !Array.isArray(now.indent.rules)) return;
-  // A core that knows nothing of the line for the longest line leaves it where the editor comes with it.
-  const all: Editing = { ...now, ruler: now.ruler === undefined ? EDITING_DEFAULT.ruler : now.ruler };
+  // A core that knows nothing of one of these leaves it as the editor comes with it.
+  const all: Editing = {
+    ...now,
+    ruler: now.ruler === undefined ? EDITING_DEFAULT.ruler : now.ruler,
+    foldImports: now.foldImports ?? EDITING_DEFAULT.foldImports,
+  };
   setEditing(all);
   for (const listener of listeners) listener(all);
 }
