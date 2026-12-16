@@ -120,7 +120,8 @@ impl<'a> Sources<'a> {
     /// Where the thing a finding is about was written, when that is known.
     pub fn place(&self, finding: &Finding) -> Option<Place> {
         let at = finding.at.as_ref()?;
-        if let Some(place) = at.mark.and_then(|mark| self.marks.get(mark)) {
+        // A place without a file is the page script saying it knows none.
+        if let Some(place) = at.mark.and_then(|mark| self.marks.get(mark)).filter(|place| !place.file.is_empty()) {
             return Some(Place { nearby: place.nearby || finding.near, ..place.clone() });
         }
         let served = self.served.as_ref()?;
@@ -211,6 +212,8 @@ mod tests {
             None,
             "the page said nothing of it: no guess"
         );
+        let nameless = [Place { file: String::new(), line: Some(1), column: None, nearby: false }];
+        assert_eq!(Sources::new(&dom, &nameless, None).place(&finding(facts.head.as_ref().unwrap(), true)), None);
     }
 
     #[test]
