@@ -15,12 +15,15 @@ import {
 import { createStore, unwrap } from 'solid-js/store';
 import { createKept } from '../core/kept';
 import { Icon, clock } from '../components/bits';
+import { kindsNotThere, type OptionalKind } from '../core/previewKinds';
+import { showMenu } from '../menus/show';
 import { addPictures, pictureCount } from '../components/Pictures';
 import { ApiView } from '../components/PreviewApi';
 import { MetricsView } from '../components/PreviewMetrics';
 import { DatabaseView } from '../components/PreviewDatabase';
 import { DeviceView } from '../components/PreviewDevice';
 import { EmailsView } from '../components/PreviewEmails';
+import { NotThere } from '../components/PreviewNotThere';
 import { InfraView } from '../components/PreviewInfra';
 import { PackageView } from '../components/PreviewPackage';
 import { JobsView } from '../components/PreviewJobs';
@@ -319,6 +322,37 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       clearTimeout(soon);
     });
   });
+  /** The kinds this project has nothing for: they are not among the kinds, and are listed in a menu at their end. */
+  const missing = () =>
+    kindsNotThere({
+      metrics: hasMetrics(),
+      package: hasPackage(),
+      perf: hasPerf(),
+      infra: hasInfra(),
+      emails: hasEmails(),
+    });
+  /** The kind on show, when the project has nothing for it: what stands in its place then says why. */
+  const absent = () => missing().find((one) => one.kind === kind());
+  /** What says that a kind is there now: a command was named for it. */
+  const nowThere: Record<OptionalKind, () => void> = {
+    metrics: () => setHasMetrics(true),
+    package: () => setHasPackage(true),
+    perf: () => setHasPerf(true),
+    infra: () => setHasInfra(true),
+    emails: () => setHasEmails(true),
+  };
+  /** Opens the list of the kinds that are not there, under its button. Picking one shows what it waits for. */
+  const showMissing = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    showMenu(
+      event,
+      missing()
+        .filter((one) => one.kind !== kind())
+        .map((one) => ({ group: 'open' as const, label: one.name, run: () => setKind(one.kind) })),
+      'Kinds of preview this project has nothing for yet',
+      { plain: true, at: { x: box.left, y: box.bottom + 4 } },
+    );
+  };
   const [widthProblem, setWidthProblem] = createSignal<string | null>(null);
   const [starting, setStarting] = createSignal<string | null>(null);
   /**
@@ -1078,6 +1112,19 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               Emails
             </button>
           </Show>
+          {/* A kind the project has nothing for cannot say that it exists: these can be asked about here. */}
+          <Show when={missing().some((one) => one.kind !== kind())}>
+            <button
+              type="button"
+              class="more-kinds"
+              aria-haspopup="menu"
+              title="Kinds of preview this project has nothing for yet, and what each waits for"
+              onClick={showMissing}
+            >
+              More
+              <span class="more-caret" aria-hidden="true" />
+            </button>
+          </Show>
         </div>
         <Show when={!isData()}>
           <div class="switcher several" role="group" aria-label="Where the app is shown">
@@ -1354,26 +1401,30 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       <Show when={kind() === 'api'}>
         <ApiView taskId={taskId} guess={serving()} />
       </Show>
-      <Show when={kind() === 'metrics'}>
+      <Show when={kind() === 'metrics' && !absent()}>
         <MetricsView taskId={taskId} />
       </Show>
       <Show when={kind() === 'db'}>
         <DatabaseView taskId={taskId} />
       </Show>
-      <Show when={kind() === 'package'}>
+      <Show when={kind() === 'package' && !absent()}>
         <PackageView taskId={taskId} />
       </Show>
       <Show when={kind() === 'jobs'}>
         <JobsView taskId={taskId} services={run()?.services ?? []} />
       </Show>
-      <Show when={kind() === 'perf'}>
+      <Show when={kind() === 'perf' && !absent()}>
         <PerfView taskId={taskId} />
       </Show>
-      <Show when={kind() === 'infra'}>
+      <Show when={kind() === 'infra' && !absent()}>
         <InfraView taskId={taskId} />
       </Show>
-      <Show when={kind() === 'emails'}>
+      <Show when={kind() === 'emails' && !absent()}>
         <EmailsView taskId={taskId} />
+      </Show>
+
+      <Show when={absent()}>
+        {(about) => <NotThere taskId={taskId} about={about()} onThere={nowThere[about().kind]} />}
       </Show>
 
       <div class="preview-stage" hidden={isData()}>

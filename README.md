@@ -189,6 +189,24 @@ it reads where things stand, adds your repositories as projects and picks each
 project's Linear team. Signing in to `gh`, `glab` and Linear stays with you;
 the agent names the exact command or screen. It changes no code.
 
+## The kinds of Preview a project has nothing for
+
+Preview always has **App**, **API**, **Database** and **Jobs**. Five more
+kinds come and go with what the project has: **Metrics**, **Package**,
+**Perf**, **Infra** and **Emails**. A project without a Dockerfile has no
+Infra among them, because a kind with nothing to show would only be in the
+way. But a kind that is not there cannot say that it exists, so the ones a
+project has nothing for stand behind **More**, at the end of the kinds.
+
+Picking one from that menu puts it among the kinds, and in the place of its
+content it says what it shows and what the project must have for it to come
+by itself, with the names the core looks for: a `Dockerfile` or a compose
+file for Infra, a file with "mail" in its path for Emails, a `build` script
+for Perf, and so on. Perf and Metrics also take a command of the project's
+own; it is named right there, and the kind is there from then on. The
+moment the task writes a file that counts, the explanation gives way to the
+kind itself, and the menu lists one kind fewer.
+
 ## Numbers and tables in Preview
 
 Work on data and on models is judged by numbers, and the numbers lie in

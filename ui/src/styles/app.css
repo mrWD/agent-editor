@@ -4999,6 +4999,42 @@ a.deploy-name:hover {
 .preview-bar.tools {
   gap: 8px 14px;
 }
+/* The kinds this project has nothing for stand behind one button at the end of the kinds. */
+.preview-bar .switcher .more-kinds {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+}
+.more-caret {
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+}
+/* What stands in the place of a kind that is not there: what it shows and what it waits for. */
+.not-there {
+  max-width: 760px;
+  gap: 8px;
+}
+.not-there h3 {
+  margin-top: 10px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.not-there ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 18px;
+  list-style: disc;
+}
+.not-there li {
+  line-height: 1.5;
+}
 .preview-bar .switcher button:disabled {
   opacity: 0.55;
 }

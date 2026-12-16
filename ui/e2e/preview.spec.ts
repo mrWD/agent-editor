@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import {
@@ -13,6 +13,7 @@ import {
   unique,
   writeBuiltApk,
   writeBuiltApp,
+  writeIn,
 } from './support/fixtures';
 import { DARK, LIGHT, openPreview, pageOf, Preview, startPage, type TestApp } from './support/previewPage';
 
@@ -1337,7 +1338,8 @@ test.describe('The iOS simulator and the Android emulator', () => {
     const tabs = preview.view.getByRole('group', { name: 'What to preview on' });
     const screens = preview.view.getByRole('group', { name: 'Where the app is shown' });
     const on = screens.locator('[aria-pressed="true"]');
-    await expect(tabs.getByRole('button')).toHaveText(['App', 'API', 'Database', 'Jobs', 'Infra']);
+    // The kinds the project has something for, and behind "More" the ones it has nothing for.
+    await expect(tabs.getByRole('button')).toHaveText(['App', 'API', 'Database', 'Jobs', 'Infra', 'More']);
     await expect(tabs.getByRole('button', { name: 'App' })).toHaveAttribute('aria-pressed', 'true');
     await expect(screens.getByRole('button')).toHaveText(['Web', 'iOS simulator', 'Android emulator']);
     await expect(on).toHaveText(['Web']);
@@ -1461,5 +1463,64 @@ test.describe('Where the branch is deployed', () => {
     const local = await openPreview(app, (await project()).dir, shop.address);
     await expect(local.pageIn('Phone 320').getByRole('heading', { name: 'Sign in' })).toBeVisible();
     await expect(local.view.getByRole('region', { name: 'Where this branch is deployed' })).toHaveCount(0);
+  });
+
+  test('PV-48 the kinds a project has nothing for are listed behind "More", each says what it waits for, and comes when that is there', async ({
+    app,
+    project,
+  }) => {
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: (await project()).dir });
+    const folder = await app.folderOf(taskId);
+    await app.showView('Preview');
+    const kinds = app.page.getByRole('group', { name: 'What to preview on' });
+    const names = () => kinds.getByRole('button').allInnerTexts();
+    const menu = app.page.getByRole('menu', { name: 'Kinds of preview this project has nothing for yet' });
+    const more = kinds.getByRole('button', { name: 'More' });
+
+    // The project has a compose file, so Infra is among the kinds. What it has nothing for is behind "More".
+    await expect.poll(names).toEqual(['App', 'API', 'Database', 'Jobs', 'Infra', 'More']);
+    await more.click();
+    await expect(menu.getByRole('menuitem')).toHaveText(['Metrics', 'Package', 'Perf', 'Emails']);
+
+    // Picked, a kind stands among the kinds, and where its content would be it says what it shows
+    // and what the project must have for it.
+    await menu.getByRole('menuitem', { name: 'Emails', exact: true }).click();
+    await expect(kinds.getByRole('button', { name: 'Emails' })).toHaveAttribute('aria-pressed', 'true');
+    const emails = app.page.getByRole('region', { name: 'Emails is not there yet' });
+    await expect(emails.getByRole('heading', { level: 2 })).toHaveText(
+      'Emails has nothing to show for this project yet',
+    );
+    await expect(emails).toContainText('An MJML file, anywhere in the project.');
+    await expect(emails).toContainText('emails/welcome.html');
+    // It takes no command, so none is asked for; and the menu lists the others.
+    await expect(emails.getByRole('textbox')).toHaveCount(0);
+    await more.click();
+    await expect(menu.getByRole('menuitem')).toHaveText(['Metrics', 'Package', 'Perf']);
+    await app.page.keyboard.press('Escape');
+
+    // The task writes its first template: the kind is there by itself, with the template in it.
+    mkdirSync(path.join(folder, 'emails'));
+    writeIn(folder, 'emails/welcome.html', '<h1>Welcome</h1>\n');
+    await expect(emails).toHaveCount(0);
+    await expect(app.page.getByRole('button', { name: /welcome\.html/ })).toBeVisible();
+
+    // A kind that takes a command of the project's own asks for it right there, and is there once it is named.
+    await more.click();
+    await menu.getByRole('menuitem', { name: 'Metrics', exact: true }).click();
+    const metrics = app.page.getByRole('region', { name: 'Metrics is not there yet' });
+    await expect(metrics).toContainText('A table the task adds or changes.');
+    const command = metrics.getByRole('textbox', { name: 'The command that writes the numbers' });
+    await expect(metrics.getByRole('button', { name: 'Keep' })).toBeDisabled();
+    await command.fill('python eval.py');
+    await metrics.getByRole('button', { name: 'Keep' }).click();
+    await expect(metrics).toHaveCount(0);
+    await expect(app.page.getByRole('button', { name: 'Run on the task' })).toBeVisible();
+
+    // Both stay after a reload, and "More" has what is still missing.
+    await app.page.reload();
+    await expect.poll(names).toEqual(['App', 'API', 'Metrics', 'Database', 'Jobs', 'Infra', 'Emails', 'More']);
+    await more.click();
+    await expect(menu.getByRole('menuitem')).toHaveText(['Package', 'Perf']);
   });
 });
