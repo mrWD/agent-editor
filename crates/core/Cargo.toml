@@ -53,6 +53,9 @@ url = "2"
 # The browser a page's speed is measured in is talked to over a WebSocket, as a client of it.
 # axum brings this already, with the same features, for the server's side.
 tokio-tungstenite = "0.29"
+# A sitemap is XML, and whether it is XML a robot can read is half of what is checked of it:
+# this reader says where a file stops being that. The desktop app has it already, through plist.
+quick-xml = "0.42"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

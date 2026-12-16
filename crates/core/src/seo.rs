@@ -24,16 +24,30 @@
 //! is marked as new with the task or as it was before; what the task fixed is
 //! listed too.
 //!
-//! What comes after builds on this, and is not here: going through a whole
-//! site (its robots.txt, its sitemap, its links), what AI crawlers in
-//! particular are told, and the lines of Checks. `check` reads one page for
-//! any of them; `fetch::page` and `page::Facts::read` are the two readings by
-//! themselves.
+//! The whole site is looked at too, in Checks: a walk through it from its
+//! first page and from its sitemap (`crawl`), with what is wrong for a search
+//! robot said by `indexing`. Both go by the site's robots.txt (`robots`) and
+//! its sitemap (`sitemap`), read by their standards.
+//!
+//! And what an AI search makes of the site (`aisearch`): which crawlers of AI
+//! companies are let in and what the server answers them, the site's llms.txt
+//! (`llms`), and how quotable a page is, rule by rule (`quotable`).
+//!
+//! What comes after builds on this, and is not here: the lines of "Done
+//! when". `check` reads one page for any of them; `fetch::page` and
+//! `page::Facts::read` are the two readings by themselves.
 
+pub mod aisearch;
+pub mod crawl;
 pub mod dom;
 pub mod fetch;
 pub mod findings;
+pub mod indexing;
+pub mod llms;
 pub mod page;
+pub mod quotable;
+pub mod robots;
+pub mod sitemap;
 pub mod source;
 pub mod without;
 
@@ -370,6 +384,59 @@ fn site_of(previews: &Previews, manager: &Manager, task_id: &str, project_id: &s
     let mut site = Site::of(Target::parse(&relay.target)?);
     site.relays = vec![relay.port];
     site.published = kept(manager, &project_key(project_id, "site")).and_then(|at| Site::published_at(&at).ok());
+    Ok(site)
+}
+
+fn service_key(task_id: &str) -> String {
+    format!("task.{task_id}.seo.service")
+}
+
+/// Keeps the address of the site of a task, as the user gave it. An empty one takes it away.
+fn keep_service(manager: &Manager, task_id: &str, address: &str) -> Result<()> {
+    let kept = match address.is_empty() {
+        true => None,
+        false => Some(Target::parse(address)?.authority()),
+    };
+    manager.store().set_setting(&service_key(task_id), kept.as_deref())?;
+    // Indexing and AI search of Checks both go by this address: whichever did not ask for the
+    // change hears of it here.
+    manager.broadcast("site.changed", json!({ "taskId": task_id }));
+    Ok(())
+}
+
+/// Where the site of a task is served, and who said so: the address given for the whole site
+/// ("here"); else the app the Preview shows or was last told to show ("preview"); else what a
+/// command of Run serves right now ("run"). `None` when nobody knows.
+async fn service_said(state: &AppState, task_id: &str) -> Option<(String, &'static str)> {
+    let manager = &state.manager;
+    if let Some(here) = kept(manager, &service_key(task_id)) {
+        return Some((here, "here"));
+    }
+    if let Some(relay) = state.previews.state(task_id) {
+        return Some((relay.target, "preview"));
+    }
+    if let Some(target) = crate::preview::kept_target(manager, task_id) {
+        return Some((target.authority(), "preview"));
+    }
+    let root = manager.cwd(task_id).ok()?;
+    let served = crate::runner::scripts(&root).into_iter().find_map(|script| {
+        let running = state.terminals.find(task_id, &format!("run:{}", script.name))?;
+        state.terminals.address(running.term_id)
+    })?;
+    Target::parse(&served).ok().map(|target| (target.authority(), "run"))
+}
+
+/// The site of a task for what goes through all of it, or the words that say how to give one.
+async fn site_known(state: &AppState, task_id: &str, project_id: &str) -> Result<Site> {
+    let Some((service, _)) = service_said(state, task_id).await else {
+        bail!(
+            "No service of this task is known. Start the app in Run, show it in the Preview, or give its address here."
+        );
+    };
+    let mut site = Site::of(Target::parse(&service)?);
+    // A page shown through the Preview's relay takes that address for its own.
+    site.relays = state.previews.state(task_id).map(|relay| relay.port).into_iter().collect();
+    site.published = kept(&state.manager, &project_key(project_id, "site")).and_then(|at| Site::published_at(&at).ok());
     Ok(site)
 }
 

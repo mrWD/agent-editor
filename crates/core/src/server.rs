@@ -1701,6 +1701,11 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         "seo.get" | "seo.set" | "seo.base" | "seo.check" | "seo.forget" => {
             crate::seo::command(state, method, params).await
         }
+        "indexing.get" | "indexing.set" | "indexing.run" | "indexing.stop" => {
+            crate::seo::indexing::command(state, method, params).await
+        }
+        "aisearch.get" | "aisearch.set" | "aisearch.frame" | "aisearch.check" | "aisearch.draft"
+        | "aisearch.question" => crate::seo::aisearch::command(state, method, params).await,
         "db.get" | "db.set" | "db.schema" | "db.query" | "db.try" | "db.catalogue" | "db.explain"
         | "db.keepSnapshot" | "db.restore" => crate::database::command(state, method, params).await,
         "package.has" | "package.get" | "package.run" | "package.state" | "package.stop" => {

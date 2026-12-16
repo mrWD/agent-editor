@@ -6167,6 +6167,125 @@ button.api-change-op:hover {
   font-weight: 600;
 }
 
+/* The whole site of a task, in Checks: what a search robot and an AI search make of it */
+.site-check {
+  /* What stands in a row here is laid out by the room the list has, not the window. */
+  container-type: inline-size;
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.site-check > *,
+.site-part > * {
+  /* As high as what they hold: the list scrolls, its parts are not squeezed. */
+  flex: none;
+  margin: 0;
+}
+.site-check .api-level {
+  margin: 6px 0 4px;
+}
+.site-part {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.site-lines {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-2);
+}
+/* A table may be wider than the room it has: it scrolls by itself, the list around it does not. */
+.site-table-room {
+  overflow-x: auto;
+}
+.site-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.site-table th,
+.site-table td {
+  padding: 4px 10px 4px 0;
+  border-bottom: 1px solid var(--line-soft);
+  font-weight: 400;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.site-table thead th {
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.site-table tbody th {
+  min-width: 140px;
+}
+.site-table tr.bad th:first-child {
+  box-shadow: inset 2px 0 0 var(--red);
+  padding-left: 8px;
+}
+.site-table .site-group th {
+  padding-top: 10px;
+  font-weight: 600;
+}
+.site-table .site-group .fine {
+  font-weight: 400;
+}
+.site-table .count {
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.site-table .count.bad {
+  color: var(--red);
+}
+/* A line of "AI search": how it stands, what is so, and under it why that matters. */
+.ai-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ai-lines li {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: start;
+  gap: 4px 10px;
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+}
+.ai-lines li.error {
+  border-left-color: var(--red);
+}
+.ai-lines li.good {
+  border-left-color: var(--green);
+}
+.ai-level {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ai-why {
+  display: block;
+  margin-top: 2px;
+}
+@container (max-width: 560px) {
+  .ai-lines li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.ai-message {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ai-message textarea {
+  min-height: 160px;
+  font-size: 12.5px;
+}
+
 /* Where the time of a request went */
 .api-trace {
   display: flex;
