@@ -14,10 +14,16 @@
 //!   the headers beside the HTML (`fetch`);
 //! - **as it stands**: the document after its scripts ran, which the page
 //!   script of the Preview writes out of the frame the user has open.
+//!
+//! From those come the findings of a page, each an error or a warning by one
+//! table (`findings`), each with the file and line it was written in when that
+//! is known (`source`).
 
 pub mod dom;
 pub mod fetch;
+pub mod findings;
 pub mod page;
+pub mod source;
 
 /// A small site for the tests of this module: a server on a free port of this computer that
 /// answers each request with what a function says.
