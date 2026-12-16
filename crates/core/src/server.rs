@@ -1707,6 +1707,7 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             crate::package::command(state, method, params).await
         }
         "shots.state" | "shots.take" => crate::shots::command(&state.previews, manager, method, params).await,
+        "vitals.get" | "vitals.run" | "vitals.stop" => crate::vitals::command(state, method, params).await,
         "devices.list" | "devices.open" | "devices.builds" | "devices.install" | "devices.screen" | "devices.input"
         | "devices.scheme" | "devices.front" | "devices.close" => {
             crate::devices::command(&state.previews, manager, method, params).await
