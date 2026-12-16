@@ -5718,6 +5718,51 @@ button.api-change-op:hover {
 .api-budget-percent {
   width: 72px;
 }
+/* The set of checks of a project's site, in Health: a row that opens into its form. */
+.site-set > summary {
+  cursor: default;
+}
+.site-set-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 14px 14px;
+}
+.site-set-form textarea {
+  width: 100%;
+  max-width: 640px;
+}
+.site-set-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.site-set-group legend {
+  padding: 0 6px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.site-set-kind {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.site-set-fields {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(140px, 300px);
+  align-items: center;
+  gap: 6px 12px;
+}
+.site-set-lines {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 /* "Keep it true": the line a block writes into "Done when", shown before the press that adds it. */
 .keep-true {
   display: flex;

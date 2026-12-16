@@ -1,5 +1,6 @@
+import { SiteSetCard } from '../components/SiteSet';
 import { SonarCard } from '../components/SonarCard';
-import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { createKept } from '../core/kept';
 import { go, taskHref } from '../app/router';
 import { ChoiceSelects, createChoices } from '../components/AgentChoices';
@@ -58,6 +59,14 @@ export function Health(): JSX.Element {
     });
     onCleanup(stop);
   });
+
+  const projectOf = (projectId: string) => health()?.projects.find((one) => one.projectId === projectId);
+  /** The projects whose set of checks of a site is known. What was read before the editor knew of sets has none. */
+  const withSets = createMemo(
+    () => (health()?.projects ?? []).filter((one) => one.site).map((one) => one.projectId),
+    [] as string[],
+    { equals: (before, now) => before.length === now.length && before.every((id, at) => id === now[at]) },
+  );
 
   const act = async (name: string, work: () => Promise<unknown>) => {
     if (busy()) return;
@@ -237,6 +246,36 @@ export function Health(): JSX.Element {
                   </For>
                 </Show>
               </>
+            )}
+          </For>
+        </section>
+
+        <section class="stage" aria-label="Checks of the site">
+          <div class="stage-head">
+            <h2 class="stage-title">Checks of the site</h2>
+            <span class="stage-note">
+              For a project that serves a site: the pages to check, how strictly, and which tasks get the lines in "Done
+              when" without anybody adding them. The editor checks them itself, on the task's own service.
+            </span>
+          </div>
+          <Show when={health() && health()!.projects.length === 0}>
+            <p class="stage-row plain">No projects yet.</p>
+          </Show>
+          {/* By the name of the project, not by what was read of it: a card that is open stays open, with
+              what is typed in it, when the health is read again. */}
+          <For each={withSets()}>
+            {(projectId) => (
+              <SiteSetCard
+                projectId={projectId}
+                name={projectName(projectId)}
+                set={projectOf(projectId)!.site}
+                lines={projectOf(projectId)!
+                  .checks.filter((check) => check.from === "the project's set")
+                  .map((one) => one.command)}
+                crawlers={health()?.crawlers ?? []}
+                frontend={health()?.frontend ?? []}
+                onKept={() => void load()}
+              />
             )}
           </For>
         </section>
