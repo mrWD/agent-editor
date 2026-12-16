@@ -130,6 +130,45 @@ const frame = EditorView.theme(
       cursor: 'pointer',
     },
     '.cm-foldPlaceholder:hover': { color: 'var(--text)' },
+    // The first lines of the blocks around the top of the screen, pinned above the code. The frame stays at
+    // the top of the scrolled text and takes no room in it: it has no size of its own, and the rows in it are
+    // given the width of the editor as it is measured.
+    '.cm-pinned': {
+      position: 'sticky',
+      top: '0',
+      left: '0',
+      zIndex: '300',
+      flex: 'none',
+      width: '0',
+      height: '0',
+    },
+    // A thin line and a shadow under the rows say that they lie over the code, and are not the code under them.
+    '.cm-pinned-rows': {
+      position: 'absolute',
+      top: '0',
+      left: '0',
+      overflow: 'hidden',
+      backgroundColor: 'var(--ground)',
+      boxShadow: '0 1px 0 var(--line-strong), 0 8px 12px -8px rgba(0, 0, 0, 0.55)',
+    },
+    // One row is one line high whatever its line holds: a long line is cut, never wrapped.
+    '.cm-pinned-line': {
+      position: 'absolute',
+      left: '0',
+      right: '0',
+      overflow: 'hidden',
+      backgroundColor: 'var(--ground)',
+      cursor: 'pointer',
+    },
+    '.cm-pinned-line:hover': { backgroundImage: 'linear-gradient(var(--veil-2), var(--veil-2))' },
+    '.cm-pinned-number': { position: 'absolute', top: '0', textAlign: 'right', color: 'var(--text-3)' },
+    '.cm-pinned-code': {
+      display: 'block',
+      padding: '0 16px 0 6px',
+      overflow: 'hidden',
+      whiteSpace: 'pre',
+      textOverflow: 'ellipsis',
+    },
     // The ground of a line is one band with the columns left of it: a ground that began where the
     // code begins left a strip in front of every line that read as a space.
     '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'var(--veil-1)' },
@@ -204,6 +243,17 @@ const frame = EditorView.theme(
     '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { padding: '4px 10px', lineHeight: '1.5' },
     '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: 'var(--pressed)', color: 'var(--text)' },
     '.cm-completionDetail': { color: 'var(--text-3)', fontStyle: 'normal' },
+    // What an abbreviation becomes, whole, beside the list: code, with its lines as they will stand.
+    '.cm-abbreviation-whole': {
+      margin: '0',
+      padding: '8px 10px',
+      maxHeight: '260px',
+      overflow: 'hidden',
+      fontFamily: 'var(--mono)',
+      fontSize: '12px',
+      lineHeight: '1.5',
+      whiteSpace: 'pre',
+    },
     '.cm-completionMatchedText': { textDecoration: 'none', color: 'var(--accent)' },
     '.cm-placeholder': { color: 'var(--text-3)' },
   },

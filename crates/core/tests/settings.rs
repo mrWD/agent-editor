@@ -378,6 +378,9 @@ async fn the_key_for_a_suggestion_and_the_indentation_are_kept_and_every_window_
     let fresh = dispatch(&state, "settings.get", &json!({})).await.unwrap();
     assert_eq!(fresh["editor"]["acceptWith"], "tab");
     assert_eq!(fresh["editor"]["ruler"], 100, "a line stands after 100 characters until it is moved");
+    assert_eq!(fresh["editor"]["foldImports"], false, "a file opens with its imports open until asked otherwise");
+    assert_eq!((&fresh["editor"]["pinned"], &fresh["editor"]["pinnedMost"]), (&json!(true), &json!(5)));
+    assert_eq!(fresh["editor"]["abbreviations"], true, "abbreviations are offered until turned off");
     assert_eq!((&fresh["editor"]["indent"]["size"], &fresh["editor"]["indent"]["tabs"]), (&json!(4), &json!(false)));
     let rules = fresh["editor"]["indent"]["rules"].as_array().unwrap();
     assert!(
@@ -400,6 +403,10 @@ async fn the_key_for_a_suggestion_and_the_indentation_are_kept_and_every_window_
     let kept = json!({
         "acceptWith": "either",
         "ruler": 88,
+        "foldImports": false,
+        "pinned": true,
+        "pinnedMost": 5,
+        "abbreviations": true,
         "indent": {
             "size": 4,
             "tabs": false,
@@ -430,6 +437,23 @@ async fn the_key_for_a_suggestion_and_the_indentation_are_kept_and_every_window_
     assert_eq!(none["editor"]["ruler"], Value::Null);
     assert_eq!(dispatch(&again, "settings.get", &json!({})).await.unwrap()["editor"]["ruler"], Value::Null);
 
+    // Folding the imports of a file as it opens is a switch: it is kept, and can be turned off again.
+    assert_eq!(set(&again, json!({ "foldImports": true })).await["editor"]["foldImports"], true);
+    assert_eq!(dispatch(&again, "settings.get", &json!({})).await.unwrap()["editor"]["foldImports"], true);
+    assert_eq!(set(&again, json!({ "foldImports": false })).await["editor"]["foldImports"], false);
+
+    // The lines pinned above the code: turned off, and their number changed, each by itself.
+    let fewer = set(&again, json!({ "pinnedMost": 3 })).await;
+    assert_eq!((&fewer["editor"]["pinned"], &fewer["editor"]["pinnedMost"]), (&json!(true), &json!(3)));
+    let none = set(&again, json!({ "pinned": false })).await;
+    assert_eq!((&none["editor"]["pinned"], &none["editor"]["pinnedMost"]), (&json!(false), &json!(3)));
+    assert_eq!(set(&again, json!({ "pinned": true })).await["editor"]["pinned"], true);
+
+    // Abbreviations are turned off and on again.
+    assert_eq!(set(&again, json!({ "abbreviations": false })).await["editor"]["abbreviations"], false);
+    assert_eq!(dispatch(&again, "settings.get", &json!({})).await.unwrap()["editor"]["abbreviations"], false);
+    assert_eq!(set(&again, json!({ "abbreviations": true })).await["editor"]["abbreviations"], true);
+
     // No rules at all is a choice, not a reason to bring the first ones back.
     let bare = set(&again, json!({ "indent": { "size": 3, "tabs": true, "rules": [] } })).await;
     assert_eq!(bare["editor"]["indent"], json!({ "size": 3, "tabs": true, "rules": [] }));
@@ -444,6 +468,11 @@ async fn the_key_for_a_suggestion_and_the_indentation_are_kept_and_every_window_
             json!({ "ruler": "wide" }),
             "The line for the longest line stands after a whole number of characters from 20 to 400, or is left out",
         ),
+        (json!({ "foldImports": "always" }), "foldImports is on or off"),
+        (json!({ "pinned": 5 }), "pinned is on or off"),
+        (json!({ "abbreviations": "emmet" }), "abbreviations is on or off"),
+        (json!({ "pinnedMost": 0 }), "The number of pinned lines is a whole number from 1 to 10"),
+        (json!({ "pinnedMost": 11 }), "The number of pinned lines is a whole number from 1 to 10"),
         (json!({ "indent": { "size": 0 } }), "The width of an indentation is a whole number from 1 to 8"),
         (
             json!({ "indent": { "size": 4, "rules": [{ "extensions": [], "size": 2 }] } }),

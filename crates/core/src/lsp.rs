@@ -27,6 +27,7 @@
 //! package installed), it is stopped with the reason "environment", and the
 //! windows that had its files open start it again at once.
 
+pub mod names;
 pub mod python;
 
 use crate::acp::kill_family;
@@ -888,6 +889,8 @@ pub struct Lsp {
     closed: AtomicBool,
     /// Set once the servers are being told of what happens to the files of their tasks.
     following: AtomicBool,
+    /// The names of Python each task can import, for the editor's own suggestions: see `names.rs`.
+    names: Arc<names::Names>,
 }
 
 /// One connected interface, as the language servers know it. When it is
@@ -937,6 +940,7 @@ impl Lsp {
             next_run: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             following: AtomicBool::new(false),
+            names: Arc::default(),
         }
     }
 
@@ -984,7 +988,12 @@ impl Lsp {
                 // which folders have other entries now: a path in one of them came or went.
                 let other_entries: Option<Vec<String>> = disk.then(|| words("folders"));
                 let much = data.get("all").and_then(Value::as_bool).unwrap_or(false);
-                lsp.tell_of_files(task_id, &words("paths"), other_entries.as_deref(), much);
+                let paths = words("paths");
+                // What the task can import by name follows from these files: see `names.rs`.
+                if much || paths.iter().any(|path| names::decides(path)) {
+                    lsp.names.outdated(task_id);
+                }
+                lsp.tell_of_files(task_id, &paths, other_entries.as_deref(), much);
             }
         });
     }
@@ -1132,6 +1141,9 @@ impl Lsp {
                         self.follow_files();
                         self.stop_when_idle(server.clone());
                         if server.python.is_some() {
+                            // The names the editor offers to import are listed now, in the background,
+                            // so they are there when the first one is typed.
+                            self.names.of(task_id, &cwd, project.as_deref());
                             self.follow_python(server.clone(), cwd.clone(), project);
                         }
                         server
@@ -1166,6 +1178,7 @@ impl Lsp {
     /// `pip install` under way, is let finish first.
     fn follow_python(&self, server: Arc<Server>, task_folder: PathBuf, project_folder: Option<PathBuf>) {
         let every = self.look_at_python;
+        let names = self.names.clone();
         tokio::spawn(async move {
             let mut last = server.python.clone();
             while server.serving() {
@@ -1181,6 +1194,8 @@ impl Lsp {
                         now.interpreter.as_deref().map_or("none".into(), |path| path.display().to_string()),
                         server.language
                     );
+                    // Other packages are installed now: what can be imported by name is listed again.
+                    names.outdated(&server.task_id);
                     server.stop("environment").await;
                     return;
                 }
@@ -1246,6 +1261,17 @@ impl Lsp {
                 .await?;
                 Ok(json!({ "modules": found }))
             }
+            // The names a task can import and the module of each, for the editor's own suggestions
+            // and fixes: those that begin with `typed`, or those that are exactly `name`. Answered
+            // from the list as it is; a list that is missing or old is made in the background.
+            "lsp.pythonNames" => {
+                let task = self.manager.task(text("taskId")?)?;
+                let project =
+                    self.manager.store().project(&task.row.project_id).ok().map(|one| PathBuf::from(one.path));
+                let listed = self.names.of(&task.row.id, Path::new(&task.row.cwd), project.as_deref());
+                let word = |name: &str| params.get(name).and_then(Value::as_str);
+                Ok(names::Names::answer(listed.as_deref(), word("typed"), word("name")))
+            }
             other => bail!("Unknown method: {other}"),
         }
     }
@@ -1264,6 +1290,7 @@ impl Lsp {
             keys.iter().filter_map(|key| servers.remove(key)).collect()
         };
         self.starting.lock().unwrap().retain(|(task, _), _| task != task_id);
+        self.names.forget(task_id);
         futures_util::future::join_all(of_task.iter().map(|server| server.stop("task"))).await;
     }
 

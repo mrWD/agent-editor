@@ -22,8 +22,26 @@ import { EditorView, hoverTooltip, keymap, type Tooltip } from '@codemirror/view
 import { createSignal, type Accessor } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { toHtml } from '../components/Markdown';
+import { abbreviationSource } from './abbreviations';
 import { blocksOf } from './blocks';
-import { importedNames, importLine, importPlace, modulesToOffer } from './pythonImports';
+import {
+  importDetail,
+  importedBy,
+  importedNames,
+  importLine,
+  importOrder,
+  importPlace,
+  importRank,
+  importTitle,
+  kindOfName,
+  moduleOfPath,
+  modulesToOffer,
+  nameImport,
+  namesToOffer,
+  undefinedName,
+  type Importable,
+  type Served,
+} from './pythonImports';
 import { colourBlocks, coloured } from './coloured';
 import { core, type CoreEvent } from '../core/client';
 import { setProblems, type Problem } from '../core/problems';
@@ -186,6 +204,21 @@ type Waiting = {
   timer: ReturnType<typeof setTimeout>;
 };
 
+/**
+ * What the core answers when asked for the names of Python a task can import (`lsp.pythonNames`).
+ * `ready` is false while the list is still being made; `more`: there were more names than it gave;
+ * `used`: what the project uses, by the first part of a module's name.
+ */
+type NamesAnswer = { ready: boolean; names: Importable[]; more: boolean; used: string[] };
+
+/** The answer when there is none: the core is away, or was not asked. */
+const NO_NAMES: NamesAnswer = { ready: false, names: [], more: false, used: [] };
+/** How long the core may take to say the names. It answers from a list it keeps, so this is long. */
+const NAMES_WITHIN = 500;
+/** How often, and how long apart, the names are asked for again by a fix while their list is being made. */
+const NAMES_TRIES = 5;
+const NAMES_WAIT = 400;
+
 /** The rest of a completion, once the server was asked for it, and the text the server had then. */
 type Resolved = { item: any; base: Text } | null;
 
@@ -259,6 +292,8 @@ export class LspSession {
   private reported = new WeakMap<Diagnostic, unknown>();
   /** The fixes of each problem, asked for once. */
   private fixes = new WeakMap<Diagnostic, Promise<OfferedFix[]>>();
+  /** The module a completion of a server of Python would import from, for the ones that import. */
+  private importsFrom = new WeakMap<Completion, string>();
   private saidHere = new Set<string>();
   private noteTimer: ReturnType<typeof setTimeout> | undefined;
   /** What the note on screen is about, so it can be taken away when that is no longer so. */
@@ -665,7 +700,7 @@ export class LspSession {
       const message = String(one?.message ?? '');
       const source = typeof one?.source === 'string' && one.source ? one.source : server.name;
       const mark: Diagnostic = { from, to, severity, message, source };
-      if (server.capabilities?.codeActionProvider) {
+      if (this.mayHaveFixes(file, server)) {
         this.reported.set(mark, one);
         // Under the message, the fixes the server knows for it. They are asked for when the message is shown.
         mark.renderMessage = () => {
@@ -708,14 +743,15 @@ export class LspSession {
     ];
     if (can.completionProvider) {
       // The server's completions come first; what the editor offered before is what is left when it has none.
-      added.push(autocompletion({ override: [(context) => this.complete(file, server, context)] }));
+      // An abbreviation is a row of its own before both: the letters of one are seldom a name the server knows.
+      added.push(autocompletion({ override: [abbreviationSource, (context) => this.complete(file, server, context)] }));
     }
     if (can.hoverProvider) {
       added.push(
         hoverTooltip((view, pos) => this.hover(file, server, view, pos), { hoverTime: 350, hideOnChange: true }),
       );
     }
-    if (can.codeActionProvider) {
+    if (this.mayHaveFixes(file, server)) {
       added.push(
         fixMenu(
           (diagnostic) => this.fixLoader(file, server, diagnostic),
@@ -749,16 +785,45 @@ export class LspSession {
     return added;
   }
 
+  /**
+   * Whether the problems of a file may have fixes: its server knows some, or the editor does,
+   * which fixes an unknown name of Python by importing it.
+   */
+  private mayHaveFixes(file: FileLink, server: Server): boolean {
+    return Boolean(server.capabilities?.codeActionProvider) || file.language === 'python';
+  }
+
   private async complete(file: FileLink, server: Server, context: CompletionContext): Promise<CompletionResult | null> {
-    const fromServer = await this.completeFromServer(file, server, context).catch(() => null);
-    if (context.aborted) return null;
     const word = context.matchBefore(/[\w$]+/);
     const alone = word && (word.from === 0 || !/[.\w$]/.test(context.state.sliceDoc(word.from - 1, word.from)));
-    // Modules of Python the file does not import yet: the server offers one only after it has read it.
-    const modules = alone && file.language === 'python' ? await this.modulesToImport(context, word.from) : [];
+    // Modules of Python the file does not import yet, and names in them: the server offers one only
+    // after it has read its module. The core is asked beside the server, so nobody waits twice.
+    const imports = Boolean(alone) && file.language === 'python' && this.mayImport(context, word!.from);
+    const [fromServer, modules, names] = await Promise.all([
+      this.completeFromServer(file, server, context).catch(() => null),
+      imports ? this.modulesToImport(context, word!.from) : [],
+      imports ? this.importableNames({ typed: context.state.sliceDoc(word!.from, context.pos) }) : NO_NAMES,
+    ]);
     if (context.aborted) return null;
+    const used = new Set(names.used);
+    const served: Served[] = [];
+    for (const option of fromServer?.options ?? []) {
+      const module = this.importsFrom.get(option) ?? null;
+      served.push({ label: option.label, module });
+      if (module === null) continue;
+      // The module is said beside the name, so one name from two modules is two rows that can be told
+      // apart; and what the project uses stands before the rest.
+      option.detail = importDetail(module);
+      option.boost = importRank(module, false, used);
+      option.sortText = importOrder(option.label, module);
+    }
+    const rows = imports ? this.namesToImport(file, context, names, served) : [];
     if (!fromServer) {
-      return modules.length > 0 ? { from: word!.from, options: modules, validFor: /^\w*$/ } : completeAsBefore(context);
+      if (rows.length + modules.length === 0) return completeAsBefore(context);
+      // A list that is whole stays good while the word grows. One that is not (still being made,
+      // or cut short) is asked for again at the next letter.
+      const whole = names.ready && !names.more;
+      return { from: word!.from, options: [...rows, ...modules], validFor: whole ? /^\w*$/ : undefined };
     }
     // Whole blocks (`try` with its `except`) stand beside what the server suggests for a word of its own.
     if (!alone || word.from !== fromServer.from) return fromServer;
@@ -767,10 +832,75 @@ export class LspSession {
       ...fromServer,
       options: [
         ...fromServer.options,
+        ...rows,
         ...modules.filter((module) => !offered.has(module.label)),
         ...blocksOf(context.state, true),
       ],
     };
+  }
+
+  /**
+   * Whether the word being typed may be something to import: at least two letters (one names too
+   * much), not in a statement that is itself an import (the server names modules there), and not
+   * inside a text or a comment.
+   */
+  private mayImport(context: CompletionContext, from: number): boolean {
+    const { state, pos } = context;
+    if (pos - from < 2 || /^\s*(import|from)\s/.test(state.doc.lineAt(pos).text)) return false;
+    const inner = syntaxTree(state).resolveInner(pos, -1);
+    if (/String|Comment/.test(inner.name)) return false;
+    // An import in brackets runs over several lines, and only the first of them begins with `from`.
+    for (let node: typeof inner | null = inner; node; node = node.parent) {
+      if (node.name === 'ImportStatement') return false;
+    }
+    return true;
+  }
+
+  /** Asks the core for names the task can import: those that begin with what was typed, or one exact name. */
+  private importableNames(wanted: { typed: string } | { name: string }): Promise<NamesAnswer> {
+    const asked = core
+      .request<NamesAnswer>('lsp.pythonNames', { taskId: this.options.taskId, ...wanted })
+      .catch(() => NO_NAMES);
+    // The core answers at once, from the list it keeps. When it does not (it is away, or busy),
+    // the suggestions of the server are not held back for it.
+    const late = new Promise<NamesAnswer>((resolve) => setTimeout(() => resolve(NO_NAMES), NAMES_WITHIN));
+    return Promise.race([asked, late]);
+  }
+
+  /**
+   * The names to offer for the word being typed, each with the module it comes from beside it.
+   * Taking one writes the name and its import: into the `from … import` the file has for that
+   * module, or else on a line of its own under the imports.
+   */
+  private namesToImport(
+    file: FileLink,
+    context: CompletionContext,
+    names: NamesAnswer,
+    served: Served[],
+  ): Completion[] {
+    const taken = importedNames(context.state.doc.toString());
+    const used = new Set(names.used);
+    return namesToOffer(names.names, taken, moduleOfPath(file.path), served).map(
+      ({ name, module, own }): Completion => ({
+        label: name,
+        detail: importDetail(module),
+        type: kindOfName(name),
+        boost: importRank(module, own, used),
+        sortText: importOrder(name, module),
+        apply: (view, completion, start, end) => {
+          const changes = view.state.changes([
+            ...nameImport(view.state.doc.toString(), module, name),
+            { from: start, to: end, insert: name },
+          ]);
+          view.dispatch({
+            changes,
+            selection: { anchor: changes.mapPos(end, 1) },
+            userEvent: 'input.complete',
+            annotations: pickedCompletion.of(completion),
+          });
+        },
+      }),
+    );
   }
 
   /** What the task can import by name, as the core last listed it. Asked for anew after a while: packages get installed. */
@@ -798,15 +928,10 @@ export class LspSession {
     return this.importable.asking;
   }
 
-  /**
-   * The modules to offer for the word being typed, each with the `import` line it needs. Not on a
-   * line that is itself an import (the server names modules there), and not inside a text or a comment.
-   */
+  /** The modules to offer for the word being typed, each with the `import` line it needs. */
   private async modulesToImport(context: CompletionContext, from: number): Promise<Completion[]> {
     const { state, pos } = context;
     const typed = state.sliceDoc(from, pos);
-    if (typed.length < 2 || /^\s*(import|from)\s/.test(state.doc.lineAt(pos).text)) return [];
-    if (/String|Comment/.test(syntaxTree(state).resolveInner(pos, -1).name)) return [];
     const names = await this.importableModules();
     const taken = importedNames(state.doc.toString());
     return modulesToOffer(typed, names, taken).map((name): Completion => ({
@@ -881,6 +1006,9 @@ export class LspSession {
         sortText: typeof item.sortText === 'string' ? item.sortText : undefined,
         boost: item.preselect ? 10 : undefined,
       };
+      // A completion of Python that brings an import: where from is kept, to say it and to tell it from the editor's own.
+      const imports = file.language === 'python' ? importedBy(item) : null;
+      if (imports) this.importsFrom.set(option, imports);
       const rest = fillsIn ? this.resolver(file, server, item) : null;
       // An edit that starts somewhere else than the typed word replaces from its own start.
       option.apply = (view, completion, _from, to) =>
@@ -948,7 +1076,8 @@ export class LspSession {
     view.dispatch(
       // The other edits first: where one of them meets the completion, as an import on the first
       // line of a file does with a name typed there, it goes in front of the completion.
-      ...(along.length > 0 ? [{ changes: along }] : []),
+      // Marked as part of the completion: a fold these edits land in, such as folded imports, opens for them.
+      ...(along.length > 0 ? [{ changes: along, userEvent: 'input.complete' }] : []),
       {
         ...insertCompletionText(view.state, insert.text, insert.from, insert.to),
         annotations: pickedCompletion.of(completion),
@@ -989,6 +1118,17 @@ export class LspSession {
     this.flush(file);
     const base = this.options.host()?.stateOf(file.path)?.doc;
     if (!base) return [];
+    const [fromServer, imports] = await Promise.all([
+      // A server that fails to answer does not take the editor's own fixes with it.
+      this.serverFixes(file, server, reported, base).catch(() => []),
+      file.language === 'python' ? this.importFixes(file, reported) : [],
+    ]);
+    return [...fromServer, ...imports];
+  }
+
+  /** The fixes the server knows for a problem it reported. None from a server that knows no fixes. */
+  private async serverFixes(file: FileLink, server: Server, reported: any, base: Text): Promise<OfferedFix[]> {
+    if (!server.capabilities?.codeActionProvider) return [];
     const answer = await this.request(
       server,
       'textDocument/codeAction',
@@ -1005,6 +1145,45 @@ export class LspSession {
       blocked: fix.elsewhere ? ELSEWHERE : null,
       apply: () => void this.applyFix(file, server, fix, base),
     }));
+  }
+
+  /**
+   * The fixes of a name of Python the server calls unknown: one for every module the core lists
+   * the name in. Pyright itself knows no fix for such a name.
+   */
+  private async importFixes(file: FileLink, reported: any): Promise<OfferedFix[]> {
+    const name = undefinedName(String(reported?.message ?? ''));
+    if (!name) return [];
+    let answer = await this.importableNames({ name });
+    // The list is still being made. That takes a moment, and the fixes of a problem are asked for only once.
+    for (let tries = 1; !answer.ready && tries < NAMES_TRIES && !this.disposed; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, NAMES_WAIT));
+      answer = await this.importableNames({ name });
+    }
+    const text = this.options.host()?.stateOf(file.path)?.doc.toString() ?? '';
+    return namesToOffer(answer.names, importedNames(text), moduleOfPath(file.path), []).map(({ module }) => ({
+      title: importTitle(name, module),
+      blocked: null,
+      apply: () => this.applyImport(file, module, name),
+    }));
+  }
+
+  /** Carries the import of a name out, in the text as it is now. */
+  private applyImport(file: FileLink, module: string, name: string) {
+    const host = this.options.host();
+    const now = host?.stateOf(file.path);
+    if (!host || !now || this.files.get(file.path) !== file) return;
+    const changes = nameImport(now.doc.toString(), module, name);
+    if (changes.length === 0) {
+      this.say(
+        { text: `“${importTitle(name, module)}” changes nothing in this file, so nothing was done.` },
+        REMARK_FOR,
+      );
+      return;
+    }
+    host.change(file.path, { changes, userEvent: 'input.fix' });
+    // The press on the fix took the keyboard; typing goes on in the code.
+    host.focus?.();
   }
 
   /** Carries a fix out: its edits go into the open file, as if they were typed. `base` is the text it was made for. */
@@ -1235,7 +1414,10 @@ async function completeAsBefore(context: CompletionContext): Promise<CompletionR
     'autocomplete',
     context.pos,
   );
-  const sources = known.map((one) => (typeof one === 'function' ? one : completeFromList(one)));
+  const sources = known
+    // Abbreviations are asked beside the server already: asked here again, one would be offered twice.
+    .filter((one) => one !== abbreviationSource)
+    .map((one) => (typeof one === 'function' ? one : completeFromList(one)));
   const results = (
     await Promise.all(sources.map((source) => Promise.resolve(source(context)).catch(() => null)))
   ).filter((result) => result !== null);

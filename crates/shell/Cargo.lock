@@ -19,6 +19,7 @@ dependencies = [
  "dirs",
  "flate2",
  "futures-util",
+ "html5ever 0.40.1",
  "ignore",
  "libc",
  "notify",
@@ -38,6 +39,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "url",
  "uuid",
  "which",
 ]

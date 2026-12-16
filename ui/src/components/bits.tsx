@@ -272,3 +272,25 @@ export const Icon = {
     </svg>
   ),
 };
+
+/** An on-off button, the same as the ones of Automations. */
+export function Switch(props: {
+  on: boolean;
+  label: string;
+  disabled?: boolean;
+  onChange: (on: boolean) => void;
+}): JSX.Element {
+  return (
+    <button
+      type="button"
+      class="btn small"
+      classList={{ primary: props.on }}
+      aria-pressed={props.on}
+      aria-label={`${props.label}: ${props.on ? 'on' : 'off'}`}
+      disabled={props.disabled}
+      onClick={() => props.onChange(!props.on)}
+    >
+      {props.on ? 'On' : 'Off'}
+    </button>
+  );
+}

@@ -648,6 +648,100 @@ system is dark. A mail client that darkens messages by itself is not
 imitated, and neither is the way one client or another draws a table:
 nothing is sent, and no mail client is asked.
 
+## SEO of a page in Preview
+
+A task that works on a site changes how search robots see it, and nobody
+looks: a title goes missing, a page that used to arrive whole now builds
+itself in the browser. In Preview, under **App** and **Web**, the tools have
+one more button, **SEO**, with the number of findings of the page on show.
+It works on the task's own service on this computer, never on the published
+site, and it asks no model: everything is read off the HTML of the page and
+off the answers of the addresses the page names. The page is checked when it
+loads and again when the code changes, so the number is that of what you are
+looking at.
+
+A page is taken two ways. **As the server sends it**: the core asks the
+task's service for the page itself and runs none of its scripts, the way
+most robots do; it keeps the status, the redirects on the way, and what the
+headers tell robots. **As it stands**: the document after its scripts ran,
+which the page writes out of the frame that is open (the narrowest one on
+show; what the tags of a page say does not depend on its width). The
+findings are those of the page as it stands, since that is what a robot
+that runs scripts indexes. Each is an error or a warning:
+
+- the **title**: none or empty, or the same as on another page of the task
+  that was looked at, is an error; under 15 or over about 60 characters is a
+  warning;
+- the **description**: none, two of them, the same as on another page, or
+  over about 160 characters is a warning;
+- the **canonical address**: one that points at another host, at a page
+  that is not there, or at a redirect is an error; none is a warning;
+- what **robots are told**: `nofollow` for the whole page, in a tag or in
+  the `X-Robots-Tag` header, is a warning;
+- **headings**: no `<h1>` is an error; several, or levels that skip
+  (`<h2>` to `<h4>`), are warnings;
+- **language**: no `<html lang>` is an error, as is an `hreflang` with a
+  code that is none (`en-UK`) or a page in another language that does not
+  name this one in return; several languages without `x-default` is a
+  warning;
+- a **picture** that carries meaning and has no `alt` is a warning;
+- the tags for **shared links**: no `og:title`, `og:description` or
+  `og:image` is a warning; a picture of theirs that does not answer 200 is
+  an error;
+- the **viewport**: none is an error, `user-scalable=no` a warning;
+- **schema.org**, as JSON-LD or microdata: a block that cannot be read, or a
+  Product, Article, FAQPage, Organization, Person, BreadcrumbList or WebSite
+  without a field it cannot do without, is an error; a type that is not
+  known is a warning. What is known of schema.org is a table beside the
+  code (`crates/core/src/seo/schema.json`), a part of it and not all.
+
+Beside each finding stands the tag it is about and where that tag was
+written, with **Open in code**. The place is known in two ways and no
+third: the page says so, as it does for "Pick an element" (frameworks and
+build plugins leave it on elements in development), or the server sent a
+file of the project byte for byte, as a static site does, and the line is
+the line of that file. What is missing has no tag: its place is that of the
+`<head>` or `<body>` it would be written in, and is said to be around it.
+Without either, the finding says **No file is known**; nothing is guessed.
+
+**Without JavaScript** sets the page as it was sent against the page as it
+stands. It says how much of the text a reader sees is in the HTML the
+server sends ("12% of the page's text is in the HTML"), and lists what
+exists only after JavaScript: the title, the description, the canonical
+address, what robots are told, headings, paragraphs, links and JSON-LD; a
+link that has no address and works only through a script; and, as an error,
+a script that says otherwise than the server did about the index or the
+canonical address. Beside the list stands the page as it was sent, in a
+frame that runs nothing. **Asked as** asks for the page under the name of a
+browser, of Googlebot or of GPTBot: a site may answer a robot with another
+page.
+
+With a **base** running on this computer, the same page of the base is
+read the same way, and the list leads with what the task did: **New with
+this task**, then **Fixed by this task**; what was wrong before the task,
+**As before**, is folded under them. The base is the one Run started for a
+service, or the address the API view has, or one given here; its page is shown in a frame nobody sees, to be
+asked how it stands. A page the base does not have is new altogether. Under
+Without JavaScript the base says whether the task moved text out of the
+HTML into the browser: what the base sent, the task no longer sends, and
+the page still shows. Without a base, one line says so and the findings
+stand as they are.
+
+A site names itself by its published address (`https://shop.example/tea`
+as its canonical), which on this computer is another host. Give **where
+the site is published** and such an address is taken for the site's own
+and asked on the task's service. Other sites are not asked anything unless
+you allow it; then at most 6 addresses of a page are asked whether they
+answer, each with a wait of 5 seconds: the picture for shared links and the
+page in other languages, nothing else.
+
+**Show it to the agent** puts the findings, or what is missing without
+JavaScript, before the agent with your next message, each with its file;
+**Write a task from this** makes them the text of a new task. One page at a
+time is checked: going through a whole site, its robots.txt and its
+sitemap, is not here yet, and neither is `noindex` on a page that is in
+the sitemap.
+
 ## A limit on the processor
 
 Several tasks at work are several agents, and each starts things of its own:
@@ -1069,7 +1163,27 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   imports the file has. (The language server offers a module only once some
   open file imports it; the editor lists what is installed in the project's
   environment, the project's own packages and the usual modules of Python
-  itself.) The names in the tree have the
+  itself.) A name inside a module is offered the same way, with the module
+  it comes from beside it: `StaticFiles`, "Auto-import from
+  fastapi.staticfiles". Taking it writes `from fastapi.staticfiles import
+  StaticFiles` under the imports, or adds the name to the line that imports
+  from that module already, also when that line is a list in brackets over
+  several lines. A name several modules have is offered once for each. The
+  names of the project's own modules come first, then those of the packages
+  the project uses, then what the language server found elsewhere. A name
+  the server underlines as not defined has a fix for each module that has
+  it, "Import StaticFiles from fastapi.staticfiles", in its popup and under
+  Cmd+. (The names come from the core, which reads the modules of the
+  packages the project uses as text and never runs them: the packages its
+  files import, the ones `requirements*.txt`, `pyproject.toml` or
+  `setup.cfg` name, and the ones that were installed by name; and the
+  project's own modules. It takes what is defined at the top of a module,
+  what `__all__` lists and what is imported to be passed on, so a name comes
+  from the package you use and not from the one that defines it; names and
+  modules that begin with an underscore are left out. The list is made in
+  the background, at most 600 files and 12 MB of a package, and made again
+  when a package is installed or a file of the project is written, with no
+  restart.) The names in the tree have the
   colour of what git says of them since the last commit, with a letter for
   who does not tell colours apart: N for a new file, M for a changed one, !
   for one a merge left in conflict; a folder has the colour of what it
@@ -1435,6 +1549,48 @@ Typing in the editor:
   ] elsewhere), and Ctrl+Alt+[ and ] for everything at once. A language the
   editor only colours (shell, TOML, Ruby and the like) and plain text fold by
   indentation. Each open file keeps its folds until its tab is closed.
+  Folded lines open by themselves when the caret is put among them, as a
+  search inside the file or a jump to a definition does, and when a
+  suggestion or a fix writes among them. A problem a language server found in
+  folded lines is underlined on the line they are folded into.
+- **Folding the imports.** The imports at the head of a file fold as one
+  block, from the arrow at the first of them: `import datetime` and "⋯ 6
+  lines". The block is every import in a row, with the empty lines and
+  comments in between. What stands before them and is no import is passed
+  over and stays in sight: the line that names the program, the text that
+  describes a Python module, `from __future__`, `"use strict"`, `package`,
+  the guard of a C header. One import alone does not fold, and an import
+  further down, inside a function or under a condition, is no part of the
+  block. Python, JavaScript and TypeScript (`import`, `import type`, a
+  leading `require`), Java, Kotlin, Go, Rust (`use`, `extern crate`), Swift,
+  C and C++ (`#include`); the imports are told by how their lines begin, so
+  it works before the language of the file is loaded and where the editor has
+  no grammar. Settings, "The editor", "Fold imports when a file opens" (off
+  out of the box) opens every file with the block folded. Not there: the
+  imports inside `<script>` of a Vue or Svelte file, and `use` of PHP.
+- **Pinned lines.** Scrolled down a long function, its first line stays
+  pinned above the code, and with it the first lines of what it is inside of
+  and of what is open in it: the class, the function or method, the `if`,
+  `for`, `with` or `try`, outermost first. They look like the code they are:
+  the same colours, the same indentation, their own line numbers, with a thin
+  line and a shadow under them. A line that is longer than the editor is wide
+  is cut, never wrapped. A press on a pinned line goes to that line. A block
+  that ends gives its pinned line a push out of the top instead of making it
+  vanish. Five lines at most out of the box; where code is nested deeper, the
+  innermost stay. The blocks are the stretches that fold: from the grammar of
+  the language where the editor has one, by indentation where it only colours
+  the file; no language server is asked. A signature written over several
+  lines is pinned by its first line. A folded block is one line already and
+  is not pinned. What the editor scrolls to (a match of the search inside the
+  file, a definition, the caret moved by the keys) lands under the pinned
+  lines, not behind them. Every pane has pinned lines of its own. A screen
+  reader is given the lines once, in the code. Settings, "The editor", "Pin
+  the lines the code on screen belongs to": a switch, and how many lines at
+  most (1 to 10); open files follow at once. Not there: the column of who
+  wrote a line and the marks of tests are empty beside a pinned line, the
+  headings of a Markdown file are not pinned, and a block whose first line
+  the editor has not read yet (a jump far into a very long file) is pinned a
+  moment later.
 - **Indentation.** Settings, "The editor": how wide and with what (spaces or
   tabs) all files are indented, and rules for the file endings they name, which
   are added, changed and removed there. Out of the box: four spaces; two for
@@ -1463,6 +1619,33 @@ Typing in the editor:
   the first letters of its words ("tryca", "trfin", "trcfin"), is written
   out with the indentation of the file, and Tab goes from one of its gaps to
   the next.
+- **Abbreviations.** A few letters are taken for a whole piece of code. In an
+  HTML file `!` is the skeleton of a page, with the caret on the title and
+  Tab going on to the body; `div.card>h2+p` is tags inside and beside one
+  another, `ul>li*3` a list of three, `a[href]` and `input:email` tags with
+  their attributes, `lorem10` ten words of filler text. In a block of a
+  style sheet (CSS, SCSS, Less, and `<style>` in a page) `m10` is
+  `margin: 10px;` and `df` is `display: flex;`. These are Emmet's
+  abbreviations, expanded by the Emmet library, which is fetched when the
+  first one is typed (72 kB, 26 kB as it is sent). They also work in the
+  text between the tags of JSX and TSX, where `class` is written
+  `className`, and in the template of a Vue or Svelte file. A statement has
+  its letters too, typed on a line of its own: in Python `def`, `class`,
+  `ifmain`, `for`, `with`, `async def` (or `adef`); in JavaScript and
+  TypeScript `fn`, `afn`, `imp`, `clg`, `forof` (or `for of`) and `switch`.
+  Nothing expands by itself: what was typed stays as typed, and the
+  abbreviation is the first row of the list of suggestions, with what it
+  becomes in the row and the whole of it beside the list. It is taken with
+  the key that takes any suggestion (Tab, or Enter if Settings say so),
+  before what a language server suggests for the same letters; Escape hides
+  it. It is offered only where it can be meant: tags at the start of a line
+  or right after a tag, and only for names that are tags (so `index.html` in
+  a sentence is left alone); properties where a property can stand; never in
+  Markdown, in a text in quotes or in a comment. Settings, "The editor",
+  "Offer abbreviations" turns them off. Not there: abbreviations of your own
+  (in Settings or in a file of the project), a skeleton for a new empty file
+  (`Dockerfile`, a workflow), and tags in templates of Django, Jinja and ERB
+  unless the file ends in `.html`.
 - **The note over a name.** With a language server, the pointer over a name
   shows what the server knows about it, under the name, with the code in it
   in the colours of the editor. Below that it says where the name is

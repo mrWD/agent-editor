@@ -342,8 +342,14 @@ impl Previews {
 
     /// Stops the relay of a task and lets go of the device it shows. When this returns, nothing listens on its port.
     pub async fn close(&self, task_id: &str) {
-        let relay = self.relays.lock().unwrap().remove(task_id);
-        if let Some(relay) = relay {
+        // The relays that stand beside the task's own go with it.
+        let mine = |key: &String| key == task_id || key.starts_with(&beside(task_id, ""));
+        let gone: Vec<Arc<Relay>> = {
+            let mut relays = self.relays.lock().unwrap();
+            let keys: Vec<String> = relays.keys().filter(|key| mine(key)).cloned().collect();
+            keys.iter().filter_map(|key| relays.remove(key)).collect()
+        };
+        for relay in gone {
             stop(relay).await;
         }
         self.devices.close(task_id).await;
@@ -357,6 +363,12 @@ impl Previews {
         }
         self.devices.close_all().await;
     }
+}
+
+/// The name a relay goes by that shows something beside a task's own app, such as the same page
+/// of the base: no task has such a name, and it ends with the task (see `Previews::close`).
+pub(crate) fn beside(task_id: &str, what: &str) -> String {
+    format!("{task_id}\n{what}")
 }
 
 async fn stop(relay: Arc<Relay>) {

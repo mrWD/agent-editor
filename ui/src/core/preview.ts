@@ -7,6 +7,10 @@
 
 export type Theme = 'light' | 'dark';
 
+/** Marks on every message between the interface and the script the relay adds to a page. */
+export const TO_PAGE = 'ae-preview';
+export const FROM_PAGE = 'ae-preview-page';
+
 /** The widths offered without asking. The first two are shown on a first visit. */
 export const PRESET_WIDTHS = [320, 768, 1024, 1200, 1600] as const;
 export const DEFAULT_WIDTHS = [320, 768];

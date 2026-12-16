@@ -1,6 +1,6 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands';
-import { bracketMatching, indentOnInput, indentUnit } from '@codemirror/language';
+import { bracketMatching, foldedRanges, foldEffect, indentOnInput, indentUnit } from '@codemirror/language';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
 import {
   Annotation,
@@ -29,12 +29,15 @@ import { createStore } from 'solid-js/store';
 import { editing, onEditing, type Editing } from '../core/editing';
 import type { Run } from '../core/store';
 import { lineChanges } from '../core/unsaved';
+import { abbreviationKindOf, abbreviations, abbreviationSource } from './abbreviations';
 import { completionKeys } from './accept';
 import { blockSource } from './blocks';
 import { folding } from './folding';
 import { guides, isOffside } from './guides';
+import { importFolding, importKindOf, withImportsFolded } from './importBlock';
 import { indentInUse, type IndentInUse } from './indent';
 import type { Language } from './languages';
+import { pinnedLines, scrollUnpinned } from './pinned';
 import { agentLineCount, authorsField, authorsFromRuns, fromOutside, marks, setAuthors } from './marks';
 import { ruler } from './ruler';
 import { onTestMark, setTestMarks, testAtCaret, testsBase, testsColumn, type TestMark } from './tests';
@@ -125,6 +128,10 @@ export class EditorHost {
   private indent = new Compartment();
   /** The line that shows where a line of code gets too long, as Settings say. The same for every file. */
   private ruler = new Compartment();
+  /** The first lines of the blocks around the top of the screen, pinned above the code as Settings say. The same for every file. */
+  private pinned = new Compartment();
+  /** Whether abbreviations are offered in a file, as Settings say, and as what kind of file. */
+  private abbreviated = new Compartment();
   /** The column with the marks of the tests: only a file that holds tests has it. */
   private tests = new Compartment();
   /** The marks each file was last given, to tell a change from the same again. */
@@ -165,8 +172,9 @@ export class EditorHost {
       closeBrackets(),
       // Which key takes a suggestion is the user's choice: see `keys`.
       autocompletion({ defaultKeymap: false }),
-      // Whole blocks, such as `try` with what catches an error, are suggested in every file whose language has them.
-      EditorState.languageData.of(() => [{ autocomplete: blockSource }]),
+      // Whole blocks, such as `try` with what catches an error, are suggested in every file whose language has
+      // them, and so are abbreviations, such as `!` for the skeleton of a page.
+      EditorState.languageData.of(() => [{ autocomplete: blockSource }, { autocomplete: abbreviationSource }]),
       // Placed from the corner of the window in every browser: left to itself, the editor does so in
       // some and falls back to its own frame in others, where the frame then cuts the popups off.
       tooltips({ parent: this.popups, position: 'absolute' }),
@@ -417,7 +425,7 @@ export class EditorHost {
     });
   }
 
-  /** Settings changed: every open file gets the new key for suggestions and the line for the longest line, and its indentation is looked at anew. */
+  /** Settings changed: every open file gets the new key for suggestions, the line for the longest line, the pinned lines and whether abbreviations are offered, and its indentation is looked at anew. */
   private applyEditing(now: Editing) {
     this.editing = now;
     for (const path of [...this.states.keys()]) {
@@ -428,6 +436,8 @@ export class EditorHost {
           this.keys.reconfigure(completionKeys(now.acceptWith)),
           this.indent.reconfigure(this.indentOf(path, state.doc.iterLines())),
           this.ruler.reconfigure(ruler(now.ruler)),
+          this.pinned.reconfigure(pinnedLines(now.pinned ? now.pinnedMost : 0)),
+          this.abbreviated.reconfigure(abbreviations(abbreviationKindOf(path), now.abbreviations)),
         ],
       });
     }
@@ -509,11 +519,16 @@ export class EditorHost {
       this.keys.of(completionKeys(this.editing.acceptWith)),
       this.indent.of(this.indentOf(path, text.split(/\r\n?|\n/))),
       this.ruler.of(ruler(this.editing.ruler)),
+      this.pinned.of(pinnedLines(this.editing.pinned ? this.editing.pinnedMost : 0)),
+      this.abbreviated.of(abbreviations(abbreviationKindOf(path), this.editing.abbreviations)),
       this.tests.of([]),
       guides(isOffside(path)),
+      importFolding(importKindOf(path)),
       authorsField.init((created) => authorsFromRuns(created.doc.lines, runs)),
     ];
-    const state = EditorState.create({ doc: text, extensions });
+    const created = EditorState.create({ doc: text, extensions });
+    // Settings may ask for a file to open with its imports out of the way. A file that is open keeps its folds as they are.
+    const state = this.editing.foldImports ? withImportsFolded(created) : created;
     this.states.set(path, state);
     this.saved.set(path, state.doc);
     const made: { extensions: Extension[]; language: Extension | null } = { extensions, language: null };
@@ -593,6 +608,8 @@ export class EditorHost {
   private scrollToLine(view: EditorView, top: number) {
     const doc = view.state.doc;
     const line = doc.line(Math.min(Math.max(1, top), doc.lines));
+    // The line was the first one on screen, under what was pinned there: it goes back to the very top.
+    scrollUnpinned(view);
     view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'start' }) });
   }
 
@@ -676,8 +693,9 @@ export class EditorHost {
     } catch {
       return false;
     }
-    // The lines keep the authors the bringing back gave them, and the file its language.
+    // The lines keep the authors the bringing back gave them, and the file its language and its folds.
     const effects: StateEffect<unknown>[] = [setAuthors.of(state.field(authorsField))];
+    foldedRanges(state).between(0, state.doc.length, (from, to) => void effects.push(foldEffect.of({ from, to })));
     if (made.language) effects.push(this.language.reconfigure(made.language));
     next = next.update({ effects, annotations: [restoring.of(true), Transaction.addToHistory.of(false)] }).state;
     this.states.set(path, next);

@@ -54,6 +54,7 @@ pub mod rules;
 pub mod runner;
 pub mod search;
 pub mod sentry;
+pub mod seo;
 pub mod server;
 pub mod settings;
 pub mod setup;

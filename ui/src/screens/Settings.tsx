@@ -3,7 +3,7 @@ import { EditingSettings } from '../components/EditingSettings';
 import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import { recallCopy, rememberCopy } from '../core/kept';
-import { Chip } from '../components/bits';
+import { Chip, Switch } from '../components/bits';
 import { core } from '../core/client';
 import { askPermission, permission, refusal, type Permission } from '../core/notify';
 import { choiceOf, LIMITS, readLimit, type LimitChoice } from '../core/load';
@@ -132,28 +132,6 @@ function LimitRow(props: {
 
 /** The value of `editing` that means "the form for a new agent is open". */
 const NEW = '__new__';
-
-/** An on-off button, the same as the ones of Automations. */
-function Switch(props: {
-  on: boolean;
-  label: string;
-  disabled?: boolean;
-  onChange: (on: boolean) => void;
-}): JSX.Element {
-  return (
-    <button
-      type="button"
-      class="btn small"
-      classList={{ primary: props.on }}
-      aria-pressed={props.on}
-      aria-label={`${props.label}: ${props.on ? 'on' : 'off'}`}
-      disabled={props.disabled}
-      onClick={() => props.onChange(!props.on)}
-    >
-      {props.on ? 'On' : 'Off'}
-    </button>
-  );
-}
 
 /** What "Try it" found, under the agent's command. */
 function TriedLine(props: { name: string; found: Tried | 'trying' }): JSX.Element {
