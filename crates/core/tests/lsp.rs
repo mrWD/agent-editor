@@ -620,6 +620,86 @@ async fn a_python_server_is_told_the_project_environment_and_starts_again_when_i
     state.lsp.stop_all().await;
 }
 
+/// What `lsp.pythonNames` answers for a task, asked until the answer is what is wanted. The list
+/// behind it is made in the background, so the first answers may be without it.
+async fn names_until(state: &AppState, task_id: &str, asked: Value, wanted: impl Fn(&Value) -> bool) -> Value {
+    let mut params = asked;
+    params["taskId"] = json!(task_id);
+    // Six seconds: less than the age at which a list is made again by itself.
+    for _ in 0..300 {
+        let answer = dispatch(state, "lsp.pythonNames", &params).await.unwrap();
+        if wanted(&answer) {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the names never became what was wanted: {params}");
+}
+
+#[tokio::test]
+async fn the_names_a_python_task_can_import_are_listed_in_the_background_and_follow_what_is_installed_and_written() {
+    let sandbox = Sandbox::new("lsp-names");
+    let project = python_project(&sandbox, "from fastapi import FastAPI\n\napp = FastAPI()\n");
+    environment(&project.join("venv"), &["fastapi", "starlette"]);
+    let packages = project.join("venv/lib/python3.12/site-packages");
+    let reexport = "from starlette.staticfiles import StaticFiles as StaticFiles  # noqa\n";
+    std::fs::write(packages.join("fastapi/__init__.py"), "class FastAPI: ...\n").unwrap();
+    std::fs::write(packages.join("fastapi/staticfiles.py"), reexport).unwrap();
+    std::fs::write(packages.join("starlette/staticfiles.py"), "class StaticFiles: ...\n").unwrap();
+    let (state, task_id, _) = task_on(&sandbox, |manager| {
+        Lsp::with(manager, practice_for_python(), Duration::from_secs(60))
+            .looking_at_python_every(Duration::from_millis(100))
+    })
+    .await;
+    let folder = state.manager.cwd(&task_id).unwrap();
+    assert_ne!(folder, project, "the task works in a copy of its own, and the environment is the project's");
+    let names = |answer: &Value| -> Vec<String> {
+        let listed = answer["names"].as_array().unwrap().iter();
+        listed
+            .map(|one| format!("{} from {}", one["name"].as_str().unwrap(), one["module"].as_str().unwrap()))
+            .collect()
+    };
+
+    // Nobody waits for the list: the first question is answered at once, with nothing.
+    let typed = json!({ "taskId": task_id, "typed": "StaticFi" });
+    let first = dispatch(&state, "lsp.pythonNames", &typed).await.unwrap();
+    assert_eq!(first, json!({ "ready": false, "names": [], "more": false, "used": [] }));
+    // Then it is there: the name comes from the package the project imports, not from the one that defines it.
+    let listed = names_until(&state, &task_id, typed, |answer| answer["ready"] == true).await;
+    assert_eq!(names(&listed), ["StaticFiles from fastapi.staticfiles"]);
+    assert_eq!(listed["used"], json!(["fastapi", "main"]));
+    assert_eq!(listed["names"][0]["own"], false);
+    // A fix asks for the name as it is written.
+    let exact = dispatch(&state, "lsp.pythonNames", &json!({ "taskId": task_id, "name": "app" })).await.unwrap();
+    assert_eq!((names(&exact), &exact["names"][0]["own"]), (vec!["app from main".to_string()], &json!(true)));
+    let none = dispatch(&state, "lsp.pythonNames", &json!({ "taskId": task_id, "name": "Order" })).await.unwrap();
+    assert_eq!(none["names"], json!([]));
+
+    // `pip install orders` while a file is open: the server starts again for it, and the names of the
+    // new package are listed without anybody waiting for the list to grow old.
+    let started = dispatch(&state, "lsp.start", &json!({ "taskId": task_id, "path": "main.py" })).await.unwrap();
+    assert_eq!(started["state"], "running", "{started}");
+    let mut events = state.manager.subscribe();
+    std::fs::create_dir_all(packages.join("orders-1.0.dist-info")).unwrap();
+    std::fs::write(packages.join("orders-1.0.dist-info/REQUESTED"), "").unwrap();
+    std::fs::create_dir_all(packages.join("orders")).unwrap();
+    std::fs::write(packages.join("orders/__init__.py"), "class Order: ...\n").unwrap();
+    let stopped = event(&mut events, "lsp.stopped", |data| data["taskId"] == task_id.as_str()).await;
+    assert_eq!(stopped["reason"], "environment");
+    let installed =
+        names_until(&state, &task_id, json!({ "name": "Order" }), |answer| answer["names"] != json!([])).await;
+    assert_eq!(names(&installed), ["Order from orders"]);
+
+    // A file of the project written by another program is heard through the watch on the folder.
+    state.manager.files_watch(1, &task_id, vec![]).unwrap();
+    std::fs::create_dir_all(folder.join("app")).unwrap();
+    std::fs::write(folder.join("app/models.py"), "class Invoice: ...\n").unwrap();
+    let written = names_until(&state, &task_id, json!({ "typed": "Inv" }), |answer| answer["names"] != json!([])).await;
+    assert_eq!(names(&written), ["Invoice from app.models"]);
+    assert_eq!(written["names"][0]["own"], true);
+    state.lsp.stop_all().await;
+}
+
 /// The real Pyright, when this computer has it and a Python to make an environment with: a
 /// project whose environment holds a package that the Python on PATH does not have. Its import
 /// is not "could not be resolved"; one of a package nobody has is. The environment is made while
