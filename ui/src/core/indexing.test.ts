@@ -336,7 +336,8 @@ describe('what a walk found, handed on', () => {
     expect(fresh.text).toContain('found 1 thing to fix.');
     expect(fresh.text).toContain('- [warning] /new is a page robots may index, and it is not in the sitemap.');
     expect(fresh.text).not.toContain('/gone');
-    expect(fresh.text).toContain('Done when:\n- going through the site again finds none of the above');
+    // Only what the task brought is listed, so the line holds the task to nothing new of that kind.
+    expect(fresh.text).toContain('Done when:\n- indexing: no new warnings\n- the pages look and work as they did');
 
     const all = taskFromIndexing(
       read({ base: { state: 'none' }, findings: kept().findings.map((one) => ({ ...one, against: null })) }),
@@ -344,5 +345,8 @@ describe('what a walk found, handed on', () => {
     );
     expect(all.title).toBe('Fix what keeps search robots from indexing the site: 3 findings');
     expect(all.text).toContain('found 3 things to fix, 1 error among them.');
+    // Everything is listed: the line asks for none of it.
+    expect(all.text).toContain('Done when:\n- indexing: no errors, no warnings\n');
+    expect(all.text.endsWith('it is a check in Checks of this task.')).toBe(true);
   });
 });

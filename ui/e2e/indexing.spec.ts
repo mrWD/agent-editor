@@ -354,9 +354,7 @@ test.describe('The indexing of the site a task serves, in Checks', () => {
     await expect(goes.getByLabel('What was found')).toContainText(
       '- [error] /hidden is in the sitemap and tells robots to keep it out of the index (noindex).',
     );
-    await expect(goes.getByLabel('What was found')).toContainText(
-      '- going through the site again finds none of the above',
-    );
+    await expect(goes.getByLabel('What was found')).toContainText('- indexing: no errors, no warnings');
   });
 
   for (const theme of ['dark', 'light'] as const) {

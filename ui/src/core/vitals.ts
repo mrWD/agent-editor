@@ -6,6 +6,7 @@
  * is tested as is.
  */
 import { canOpen, readElement, sourcePath, type PickedElement } from './preview';
+import { CHECKED_BY_EDITOR, lineOf, type VitalsAsk } from './sitelines';
 
 export type MetricId = 'lcp' | 'cls' | 'tbt' | 'fcp' | 'ttfb';
 /** In the order they are shown: the three that are marked on the frames first. */
@@ -811,14 +812,25 @@ export function taskFromSpeed(
     const good = id === 'cls' ? String(THRESHOLDS[id][0]) : timeWords(THRESHOLDS[id][0]);
     return `- ${METRIC_WORDS[id].short} of ${result.path} is ${good} or less, measured the same way (now ${now})`;
   });
+  // The line the editor checks itself: against the base where the task made a number worse, against
+  // what Google calls good where a number is not good.
+  const asked: VitalsAsk = {
+    kind: 'vitals',
+    path: result.path,
+    profile: result.profile.id,
+    against: mend.filter((one) => one.over).map(({ id }) => ({ metric: id, percent: result.percent })),
+    atMost: mend.filter((one) => !one.over).map(({ id }) => ({ metric: id, value: THRESHOLDS[id][0] })),
+  };
   const lines = [
     ...speedLines(result, cwd, places),
     '',
     'Everything above was measured, not guessed.',
     '',
     'Done when:',
+    ...(mend.length > 0 ? [`- ${lineOf(asked)}`] : []),
     ...(done.length > 0 ? done : ['- the numbers above are better, measured the same way']),
     '- the page looks and works as it did',
+    ...(mend.length > 0 ? ['', CHECKED_BY_EDITOR] : []),
   ];
   return { title, text: lines.join('\n') };
 }

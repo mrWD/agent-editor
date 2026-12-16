@@ -5,6 +5,7 @@
  * the screen or the core, so all of it is tested as is.
  */
 import { canOpen, sourcePath } from './preview';
+import { CHECKED_BY_EDITOR, lineOf, noneOf, WHOLE_SHARE } from './sitelines';
 
 export type SeoLevel = 'error' | 'warning';
 
@@ -444,10 +445,14 @@ export function taskFromSeo(result: SeoResult, cwd: string, without: boolean): {
     ...findings.map((one) => findingForAgent(one, cwd)),
     '',
     'Done when:',
+    // The line the editor checks itself comes first; what no machine can tell follows it.
     without
-      ? '- the headings, the text and the links above are in the HTML the server sends'
-      : '- none of the findings above is found on the page any more',
+      ? `- ${lineOf({ kind: 'nojs', path: result.path, share: WHOLE_SHARE })}`
+      : `- ${lineOf({ kind: 'seo', path: result.path, ...noneOf(findings, 'any') })}`,
+    ...(without ? ['- the headings, the text and the links above are in the HTML the server sends'] : []),
     '- the page looks and works as it did',
+    '',
+    CHECKED_BY_EDITOR,
   ];
   return { title, text: lines.join('\n') };
 }
