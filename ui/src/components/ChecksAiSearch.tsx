@@ -22,6 +22,7 @@ import { remember } from '../core/kept';
 import { addShown } from '../core/previewState';
 import { createPageTalk } from '../core/standing';
 import { sendPrompt } from '../core/store';
+import { KeepAiSearch } from './KeepTrue';
 import { Marked, TASK_DRAFT } from './PreviewApi';
 
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -162,7 +163,9 @@ export function createAiSearch(taskId: string) {
       if (event.event === 'link.open') void load();
       // A service of the task came up or went down, or another address was given for the site
       // (here or under Indexing): what is looked at may be another now.
-      if (event.data?.taskId === taskId && ['run.changed', 'site.changed'].includes(event.event)) void load();
+      // A line of “Done when” looked too: what it found is what is kept now.
+      const told = ['run.changed', 'site.changed', 'aisearch.changed'];
+      if (event.data?.taskId === taskId && told.includes(event.event)) void load();
     });
     onCleanup(() => {
       gone = true;
@@ -453,6 +456,7 @@ export function AiSearchPanel(props: {
                   </span>
                 </Show>
               </div>
+              <KeepAiSearch taskId={props.taskId} result={found()} />
             </>
           )}
         </Show>

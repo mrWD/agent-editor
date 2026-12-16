@@ -29,6 +29,7 @@ import {
 } from '../core/seo';
 import { createPageTalk } from '../core/standing';
 import { openInEditor } from '../core/work';
+import { KeepSeo, KeepWithout } from './KeepTrue';
 import { Marked, SETTLE, TASK_DRAFT } from './PreviewApi';
 
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -611,6 +612,9 @@ export function SeoPanel(props: {
                 </span>
               </Show>
             </div>
+            <Show when={without()} fallback={<KeepSeo taskId={props.taskId} result={found()} />}>
+              <KeepWithout taskId={props.taskId} result={found()} />
+            </Show>
           </>
         )}
       </Show>

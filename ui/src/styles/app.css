@@ -5718,6 +5718,33 @@ button.api-change-op:hover {
 .api-budget-percent {
   width: 72px;
 }
+/* "Keep it true": the line a block writes into "Done when", shown before the press that adds it. */
+.keep-true {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.keep-true > p {
+  margin: 0;
+}
+.keep-line {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.keep-asks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.keep-crawlers {
+  flex: 1 1 260px;
+  max-width: 420px;
+}
 .run-card-missing {
   color: var(--accent);
 }

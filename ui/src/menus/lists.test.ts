@@ -29,6 +29,39 @@ describe('the menus of the other lists', () => {
     expect(byName(failed, 'Send to Claude').disabled).toBe('Claude is working. Send it when its turn ends.');
   });
 
+  it('list a line about the site, which is turned for one task too', () => {
+    const turned: string[] = [];
+    const does = {
+      show: noop,
+      run: noop,
+      stop: noop,
+      send: noop,
+      turn: () => turned.push('project'),
+      turnHere: () => turned.push('task'),
+      remove: noop,
+    };
+    const about = { busy: false, canAsk: true, agentName: 'Claude' };
+    const line = {
+      title: 'SEO of "/pricing"',
+      command: 'seo "/pricing": no new errors',
+      state: 'none' as const,
+      on: false,
+      from: "the project's set",
+      site: { own: false, project: true },
+    };
+    // Off in this task for want of a change to the frontend, and on for the project all the while.
+    const ofSet = checkItems(line, about, does);
+    expect(shape(ofSet)).toBe(
+      'Show what it printed | Run Turn on for this task Turn off for this project | Copy the line',
+    );
+    byName(ofSet, 'Turn on for this task').run();
+    byName(ofSet, 'Turn off for this project').run();
+    expect(turned).toEqual(['task', 'project']);
+    // A line the task brought with it is the task's alone: turned there, and taken out of it.
+    const own = checkItems({ ...line, on: true, from: 'this task', site: { own: true } }, about, does);
+    expect(shape(own)).toBe('Show what it printed | Run Turn off for this task | Copy the line | Remove');
+  });
+
   it('list a line of "Done when"', () => {
     const set: boolean[] = [];
     const does = { show: noop, set: (done: boolean) => set.push(done), remove: noop };
