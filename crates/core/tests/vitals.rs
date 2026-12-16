@@ -289,6 +289,7 @@ async fn a_page_is_measured_in_a_real_browser_and_its_numbers_make_sense() {
         (Some(3), Some(3), &json!(false))
     );
     assert_eq!(result["status"], 200);
+    assert_eq!(result["base"]["state"], "none");
     // One load that is not counted, then the three that are.
     assert_eq!(asked.pages.load(Ordering::SeqCst), 4);
 
@@ -342,6 +343,54 @@ async fn a_page_is_measured_in_a_real_browser_and_its_numbers_make_sense() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_base_is_loaded_in_turns_with_the_task_and_the_task_is_set_against_it() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    if !has_browser("the_base_is_loaded_in_turns_with_the_task_and_the_task_is_set_against_it") {
+        return;
+    }
+    let sandbox = Sandbox::new("vitals-base");
+    let (state, task_id) = core_with_task(&sandbox, Tools::default()).await;
+    // The task made the page careless, and its script heavy: the base holds the page for nothing.
+    let (port, asked) = site(Slow { blocks: 600, careless: true }).await;
+    let (base_port, base_asked) = site(Slow { blocks: 0, careless: false }).await;
+    show(&state, &task_id, port).await;
+    let base = json!({ "taskId": task_id, "base": format!("localhost:{base_port}") });
+    dispatch(&state, "seo.set", &base).await.unwrap();
+
+    let result = measured(&state, &task_id, json!({ "path": "/tea", "profile": "desktop", "loads": 3 })).await.unwrap();
+    assert_eq!(result["base"]["state"], "compared");
+    assert_eq!(result["base"]["address"], format!("localhost:{base_port}"));
+    // Both were loaded as often: once uncounted, three times counted.
+    assert_eq!((asked.pages.load(Ordering::SeqCst), base_asked.pages.load(Ordering::SeqCst)), (4, 4));
+    assert_eq!(result["metrics"]["lcp"]["base"]["values"].as_array().unwrap().len(), 3);
+
+    // 600 ms of blocking against none: worse, by more than any allowance, and beyond doubt.
+    let blocked = &result["metrics"]["tbt"];
+    assert!(blocked["base"]["median"].as_f64().unwrap() < 100.0, "the base blocks for next to nothing: {blocked}");
+    assert_eq!((&blocked["against"]["verdict"], &blocked["against"]["over"]), (&json!("worse"), &json!(true)));
+    // The base keeps room for its picture and shows no banner: nothing moves there.
+    assert_eq!(result["metrics"]["cls"]["base"]["median"], 0.0);
+    assert_eq!(result["metrics"]["cls"]["against"]["over"], true);
+    // What the task brought is marked as new; the heavy picture was there before.
+    let causes = &result["causes"];
+    assert_eq!(kinds(causes), ["picture.unsized", "blocking.script", "picture.format"]);
+    assert_eq!(causes[0]["items"][0]["against"], "new");
+    assert_eq!(causes[1]["items"][0]["against"], "new");
+    assert_eq!(causes[2]["items"][0]["against"], "before");
+    assert_eq!(result["base"]["largest"]["element"]["selector"], "#hero");
+
+    // A base that is the task's own service is refused, in words, and the page is measured alone.
+    let same = json!({ "taskId": task_id, "base": format!("localhost:{port}") });
+    dispatch(&state, "seo.set", &same).await.unwrap();
+    let alone = measured(&state, &task_id, json!({ "path": "/tea", "profile": "desktop", "loads": 3 })).await.unwrap();
+    assert_eq!(alone["base"]["state"], "refused");
+    assert!(alone["base"]["note"].as_str().unwrap().contains("are one service"));
+    assert_eq!(alone["metrics"]["lcp"]["against"], Value::Null);
+    nothing_left(&sandbox).await;
+    state.manager.stop_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_phone_is_a_slow_network_a_small_screen_and_a_name_of_its_own() {
     let _turn = ONE_AT_A_TIME.lock().await;
     if !has_browser("the_phone_is_a_slow_network_a_small_screen_and_a_name_of_its_own") {
@@ -385,7 +434,7 @@ async fn a_measurement_that_is_stopped_or_fails_leaves_no_browser_behind() {
     let ask = json!({ "taskId": task_id, "path": "/never", "profile": "desktop", "loads": 3 });
     assert_eq!(dispatch(&state, "vitals.run", &ask).await.unwrap(), json!({ "started": true }));
     let doing = said(&mut events, &task_id, "vitals.progress", Duration::from_secs(60)).await;
-    assert_eq!((&doing["warming"], doing["of"].as_u64()), (&json!(true), Some(4)));
+    assert_eq!((&doing["warming"], &doing["base"], doing["of"].as_u64()), (&json!(true), &json!(false), Some(4)));
     // While it goes, a second one is refused, and anyone who asks is told what it is doing.
     let again = dispatch(&state, "vitals.run", &ask).await.unwrap_err().to_string();
     assert_eq!(again, "The page of this task is being measured already. Wait for it, or stop it.");
@@ -445,9 +494,16 @@ async fn without_a_browser_or_a_page_nothing_is_started_and_the_reason_is_said()
     assert_eq!(known["loads"], json!({ "usual": 5, "fewest": 3, "most": 9 }));
     assert_eq!(known["profiles"][0]["id"], "mobile");
     assert!(known["profiles"][0]["says"].as_str().unwrap().contains("a processor slowed 4 times"));
+    assert_eq!(known["percent"], 10.0);
     let ask = json!({ "taskId": task_id, "path": "/tea" });
     assert_eq!(dispatch(&state, "vitals.run", &ask).await.unwrap_err().to_string(), needs);
     assert_eq!(asked.pages.load(Ordering::SeqCst), 0, "the page was not asked for");
+
+    // The allowance against the base is kept for the project, and read with care.
+    dispatch(&state, "vitals.set", &json!({ "taskId": task_id, "percent": 25 })).await.unwrap();
+    assert_eq!(dispatch(&state, "vitals.get", &json!({ "taskId": task_id })).await.unwrap()["percent"], 25.0);
+    let refused = dispatch(&state, "vitals.set", &json!({ "taskId": task_id, "percent": -3 })).await.unwrap_err();
+    assert_eq!(refused.to_string(), "The allowance is a number of percent from 0 to 500.");
 
     // With a browser and no page on show there is nothing to measure. The browser is any file: it is never started.
     let any = Tools { browser: std::env::current_exe().ok(), ..Tools::default() };
@@ -459,7 +515,7 @@ async fn without_a_browser_or_a_page_nothing_is_started_and_the_reason_is_said()
     state.manager.stop_all().await;
 }
 
-/// The loads a stand-in hands out: a page that blocks and moves.
+/// The loads a stand-in hands out: the task's page blocks and moves, the base's does neither.
 fn stand_in_loads() -> Value {
     let load = |largest: f64, shift: f64, blocks: f64| {
         json!({
@@ -482,6 +538,7 @@ fn stand_in_loads() -> Value {
     };
     json!({
         "task": [load(1900.0, 0.07, 500.0), load(1880.0, 0.07, 480.0), load(1930.0, 0.07, 520.0)],
+        "base": [load(1600.0, 0.0, 0.0), load(1580.0, 0.0, 0.0), load(1640.0, 0.0, 0.0)],
     })
 }
 
@@ -495,12 +552,16 @@ async fn loads_written_beforehand_stand_in_for_a_browser_and_go_through_the_same
     let tools = Tools { browser: std::env::current_exe().ok(), vitals: Some(file.clone()), ..Tools::default() };
     let (state, task_id) = core_with_task(&sandbox, tools).await;
     let (port, asked) = site(Slow { blocks: 0, careless: false }).await;
+    let (base_port, _) = site(Slow { blocks: 0, careless: false }).await;
     show(&state, &task_id, port).await;
+    let base = json!({ "taskId": task_id, "base": format!("localhost:{base_port}") });
+    dispatch(&state, "seo.set", &base).await.unwrap();
 
     let mut events = state.manager.subscribe();
     let ask = json!({ "taskId": task_id, "path": "/tea", "profile": "mobile", "loads": 3 });
     dispatch(&state, "vitals.run", &ask).await.unwrap();
-    // What it is doing is said before every load: the one that is not counted, then the three that are.
+    // What it is doing is said before every load: the two that are not counted, then the task and the
+    // base in turns, with who goes first changing from round to round.
     let mut order = Vec::new();
     loop {
         let message = tokio::time::timeout(Duration::from_secs(30), events.recv()).await.unwrap().unwrap();
@@ -510,11 +571,12 @@ async fn loads_written_beforehand_stand_in_for_a_browser_and_go_through_the_same
         match message["event"].as_str() {
             Some("vitals.progress") => {
                 let doing = &message["data"];
+                let side = if doing["base"] == true { "base" } else { "task" };
                 order.push(match doing["warming"] == true {
-                    true => "uncounted".to_string(),
-                    false => format!("load {}", doing["load"]),
+                    true => format!("{side} uncounted"),
+                    false => format!("{side} {}", doing["load"]),
                 });
-                assert_eq!(doing["of"], 4);
+                assert_eq!(doing["of"], 8);
             }
             Some("vitals.done") => {
                 assert_eq!(message["data"]["problem"], Value::Null);
@@ -523,23 +585,34 @@ async fn loads_written_beforehand_stand_in_for_a_browser_and_go_through_the_same
             _ => {}
         }
     }
-    assert_eq!(order, ["uncounted", "load 1", "load 2", "load 3"]);
+    assert_eq!(order, ["task uncounted", "base uncounted", "task 1", "base 1", "base 2", "task 2", "task 3", "base 3"]);
     assert_eq!(asked.pages.load(Ordering::SeqCst), 0, "no browser asked the site for anything");
 
     let result = dispatch(&state, "vitals.get", &json!({ "taskId": task_id })).await.unwrap()["last"]["mobile"].clone();
     assert_eq!(result["metrics"]["lcp"]["median"], 1900.0);
-    assert_eq!(result["metrics"]["tbt"]["rating"], "needs");
-    assert_eq!(result["metrics"]["lcp"]["against"], Value::Null);
+    assert_eq!(
+        result["metrics"]["lcp"]["against"],
+        json!({ "change": 18.8, "verdict": "worse", "over": true, "doubt": null })
+    );
+    assert_eq!(result["base"]["state"], "compared");
+    assert_eq!(result["base"]["weight"]["bytes"], 813_244);
+    assert_eq!(result["percent"], 10.0);
     // The addresses of the loads are those of the page that was asked for.
     assert_eq!(result["causes"][0]["items"][0]["name"], "/hero.png");
     assert_eq!(result["largest"]["url"], format!("http://localhost:{port}/hero.png"));
 
-    // A file without loads is a service nothing answers at.
-    std::fs::write(&file, json!({ "task": [] }).to_string()).unwrap();
-    let failed = measured(&state, &task_id, ask.clone()).await.unwrap_err();
+    // A base nothing answers at is left out, in words, and the task's page is measured alone.
+    let mut alone = stand_in_loads();
+    alone["base"] = json!([]);
+    std::fs::write(&file, alone.to_string()).unwrap();
+    let result = measured(&state, &task_id, ask.clone()).await.unwrap();
+    assert_eq!(result["base"]["state"], "silent");
     assert_eq!(
-        failed,
-        format!("Nothing answers at localhost:{port}. Start the service, or show another address in the Preview.")
+        result["base"]["note"],
+        format!(
+            "Nothing answers at localhost:{base_port}, where the base should run, so the page was measured without it."
+        )
     );
+    assert_eq!((result["loads"].as_u64(), &result["metrics"]["lcp"]["against"]), (Some(3), &Value::Null));
     state.manager.stop_all().await;
 }

@@ -22,12 +22,14 @@
 //!   time in a page that has seen nothing before, and the middle one is told
 //!   with the spread; a first load is not counted, since it wakes the browser
 //!   and the service up. Loads that disagree are said to (`numbers::spread`).
-//! - **Against the base.** Given the loads of the same page of the base, each
-//!   number is set against the base's and against nothing else
-//!   (`numbers::against`). The base is not loaded yet: that comes next.
+//! - **Against the base.** With a base running on this computer (the one the
+//!   SEO check compares with), the same page of the base is loaded in the same
+//!   measurement, in turns with the task's, and who goes first changes with
+//!   every round. The times of the two are compared with each other only, and
+//!   the task may be worse by so many percent before it is marked.
 //!
-//! Only the task's own service is loaded. What its page asks of other sites is
-//! asked, as in any browser: the page is really loaded.
+//! Only the task's own service is loaded, and the base. What their pages ask of
+//! other sites is asked, as in any browser: the page is really loaded.
 //!
 //! What comes after builds on `measure` (one measurement from its asking to
 //! its result) and on `last` (what the last one of a task came to).
@@ -390,6 +392,8 @@ pub struct Ask {
     pub path: String,
     pub profile: Profile,
     pub loads: u64,
+    /// `false` leaves the base out even when one is known.
+    pub compare: bool,
 }
 
 impl Ask {
@@ -402,6 +406,7 @@ impl Ask {
             path: crate::preview::page_path(text(params, "path")?)?,
             profile: Profile::of(params.get("profile").and_then(Value::as_str).unwrap_or("mobile"))?,
             loads,
+            compare: params.get("compare").and_then(Value::as_bool).unwrap_or(true),
         })
     }
 }
@@ -461,9 +466,10 @@ enum Loads {
 }
 
 impl Loads {
-    /// One load. `counted` is which counted load it is; `None` for the one that warms up.
+    /// One load. `counted` is which counted load of its side it is; `None` for the one that warms up.
     async fn one(
         &mut self,
+        of_base: bool,
         counted: Option<u64>,
         url: &str,
         profile: &Profile,
@@ -471,7 +477,7 @@ impl Loads {
     ) -> Result<Loaded, Failed> {
         match self {
             Loads::Browser(browser) => browser.load(url, profile, stop).await,
-            Loads::Canned(file) => canned(file, counted, url, stop).await,
+            Loads::Canned(file) => canned(file, of_base, counted, url, stop).await,
         }
     }
 
@@ -482,10 +488,16 @@ impl Loads {
     }
 }
 
-/// A load read from the stand-in's file: `{ "task": [<load>, …], "waitMs": 0 }`. The loads are
-/// handed out in turn, and again from the first when they run out; a file that has none is a
-/// service nothing answers at. `waitMs` is how long each load takes.
-async fn canned(file: &Path, counted: Option<u64>, url: &str, stop: &AtomicBool) -> Result<Loaded, Failed> {
+/// A load read from the stand-in's file: `{ "task": [<load>, …], "base": [<load>, …], "waitMs": 0 }`.
+/// Each side's loads are handed out in turn, and again from the first when they run out; a side
+/// that has none is a service nothing answers at. `waitMs` is how long each load takes.
+async fn canned(
+    file: &Path,
+    of_base: bool,
+    counted: Option<u64>,
+    url: &str,
+    stop: &AtomicBool,
+) -> Result<Loaded, Failed> {
     let said =
         std::fs::read_to_string(file).map_err(|_| anyhow!("The stand-in for the browser has no file to read."))?;
     let said: Value = serde_json::from_str(&said).map_err(|_| anyhow!("The stand-in's file cannot be read."))?;
@@ -497,7 +509,7 @@ async fn canned(file: &Path, counted: Option<u64>, url: &str, stop: &AtomicBool)
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let loads = said["task"].as_array().cloned().unwrap_or_default();
+    let loads = said[if of_base { "base" } else { "task" }].as_array().cloned().unwrap_or_default();
     if loads.is_empty() {
         return Err(Failed::Unanswered("net::ERR_CONNECTION_REFUSED".into()));
     }
@@ -526,6 +538,9 @@ async fn canned(file: &Path, counted: Option<u64>, url: &str, stop: &AtomicBool)
 #[derive(Default)]
 struct Gathered {
     task: Vec<Loaded>,
+    base: Vec<Loaded>,
+    /// Why the base was left out, when it was known and could not be loaded.
+    base_silent: Option<String>,
     stopped: bool,
     /// Why the rounds ended before they were all made.
     broke: Option<String>,
@@ -541,24 +556,28 @@ fn unanswered(why: &str, authority: &str) -> String {
     }
 }
 
-/// Loads the page of the task in rounds. Says what it is doing before each load.
+/// Loads the page of the task, and of the base when there is one, in rounds. Says what it is
+/// doing before each load.
 async fn rounds(
     loads: &mut Loads,
     task: &Target,
+    base: Option<&Target>,
     ask: &Ask,
     run: &Run,
     say: &(dyn Fn(Value) + Send + Sync),
 ) -> Result<Gathered> {
     let mut gathered = Gathered::default();
-    let url = format!("{}{}", task.origin(), ask.path);
-    let all = ask.loads + 1;
+    let url = |target: &Target| format!("{}{}", target.origin(), ask.path);
+    let mut base = base;
+    let all = |with_base: bool| (ask.loads + 1) * if with_base { 2 } else { 1 };
+    let mut done = 0u64;
     let stop = &run.stop;
 
     // A load that is not counted: the browser draws its first page slower than its later ones, and a
     // dev server builds a page the first time it is asked for it.
-    say(json!({ "done": 0, "of": all, "warming": true }));
-    match loads.one(None, &url, &ask.profile, stop).await {
-        Ok(_) => {}
+    say(json!({ "done": done, "of": all(base.is_some()), "base": false, "warming": true }));
+    match loads.one(false, None, &url(task), &ask.profile, stop).await {
+        Ok(_) => done += 1,
         Err(Failed::Stopped) => {
             bail!("The measurement was stopped before a load was counted, so there is nothing to show.")
         }
@@ -567,26 +586,70 @@ async fn rounds(
         }
         Err(Failed::Broken(why)) => return Err(why),
     }
-
-    for round in 0..ask.loads {
-        if stop.load(Ordering::Relaxed) {
-            gathered.stopped = true;
-            break;
-        }
-        say(json!({ "done": round + 1, "of": all, "warming": false, "load": round + 1, "loads": ask.loads }));
-        match loads.one(Some(round), &url, &ask.profile, stop).await {
-            Ok(loaded) => gathered.task.push(loaded),
+    if let Some(target) = base {
+        say(json!({ "done": done, "of": all(true), "base": true, "warming": true }));
+        match loads.one(true, None, &url(target), &ask.profile, stop).await {
+            Ok(_) => done += 1,
             Err(Failed::Stopped) => {
-                gathered.stopped = true;
-                break;
+                bail!("The measurement was stopped before a load was counted, so there is nothing to show.")
             }
             Err(Failed::Unanswered(why)) => {
-                gathered.broke =
-                    Some(format!("{} any more. The measurement ended there.", unanswered(&why, &task.authority())));
-                break;
+                gathered.base_silent = Some(format!(
+                    "{}, where the base should run, so the page was measured without it.",
+                    unanswered(&why, &target.authority())
+                ));
+                base = None;
             }
             Err(Failed::Broken(why)) => return Err(why),
         }
+    }
+
+    'rounds: for round in 0..ask.loads {
+        // The task first in one round, the base first in the next: whatever else loads the computer falls on both alike.
+        let order: &[bool] = match (base.is_some(), round % 2) {
+            (false, _) => &[false],
+            (true, 0) => &[false, true],
+            (true, _) => &[true, false],
+        };
+        for &of_base in order {
+            if stop.load(Ordering::Relaxed) {
+                gathered.stopped = true;
+                break 'rounds;
+            }
+            let target = match (of_base, base) {
+                (true, Some(base)) => base,
+                _ => task,
+            };
+            say(json!({
+                "done": done, "of": all(base.is_some()), "base": of_base, "warming": false,
+                "load": round + 1, "loads": ask.loads,
+            }));
+            match loads.one(of_base, Some(round), &url(target), &ask.profile, stop).await {
+                Ok(loaded) if of_base => gathered.base.push(loaded),
+                Ok(loaded) => gathered.task.push(loaded),
+                Err(Failed::Stopped) => {
+                    gathered.stopped = true;
+                    break 'rounds;
+                }
+                Err(Failed::Unanswered(why)) => {
+                    let whose = if of_base { ", where the base runs," } else { "" };
+                    gathered.broke = Some(format!(
+                        "{}{whose} any more. The measurement ended there.",
+                        unanswered(&why, &target.authority())
+                    ));
+                    break 'rounds;
+                }
+                Err(Failed::Broken(why)) => return Err(why),
+            }
+            done += 1;
+        }
+    }
+    // Only whole rounds are counted: a load of the one without its turn of the other was made
+    // under conditions the other never saw.
+    if base.is_some() {
+        let whole = gathered.task.len().min(gathered.base.len());
+        gathered.task.truncate(whole);
+        gathered.base.truncate(whole);
     }
     if gathered.task.is_empty() {
         bail!(match gathered.broke {
@@ -605,8 +668,17 @@ fn kept(manager: &Manager, key: &str) -> Option<String> {
     manager.store().setting(key).ok().flatten().filter(|value| !value.trim().is_empty())
 }
 
+fn percent_key(project_id: &str) -> String {
+    format!("project.{project_id}.vitals.percent")
+}
+
 fn last_key(task_id: &str) -> String {
     format!("task.{task_id}.vitals.last")
+}
+
+/// By how many percent the pages of a project may be worse than the base.
+pub fn percent_of(manager: &Manager, project_id: &str) -> f64 {
+    kept(manager, &percent_key(project_id)).and_then(|said| said.parse::<f64>().ok()).unwrap_or(USUAL_PERCENT)
 }
 
 /// What the last measurements of a task came to, by profile: `{ "mobile": <result> | null,
@@ -621,7 +693,7 @@ pub fn last(manager: &Manager, task_id: &str) -> Value {
 /// last for its profile. Starts a browser and stops it; so it takes as long as the loads take.
 pub async fn measure(state: &AppState, task_id: &str, ask: &Ask, run: &Run) -> Result<Value> {
     let manager = &state.manager;
-    manager.task(task_id)?;
+    let (_, project_id) = crate::runner::place_of(manager, task_id)?;
     let tools = state.previews.tools();
     let browser = find_browser(tools).ok_or_else(|| anyhow!(NEEDS))?;
     let relay = state
@@ -629,6 +701,19 @@ pub async fn measure(state: &AppState, task_id: &str, ask: &Ask, run: &Run) -> R
         .state(task_id)
         .ok_or_else(|| anyhow!("Show the app in the Preview first: there is no page to measure."))?;
     let target = Target::parse(&relay.target)?;
+    let percent = percent_of(manager, &project_id);
+
+    // The base is the one the SEO check compares pages with.
+    let (said, from) = crate::seo::base_said(manager, task_id, &project_id);
+    let mut base_state = json!({ "state": "none" });
+    let base = match (ask.compare && !said.is_empty()).then(|| crate::seo::base_target(&said, &target)) {
+        Some(Ok(base)) => Some(base),
+        Some(Err(why)) => {
+            base_state = json!({ "state": "refused", "address": said.trim(), "note": why.to_string(), "from": from });
+            None
+        }
+        None => None,
+    };
 
     let started = Instant::now();
     let mut loads = match &tools.vitals {
@@ -641,16 +726,22 @@ pub async fn measure(state: &AppState, task_id: &str, ask: &Ask, run: &Run) -> R
         *run.doing.lock().unwrap() = doing.clone();
         manager.broadcast("vitals.progress", doing);
     };
-    let gathered = rounds(&mut loads, &target, ask, run, &told).await;
+    let gathered = rounds(&mut loads, &target, base.as_ref(), ask, run, &told).await;
     // The browser is stopped whatever came of the loads.
     loads.close().await;
     let gathered = gathered?;
 
-    let mut result = summary(&gathered.task, &[], USUAL_PERCENT);
-    // There is no base yet to say anything of.
+    if let Some(base) = &base {
+        base_state = match &gathered.base_silent {
+            Some(note) => json!({ "state": "silent", "address": base.authority(), "note": note, "from": from }),
+            None => json!({ "state": "compared", "address": base.authority(), "note": null, "from": from }),
+        };
+    }
+    let mut result = summary(&gathered.task, &gathered.base, percent);
+    // What the base's page weighed and what its largest thing was stand with the rest about the base.
     if let Some(fields) = result.as_object_mut() {
-        fields.remove("baseWeight");
-        fields.remove("baseLargest");
+        base_state["weight"] = fields.remove("baseWeight").unwrap_or_default();
+        base_state["largest"] = fields.remove("baseLargest").unwrap_or_default();
     }
     for (name, value) in [
         ("path", json!(ask.path)),
@@ -663,8 +754,10 @@ pub async fn measure(state: &AppState, task_id: &str, ask: &Ask, run: &Run) -> R
         ("loads", json!(gathered.task.len())),
         ("stopped", json!(gathered.stopped)),
         ("broke", json!(gathered.broke)),
+        ("percent", json!(percent)),
         ("quiet", json!(QUIET.as_millis() as u64)),
         ("limit", json!(LOAD_LIMIT.as_millis() as u64)),
+        ("base", base_state),
     ] {
         result[name] = value;
     }
@@ -676,30 +769,42 @@ pub async fn measure(state: &AppState, task_id: &str, ask: &Ask, run: &Run) -> R
 
 /// The commands of the speed part of the Preview.
 ///
-/// - `vitals.get { taskId }` gives `{ browser, needs, loads: { usual, fewest, most }, profiles: [{ id, name,
-///   says }], going, problem, last: { mobile, desktop } }`. `going` is what a measurement that runs is
-///   doing (as `vitals.progress` says it), `problem` why the last one gave nothing.
-/// - `vitals.run { taskId, path, profile?, loads? }` starts a measurement and answers at once. What it is
-///   doing comes as `vitals.progress { taskId, profile, done, of, warming, load, loads }`, and its end as
-///   `vitals.done { taskId, profile, problem }`; the result is then in `vitals.get`.
+/// - `vitals.get { taskId }` gives `{ browser, needs, base, baseFrom, percent, loads: { usual, fewest, most },
+///   profiles: [{ id, name, says }], going, problem, last: { mobile, desktop } }`. `going` is what a
+///   measurement that runs is doing (as `vitals.progress` says it), `problem` why the last one gave nothing.
+/// - `vitals.set { taskId, percent }` keeps, for the project, by how many percent a page may be worse than the base.
+/// - `vitals.run { taskId, path, profile?, loads?, compare? }` starts a measurement and answers at once.
+///   What it is doing comes as `vitals.progress { taskId, profile, done, of, base, warming, load, loads }`,
+///   and its end as `vitals.done { taskId, profile, problem }`; the result is then in `vitals.get`.
 /// - `vitals.stop { taskId }` ends the measurement of a task after the load it is at, which is given up.
 pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<Value> {
     let manager = state.manager.clone();
     let task_id = text(params, "taskId")?.to_string();
-    manager.task(&task_id)?;
+    let (_, project_id) = crate::runner::place_of(&manager, &task_id)?;
     match method {
         "vitals.get" => {
             let browser = find_browser(state.previews.tools());
+            let (base, from) = crate::seo::base_said(&manager, &task_id, &project_id);
             let going = GOING.lock().unwrap().get(&task_id).map(|run| run.doing.lock().unwrap().clone());
             Ok(json!({
                 "browser": browser.as_ref().map(|browser| browser.name.clone()),
                 "needs": browser.is_none().then_some(NEEDS),
+                "base": base,
+                "baseFrom": (!base.is_empty()).then_some(from),
+                "percent": percent_of(&manager, &project_id),
                 "loads": { "usual": USUAL_LOADS, "fewest": FEWEST_LOADS, "most": MOST_LOADS },
                 "profiles": Profile::all().iter().map(Profile::json).collect::<Vec<_>>(),
                 "going": going,
                 "problem": FAILED.lock().unwrap().get(&task_id),
                 "last": last(&manager, &task_id),
             }))
+        }
+        "vitals.set" => {
+            let percent =
+                params.get("percent").and_then(Value::as_f64).filter(|percent| (0.0..=500.0).contains(percent));
+            let percent = percent.ok_or_else(|| anyhow!("The allowance is a number of percent from 0 to 500."))?;
+            manager.store().set_setting(&percent_key(&project_id), Some(&percent.to_string()))?;
+            Ok(json!({}))
         }
         "vitals.run" => {
             let ask = Ask::read(params)?;
@@ -923,10 +1028,11 @@ mod tests {
 
     #[test]
     fn what_to_measure_is_read_with_care() {
-        let ask = Ask::read(&json!({ "path": "/tea?a=1", "profile": "desktop", "loads": 3 })).unwrap();
-        assert_eq!((ask.path.as_str(), ask.profile.id, ask.loads), ("/tea?a=1", "desktop", 3));
+        let ask =
+            Ask::read(&json!({ "path": "/tea?a=1", "profile": "desktop", "loads": 3, "compare": false })).unwrap();
+        assert_eq!((ask.path.as_str(), ask.profile.id, ask.loads, ask.compare), ("/tea?a=1", "desktop", 3, false));
         let usual = Ask::read(&json!({ "path": "/" })).unwrap();
-        assert_eq!((usual.profile.id, usual.loads), ("mobile", USUAL_LOADS));
+        assert_eq!((usual.profile.id, usual.loads, usual.compare), ("mobile", USUAL_LOADS, true));
         let refused = |params: Value| Ask::read(&params).unwrap_err().to_string();
         assert!(refused(json!({ "path": "/", "loads": 2 })).contains("3 to 9 times"));
         assert!(refused(json!({ "path": "/", "loads": 10 })).contains("3 to 9 times"));
