@@ -109,6 +109,10 @@ export function setSettings(change: {
   ruler?: number | null;
   /** Whether a file opens with the imports at its head folded. */
   foldImports?: boolean;
+  /** Whether the first lines of the blocks around the top of the screen are pinned above the code. */
+  pinned?: boolean;
+  /** How many lines are pinned at most. */
+  pinnedMost?: number;
 }) {
   return core.request<Settings>('settings.set', change);
 }

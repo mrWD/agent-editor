@@ -36,6 +36,7 @@ import { guides, isOffside } from './guides';
 import { importFolding, importKindOf, withImportsFolded } from './importBlock';
 import { indentInUse, type IndentInUse } from './indent';
 import type { Language } from './languages';
+import { pinnedLines, scrollUnpinned } from './pinned';
 import { agentLineCount, authorsField, authorsFromRuns, fromOutside, marks, setAuthors } from './marks';
 import { ruler } from './ruler';
 import { onTestMark, setTestMarks, testAtCaret, testsBase, testsColumn, type TestMark } from './tests';
@@ -126,6 +127,8 @@ export class EditorHost {
   private indent = new Compartment();
   /** The line that shows where a line of code gets too long, as Settings say. The same for every file. */
   private ruler = new Compartment();
+  /** The first lines of the blocks around the top of the screen, pinned above the code as Settings say. The same for every file. */
+  private pinned = new Compartment();
   /** The column with the marks of the tests: only a file that holds tests has it. */
   private tests = new Compartment();
   /** The marks each file was last given, to tell a change from the same again. */
@@ -418,7 +421,7 @@ export class EditorHost {
     });
   }
 
-  /** Settings changed: every open file gets the new key for suggestions and the line for the longest line, and its indentation is looked at anew. */
+  /** Settings changed: every open file gets the new key for suggestions, the line for the longest line and the pinned lines, and its indentation is looked at anew. */
   private applyEditing(now: Editing) {
     this.editing = now;
     for (const path of [...this.states.keys()]) {
@@ -429,6 +432,7 @@ export class EditorHost {
           this.keys.reconfigure(completionKeys(now.acceptWith)),
           this.indent.reconfigure(this.indentOf(path, state.doc.iterLines())),
           this.ruler.reconfigure(ruler(now.ruler)),
+          this.pinned.reconfigure(pinnedLines(now.pinned ? now.pinnedMost : 0)),
         ],
       });
     }
@@ -510,6 +514,7 @@ export class EditorHost {
       this.keys.of(completionKeys(this.editing.acceptWith)),
       this.indent.of(this.indentOf(path, text.split(/\r\n?|\n/))),
       this.ruler.of(ruler(this.editing.ruler)),
+      this.pinned.of(pinnedLines(this.editing.pinned ? this.editing.pinnedMost : 0)),
       this.tests.of([]),
       guides(isOffside(path)),
       importFolding(importKindOf(path)),
@@ -597,6 +602,8 @@ export class EditorHost {
   private scrollToLine(view: EditorView, top: number) {
     const doc = view.state.doc;
     const line = doc.line(Math.min(Math.max(1, top), doc.lines));
+    // The line was the first one on screen, under what was pinned there: it goes back to the very top.
+    scrollUnpinned(view);
     view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'start' }) });
   }
 

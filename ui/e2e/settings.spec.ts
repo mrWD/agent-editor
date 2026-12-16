@@ -651,6 +651,51 @@ test.describe('Settings: the section', () => {
     await expect(app.editor).toContainText("from './c'");
     await expect(folded).toHaveCount(0);
   });
+
+  test('ST-13 the lines pinned above the code are turned off and on in Settings, and their number is chosen there', async ({
+    app,
+    core,
+  }) => {
+    type Kept = { editor: { pinned: boolean; pinnedMost: number } };
+    const kept = async () => {
+      const { pinned, pinnedMost } = (await core.request<Kept>('settings.get')).editor;
+      return [pinned, pinnedMost];
+    };
+    const row = () => app.page.getByRole('region', { name: 'The editor' }).getByRole('group', { name: 'Pinned lines' });
+    const most = () => row().getByLabel('Most pinned lines');
+    const turned = (how: 'on' | 'off') =>
+      row().getByRole('button', { name: `Pin the lines the code on screen belongs to: ${how}` });
+
+    // As the editor comes: on, five lines at most.
+    await openSettings(app);
+    await expect(turned('on')).toBeVisible();
+    await expect(most()).toHaveValue('5');
+    expect(await kept()).toEqual([true, 5]);
+
+    // Another number holds at once; what is no such number is refused next to the row, and nothing changes.
+    await most().fill('3');
+    await most().press('Enter');
+    await expect.poll(kept).toEqual([true, 3]);
+    await most().fill('0');
+    await most().press('Enter');
+    await expect(row().getByRole('alert')).toHaveText('A whole number of lines from 1 to 10.');
+    await most().fill('many');
+    await most().press('Enter');
+    await expect(row().getByRole('alert')).toHaveText('A whole number of lines from 1 to 10.');
+    expect(await kept()).toEqual([true, 3]);
+
+    // Turned off, the number is kept for when it is on again, and cannot be changed meanwhile.
+    await turned('on').click();
+    await expect(turned('off')).toBeVisible();
+    await expect.poll(kept).toEqual([false, 3]);
+    await expect(most()).toBeDisabled();
+    await app.page.reload();
+    await expect(turned('off')).toBeVisible();
+    await expect(most()).toHaveValue('3');
+    await turned('off').click();
+    await expect.poll(kept).toEqual([true, 3]);
+    await expect(most()).toBeEnabled();
+  });
 });
 
 test.describe('Settings: an agent that does not start', () => {

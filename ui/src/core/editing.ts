@@ -19,6 +19,10 @@ export type Editing = {
   ruler: number | null;
   /** Whether a file opens with the imports at its head folded into one line. */
   foldImports: boolean;
+  /** Whether the first lines of the blocks around the top of the screen are pinned above the code. */
+  pinned: boolean;
+  /** How many lines are pinned at most. */
+  pinnedMost: number;
 };
 
 /** What the editor comes with. The core says the same; this holds until its answer is there. */
@@ -26,6 +30,8 @@ export const EDITING_DEFAULT: Editing = {
   acceptWith: 'tab',
   ruler: 100,
   foldImports: false,
+  pinned: true,
+  pinnedMost: 5,
   indent: {
     size: 4,
     tabs: false,
@@ -84,6 +90,19 @@ export function readRuler(text: string): number | null | undefined {
   return at >= RULER_FIRST && at <= RULER_LAST ? at : undefined;
 }
 
+/** The most lines that can be pinned above the code, as the core takes it. */
+const PINNED_LAST = 10;
+/** What is said about a number the core would refuse. */
+export const PINNED_PROBLEM = `A whole number of lines from 1 to ${PINNED_LAST}.`;
+
+/** How many lines are pinned at most, as it was typed, or `null` when it is no such number. */
+export function readPinnedMost(text: string): number | null {
+  const typed = text.trim();
+  if (!/^\d+$/.test(typed)) return null;
+  const most = Number(typed);
+  return most >= 1 && most <= PINNED_LAST ? most : null;
+}
+
 /** File endings as they were typed on one line: parted by commas or spaces, with or without their dots. */
 export function readEndings(text: string): string[] {
   const endings: string[] = [];
@@ -108,6 +127,8 @@ function take(now: Editing | undefined) {
     ...now,
     ruler: now.ruler === undefined ? EDITING_DEFAULT.ruler : now.ruler,
     foldImports: now.foldImports ?? EDITING_DEFAULT.foldImports,
+    pinned: now.pinned ?? EDITING_DEFAULT.pinned,
+    pinnedMost: now.pinnedMost ?? EDITING_DEFAULT.pinnedMost,
   };
   setEditing(all);
   for (const listener of listeners) listener(all);

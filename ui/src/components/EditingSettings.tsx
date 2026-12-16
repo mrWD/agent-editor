@@ -1,6 +1,8 @@
 import { createSignal, createUniqueId, For, Show, type JSX } from 'solid-js';
 import {
+  PINNED_PROBLEM,
   readEndings,
+  readPinnedMost,
   readRuler,
   readWidth,
   RULER_PROBLEM,
@@ -16,7 +18,7 @@ import { Switch } from './bits';
 /**
  * The rows of Settings about typing in the editor: which key takes a
  * suggestion, where the line for the longest line stands, whether a file opens
- * with its imports folded, the indentation of all files, and the rules that
+ * with its imports folded, what is pinned above the code, the indentation of all files, and the rules that
  * override it for the file endings they name. Each change is sent to the core
  * as it is made; what the core refuses is said next to the row it was made in.
  */
@@ -113,6 +115,14 @@ export function EditingSettings(props: {
     if (at === undefined) return say('ruler', RULER_PROBLEM);
     say('ruler', null);
     if (at !== props.editing.ruler) void send('ruler', { ruler: at });
+  };
+
+  /** The number of pinned lines was typed. */
+  const typedPinnedMost = (text: string) => {
+    const most = readPinnedMost(text);
+    if (most === null) return say('pinned', PINNED_PROBLEM);
+    say('pinned', null);
+    if (most !== props.editing.pinnedMost) void send('pinned', { pinnedMost: most });
   };
 
   /** The rules as they are, plain, with one of them changed or left out. */
@@ -216,6 +226,35 @@ export function EditingSettings(props: {
           disabled={busy()}
           onChange={(on) => void send('foldImports', { foldImports: on })}
         />
+      </div>
+
+      <div class="stage-row setting-row" role="group" aria-label="Pinned lines">
+        <div class="setting-what">
+          <span class="name">Pin the lines the code on screen belongs to</span>
+          <span class="soft">
+            The first line of the class, the function and the block the top of the screen is inside stays above the code
+            while it is scrolled, so it is seen where you are without scrolling back. A press on a pinned line goes to
+            it. The number is how many lines are pinned at most; where code is nested deeper, the innermost stay.
+          </span>
+          {problemOf('pinned')}
+        </div>
+        <div class="indent-choice">
+          <input
+            class="field indent-width mono"
+            inputmode="numeric"
+            aria-label="Most pinned lines"
+            title="How many lines are pinned at most"
+            disabled={busy() || !props.editing.pinned}
+            value={props.editing.pinnedMost}
+            onChange={(event) => typedPinnedMost(event.currentTarget.value)}
+          />
+          <Switch
+            on={props.editing.pinned}
+            label="Pin the lines the code on screen belongs to"
+            disabled={busy()}
+            onChange={(on) => void send('pinned', { pinned: on })}
+          />
+        </div>
       </div>
 
       <div class="stage-row setting-row" role="group" aria-label="Indentation for all files">

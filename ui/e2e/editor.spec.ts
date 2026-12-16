@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -835,6 +835,182 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await expect(folded(app)).toHaveCSS('text-decoration-style', 'wavy');
     await folded(app).click();
     await expect(app.editor.locator('.cm-fold-problem')).toHaveCount(0);
+  });
+
+  test('G-38 the first lines of the blocks around the top of the screen stay pinned above the code; a press goes to the line; nothing that is scrolled to ends up under them', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const steps = Array.from({ length: 60 }, (_, n) => `        log('step ${n + 1}');`);
+    const code = [
+      'export class Orders {', // 1
+      '  private orders: number[] = [];', // 2
+      '', // 3
+      '  add(total: number): number {', // 4
+      '    for (const order of this.orders) {', // 5
+      '      if (order === total) {', // 6
+      ...steps, // 7 to 66
+      '      }', // 67
+      '    }', // 68
+      '    return total;', // 69
+      '  }', // 70
+      '}', // 71
+      ...Array.from({ length: 80 }, (_, n) => `export const after${n + 1} = ${n + 1};`),
+      '',
+    ].join('\n');
+    const names = Array.from({ length: 40 }, (_, n) => `argument${n + 1}: number`).join(', ');
+    const wide = [`export function wide(${names}) {`, ...steps, '}', ''].join('\n');
+    const shop = withFiles(await project(), { 'src/orders.ts': code, 'src/wide.ts': wide });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile('src/orders.ts');
+    const keyword = app.editor.locator('span', { hasText: /^export$/ }).first();
+    await expect(keyword).toBeVisible();
+    const colourOf = (span: Locator) => span.evaluate((element) => getComputedStyle(element).color);
+    const keywordColour = await colourOf(keyword);
+
+    const scroller = app.page.locator('.editor .cm-scroller');
+    const rows = app.page.locator('.editor .cm-pinned-line');
+    const pinned = app.page.locator('.editor .cm-pinned-line .cm-pinned-code');
+    const numbers = app.page.locator('.editor .cm-pinned-line .cm-pinned-number');
+    const frame = app.page.locator('.editor .cm-pinned-rows');
+    const lineHeight = (await codeLine(app, 1).boundingBox())!.height;
+    /** Scrolls so that the line with this number is the first on screen, with `into` pixels of it scrolled away. */
+    const scrollTo = (number: number, into = 0) =>
+      scroller.evaluate((element, top) => element.scrollTo({ top }), 10 + (number - 1) * lineHeight + into);
+    /** How far under the top of the editor something begins. No number while it is being drawn anew. */
+    const under = async (what: Locator) => {
+      const [box, top] = [await what.boundingBox(), await scroller.boundingBox()];
+      return box && top ? box.y - top.y : Number.NaN;
+    };
+    const pinnedBottom = async () => (await frame.boundingBox())?.height ?? Number.NaN;
+    /** Waits until something begins under the pinned lines, where it can be seen. */
+    const inSightUnderPinned = (what: Locator) =>
+      expect.poll(async () => (await under(what)) - (await pinnedBottom())).toBeGreaterThanOrEqual(-1);
+
+    // At the top of the file every first line is in sight: nothing is pinned.
+    await expect(rows).toHaveCount(0);
+
+    // Deep inside the method: the class, the method, the loop and the condition, outermost first, each a line of code.
+    await scrollTo(30);
+    await expect(pinned).toHaveText([
+      'export class Orders {',
+      'add(total: number): number {',
+      'for (const order of this.orders) {',
+      'if (order === total) {',
+    ]);
+    await expect(numbers).toHaveText(['1', '4', '5', '6']);
+    expect(await pinned.nth(1).evaluate((row) => row.textContent)).toBe('  add(total: number): number {');
+    expect(await colourOf(pinned.first().locator('span', { hasText: /^export$/ }))).toBe(keywordColour);
+    // They stand at the very top, one line each, with their numbers under the numbers of the lines.
+    await expect.poll(async () => Math.abs(await under(frame))).toBeLessThan(1);
+    await expect.poll(async () => Math.abs((await pinnedBottom()) - 4 * lineHeight)).toBeLessThan(1);
+    const realNumber = (await app.page.locator('.editor .cm-lineNumbers .cm-gutterElement').last().boundingBox())!;
+    const pinnedNumber = (await numbers.first().boundingBox())!;
+    expect(Math.abs(realNumber.x + realNumber.width - (pinnedNumber.x + pinnedNumber.width))).toBeLessThan(1);
+    // A copy for the eyes: a screen reader is given the lines once, in the code.
+    await expect(app.page.locator('.editor .cm-pinned')).toHaveAttribute('aria-hidden', 'true');
+
+    // The end of a block pushes its line out: the condition ends on line 67, and its row gives way to it.
+    await scrollTo(64, lineHeight / 2);
+    await expect(rows).toHaveCount(4);
+    await expect.poll(async () => Math.abs((await under(rows.nth(3))) - 2.5 * lineHeight)).toBeLessThan(1.5);
+    await scrollTo(65, lineHeight / 2 + 2);
+    await expect(pinned).toHaveText([
+      'export class Orders {',
+      'add(total: number): number {',
+      'for (const order of this.orders) {',
+    ]);
+    // Past the class nothing is pinned.
+    await scrollTo(90);
+    await expect(rows).toHaveCount(0);
+
+    // A press on a pinned line goes to the line: the caret is on it, and it is in sight under what is still pinned.
+    await scrollTo(30);
+    await expect(rows).toHaveCount(4);
+    await rows.nth(1).click();
+    await expect(statusPlace(app)).toHaveText('Line 4, column 1');
+    await expect(app.editor).toBeFocused();
+    await expect(pinned).toHaveText(['export class Orders {']);
+    const method = app.editor.locator('.cm-line', { hasText: 'add(total: number): number {' });
+    await expect(method).toBeInViewport();
+    await inSightUnderPinned(method);
+
+    // A search from far below finds a line inside the method: the match is in sight, under the four pinned lines.
+    await scroller.evaluate((element) => element.scrollTo({ top: element.scrollHeight }));
+    await expect(rows).toHaveCount(0);
+    await app.page.keyboard.press('ControlOrMeta+f');
+    const find = app.page.getByRole('textbox', { name: 'Find' });
+    await find.pressSequentially("'step 30'");
+    await find.press('Enter');
+    const match = app.editor.locator('.cm-searchMatch-selected');
+    await expect(match).toBeInViewport();
+    await expect(rows).toHaveCount(4);
+    await inSightUnderPinned(match);
+    await find.press('Escape');
+    // The caret walks up under the pinned lines and stays in sight. The first press only lets go of the match.
+    for (let press = 0; press < 7; press++) await app.page.keyboard.press('ArrowUp');
+    await expect(statusPlace(app)).toHaveText(/^Line 30, column \d+$/);
+    const caretLine = app.editor.locator('.cm-activeLine');
+    await expect(caretLine).toHaveText("log('step 24');");
+    await inSightUnderPinned(caretLine);
+
+    // A folded block is one line already and is not pinned: the class and the method around it are.
+    await scrollTo(1);
+    await expect(rows).toHaveCount(0);
+    await expect(codeLine(app, 5)).toHaveText('    for (const order of this.orders) {');
+    await pressFoldArrow(app, 5);
+    await expect(folded(app)).toHaveText('⋯ 63 lines');
+    await scrollTo(5, 5);
+    await expect(pinned).toHaveText(['export class Orders {', 'add(total: number): number {']);
+    await scrollTo(1);
+    await expect(rows).toHaveCount(0);
+    await folded(app).click();
+    await expect(folded(app)).toHaveCount(0);
+
+    // Settings: fewer lines keep the innermost; turned off, the editor is as it was before; on again, they are back.
+    await scrollTo(30);
+    await expect(rows).toHaveCount(4);
+    await core.request('settings.set', { pinnedMost: 2 });
+    await expect(pinned).toHaveText(['for (const order of this.orders) {', 'if (order === total) {']);
+    await core.request('settings.set', { pinned: false });
+    await expect(app.page.locator('.editor .cm-pinned')).toHaveCount(0);
+    await expect(app.editor.getByText("log('step 30');")).toBeInViewport();
+    await core.request('settings.set', { pinned: true, pinnedMost: 5 });
+    await expect(rows).toHaveCount(4);
+
+    // A first line longer than the editor is wide is cut, not wrapped: its row is one line high.
+    await app.openFile('src/wide.ts');
+    await expect(codeLine(app, 1)).toContainText('export function wide(argument1: number');
+    expect((await codeLine(app, 1).boundingBox())!.height).toBeGreaterThan(lineHeight * 1.5);
+    await scroller.evaluate((element) => element.scrollTo({ top: element.scrollHeight / 2 }));
+    await expect(pinned).toHaveText([/^export function wide\(argument1: number, /]);
+    await expect.poll(async () => Math.abs((await pinnedBottom()) - lineHeight)).toBeLessThan(1);
+    await expect(pinned.first()).toHaveCSS('white-space', 'pre');
+
+    // Two panes of one file have pinned lines of their own, each for where it is scrolled.
+    await app.tab('orders.ts').click();
+    await expect(rows).toHaveCount(4);
+    await app.page.getByRole('button', { name: 'Split to the right' }).click();
+    const left = app.page.getByRole('group', { name: 'Pane 1 of 2' });
+    const right = app.page.getByRole('group', { name: 'Pane 2 of 2' });
+    await expect(right.getByRole('textbox', { name: 'Code' })).toContainText("log('step");
+    await expect(left.locator('.cm-pinned-line')).toHaveCount(4);
+    await right.locator('.cm-scroller').evaluate((element) => element.scrollTo({ top: 0 }));
+    await expect(right.getByRole('textbox', { name: 'Code' })).toContainText('export class Orders {');
+    await expect(right.locator('.cm-pinned-line')).toHaveCount(0);
+    await expect(left.locator('.cm-pinned-line')).toHaveCount(4);
+    await right.locator('.cm-scroller').evaluate((element, top) => element.scrollTo({ top }), 10 + 10 * lineHeight);
+    await expect(right.locator('.cm-pinned-line .cm-pinned-code')).toHaveText([
+      'export class Orders {',
+      'add(total: number): number {',
+      'for (const order of this.orders) {',
+      'if (order === total) {',
+    ]);
+    await left.locator('.cm-scroller').evaluate((element) => element.scrollTo({ top: 0 }));
+    await expect(left.locator('.cm-pinned-line')).toHaveCount(0);
+    await expect(right.locator('.cm-pinned-line')).toHaveCount(4);
   });
 
   test('G-23 thin lines show how deep each line of code is, and run on through the empty lines of a block', async ({

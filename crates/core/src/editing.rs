@@ -1,7 +1,8 @@
 //! What the user chose for typing in the editor: which key takes a suggestion,
 //! how files are indented, after how many characters a line stands that
-//! shows where a line of code gets too long, and whether a file opens with
-//! its imports folded.
+//! shows where a line of code gets too long, whether a file opens with
+//! its imports folded, and whether the first lines of the blocks around the
+//! top of the screen are pinned above the code, and how many of them.
 //!
 //! All are kept in the settings table and hold for every project. The
 //! interface reads them with the other settings and applies them to the files
@@ -34,6 +35,15 @@ const RULER_LAST: u64 = 400;
 
 /// "on" when a file opens with the imports at its head folded into one line. Absent: they are open.
 pub(crate) const FOLD_IMPORTS: &str = "editor.foldImports";
+
+/// "off" when no line is pinned above the code. Absent: lines are pinned.
+pub(crate) const PINNED: &str = "editor.pinned";
+/// How many lines are pinned at most. Absent: as many as the editor comes with.
+pub(crate) const PINNED_MOST: &str = "editor.pinnedMost";
+/// How many lines are pinned at most until another number is chosen.
+const PINNED_AS_IT_COMES: u64 = 5;
+/// The most that can be asked for. More than this and the pinned lines are the screen.
+const PINNED_LAST: u64 = 10;
 
 /// The widest indentation that can be set. Wider than this no code is written.
 const WIDEST: u64 = 8;
@@ -118,6 +128,26 @@ pub(crate) fn read_switch(name: &str, value: &Value) -> Result<bool> {
 /// A switch that is off until it is turned on, as it is kept: "on", or nothing at all.
 pub(crate) fn off_unless_kept(text: Option<&str>) -> bool {
     text == Some("on")
+}
+
+/// A switch that is on until it is turned off, as it is kept: "off", or nothing at all.
+pub(crate) fn on_unless_kept(text: Option<&str>) -> bool {
+    text != Some("off")
+}
+
+/// Reads how many lines the interface wants pinned at most, and says in words what is wrong with anything else.
+pub(crate) fn read_pinned_most(value: &Value) -> Result<u64> {
+    value
+        .as_u64()
+        .filter(|most| (1..=PINNED_LAST).contains(most))
+        .ok_or_else(|| anyhow!("The number of pinned lines is a whole number from 1 to {PINNED_LAST}"))
+}
+
+/// Reads what was kept. Nothing, or anything that is no such number, is what the editor comes with.
+pub(crate) fn kept_pinned_most(text: Option<&str>) -> u64 {
+    text.and_then(|text| text.parse::<u64>().ok())
+        .filter(|most| (1..=PINNED_LAST).contains(most))
+        .unwrap_or(PINNED_AS_IT_COMES)
 }
 
 /// The indentation of the files a rule names.
@@ -277,6 +307,23 @@ mod tests {
         assert!(!read_switch("foldImports", &json!(false)).unwrap());
         for wrong in [json!("on"), json!(1), Value::Null] {
             assert_eq!(read_switch("foldImports", &wrong).unwrap_err().to_string(), "foldImports is on or off");
+        }
+    }
+
+    #[test]
+    fn five_lines_are_pinned_above_the_code_until_turned_off_or_another_number_is_chosen() {
+        assert!(on_unless_kept(None));
+        assert!(!on_unless_kept(Some("off")));
+        assert!(on_unless_kept(Some("no")), "a word nobody knows is the switch as it comes");
+        assert_eq!(kept_pinned_most(None), 5);
+        assert_eq!(kept_pinned_most(Some("3")), 3);
+        assert_eq!(kept_pinned_most(Some("0")), 5, "what is no such number is what the editor comes with");
+        assert_eq!(kept_pinned_most(Some("many")), 5);
+        assert_eq!(read_pinned_most(&json!(1)).unwrap(), 1);
+        assert_eq!(read_pinned_most(&json!(10)).unwrap(), 10);
+        for wrong in [json!(0), json!(11), json!(2.5), json!(-3), json!("3"), Value::Null] {
+            let why = read_pinned_most(&wrong).unwrap_err().to_string();
+            assert_eq!(why, "The number of pinned lines is a whole number from 1 to 10", "{wrong}");
         }
     }
 

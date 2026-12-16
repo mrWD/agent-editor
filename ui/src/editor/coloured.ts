@@ -1,5 +1,6 @@
-import { language } from '@codemirror/language';
+import { language, syntaxTree } from '@codemirror/language';
 import type { EditorState } from '@codemirror/state';
+import type { Tree } from '@lezer/common';
 import { highlightTree } from '@lezer/highlight';
 import { pythonNames } from './pythonNames';
 import { syntax } from './theme';
@@ -16,20 +17,11 @@ export function kindAndCode(text: string): { kind: string | null; code: string }
   return found ? { kind: found[1]!, code: text.slice(found[0].length) } : { kind: null, code: text };
 }
 
-/** The pieces of `code` that have a colour, in order, as the classes of the editor's own colours. */
-export function colourRuns(code: string, state: EditorState): { from: number; to: number; classes: string }[] {
-  const spoken = state.facet(language);
-  if (!spoken) return [];
-  const tree = spoken.parser.parse(code);
-  const runs: { from: number; to: number; classes: string }[] = [];
-  highlightTree(tree, syntax, (from, to, classes) => runs.push({ from, to, classes }));
-  if (spoken.name === 'python') {
-    for (const name of pythonNames(tree, 0, code.length)) {
-      runs.push({ from: name.from, to: name.to, classes: name.kind === 'type' ? 'cm-name-type' : 'cm-name-given' });
-    }
-  }
+type Run = { from: number; to: number; classes: string };
+
+/** One colour for one piece: the pieces in order, and a piece that starts inside the one before it left out. */
+function apart(runs: Run[]): Run[] {
   runs.sort((a, b) => a.from - b.from || b.to - a.to);
-  // One colour for one piece: a piece that starts inside the one before it is left out.
   let end = 0;
   return runs.filter((run) => {
     if (run.from < end) return false;
@@ -38,11 +30,48 @@ export function colourRuns(code: string, state: EditorState): { from: number; to
   });
 }
 
-/** `code` as text and coloured pieces, ready to be put into an element. */
-export function coloured(code: string, state: EditorState): DocumentFragment {
+/** The pieces of `tree` between two places that have a colour. They are counted from `from`. */
+function runsOf(tree: Tree, python: boolean, from: number, to: number): Run[] {
+  const runs: Run[] = [];
+  highlightTree(
+    tree,
+    syntax,
+    (start, end, classes) => runs.push({ from: start - from, to: end - from, classes }),
+    from,
+    to,
+  );
+  if (python) {
+    for (const name of pythonNames(tree, from, to)) {
+      runs.push({
+        from: name.from - from,
+        to: name.to - from,
+        classes: name.kind === 'type' ? 'cm-name-type' : 'cm-name-given',
+      });
+    }
+  }
+  return apart(runs);
+}
+
+/** The pieces of `code` that have a colour, in order, as the classes of the editor's own colours. */
+export function colourRuns(code: string, state: EditorState): Run[] {
+  const spoken = state.facet(language);
+  if (!spoken) return [];
+  return runsOf(spoken.parser.parse(code), spoken.name === 'python', 0, code.length);
+}
+
+/**
+ * The coloured pieces of a stretch of the file itself, as the file reads there: taken from what the
+ * editor has read of the whole file, so a line is coloured as it is in its place. Counted from `from`.
+ */
+export function colourRunsIn(state: EditorState, from: number, to: number): Run[] {
+  return runsOf(syntaxTree(state), state.facet(language)?.name === 'python', from, to);
+}
+
+/** A text with its coloured pieces, ready to be put into an element. */
+function pieced(code: string, runs: Run[]): DocumentFragment {
   const pieces = document.createDocumentFragment();
   let at = 0;
-  for (const run of colourRuns(code, state)) {
+  for (const run of runs) {
     if (run.from > at) pieces.append(code.slice(at, run.from));
     const piece = document.createElement('span');
     piece.className = run.classes;
@@ -52,6 +81,16 @@ export function coloured(code: string, state: EditorState): DocumentFragment {
   }
   if (at < code.length) pieces.append(code.slice(at));
   return pieces;
+}
+
+/** `code` as text and coloured pieces, ready to be put into an element. */
+export function coloured(code: string, state: EditorState): DocumentFragment {
+  return pieced(code, colourRuns(code, state));
+}
+
+/** A stretch of the file itself as text and coloured pieces, for a copy of a line shown outside the text. */
+export function colouredIn(state: EditorState, from: number, to: number): DocumentFragment {
+  return pieced(state.sliceDoc(from, to), colourRunsIn(state, from, to));
 }
 
 /**

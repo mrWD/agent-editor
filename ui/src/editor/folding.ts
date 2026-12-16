@@ -40,7 +40,7 @@ import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/
  */
 
 /** How far in a line stands, in columns; `null` for a line with nothing on it. */
-function depthOf(text: string, tabSize: number): number | null {
+export function depthOf(text: string, tabSize: number): number | null {
   const lead = /^[ \t]*/.exec(text)![0];
   return lead.length === text.length ? null : countColumn(lead, tabSize);
 }

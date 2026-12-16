@@ -1454,6 +1454,29 @@ Typing in the editor:
   no grammar. Settings, "The editor", "Fold imports when a file opens" (off
   out of the box) opens every file with the block folded. Not there: the
   imports inside `<script>` of a Vue or Svelte file, and `use` of PHP.
+- **Pinned lines.** Scrolled down a long function, its first line stays
+  pinned above the code, and with it the first lines of what it is inside of
+  and of what is open in it: the class, the function or method, the `if`,
+  `for`, `with` or `try`, outermost first. They look like the code they are:
+  the same colours, the same indentation, their own line numbers, with a thin
+  line and a shadow under them. A line that is longer than the editor is wide
+  is cut, never wrapped. A press on a pinned line goes to that line. A block
+  that ends gives its pinned line a push out of the top instead of making it
+  vanish. Five lines at most out of the box; where code is nested deeper, the
+  innermost stay. The blocks are the stretches that fold: from the grammar of
+  the language where the editor has one, by indentation where it only colours
+  the file; no language server is asked. A signature written over several
+  lines is pinned by its first line. A folded block is one line already and
+  is not pinned. What the editor scrolls to (a match of the search inside the
+  file, a definition, the caret moved by the keys) lands under the pinned
+  lines, not behind them. Every pane has pinned lines of its own. A screen
+  reader is given the lines once, in the code. Settings, "The editor", "Pin
+  the lines the code on screen belongs to": a switch, and how many lines at
+  most (1 to 10); open files follow at once. Not there: the column of who
+  wrote a line and the marks of tests are empty beside a pinned line, the
+  headings of a Markdown file are not pinned, and a block whose first line
+  the editor has not read yet (a jump far into a very long file) is pinned a
+  moment later.
 - **Indentation.** Settings, "The editor": how wide and with what (spaces or
   tabs) all files are indented, and rules for the file endings they name, which
   are added, changed and removed there. Out of the box: four spaces; two for
