@@ -1,6 +1,8 @@
 import { createSignal, createUniqueId, For, Show, type JSX } from 'solid-js';
 import {
+  PINNED_PROBLEM,
   readEndings,
+  readPinnedMost,
   readRuler,
   readWidth,
   RULER_PROBLEM,
@@ -11,12 +13,15 @@ import {
   type IndentRule,
 } from '../core/editing';
 import { setSettings, type Settings } from '../core/settings';
+import { Switch } from './bits';
 
 /**
  * The rows of Settings about typing in the editor: which key takes a
- * suggestion, where the line for the longest line stands, the indentation of
- * all files, and the rules that override it for the file endings they name. Each change is sent to the core as it is
- * made; what the core refuses is said next to the row it was made in.
+ * suggestion, where the line for the longest line stands, whether a file opens
+ * with its imports folded, whether abbreviations are offered, what is pinned above the code, the indentation
+ * of all files, and the rules that
+ * override it for the file endings they name. Each change is sent to the core
+ * as it is made; what the core refuses is said next to the row it was made in.
  */
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -113,6 +118,14 @@ export function EditingSettings(props: {
     if (at !== props.editing.ruler) void send('ruler', { ruler: at });
   };
 
+  /** The number of pinned lines was typed. */
+  const typedPinnedMost = (text: string) => {
+    const most = readPinnedMost(text);
+    if (most === null) return say('pinned', PINNED_PROBLEM);
+    say('pinned', null);
+    if (most !== props.editing.pinnedMost) void send('pinned', { pinnedMost: most });
+  };
+
   /** The rules as they are, plain, with one of them changed or left out. */
   const rulesWith = (at: number, rule: IndentRule | null): IndentRule[] =>
     indent()
@@ -197,6 +210,72 @@ export function EditingSettings(props: {
           value={props.editing.ruler ?? ''}
           onChange={(event) => typedRuler(event.currentTarget.value)}
         />
+      </div>
+
+      <div class="stage-row setting-row">
+        <div class="setting-what">
+          <span class="name">Fold imports when a file opens</span>
+          <span class="soft">
+            The imports at the head of a file are folded into one line as the file opens, so the code starts at the top
+            of the screen. They open with their arrow, and by themselves when a search or a jump lands in them.
+          </span>
+          {problemOf('foldImports')}
+        </div>
+        <Switch
+          on={props.editing.foldImports}
+          label="Fold imports when a file opens"
+          disabled={busy()}
+          onChange={(on) => void send('foldImports', { foldImports: on })}
+        />
+      </div>
+
+      <div class="stage-row setting-row">
+        <div class="setting-what">
+          <span class="name">Offer abbreviations</span>
+          <span class="soft">
+            A few letters stand for a whole piece of code: <code>!</code> in an HTML file for the skeleton of a page,{' '}
+            <code>ul&gt;li*3</code> for a list of three, <code>m10</code> in a style sheet for a margin,{' '}
+            <code>def</code> or <code>clg</code> on a line of their own for a statement with its gaps. The abbreviation
+            is the first row of the list of suggestions and is taken with the same key as any suggestion; until then
+            what you typed stays as typed.
+          </span>
+          {problemOf('abbreviations')}
+        </div>
+        <Switch
+          on={props.editing.abbreviations}
+          label="Offer abbreviations"
+          disabled={busy()}
+          onChange={(on) => void send('abbreviations', { abbreviations: on })}
+        />
+      </div>
+
+      <div class="stage-row setting-row" role="group" aria-label="Pinned lines">
+        <div class="setting-what">
+          <span class="name">Pin the lines the code on screen belongs to</span>
+          <span class="soft">
+            The first line of the class, the function and the block the top of the screen is inside stays above the code
+            while it is scrolled, so it is seen where you are without scrolling back. A press on a pinned line goes to
+            it. The number is how many lines are pinned at most; where code is nested deeper, the innermost stay.
+          </span>
+          {problemOf('pinned')}
+        </div>
+        <div class="indent-choice">
+          <input
+            class="field indent-width mono"
+            inputmode="numeric"
+            aria-label="Most pinned lines"
+            title="How many lines are pinned at most"
+            disabled={busy() || !props.editing.pinned}
+            value={props.editing.pinnedMost}
+            onChange={(event) => typedPinnedMost(event.currentTarget.value)}
+          />
+          <Switch
+            on={props.editing.pinned}
+            label="Pin the lines the code on screen belongs to"
+            disabled={busy()}
+            onChange={(on) => void send('pinned', { pinned: on })}
+          />
+        </div>
       </div>
 
       <div class="stage-row setting-row" role="group" aria-label="Indentation for all files">

@@ -107,6 +107,14 @@ export function setSettings(change: {
   indent?: Editing['indent'];
   /** After how many characters the line for the longest line stands; `null` takes the line away. */
   ruler?: number | null;
+  /** Whether a file opens with the imports at its head folded. */
+  foldImports?: boolean;
+  /** Whether the first lines of the blocks around the top of the screen are pinned above the code. */
+  pinned?: boolean;
+  /** How many lines are pinned at most. */
+  pinnedMost?: number;
+  /** Whether abbreviations are offered among the suggestions. */
+  abbreviations?: boolean;
 }) {
   return core.request<Settings>('settings.set', change);
 }

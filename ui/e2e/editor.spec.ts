@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -732,6 +732,436 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await expect(indentation(app)).toHaveText('Indentation: 4 spaces, as the file is written');
     await app.tab('old.py').click();
     await expect(indentation(app)).toHaveText('Indentation: 2 spaces, as the file is written');
+  });
+
+  test('G-37 the imports at the head of a file fold into one line; Settings open a file with them folded; a search and a jump to a definition open them; a problem in folded lines shows on their line', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const imports = [
+      "import { one } from './one';",
+      '// what may be asked for',
+      "import { limits } from './limits';",
+      "import { three } from './three';",
+      '',
+      'export const all = [one, limits, three];',
+      '',
+    ].join('\n');
+    const shop = withFiles(await project(), {
+      'src/limits/config.ts': imports,
+      'src/more.ts': "import { one } from './one';\nimport { two } from './two';\n\nexport const both = [one, two];\n",
+      'src/single.ts': "import { one } from './one';\n\nexport const only = one;\n",
+      'inner.py': 'def main():\n    import os\n    import sys\n    return os, sys\n',
+      'notes.practice': 'limits\n',
+      'steps.practice': 'steps:\n  FIXME write them down\nlast\n',
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const mac = process.platform === 'darwin';
+
+    // The line of the first import has the arrow of a line that folds, and no other line has one.
+    await app.openFile('src/limits/config.ts');
+    await expect(codeLine(app, 3)).toHaveText("import { limits } from './limits';");
+    await expect(foldArrows(app)).toHaveCount(1);
+    await pressFoldArrow(app, 1);
+    await expect(folded(app)).toHaveText('⋯ 3 lines');
+    await expect(codeLine(app, 1)).toContainText("import { one } from './one';");
+    await expect(app.editor).not.toContainText("from './three'");
+    await expect(codeLine(app, 3)).toHaveText('export const all = [one, limits, three];');
+    // A press on the folded lines opens them; the keys fold and open the block from its first line, as they do a function.
+    await folded(app).click();
+    await expect(folded(app)).toHaveCount(0);
+    await app.editor.getByText("from './one'").click();
+    await app.page.keyboard.press(mac ? 'Meta+Alt+BracketLeft' : 'Control+Shift+BracketLeft');
+    await expect(folded(app)).toHaveText('⋯ 3 lines');
+    await app.page.keyboard.press(mac ? 'Meta+Alt+BracketRight' : 'Control+Shift+BracketRight');
+    await expect(folded(app)).toHaveCount(0);
+
+    // One import is nothing to fold away; imports inside a function belong to the function.
+    await app.openFile('src/single.ts');
+    await expect(codeLine(app, 3)).toHaveText('export const only = one;');
+    await expect(foldArrows(app)).toHaveCount(0);
+    await app.openFile('inner.py');
+    await expect(app.editor.locator('span', { hasText: /^def$/ })).toBeVisible();
+    await expect(foldArrows(app)).toHaveCount(1);
+    await pressFoldArrow(app, 1);
+    await expect(folded(app)).toHaveCount(1);
+    await expect(codeLine(app, 1)).toContainText('def main():');
+    await expect(app.editor).not.toContainText('import sys');
+
+    // Settings: a file opens with its imports folded. A file that is open already stays as it is.
+    await core.request('settings.set', { foldImports: true });
+    await app.openFile('src/more.ts');
+    await expect(folded(app)).toHaveText('⋯ 1 line');
+    await expect(codeLine(app, 1)).toContainText("import { one } from './one';");
+    await expect(app.editor).not.toContainText("from './two'");
+    await app.tab('config.ts').click();
+    await expect(codeLine(app, 4)).toHaveText("import { three } from './three';");
+    await expect(folded(app)).toHaveCount(0);
+
+    // A search inside the file that finds something among the folded imports opens them.
+    await app.tab('more.ts').click();
+    await app.editor.getByText('export const both').click();
+    await app.page.keyboard.press('ControlOrMeta+f');
+    const find = app.page.getByRole('textbox', { name: 'Find' });
+    await find.pressSequentially('./two');
+    await find.press('Enter');
+    await expect(folded(app)).toHaveCount(0);
+    await expect(app.editor.locator('.cm-searchMatch')).toHaveText('./two');
+    await find.press('Escape');
+
+    // Opened anew the file is folded; a jump to a definition that is one of its imports opens it.
+    await app.page.getByRole('button', { name: 'Close config.ts' }).click();
+    await app.openFile('src/limits/config.ts');
+    await expect(folded(app)).toHaveText('⋯ 3 lines');
+    await app.openFile('notes.practice');
+    await expect(app.page.getByText('Language server on', { exact: true })).toBeVisible();
+    await codeLine(app, 1).click({ position: { x: 24, y: 9 } });
+    await app.page.keyboard.press('F12');
+    await expect(app.tab('config.ts')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByText('Line 3, column 10', { exact: true })).toBeVisible();
+    await expect(folded(app)).toHaveCount(0);
+    await expect(codeLine(app, 3)).toHaveText("import { limits } from './limits';");
+
+    // A problem in folded lines is not lost from sight: the line they are folded into is underlined for it.
+    await app.openFile('steps.practice');
+    await expect(app.editor.locator('.cm-lintRange-error')).toHaveText('FIXME');
+    await expect(app.editor.locator('.cm-fold-problem')).toHaveCount(0);
+    await pressFoldArrow(app, 1);
+    await expect(folded(app)).toHaveText('⋯ 1 line');
+    await expect(app.editor.locator('.cm-lintRange-error')).toHaveCount(0);
+    await expect(app.editor.locator('.cm-fold-problem-error')).toHaveText('steps:⋯ 1 line');
+    await expect(folded(app)).toHaveCSS('text-decoration-style', 'wavy');
+    await folded(app).click();
+    await expect(app.editor.locator('.cm-fold-problem')).toHaveCount(0);
+  });
+
+  test('G-38 the first lines of the blocks around the top of the screen stay pinned above the code; a press goes to the line; nothing that is scrolled to ends up under them', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const steps = Array.from({ length: 60 }, (_, n) => `        log('step ${n + 1}');`);
+    const code = [
+      'export class Orders {', // 1
+      '  private orders: number[] = [];', // 2
+      '', // 3
+      '  add(total: number): number {', // 4
+      '    for (const order of this.orders) {', // 5
+      '      if (order === total) {', // 6
+      ...steps, // 7 to 66
+      '      }', // 67
+      '    }', // 68
+      '    return total;', // 69
+      '  }', // 70
+      '}', // 71
+      ...Array.from({ length: 80 }, (_, n) => `export const after${n + 1} = ${n + 1};`),
+      '',
+    ].join('\n');
+    const names = Array.from({ length: 40 }, (_, n) => `argument${n + 1}: number`).join(', ');
+    const wide = [`export function wide(${names}) {`, ...steps, '}', ''].join('\n');
+    const shop = withFiles(await project(), { 'src/orders.ts': code, 'src/wide.ts': wide });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile('src/orders.ts');
+    const keyword = app.editor.locator('span', { hasText: /^export$/ }).first();
+    await expect(keyword).toBeVisible();
+    const colourOf = (span: Locator) => span.evaluate((element) => getComputedStyle(element).color);
+    const keywordColour = await colourOf(keyword);
+
+    const scroller = app.page.locator('.editor .cm-scroller');
+    const rows = app.page.locator('.editor .cm-pinned-line');
+    const pinned = app.page.locator('.editor .cm-pinned-line .cm-pinned-code');
+    const numbers = app.page.locator('.editor .cm-pinned-line .cm-pinned-number');
+    const frame = app.page.locator('.editor .cm-pinned-rows');
+    const lineHeight = (await codeLine(app, 1).boundingBox())!.height;
+    /** Scrolls so that the line with this number is the first on screen, with `into` pixels of it scrolled away. */
+    const scrollTo = (number: number, into = 0) =>
+      scroller.evaluate((element, top) => element.scrollTo({ top }), 10 + (number - 1) * lineHeight + into);
+    /** How far under the top of the editor something begins. No number while it is being drawn anew. */
+    const under = async (what: Locator) => {
+      const [box, top] = [await what.boundingBox(), await scroller.boundingBox()];
+      return box && top ? box.y - top.y : Number.NaN;
+    };
+    const pinnedBottom = async () => (await frame.boundingBox())?.height ?? Number.NaN;
+    /** Waits until something begins under the pinned lines, where it can be seen. */
+    const inSightUnderPinned = (what: Locator) =>
+      expect.poll(async () => (await under(what)) - (await pinnedBottom())).toBeGreaterThanOrEqual(-1);
+
+    // At the top of the file every first line is in sight: nothing is pinned.
+    await expect(rows).toHaveCount(0);
+
+    // Deep inside the method: the class, the method, the loop and the condition, outermost first, each a line of code.
+    await scrollTo(30);
+    await expect(pinned).toHaveText([
+      'export class Orders {',
+      'add(total: number): number {',
+      'for (const order of this.orders) {',
+      'if (order === total) {',
+    ]);
+    await expect(numbers).toHaveText(['1', '4', '5', '6']);
+    expect(await pinned.nth(1).evaluate((row) => row.textContent)).toBe('  add(total: number): number {');
+    expect(await colourOf(pinned.first().locator('span', { hasText: /^export$/ }))).toBe(keywordColour);
+    // They stand at the very top, one line each, with their numbers under the numbers of the lines.
+    await expect.poll(async () => Math.abs(await under(frame))).toBeLessThan(1);
+    await expect.poll(async () => Math.abs((await pinnedBottom()) - 4 * lineHeight)).toBeLessThan(1);
+    const realNumber = (await app.page.locator('.editor .cm-lineNumbers .cm-gutterElement').last().boundingBox())!;
+    const pinnedNumber = (await numbers.first().boundingBox())!;
+    expect(Math.abs(realNumber.x + realNumber.width - (pinnedNumber.x + pinnedNumber.width))).toBeLessThan(1);
+    // A copy for the eyes: a screen reader is given the lines once, in the code.
+    await expect(app.page.locator('.editor .cm-pinned')).toHaveAttribute('aria-hidden', 'true');
+
+    // The end of a block pushes its line out: the condition ends on line 67, and its row gives way to it.
+    await scrollTo(64, lineHeight / 2);
+    await expect(rows).toHaveCount(4);
+    await expect.poll(async () => Math.abs((await under(rows.nth(3))) - 2.5 * lineHeight)).toBeLessThan(1.5);
+    await scrollTo(65, lineHeight / 2 + 2);
+    await expect(pinned).toHaveText([
+      'export class Orders {',
+      'add(total: number): number {',
+      'for (const order of this.orders) {',
+    ]);
+    // Past the class nothing is pinned.
+    await scrollTo(90);
+    await expect(rows).toHaveCount(0);
+
+    // A press on a pinned line goes to the line: the caret is on it, and it is in sight under what is still pinned.
+    await scrollTo(30);
+    await expect(rows).toHaveCount(4);
+    await rows.nth(1).click();
+    await expect(statusPlace(app)).toHaveText('Line 4, column 1');
+    await expect(app.editor).toBeFocused();
+    await expect(pinned).toHaveText(['export class Orders {']);
+    const method = app.editor.locator('.cm-line', { hasText: 'add(total: number): number {' });
+    await expect(method).toBeInViewport();
+    await inSightUnderPinned(method);
+
+    // A search from far below finds a line inside the method: the match is in sight, under the four pinned lines.
+    await scroller.evaluate((element) => element.scrollTo({ top: element.scrollHeight }));
+    await expect(rows).toHaveCount(0);
+    await app.page.keyboard.press('ControlOrMeta+f');
+    const find = app.page.getByRole('textbox', { name: 'Find' });
+    await find.pressSequentially("'step 30'");
+    await find.press('Enter');
+    const match = app.editor.locator('.cm-searchMatch-selected');
+    await expect(match).toBeInViewport();
+    await expect(rows).toHaveCount(4);
+    await inSightUnderPinned(match);
+    await find.press('Escape');
+    // The caret walks up under the pinned lines and stays in sight. The first press only lets go of the match.
+    for (let press = 0; press < 7; press++) await app.page.keyboard.press('ArrowUp');
+    await expect(statusPlace(app)).toHaveText(/^Line 30, column \d+$/);
+    const caretLine = app.editor.locator('.cm-activeLine');
+    await expect(caretLine).toHaveText("log('step 24');");
+    await inSightUnderPinned(caretLine);
+
+    // A folded block is one line already and is not pinned: the class and the method around it are.
+    await scrollTo(1);
+    await expect(rows).toHaveCount(0);
+    await expect(codeLine(app, 5)).toHaveText('    for (const order of this.orders) {');
+    await pressFoldArrow(app, 5);
+    await expect(folded(app)).toHaveText('⋯ 63 lines');
+    await scrollTo(5, 5);
+    await expect(pinned).toHaveText(['export class Orders {', 'add(total: number): number {']);
+    await scrollTo(1);
+    await expect(rows).toHaveCount(0);
+    await folded(app).click();
+    await expect(folded(app)).toHaveCount(0);
+
+    // Settings: fewer lines keep the innermost; turned off, the editor is as it was before; on again, they are back.
+    await scrollTo(30);
+    await expect(rows).toHaveCount(4);
+    await core.request('settings.set', { pinnedMost: 2 });
+    await expect(pinned).toHaveText(['for (const order of this.orders) {', 'if (order === total) {']);
+    await core.request('settings.set', { pinned: false });
+    await expect(app.page.locator('.editor .cm-pinned')).toHaveCount(0);
+    await expect(app.editor.getByText("log('step 30');")).toBeInViewport();
+    await core.request('settings.set', { pinned: true, pinnedMost: 5 });
+    await expect(rows).toHaveCount(4);
+
+    // A first line longer than the editor is wide is cut, not wrapped: its row is one line high.
+    await app.openFile('src/wide.ts');
+    await expect(codeLine(app, 1)).toContainText('export function wide(argument1: number');
+    expect((await codeLine(app, 1).boundingBox())!.height).toBeGreaterThan(lineHeight * 1.5);
+    await scroller.evaluate((element) => element.scrollTo({ top: element.scrollHeight / 2 }));
+    await expect(pinned).toHaveText([/^export function wide\(argument1: number, /]);
+    await expect.poll(async () => Math.abs((await pinnedBottom()) - lineHeight)).toBeLessThan(1);
+    await expect(pinned.first()).toHaveCSS('white-space', 'pre');
+
+    // Two panes of one file have pinned lines of their own, each for where it is scrolled.
+    await app.tab('orders.ts').click();
+    await expect(rows).toHaveCount(4);
+    await app.page.getByRole('button', { name: 'Split to the right' }).click();
+    const left = app.page.getByRole('group', { name: 'Pane 1 of 2' });
+    const right = app.page.getByRole('group', { name: 'Pane 2 of 2' });
+    await expect(right.getByRole('textbox', { name: 'Code' })).toContainText("log('step");
+    await expect(left.locator('.cm-pinned-line')).toHaveCount(4);
+    await right.locator('.cm-scroller').evaluate((element) => element.scrollTo({ top: 0 }));
+    await expect(right.getByRole('textbox', { name: 'Code' })).toContainText('export class Orders {');
+    await expect(right.locator('.cm-pinned-line')).toHaveCount(0);
+    await expect(left.locator('.cm-pinned-line')).toHaveCount(4);
+    await right.locator('.cm-scroller').evaluate((element, top) => element.scrollTo({ top }), 10 + 10 * lineHeight);
+    await expect(right.locator('.cm-pinned-line .cm-pinned-code')).toHaveText([
+      'export class Orders {',
+      'add(total: number): number {',
+      'for (const order of this.orders) {',
+      'if (order === total) {',
+    ]);
+    await left.locator('.cm-scroller').evaluate((element) => element.scrollTo({ top: 0 }));
+    await expect(left.locator('.cm-pinned-line')).toHaveCount(0);
+    await expect(right.locator('.cm-pinned-line')).toHaveCount(4);
+  });
+
+  test('G-39 an abbreviation is the first suggestion and becomes code when it is taken: ! is the skeleton of a page, tags and properties expand, a statement comes with its gaps; nothing is offered in Markdown or inside quotes', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = withFiles(await project(), {
+      'site/index.html': '',
+      'site/list.html': '<body>\n\n</body>\n',
+      'site/site.css': 'a {\n\n}\n',
+      'site/notes.md': '# Notes\n\n',
+      'site/code.ts': "const text = '';\n\n",
+      'site/shop.py': 'class Shop:\n    pass\n',
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    /** The row of an abbreviation in the list: what was typed, and what it becomes. */
+    const row = (typed: string, becomes: string) =>
+      completions(app).first().filter({ hasText: typed }).filter({ hasText: becomes });
+    /** Presses the key that takes a suggestion. The editor ignores a key in the instant the list appears. */
+    const take = async (key: 'Tab' | 'Enter') => {
+      await app.page.waitForTimeout(200);
+      await app.page.keyboard.press(key);
+      await expect(completions(app)).toHaveCount(0);
+    };
+    /** Long enough for a list to open, where none is to open. */
+    const noList = async () => {
+      await app.page.waitForTimeout(400);
+      await expect(completions(app)).toHaveCount(0);
+    };
+
+    // An empty page: ! is offered with what it becomes, and stays a ! until the suggestion is taken.
+    await app.openFile('site/index.html');
+    await expect(app.editor).toHaveAttribute('data-language', 'html');
+    await app.editor.click();
+    await app.page.keyboard.type('!');
+    await expect(row('!', '<!DOCTYPE html> …')).toBeVisible();
+    await expect(completions(app)).toHaveCount(1);
+    expect(await textOf(app, 1)).toBe('!');
+    // What it becomes is shown whole beside the list.
+    await expect(app.page.locator('.cm-abbreviation-whole')).toContainText('<title>Document</title>');
+    await take('Tab');
+    await expect(codeLine(app, 1)).toHaveText('<!DOCTYPE html>');
+    expect(await textOf(app, 2)).toBe('<html lang="en">');
+    expect(await textOf(app, 5)).toBe('  <meta name="viewport" content="width=device-width, initial-scale=1.0">');
+    expect(await textOf(app, 11)).toBe('</html>');
+    // The caret is in the title, on the word to write over; Tab goes on to the body.
+    await expect(statusPlace(app)).toHaveText('Line 6, column 18');
+    await app.page.keyboard.type('Shop');
+    expect(await textOf(app, 6)).toBe('  <title>Shop</title>');
+    await app.page.keyboard.press('Tab');
+    await expect(statusPlace(app)).toHaveText('Line 9, column 3');
+    await app.page.keyboard.type('Open all night');
+    expect(await textOf(app, 9)).toBe('  Open all night');
+
+    // Tags inside one another and a number of them. Escape hides the suggestion, and the text stays as typed.
+    await app.openFile('site/list.html');
+    await expect(app.editor).toHaveAttribute('data-language', 'html');
+    await codeLine(app, 2).click();
+    await app.page.keyboard.type('ul>li*3');
+    await expect(row('ul>li*3', '<ul> …')).toBeVisible();
+    await app.page.keyboard.press('Escape');
+    await expect(completions(app)).toHaveCount(0);
+    expect(await textOf(app, 2)).toBe('ul>li*3');
+    await app.page.keyboard.press('Backspace');
+    await app.page.keyboard.type('2');
+    await expect(row('ul>li*2', '<ul> …')).toBeVisible();
+    await take('Tab');
+    expect([await textOf(app, 2), await textOf(app, 3), await textOf(app, 4), await textOf(app, 5)]).toEqual([
+      '<ul>',
+      '  <li></li>',
+      '  <li></li>',
+      '</ul>',
+    ]);
+    await app.page.keyboard.type('one');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('two');
+    expect([await textOf(app, 3), await textOf(app, 4)]).toEqual(['  <li>one</li>', '  <li>two</li>']);
+    // In the middle of a sentence a word that is also a tag is a word.
+    await app.typeAtEndOf('</ul>', '\nthe main');
+    await noList();
+
+    // Enter chosen in Settings takes an abbreviation as it takes any suggestion: a property in a style sheet.
+    await core.request('settings.set', { acceptWith: 'enter' });
+    await app.openFile('site/site.css');
+    await expect(app.editor).toHaveAttribute('data-language', 'css');
+    await codeLine(app, 2).click();
+    await app.page.keyboard.type('m10');
+    await expect(row('m10', 'margin: 10px;')).toBeVisible();
+    await take('Enter');
+    expect(await textOf(app, 2)).toBe('margin: 10px;');
+    await app.page.keyboard.press('Enter');
+    await app.page.keyboard.type('df');
+    await expect(row('df', 'display: flex;')).toBeVisible();
+    await take('Enter');
+    // The new line stands inside the block, one step in, and the property is written there.
+    expect(await textOf(app, 3)).toBe('  display: flex;');
+    await core.request('settings.set', { acceptWith: 'tab' });
+
+    // Markdown has no abbreviations, and neither has a text in quotes.
+    await app.openFile('site/notes.md');
+    await expect(app.editor).toHaveAttribute('data-language', 'markdown');
+    await codeLine(app, 3).click();
+    await app.page.keyboard.type('ul>li*3');
+    await noList();
+    // Tab does what it does with no list open: it indents the line.
+    await app.page.keyboard.press('Tab');
+    expect(await textOf(app, 3)).toBe('  ul>li*3');
+    await app.openFile('site/code.ts');
+    await expect(app.editor).toHaveAttribute('data-language', 'typescript');
+    await app.typeAtEndOf("const text = '';", '');
+    await app.page.keyboard.press('ArrowLeft');
+    await app.page.keyboard.press('ArrowLeft');
+    await app.page.keyboard.type('clg');
+    await noList();
+    expect(await textOf(app, 1)).toBe("const text = 'clg';");
+    // On a line of its own the same letters are a statement.
+    await codeLine(app, 2).click();
+    await app.page.keyboard.type('clg');
+    await expect(row('clg', 'console.log();')).toBeVisible();
+    await take('Tab');
+    await app.page.keyboard.type('text');
+    expect(await textOf(app, 2)).toBe('console.log(text);');
+
+    // A statement of Python, first in the list before what the language itself suggests for the same letters.
+    await app.openFile('site/shop.py');
+    await expect(app.editor).toHaveAttribute('data-language', 'python');
+    await app.typeAtEndOf('    pass', '\n');
+    await app.page.keyboard.type('def');
+    await expect(row('def', 'def name(): …')).toBeVisible();
+    await expect(completions(app).nth(1)).toBeVisible();
+    await take('Tab');
+    expect([await textOf(app, 3), await textOf(app, 4)]).toEqual(['    def name():', '        pass']);
+    await app.page.keyboard.type('total');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('self');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('return 0');
+    expect([await textOf(app, 3), await textOf(app, 4)]).toEqual(['    def total(self):', '        return 0']);
+
+    // Turned off in Settings, the same letters get what the language suggests and no abbreviation.
+    await core.request('settings.set', { abbreviations: false });
+    await app.page.keyboard.press('Escape');
+    await app.page.keyboard.type('\ndef');
+    await expect(completions(app).first()).toBeVisible();
+    await expect(completions(app).filter({ hasText: 'def name(): …' })).toHaveCount(0);
+    await app.page.keyboard.press('Escape');
+    await app.tab('list.html').click();
+    await app.typeAtEndOf('the main', '\nul>li*3');
+    await noList();
   });
 
   test('G-23 thin lines show how deep each line of code is, and run on through the empty lines of a block', async ({

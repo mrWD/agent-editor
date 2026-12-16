@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EDITING_DEFAULT, readEndings, readRuler, readWidth } from './editing';
+import { EDITING_DEFAULT, readEndings, readPinnedMost, readRuler, readWidth } from './editing';
 
 describe('readWidth', () => {
   it('reads a whole number from 1 to 8', () => {
@@ -31,6 +31,18 @@ describe('readRuler', () => {
     for (const typed of ['0', '19', '401', '80.5', '-80', 'wide', '80 characters']) {
       expect(readRuler(typed)).toBeUndefined();
     }
+  });
+});
+
+describe('readPinnedMost', () => {
+  it('reads a whole number of lines from 1 to 10', () => {
+    expect(readPinnedMost('5')).toBe(5);
+    expect(readPinnedMost(' 1 ')).toBe(1);
+    expect(readPinnedMost('10')).toBe(10);
+  });
+
+  it('takes nothing else for a number of lines', () => {
+    for (const typed of ['', '0', '11', '2.5', '-3', 'many', '3 lines']) expect(readPinnedMost(typed)).toBeNull();
   });
 });
 

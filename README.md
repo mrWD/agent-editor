@@ -1455,6 +1455,48 @@ Typing in the editor:
   ] elsewhere), and Ctrl+Alt+[ and ] for everything at once. A language the
   editor only colours (shell, TOML, Ruby and the like) and plain text fold by
   indentation. Each open file keeps its folds until its tab is closed.
+  Folded lines open by themselves when the caret is put among them, as a
+  search inside the file or a jump to a definition does, and when a
+  suggestion or a fix writes among them. A problem a language server found in
+  folded lines is underlined on the line they are folded into.
+- **Folding the imports.** The imports at the head of a file fold as one
+  block, from the arrow at the first of them: `import datetime` and "⋯ 6
+  lines". The block is every import in a row, with the empty lines and
+  comments in between. What stands before them and is no import is passed
+  over and stays in sight: the line that names the program, the text that
+  describes a Python module, `from __future__`, `"use strict"`, `package`,
+  the guard of a C header. One import alone does not fold, and an import
+  further down, inside a function or under a condition, is no part of the
+  block. Python, JavaScript and TypeScript (`import`, `import type`, a
+  leading `require`), Java, Kotlin, Go, Rust (`use`, `extern crate`), Swift,
+  C and C++ (`#include`); the imports are told by how their lines begin, so
+  it works before the language of the file is loaded and where the editor has
+  no grammar. Settings, "The editor", "Fold imports when a file opens" (off
+  out of the box) opens every file with the block folded. Not there: the
+  imports inside `<script>` of a Vue or Svelte file, and `use` of PHP.
+- **Pinned lines.** Scrolled down a long function, its first line stays
+  pinned above the code, and with it the first lines of what it is inside of
+  and of what is open in it: the class, the function or method, the `if`,
+  `for`, `with` or `try`, outermost first. They look like the code they are:
+  the same colours, the same indentation, their own line numbers, with a thin
+  line and a shadow under them. A line that is longer than the editor is wide
+  is cut, never wrapped. A press on a pinned line goes to that line. A block
+  that ends gives its pinned line a push out of the top instead of making it
+  vanish. Five lines at most out of the box; where code is nested deeper, the
+  innermost stay. The blocks are the stretches that fold: from the grammar of
+  the language where the editor has one, by indentation where it only colours
+  the file; no language server is asked. A signature written over several
+  lines is pinned by its first line. A folded block is one line already and
+  is not pinned. What the editor scrolls to (a match of the search inside the
+  file, a definition, the caret moved by the keys) lands under the pinned
+  lines, not behind them. Every pane has pinned lines of its own. A screen
+  reader is given the lines once, in the code. Settings, "The editor", "Pin
+  the lines the code on screen belongs to": a switch, and how many lines at
+  most (1 to 10); open files follow at once. Not there: the column of who
+  wrote a line and the marks of tests are empty beside a pinned line, the
+  headings of a Markdown file are not pinned, and a block whose first line
+  the editor has not read yet (a jump far into a very long file) is pinned a
+  moment later.
 - **Indentation.** Settings, "The editor": how wide and with what (spaces or
   tabs) all files are indented, and rules for the file endings they name, which
   are added, changed and removed there. Out of the box: four spaces; two for
@@ -1483,6 +1525,33 @@ Typing in the editor:
   the first letters of its words ("tryca", "trfin", "trcfin"), is written
   out with the indentation of the file, and Tab goes from one of its gaps to
   the next.
+- **Abbreviations.** A few letters are taken for a whole piece of code. In an
+  HTML file `!` is the skeleton of a page, with the caret on the title and
+  Tab going on to the body; `div.card>h2+p` is tags inside and beside one
+  another, `ul>li*3` a list of three, `a[href]` and `input:email` tags with
+  their attributes, `lorem10` ten words of filler text. In a block of a
+  style sheet (CSS, SCSS, Less, and `<style>` in a page) `m10` is
+  `margin: 10px;` and `df` is `display: flex;`. These are Emmet's
+  abbreviations, expanded by the Emmet library, which is fetched when the
+  first one is typed (72 kB, 26 kB as it is sent). They also work in the
+  text between the tags of JSX and TSX, where `class` is written
+  `className`, and in the template of a Vue or Svelte file. A statement has
+  its letters too, typed on a line of its own: in Python `def`, `class`,
+  `ifmain`, `for`, `with`, `async def` (or `adef`); in JavaScript and
+  TypeScript `fn`, `afn`, `imp`, `clg`, `forof` (or `for of`) and `switch`.
+  Nothing expands by itself: what was typed stays as typed, and the
+  abbreviation is the first row of the list of suggestions, with what it
+  becomes in the row and the whole of it beside the list. It is taken with
+  the key that takes any suggestion (Tab, or Enter if Settings say so),
+  before what a language server suggests for the same letters; Escape hides
+  it. It is offered only where it can be meant: tags at the start of a line
+  or right after a tag, and only for names that are tags (so `index.html` in
+  a sentence is left alone); properties where a property can stand; never in
+  Markdown, in a text in quotes or in a comment. Settings, "The editor",
+  "Offer abbreviations" turns them off. Not there: abbreviations of your own
+  (in Settings or in a file of the project), a skeleton for a new empty file
+  (`Dockerfile`, a workflow), and tags in templates of Django, Jinja and ERB
+  unless the file ends in `.html`.
 - **The note over a name.** With a language server, the pointer over a name
   shows what the server knows about it, under the name, with the code in it
   in the colours of the editor. Below that it says where the name is

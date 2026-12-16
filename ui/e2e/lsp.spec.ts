@@ -705,6 +705,30 @@ test.describe('Language servers: the practice server in place of the TypeScript 
     await expect(app.tab('config.ts')).toHaveAttribute('aria-selected', 'true');
     await expect(app.page.getByText('Line 1, column 14', { exact: true })).toBeVisible();
   });
+
+  test('LS-26 an abbreviation is offered beside a language server, as the first row, and taken', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile(APP_FILE);
+    await expect(serverNote(app, SERVER_ON)).toBeVisible();
+    await expect(app.editor.locator('span', { hasText: /^export$/ }).first()).toBeVisible();
+
+    // The server knows nothing that fits these letters; the abbreviation is there all the same.
+    await app.typeAtEndOf('const orders: Order[] = [];', '\nclg');
+    await expect(completions(app).first()).toContainText('console.log();');
+    await takeFirstCompletion(app);
+    await expect(line(app, 7)).toHaveText('console.log();');
+    await app.page.keyboard.type('orders');
+    await expect(line(app, 7)).toHaveText('console.log(orders);');
+    // What the server offers is still offered for letters of its own.
+    await app.page.keyboard.press('End');
+    await app.page.keyboard.type('\npra');
+    await expect(completions(app).first()).toContainText('practiceAlpha');
+  });
 });
 
 /** Where the environment of a project keeps what is installed in it. */

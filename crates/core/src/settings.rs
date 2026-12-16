@@ -9,7 +9,9 @@
 //! - whether the computer is kept awake while an agent works (see `awake`);
 //! - the editor: whether a new project starts with formatting on save,
 //!   whether a correction of an agent's line offers to make a rule of it,
-//!   which key takes a suggestion and how files are indented (see `editing`).
+//!   which key takes a suggestion, how files are indented, whether a file
+//!   opens with its imports folded, what is pinned above the code and
+//!   whether abbreviations are offered (see `editing`).
 //!
 //! Formatting on save is a start, not a rule: each project has its own switch,
 //! and a project that exists already keeps what it has. The offer of a rule is
@@ -18,7 +20,10 @@
 
 use crate::acp::{Connection, RpcError};
 use crate::agents::{AgentDef, Registry, Speaks, find_program};
-use crate::editing::{ACCEPT_WITH, AcceptWith, INDENT, Indent, RULER, kept_ruler, read_ruler, ruler_word};
+use crate::editing::{
+    ABBREVIATIONS, ACCEPT_WITH, AcceptWith, FOLD_IMPORTS, INDENT, Indent, PINNED, PINNED_MOST, RULER, kept_pinned_most,
+    kept_ruler, off_unless_kept, on_unless_kept, read_pinned_most, read_ruler, read_switch, ruler_word,
+};
 use crate::store::Store;
 use crate::tasks::Manager;
 use anyhow::{Result, anyhow, bail};
@@ -562,14 +567,21 @@ impl Manager {
     }
 
     /// What the user chose for typing in the editor: the key that takes a suggestion, the indentation,
-    /// and after how many characters the line for the longest line stands (`null`: there is none).
+    /// after how many characters the line for the longest line stands (`null`: there is none),
+    /// whether a file opens with its imports folded, and whether the first lines of the blocks
+    /// around the top of the screen are pinned above the code, and how many at most, and
+    /// whether abbreviations are offered among the suggestions.
     /// The interface applies it to the files that are open.
     pub fn editing(&self) -> Value {
         let kept = |key: &str| self.store().setting(key).ok().flatten();
         json!({
             "acceptWith": AcceptWith::kept(kept(ACCEPT_WITH).as_deref()).word(),
             "indent": Indent::kept(kept(INDENT).as_deref()),
-            "ruler": kept_ruler(kept(RULER).as_deref())
+            "ruler": kept_ruler(kept(RULER).as_deref()),
+            "foldImports": off_unless_kept(kept(FOLD_IMPORTS).as_deref()),
+            "pinned": on_unless_kept(kept(PINNED).as_deref()),
+            "pinnedMost": kept_pinned_most(kept(PINNED_MOST).as_deref()),
+            "abbreviations": on_unless_kept(kept(ABBREVIATIONS).as_deref())
         })
     }
 
@@ -625,6 +637,16 @@ impl Manager {
                     self.store().set_setting(INDENT, Some(&serde_json::to_string(&Indent::read(value)?)?))?;
                 }
                 "ruler" => self.store().set_setting(RULER, Some(&ruler_word(read_ruler(value)?)))?,
+                "foldImports" => {
+                    self.store().set_setting(FOLD_IMPORTS, read_switch(name, value)?.then_some("on"))?;
+                }
+                "pinned" => self.store().set_setting(PINNED, (!read_switch(name, value)?).then_some("off"))?,
+                "abbreviations" => {
+                    self.store().set_setting(ABBREVIATIONS, (!read_switch(name, value)?).then_some("off"))?;
+                }
+                "pinnedMost" => {
+                    self.store().set_setting(PINNED_MOST, Some(&read_pinned_most(value)?.to_string()))?;
+                }
                 other => bail!("There is no setting called {other}"),
             }
         }
