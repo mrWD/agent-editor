@@ -34,6 +34,8 @@ pub mod dom;
 pub mod fetch;
 pub mod findings;
 pub mod page;
+pub mod robots;
+pub mod sitemap;
 pub mod source;
 pub mod without;
 
