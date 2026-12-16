@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { AGENT_BINARY } from './support/core';
+import { writePythonEnv } from './support/standins';
 import { APP_FILE, expect, readIn, test, unique, type App, type Project } from './support/fixtures';
 
 /**
@@ -706,6 +707,41 @@ test.describe('Language servers: the practice server in place of the TypeScript 
   });
 });
 
+/** Where the environment of a project keeps what is installed in it. */
+const PACKAGES = 'venv/lib/python3.12/site-packages';
+
+/**
+ * A project on FastAPI, as far as the names go: an environment (out of git, as environments are)
+ * that holds a FastAPI cut down to a few modules and the Starlette it passes names on from, a
+ * package of the project's own, and a `main.py` that imports `FastAPI` and nothing else.
+ */
+async function fastApiProject(project: () => Promise<Project>, main: string): Promise<Project> {
+  const shop = await project();
+  shop.write('.gitignore', 'node_modules/\nignored.log\nvenv/\n');
+  shop.write('main.py', main);
+  shop.write('app/__init__.py', '');
+  shop.write('app/models.py', 'class Order: ...\n');
+  shop.git(['add', '.']);
+  shop.git(['commit', '-q', '-m', 'The app']);
+  writePythonEnv(shop.dir);
+  const installed: Record<string, string> = {
+    'fastapi/__init__.py':
+      'from .applications import FastAPI as FastAPI\nfrom .routing import APIRouter as APIRouter\n',
+    'fastapi/applications.py': 'class FastAPI: ...\n',
+    'fastapi/routing.py': 'class APIRoute: ...\n\n\nclass APIRouter: ...\n\n\nclass _APIRouteLike: ...\n',
+    'fastapi/staticfiles.py': 'from starlette.staticfiles import StaticFiles as StaticFiles  # noqa\n',
+    // A private module: what it holds is nobody's to import.
+    'fastapi/_compat.py': 'class StaticFilesCompat: ...\n',
+    'starlette/__init__.py': '',
+    'starlette/staticfiles.py': 'class StaticFiles: ...\n',
+  };
+  for (const [file, text] of Object.entries(installed)) shop.write(`${PACKAGES}/${file}`, text);
+  return shop;
+}
+
+/** The suggestions that bring an import along. */
+const imports = (app: App) => completions(app).filter({ hasText: 'Auto-import from' });
+
 test.describe('Language servers: the practice server in place of the Python one', () => {
   test.use({ practiceLspForPy: true });
 
@@ -799,5 +835,146 @@ test.describe('Language servers: the practice server in place of the Python one'
     await app.page.keyboard.press('ControlOrMeta+End');
     await app.page.keyboard.type('\npyt');
     await expect(completions(app).filter({ hasText: 'Auto-import' }).filter({ hasText: 'pytest' })).toHaveCount(0);
+  });
+
+  test('LS-24 a name of an installed package that the file does not import yet is offered with its module, and taking it writes the import', async ({
+    app,
+    project,
+  }) => {
+    const shop = await fastApiProject(project, 'from fastapi import FastAPI\n\napp = FastAPI()\n');
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the app'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    await app.openFile('main.py');
+    await expect(app.page.locator('.tabs .lsp-state')).toHaveText('Language server on · venv', { timeout: 15_000 });
+    /** Takes a suggestion with the pointer. The editor ignores a press that comes in the instant the list appears. */
+    const take = async (row: ReturnType<typeof imports>) => {
+      await app.page.waitForTimeout(250);
+      await row.click();
+    };
+
+    // The server knows nothing of the name: no file imports its module. The editor offers it, once, from the
+    // package the project uses: not from Starlette, which defines it, and not from a private module.
+    await app.typeAtEndOf('app = FastAPI()', '\nfiles = StaticFi');
+    await expect(imports(app)).toHaveText([/^StaticFiles\s*Auto-import from fastapi\.staticfiles$/]);
+    await take(imports(app));
+    // The name where it was typed, and its import on a line of its own under the import the file had.
+    await expect(line(app, 2)).toHaveText('from fastapi.staticfiles import StaticFiles');
+    await expect(line(app, 5)).toHaveText('files = StaticFiles');
+    // One step back takes both away.
+    await app.page.keyboard.press('ControlOrMeta+z');
+    await expect(line(app, 2)).toHaveText('');
+    await expect(line(app, 4)).toHaveText('files = StaticFi');
+    await app.page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect(line(app, 5)).toHaveText('files = StaticFiles');
+
+    // A name that two modules have is offered once for each, and what the top of the package passes on comes first.
+    await app.page.keyboard.type('\nrouter = APIRou');
+    await expect(imports(app)).toHaveText([
+      /^APIRouter\s*Auto-import from fastapi$/,
+      /^APIRoute\s*Auto-import from fastapi\.routing$/,
+      /^APIRouter\s*Auto-import from fastapi\.routing$/,
+    ]);
+    // Taken from the module the file imports from already, it joins that line.
+    await take(imports(app).first());
+    await expect(line(app, 1)).toHaveText('from fastapi import FastAPI, APIRouter');
+    await expect(line(app, 6)).toHaveText('router = APIRouter');
+    await expect(app.editor.locator('.cm-line', { hasText: /^from fastapi import/ })).toHaveCount(1);
+
+    // The project's own modules are listed too.
+    await app.page.keyboard.type('\norder = Ord');
+    await expect(imports(app)).toHaveText([/^Order\s*Auto-import from app\.models$/]);
+    await take(imports(app));
+    await expect(line(app, 3)).toHaveText('from app.models import Order');
+
+    // A name the file imports now is not offered a second time, from any module: its neighbour still is.
+    await app.page.keyboard.type('\nroute = APIRou');
+    await expect(imports(app)).toHaveText([/^APIRoute\s*Auto-import from fastapi\.routing$/]);
+    await app.page.keyboard.press('Escape');
+    await app.page.keyboard.type('te');
+
+    // `pip install orders`, outside the editor, while the file is open: its names are offered without a restart.
+    shop.write(`${PACKAGES}/orders-1.0.dist-info/REQUESTED`, '');
+    shop.write(`${PACKAGES}/orders/__init__.py`, 'class Invoice: ...\n');
+    await app.page.keyboard.type('\nbill = Invoi');
+    const later = imports(app).filter({ hasText: 'Invoice' });
+    await expect(async () => {
+      // The list is asked for with a letter that is typed, so the last one is typed again.
+      await app.page.keyboard.press('Backspace');
+      await app.page.keyboard.type('i');
+      await expect(later).toHaveText(/^Invoice\s*Auto-import from orders$/, { timeout: 1000 });
+    }).toPass({ timeout: 30_000 });
+    await take(later);
+
+    await app.saveWithKeyboard();
+    expect(readIn(folder, 'main.py')).toBe(
+      [
+        'from fastapi import FastAPI, APIRouter',
+        'from fastapi.staticfiles import StaticFiles',
+        'from app.models import Order',
+        'from orders import Invoice',
+        '',
+        'app = FastAPI()',
+        'files = StaticFiles',
+        'router = APIRouter',
+        'order = Order',
+        'route = APIRoute',
+        'bill = Invoice',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  test('LS-25 a name the server calls unknown has a fix that imports it, one for each module that has the name', async ({
+    app,
+    project,
+  }) => {
+    const shop = await fastApiProject(
+      project,
+      'from fastapi import FastAPI\nimport nowhere\n\napp = FastAPI()\napp.mount("/static", StaticFiles(directory="static"))\nrouter = APIRouter()\n',
+    );
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the app'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    await app.openFile('main.py');
+    await expect(app.page.locator('.tabs .lsp-state')).toHaveText('Language server on · venv', { timeout: 15_000 });
+    await expect(underlines(app)).toHaveText(['nowhere', 'StaticFiles', 'APIRouter']);
+    const fix = (name: string) => app.page.locator('.cm-tooltip').getByRole('button', { name, exact: true });
+
+    // The popup of the unknown name offers to import it from the package the project uses, and from nowhere else.
+    await underlines(app).nth(1).hover();
+    const popup = app.page.locator('.cm-tooltip', { hasText: '"StaticFiles" is not defined' });
+    await expect(fix('Import StaticFiles from fastapi.staticfiles')).toBeVisible();
+    await expect(popup.getByRole('button')).toHaveCount(1);
+    await fix('Import StaticFiles from fastapi.staticfiles').click();
+    await expect(line(app, 3)).toHaveText('from fastapi.staticfiles import StaticFiles');
+    await expect(underlines(app)).toHaveText(['nowhere', 'APIRouter']);
+    await expect(popup).toBeHidden();
+
+    // From the keyboard: a name two modules have has two fixes, and the first joins the import the file has.
+    const menu = app.page.getByRole('dialog', { name: 'Quick fixes for the problem at the caret' });
+    await underlines(app).nth(1).click();
+    await app.page.keyboard.press('ControlOrMeta+.');
+    await expect(menu.getByRole('button')).toHaveText([
+      'Import APIRouter from fastapi',
+      'Import APIRouter from fastapi.routing',
+    ]);
+    await expect(menu.getByRole('button').first()).toBeFocused();
+    await app.page.keyboard.press('Enter');
+    await expect(line(app, 1)).toHaveText('from fastapi import FastAPI, APIRouter');
+    await expect(underlines(app)).toHaveText(['nowhere']);
+    await expect(app.editor).toBeFocused();
+
+    // A problem that is no unknown name has no such fix.
+    await underlines(app).click();
+    await app.page.keyboard.press('ControlOrMeta+.');
+    await expect(menu).toContainText('Import "nowhere" could not be resolved');
+    await expect(menu).toContainText('No quick fix is known for this problem.');
+    await app.page.keyboard.press('Escape');
+
+    await app.saveWithKeyboard();
+    expect(readIn(folder, 'main.py')).toBe(
+      'from fastapi import FastAPI, APIRouter\nimport nowhere\nfrom fastapi.staticfiles import StaticFiles\n\napp = FastAPI()\napp.mount("/static", StaticFiles(directory="static"))\nrouter = APIRouter()\n',
+    );
   });
 });

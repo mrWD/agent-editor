@@ -240,7 +240,7 @@ fn shown_name(place: &Path, folder: &Path) -> String {
 
 /// The folders an environment keeps its packages in: `Lib/site-packages` on Windows,
 /// `lib/python3.12/site-packages` everywhere else.
-fn packages_folders(folder: &Path) -> Vec<PathBuf> {
+pub(super) fn packages_folders(folder: &Path) -> Vec<PathBuf> {
     let mut found = vec![folder.join("Lib").join("site-packages")];
     if let Ok(entries) = std::fs::read_dir(folder.join("lib")) {
         for entry in entries.flatten() {
@@ -316,7 +316,7 @@ const STANDARD: &[&str] = &[
 ];
 
 /// Whether a name can stand after `import`: letters, digits and underscores, not starting with a digit.
-fn importable(name: &str) -> bool {
+pub(super) fn importable(name: &str) -> bool {
     let mut letters = name.chars();
     letters.next().is_some_and(|first| first.is_alphabetic() || first == '_')
         && letters.all(|letter| letter.is_alphanumeric() || letter == '_')
@@ -324,7 +324,7 @@ fn importable(name: &str) -> bool {
 
 /// The modules one folder offers to `import`: its packages (folders with Python in them) and its
 /// single-file modules. Names that begin with an underscore are someone's own business.
-fn modules_in(folder: &Path, found: &mut std::collections::BTreeSet<String>) {
+pub(super) fn modules_in(folder: &Path, found: &mut std::collections::BTreeSet<String>) {
     let Ok(entries) = std::fs::read_dir(folder) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
