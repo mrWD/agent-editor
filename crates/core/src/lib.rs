@@ -71,6 +71,7 @@ pub mod tools;
 pub mod toolservers;
 pub mod unsaved;
 pub mod usage;
+pub mod vitals;
 pub mod watch;
 
 pub use notify::Notice;
