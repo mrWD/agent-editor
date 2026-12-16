@@ -3,8 +3,9 @@
 // It runs inside the app's page, which the interface cannot touch from outside,
 // and does three things when the interface asks: shows the page in a light or a
 // dark theme, lets the user pick an element, and lets the user draw on the page.
-// It also notes what the page asks its services for, to say so when asked, and
-// writes the page out as it stands, for the checks a search robot would make.
+// It also notes what the page asks its services for, to say so when asked,
+// writes the page out as it stands, for the checks a search robot would make,
+// and finds the elements a measurement of the page's speed named.
 // It talks to the interface in messages between windows and to nobody else.
 //
 // Plain JavaScript without anything newer than every current browser engine
@@ -22,6 +23,8 @@
   var FROM_PAGE = 'ae-preview-page';
   var BLUE = '#1F6FEB';
   var RED = '#D1242F';
+  var PURPLE = '#8250DF';
+  var ORANGE = '#BC4C00';
 
   // ---------- talking to the interface ----------
 
@@ -93,6 +96,10 @@
       case 'standing':
         // Asked to check the page the way a search robot reads it: see "the page as it stands".
         tellStanding(message.id, message.wait);
+        break;
+      case 'speed':
+        // What a measurement of the page's speed named: found here, and outlined when asked.
+        setSpeed(message.id, message.marks || [], message.show === true);
         break;
     }
   }
@@ -1150,6 +1157,7 @@
       .appendChild(make('ink', fill + ' overflow: visible; pointer-events: none;', 'svg'))
       .appendChild(make('strokes', '', 'g'));
     overlay.appendChild(make('badges', 'position: fixed; left: 0; top: 0; pointer-events: none;'));
+    overlay.appendChild(make('speed', 'position: fixed; left: 0; top: 0; pointer-events: none;'));
     overlay.appendChild(make('mark', box));
     overlay.appendChild(make('mark-label', label + ' background: ' + BLUE + ';'));
     overlay.appendChild(make('hover', box + ' outline: 2px solid ' + BLUE + '; background: rgba(31, 111, 235, 0.10);'));
@@ -1168,7 +1176,7 @@
   /** A page that draws its whole document anew can drop our layer with the rest. It is put back. */
   function keepOverlay() {
     if (!overlayHost || overlayHost.isConnected || !document.documentElement) return;
-    if (tool === 'none' && !markSpec && !ink.length) return;
+    if (tool === 'none' && !markSpec && !ink.length && !(speedShown && speedMarks.length)) return;
     document.documentElement.appendChild(overlayHost);
   }
 
@@ -1300,11 +1308,108 @@
     place(parts.mark, parts['mark-label'], el);
   }
 
+  // ---------- what a measurement of the page's speed named ----------
+  //
+  // The speed of a page is measured in a browser of its own (the frames of the Preview cannot
+  // give those numbers in every engine), which names the elements it is about by a selector made
+  // as `selectorOf` makes one. Here they are looked for in this frame: to say where each was
+  // written, as for a picked element, and to outline them when the user asks to see them.
+
+  /** The elements to show: `{ selector, kind, label }`, with `kind` 'largest' or 'moved'. */
+  var speedMarks = [];
+  var speedShown = false;
+  var MOST_SPEED = 12;
+
+  function speedElement(mark) {
+    try {
+      return document.querySelector(mark.selector);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  /** The number of the question the interface asked last, to answer under; and what it was last told. */
+  var speedAsked = null;
+  var speedTold = '';
+
+  function setSpeed(id, marks, show) {
+    speedMarks = marks
+      .filter(function (mark) {
+        return mark && typeof mark.selector === 'string' && mark.selector;
+      })
+      .slice(0, MOST_SPEED);
+    speedShown = show;
+    speedAsked = id;
+    if (speedShown && speedMarks.length) ensureOverlay();
+    drawSpeed();
+    tellSpeed(true);
+  }
+
+  /**
+   * Says which of the named elements this page has, and where each was written. Said when asked,
+   * and again whenever the answer changes: a page is asked as soon as its script runs, which is
+   * before it has drawn anything, and an app that builds itself in the browser adds its elements later still.
+   */
+  function tellSpeed(asked) {
+    if (speedAsked === null) return;
+    var elements = speedMarks.map(speedElement);
+    var has = elements
+      .map(function (el) {
+        return el ? '1' : '0';
+      })
+      .join('');
+    if (!asked && has === speedTold) return;
+    speedTold = has;
+    var found = speedMarks.map(function (mark, index) {
+      var el = elements[index];
+      return { selector: mark.selector, found: Boolean(el), element: el ? describe(el) : null };
+    });
+    say('speed', { id: speedAsked, found: found });
+  }
+
+  /** Outlines the named elements, each with what it is in words: a colour alone says nothing to some. */
+  function drawSpeed() {
+    if (!overlayHost) return;
+    var layer = parts.speed;
+    var wanted = speedShown ? speedMarks : [];
+    // Two parts for each mark, a box and its label, made once and moved after that.
+    while (layer.childNodes.length > wanted.length * 2) layer.removeChild(layer.lastChild);
+    while (layer.childNodes.length < wanted.length * 2) {
+      var part = document.createElement('div');
+      var isLabel = layer.childNodes.length % 2 === 1;
+      part.style.cssText = isLabel
+        ? 'position: fixed; display: none; padding: 2px 8px; border-radius: 4px; color: #fff; white-space: nowrap; ' +
+          'font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; max-width: 90vw; overflow: hidden; ' +
+          'text-overflow: ellipsis; pointer-events: none;'
+        : 'position: fixed; display: none; box-sizing: border-box; pointer-events: none;';
+      layer.appendChild(part);
+    }
+    wanted.forEach(function (mark, index) {
+      var box = layer.childNodes[index * 2];
+      var label = layer.childNodes[index * 2 + 1];
+      var el = speedElement(mark);
+      if (!el) {
+        box.style.display = 'none';
+        label.style.display = 'none';
+        return;
+      }
+      var colour = mark.kind === 'largest' ? PURPLE : ORANGE;
+      box.setAttribute('data-speed', mark.kind === 'largest' ? 'largest' : 'moved');
+      // The largest thing: a solid line. What moved: a dashed one.
+      box.style.outline = '3px ' + (mark.kind === 'largest' ? 'solid ' : 'dashed ') + colour;
+      box.style.outlineOffset = '2px';
+      label.style.background = colour;
+      label.textContent = String(mark.label || '').slice(0, 80);
+      place(box, label, el);
+    });
+  }
+
   // The page scrolls, grows and changes under the marks; they follow.
   window.addEventListener(
     'scroll',
     function () {
       drawMark(false);
+      drawSpeed();
       placeInk();
       clearHover();
     },
@@ -1312,11 +1417,14 @@
   );
   window.addEventListener('resize', function () {
     drawMark(false);
+    drawSpeed();
     placeInk();
   });
   setInterval(function () {
     keepOverlay();
     drawMark(false);
+    drawSpeed();
+    tellSpeed(false);
   }, 400);
 
   window.addEventListener(

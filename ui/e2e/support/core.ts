@@ -133,6 +133,10 @@ export class Core {
       // looked at five times a second: an overload that would take half a minute takes two seconds.
       AE_LOAD_STAND_IN: path.join(this.root, 'load.json'),
       AE_LOAD_EVERY_MS: '200',
+      // The speed of a page is whatever a test writes into this file, as loads a browser would have made:
+      // a browser that is talked to while a page loads cannot be stood in for by a script. With no file
+      // there, a measurement fails as one does whose browser will not start.
+      AE_VITALS_STAND_IN: path.join(this.root, 'vitals.json'),
       GIT_CONFIG_GLOBAL: gitConfig,
       GIT_CONFIG_NOSYSTEM: '1',
       NPM_CONFIG_UPDATE_NOTIFIER: 'false',
