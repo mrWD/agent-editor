@@ -408,6 +408,61 @@ impl Facts {
     }
 }
 
+/// The text a reader sees, from the top of the page to its bottom: each stretch with the level
+/// of the heading it is, when it is one. `Facts::blocks` keeps the text of a block together and
+/// so cannot say what stands under what; this breaks a block where another begins inside it,
+/// and every stretch stands where the reader meets it. For what reads a page in order: the
+/// paragraph under a heading, the text put before a model.
+pub fn in_order(dom: &Dom, scripting: bool) -> Vec<(Option<u8>, String)> {
+    enum Step {
+        Enter(Id, bool),
+        /// A block ends: the level that held before it began.
+        Leave(Option<u8>),
+    }
+    let mut out = Vec::new();
+    let Some(body) = dom.body() else { return out };
+    let mut flush = |run: &mut String, level: Option<u8>| {
+        let text = squash(run);
+        if !text.is_empty() {
+            out.push((level, text));
+        }
+        run.clear();
+    };
+    let mut run = String::new();
+    let mut level: Option<u8> = None;
+    let mut stack = vec![Step::Enter(body, false)];
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Leave(before) => {
+                flush(&mut run, level);
+                level = before;
+            }
+            Step::Enter(id, off) => match dom.kind(id) {
+                Kind::Text(text) if !off => run.push_str(text),
+                Kind::Element(element) => {
+                    let name = element.name.as_str();
+                    let silent = !element.html || NOT_TEXT.contains(&name) || (scripting && name == "noscript");
+                    let off = off || silent || is_off(element);
+                    if name == "br" && !off {
+                        run.push(' ');
+                    }
+                    if element.html && !INLINE.contains(&name) {
+                        flush(&mut run, level);
+                        stack.push(Step::Leave(level));
+                        level = heading_level(name).or(level);
+                    }
+                    for child in dom.children(id).iter().rev() {
+                        stack.push(Step::Enter(*child, off));
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+    flush(&mut run, level);
+    out
+}
+
 fn heading_level(name: &str) -> Option<u8> {
     match name.as_bytes() {
         [b'h', level @ b'1'..=b'6'] => Some(level - b'0'),
@@ -626,6 +681,30 @@ mod tests {
         let robot = Facts::read(&Dom::parse(html, false), false);
         assert_eq!(robot.blocks[0].text, "Turn on JavaScript");
         assert!(read(html).blocks.is_empty());
+    }
+
+    #[test]
+    fn the_text_of_a_page_in_the_order_a_reader_meets_it() {
+        let dom = Dom::parse(
+            "<body>Before<div>Shipping <span>is free</span><h2>When does it <em>ship</em>?</h2> today<p>By noon.</p>
+            <p hidden>Hidden</p><script>var no;</script></div><ul><li>One<br>line</li></ul>After</body>",
+            true,
+        );
+        let all = in_order(&dom, true);
+        let read: Vec<(Option<u8>, &str)> = all.iter().map(|(level, text)| (*level, text.as_str())).collect();
+        assert_eq!(
+            read,
+            [
+                (None, "Before"),
+                (None, "Shipping is free"),
+                (Some(2), "When does it ship?"),
+                (None, "today"),
+                (None, "By noon."),
+                (None, "One line"),
+                (None, "After"),
+            ]
+        );
+        assert!(in_order(&Dom::parse("", true), true).is_empty());
     }
 
     #[test]

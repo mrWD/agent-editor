@@ -29,16 +29,23 @@
 //! robot said by `indexing`. Both go by the site's robots.txt (`robots`) and
 //! its sitemap (`sitemap`), read by their standards.
 //!
-//! What comes after builds on this, and is not here: what AI crawlers in
-//! particular are told, and the lines of "Done when". `check` reads one page for any of them; `fetch::page` and
+//! And what an AI search makes of the site (`aisearch`): which crawlers of AI
+//! companies are let in and what the server answers them, the site's llms.txt
+//! (`llms`), and how quotable a page is, rule by rule (`quotable`).
+//!
+//! What comes after builds on this, and is not here: the lines of "Done
+//! when". `check` reads one page for any of them; `fetch::page` and
 //! `page::Facts::read` are the two readings by themselves.
 
+pub mod aisearch;
 pub mod crawl;
 pub mod dom;
 pub mod fetch;
 pub mod findings;
 pub mod indexing;
+pub mod llms;
 pub mod page;
+pub mod quotable;
 pub mod robots;
 pub mod sitemap;
 pub mod source;

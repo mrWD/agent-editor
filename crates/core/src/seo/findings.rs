@@ -619,6 +619,13 @@ fn schema() -> &'static Schema {
     })
 }
 
+/// The type of the table a type is held to: `BlogPosting` is held to what an `Article` must have.
+/// A type the table does not narrow is held to itself.
+pub(super) fn wide_type(kind: &str) -> &str {
+    let kind = plain(kind);
+    schema().like.get(kind).map_or(kind, String::as_str)
+}
+
 /// A name of schema.org without what says it is one: "name" of "schema:name" and of "https://schema.org/name".
 fn plain(name: &str) -> &str {
     let name = name.trim();
