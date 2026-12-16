@@ -104,7 +104,7 @@ async fn one_command_looks_at_the_crawlers_the_files_for_models_and_one_page_and
     let before = asked(&state, "aisearch.get", json!({ "taskId": task_id })).await.unwrap();
     assert_eq!(
         (before["service"].as_str(), before["path"].as_str(), before["crawlers"].as_u64()),
-        (Some(""), Some("/"), Some(14))
+        (Some(""), Some("/"), Some(18))
     );
     assert_eq!(before["result"], Value::Null);
     let refused = asked(&state, "aisearch.check", json!({ "taskId": task_id })).await.unwrap_err().to_string();
@@ -130,7 +130,7 @@ async fn one_command_looks_at_the_crawlers_the_files_for_models_and_one_page_and
     assert_eq!(result["base"]["state"], "none");
 
     let crawlers = &result["crawlers"];
-    assert_eq!(crawlers.as_array().unwrap().len(), 14);
+    assert_eq!(crawlers.as_array().unwrap().len(), 18);
     let turned_away = by(crawlers, "token", "PerplexityBot");
     assert_eq!(
         (turned_away["level"].as_str(), turned_away["purpose"].as_str(), turned_away["goesBy"].as_str()),

@@ -37,7 +37,7 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
     await checks.row('AI search').click();
     const panel = checks.panel('AI search');
     await expect(panel).toContainText('The site was not looked at in this task yet.');
-    await expect(panel).toContainText('for each of the 14 crawlers of AI companies that are known');
+    await expect(panel).toContainText('for each of the 18 crawlers of AI companies that are known');
     expect(served.asked).toEqual([]);
 
     await checks.head.getByRole('button', { name: 'Look at the site', exact: true }).click();
@@ -55,7 +55,7 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
     await expect(groups.nth(0).locator('tr.site-group')).toContainText('AI search');
     await expect(groups.nth(1).locator('tr.site-group')).toContainText('Acting for a person');
     await expect(groups.nth(2).locator('tr.site-group')).toContainText('Training');
-    await expect(crawlers.locator('tbody tr:not(.site-group)')).toHaveCount(14);
+    await expect(crawlers.locator('tbody tr:not(.site-group)')).toHaveCount(18);
 
     // Let in by robots.txt and turned away at the door: the error the table is for.
     const turnedAway = checks.tableRow(crawlers, 'PerplexityBot');

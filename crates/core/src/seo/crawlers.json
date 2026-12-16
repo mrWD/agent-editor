@@ -1,26 +1,26 @@
 {
-  "about": "KEEP THIS CURRENT. The crawlers of AI companies that the block \"AI search\" of Checks knows: the name each looks for itself under in robots.txt (`token`), who runs it (`by`), what it is for (`purpose`: `training` gathers text to train models on, `search` builds the index an AI search answers from, `user` fetches a page when a person asks an assistant about it), and what it calls itself to a server (`userAgent`). New crawlers appear and these change their names and versions several times a year: when one is added, renamed or retired, change it here, not in the code. A server tells a crawler by its token inside the User-Agent, so a version number that is a little behind does no harm; a token that is wrong does. `userAgent` is null for a token that only speaks in robots.txt and fetches nothing under its own name (`fetchedBy` says who fetches for it). `challenges` are the phrases, in small letters, that a page of a firewall shows a visitor it takes for a robot. Last looked through: December 2026.",
+  "about": "KEEP THIS CURRENT. The crawlers of AI companies that the block \"AI search\" of Checks knows: the name each looks for itself under in robots.txt (`token`), who runs it (`by`), what it is for (`purpose`: `training` gathers text to train models on, `search` builds the index an AI search answers from, `user` fetches a page when a person asks an assistant about it), and what it calls itself to a server (`userAgent`). New crawlers appear and these change their names and versions several times a year: when one is added, renamed or retired, change it here, not in the code. A server tells a crawler by its token inside the User-Agent, so a version number that is a little behind does no harm; a token that is wrong does. `userAgent` is null for a token that only speaks in robots.txt and fetches nothing under its own name (`fetchedBy` says who fetches for it). `challenges` are the phrases, in small letters, that a page of a firewall shows a visitor it takes for a robot. Anthropic publishes the names of its crawlers but not what they call themselves to a server, so those three strings come from no page of its own. Amazon prints its strings with a placeholder for the version of Chrome; a real version stands in its place here. Last set against the makers' own pages: 16 December 2026.",
   "crawlers": [
     {
       "token": "GPTBot",
       "by": "OpenAI",
       "purpose": "training",
       "what": "Gathers text that OpenAI's models are trained on.",
-      "userAgent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+      "userAgent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.4; +https://openai.com/gptbot"
     },
     {
       "token": "OAI-SearchBot",
       "by": "OpenAI",
       "purpose": "search",
       "what": "Builds the index ChatGPT's search answers from and links to.",
-      "userAgent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot)"
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36; compatible; OAI-SearchBot/1.4; +https://openai.com/searchbot"
     },
     {
       "token": "ChatGPT-User",
       "by": "OpenAI",
       "purpose": "user",
       "what": "Fetches a page when a person asks ChatGPT about it.",
-      "userAgent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ChatGPT-User/1.0; +https://openai.com/bot)"
+      "userAgent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot"
     },
     {
       "token": "ClaudeBot",
@@ -48,14 +48,14 @@
       "by": "Perplexity",
       "purpose": "search",
       "what": "Builds the index Perplexity answers from and links to.",
-      "userAgent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)"
+      "userAgent": "Mozilla/5.0 (compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)"
     },
     {
       "token": "Perplexity-User",
       "by": "Perplexity",
       "purpose": "user",
       "what": "Fetches a page when a person asks Perplexity about it.",
-      "userAgent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Perplexity-User/1.0; +https://perplexity.ai/perplexity-user)"
+      "userAgent": "Mozilla/5.0 (compatible; Perplexity-User/1.0; +https://perplexity.ai/perplexity-user)"
     },
     {
       "token": "Google-Extended",
@@ -90,16 +90,44 @@
     {
       "token": "Amazonbot",
       "by": "Amazon",
+      "purpose": "training",
+      "what": "Gathers pages Amazon improves its services with and may train its models on.",
+      "userAgent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amazonbot/0.1) Chrome/119.0.6045.214 Safari/537.36"
+    },
+    {
+      "token": "Amzn-SearchBot",
+      "by": "Amazon",
       "purpose": "search",
-      "what": "Builds the index Alexa and Amazon's assistants answer from.",
-      "userAgent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amazonbot/0.1; +https://developer.amazon.com/support/amazonbot) Chrome/119.0.6045.214 Safari/537.36"
+      "what": "Builds the index Alexa and Amazon's search answer from. It gathers nothing for training.",
+      "userAgent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amzn-SearchBot/0.1) Chrome/119.0.6045.214 Safari/537.36"
+    },
+    {
+      "token": "Amzn-User",
+      "by": "Amazon",
+      "purpose": "user",
+      "what": "Fetches a page when a person asks Alexa about it.",
+      "userAgent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amzn-User/0.1) Chrome/119.0.6045.214 Safari/537.36"
     },
     {
       "token": "meta-externalagent",
       "by": "Meta",
       "purpose": "training",
-      "what": "Gathers text that Meta's models are trained on and that Meta AI answers from.",
+      "what": "Gathers text that Meta's models are trained on and that its products index.",
       "userAgent": "meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)"
+    },
+    {
+      "token": "meta-webindexer",
+      "by": "Meta",
+      "purpose": "search",
+      "what": "Builds the index Meta AI's search answers from.",
+      "userAgent": "meta-webindexer/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)"
+    },
+    {
+      "token": "meta-externalfetcher",
+      "by": "Meta",
+      "purpose": "user",
+      "what": "Fetches a page when a person asks Meta AI about it.",
+      "userAgent": "meta-externalfetcher/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)"
     }
   ],
   "challenges": [

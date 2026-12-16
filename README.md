@@ -846,7 +846,7 @@ site** asks no other site and no model.
   **Acting for a person** (they fetch a page when somebody asks about it),
   **Training**. Which crawlers are known, what each is for and what each
   calls itself is a list beside the code
-  (`crates/core/src/seo/crawlers.json`), fourteen today; its first lines
+  (`crates/core/src/seo/crawlers.json`), eighteen today; its first lines
   say that it is to be kept current.
 - **What the page tells AI systems**: `noai`, `noimageai`, `nosnippet` and
   `noindex` in its robots tags and its `X-Robots-Tag` headers, and a tag

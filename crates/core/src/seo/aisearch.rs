@@ -1077,7 +1077,11 @@ mod tests {
                 "CCBot",
                 "Bytespider",
                 "Amazonbot",
-                "meta-externalagent"
+                "Amzn-SearchBot",
+                "Amzn-User",
+                "meta-externalagent",
+                "meta-webindexer",
+                "meta-externalfetcher"
             ]
         );
         assert!(
