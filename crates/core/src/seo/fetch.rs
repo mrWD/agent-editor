@@ -145,7 +145,7 @@ fn is_here(url: &Url, port: u16) -> bool {
 }
 
 /// The part of an address a service is asked for: its path and what follows the question mark.
-fn asked_of(url: &Url) -> String {
+pub fn asked_of(url: &Url) -> String {
     match url.query() {
         Some(query) => format!("{}?{query}", url.path()),
         None => url.path().to_string(),
@@ -169,6 +169,107 @@ fn headers_of(response: &ureq::http::Response<ureq::Body>) -> Vec<(String, Strin
         .iter()
         .map(|(name, value)| (name.as_str().to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned()))
         .collect()
+}
+
+/// What an answer says it is, without what follows the semicolon: "text/html".
+fn kind_of(headers: &[(String, String)]) -> String {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, kind)| kind.split(';').next().unwrap_or_default().trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// One answer of a service to one question, with no redirect followed.
+#[derive(Debug, Clone)]
+pub struct Answer {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    /// What the answer says it is: "text/html".
+    pub kind: String,
+    pub bytes: Vec<u8>,
+    /// The answer was longer than was read.
+    pub cut: bool,
+}
+
+impl Answer {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+    }
+
+    /// Where the answer sends the reader, when it is a redirect that says where.
+    pub fn to(&self) -> Option<&str> {
+        self.header("location").filter(|_| (300..400).contains(&self.status))
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.bytes).into_owned()
+    }
+
+    /// What the answer tells robots in its `X-Robots-Tag` headers.
+    pub fn robots(&self) -> Vec<Directives> {
+        self.headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-robots-tag"))
+            .map(|(_, value)| header_robots(value))
+            .collect()
+    }
+
+    /// Whether what came is a page of HTML that was served as found.
+    pub fn is_page(&self) -> bool {
+        (200..300).contains(&self.status) && matches!(self.kind.as_str(), "text/html" | "application/xhtml+xml")
+    }
+}
+
+/// Asks one service of this computer for its addresses, one at a time, each under the name that
+/// is given, and follows nothing: a walk through a site wants every redirect as an answer of its
+/// own, and the table of AI crawlers wants the same address asked under many names. It keeps its
+/// connection, as a robot that reads a whole site does.
+pub struct Caller {
+    agent: ureq::Agent,
+    target: Target,
+}
+
+impl Caller {
+    pub fn new(target: Target) -> Caller {
+        Caller { agent: agent(PAGE_PATIENCE), target }
+    }
+
+    pub fn target(&self) -> &Target {
+        &self.target
+    }
+
+    /// Asks for `asked`, an address from the service's own top (`/tea?size=2`), and reads at most
+    /// `most` bytes of the answer. An error is a service that did not answer, in words.
+    pub fn ask(&self, asked: &str, user_agent: &str, patience: Duration, most: u64) -> Result<Answer> {
+        // Whatever stands here is asked of this service: an address that does not begin at its top is none of its.
+        if !asked.starts_with('/') {
+            bail!("`{asked}` is not an address of {}.", self.target.authority());
+        }
+        let url = format!("{}{asked}", self.target.origin());
+        let request = self
+            .agent
+            .get(&url)
+            .config()
+            .timeout_global(Some(patience))
+            .build()
+            .header("User-Agent", user_agent)
+            .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8");
+        let mut response = match request.call() {
+            Ok(response) => response,
+            Err(ureq::Error::Timeout(_)) => bail!("no answer in {} seconds", patience.as_secs().max(1)),
+            Err(ureq::Error::Io(_) | ureq::Error::ConnectionFailed) => bail!("nothing answers there"),
+            Err(error) => bail!("{error}"),
+        };
+        let status = response.status().as_u16();
+        let headers = headers_of(&response);
+        let mut bytes = Vec::new();
+        // A body that breaks off is read as far as it came: what was said before it still counts.
+        let _ = response.body_mut().as_reader().take(most + 1).read_to_end(&mut bytes);
+        let cut = bytes.len() as u64 > most;
+        bytes.truncate(most as usize);
+        Ok(Answer { status, kind: kind_of(&headers), headers, bytes, cut })
+    }
 }
 
 /// Asks the task's service for a page under the name of `robot`, and follows the redirects that
@@ -218,11 +319,7 @@ pub fn page(target: &Target, path: &str, robot: Robot) -> Result<Fetched> {
         response.body_mut().as_reader().take(MAX_PAGE + 1).read_to_end(&mut bytes)?;
         let cut = bytes.len() as u64 > MAX_PAGE;
         bytes.truncate(MAX_PAGE as usize);
-        let kind = headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-            .map(|(_, kind)| kind.split(';').next().unwrap_or_default().trim().to_ascii_lowercase())
-            .unwrap_or_default();
+        let kind = kind_of(&headers);
         return Ok(Fetched {
             robot,
             path: asked,
@@ -349,6 +446,16 @@ impl Asker {
             own_left: MOST_OWN,
             outside_left: MOST_OUTSIDE,
             not_asked: Vec::new(),
+        }
+    }
+
+    /// An asker with counts and a wait of its own: a walk through a site has more to ask than one page has.
+    pub fn with(site: Site, outside: bool, most_own: usize, most_outside: usize, patience: Duration) -> Asker {
+        Asker {
+            own_left: most_own,
+            outside_left: most_outside,
+            until: Instant::now() + patience,
+            ..Asker::new(site, outside)
         }
     }
 

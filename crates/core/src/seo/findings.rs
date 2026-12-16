@@ -10,8 +10,8 @@
 //! Two rows of the table need more than one page. "The same title on different
 //! pages" is checked against the other pages of the task that were looked at
 //! (see `Other`). "`noindex` on a page that is in the sitemap" needs the
-//! sitemap, which is read when the whole site is gone through, not here: what
-//! a page tells robots is in `Facts::told` and `Fetched::robots` for that.
+//! sitemap, which is read when the whole site is gone through: that row is a
+//! finding of `indexing` (`sitemap.noindex`), not of a page looked at alone.
 
 use super::dom::Dom;
 use super::fetch::{Asked, Asker, Whose};
@@ -76,7 +76,7 @@ pub struct Finding {
 }
 
 impl Finding {
-    fn new(level: Level, kind: &'static str, text: String) -> Finding {
+    pub(super) fn new(level: Level, kind: &'static str, text: String) -> Finding {
         Finding {
             kind,
             level,
@@ -90,11 +90,11 @@ impl Finding {
         }
     }
 
-    fn error(kind: &'static str, text: String) -> Finding {
+    pub(super) fn error(kind: &'static str, text: String) -> Finding {
         Finding::new(Level::Error, kind, text)
     }
 
-    fn warning(kind: &'static str, text: String) -> Finding {
+    pub(super) fn warning(kind: &'static str, text: String) -> Finding {
         Finding::new(Level::Warning, kind, text)
     }
 
@@ -112,7 +112,7 @@ impl Finding {
         self
     }
 
-    fn about(mut self, subject: impl Into<String>) -> Finding {
+    pub(super) fn about(mut self, subject: impl Into<String>) -> Finding {
         self.subject = subject.into();
         self
     }

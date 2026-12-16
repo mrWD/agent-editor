@@ -396,6 +396,14 @@ fn settings_key(task_id: &str) -> String {
     format!("task.{task_id}.preview")
 }
 
+/// The app the Preview of a task was last told to show, when it was told: `localhost:3000`.
+/// For what looks at the site of a task while its Preview is not open.
+pub(crate) fn kept_target(manager: &Manager, task_id: &str) -> Option<Target> {
+    let settings = manager.store().setting(&settings_key(task_id)).ok().flatten()?;
+    let settings: Value = serde_json::from_str(&settings).ok()?;
+    Target::parse(settings.get("address")?.as_str()?).ok()
+}
+
 /// The key the port of a task's relay is stored under, to ask for the same one next time.
 fn port_key(task_id: &str) -> String {
     format!("task.{task_id}.previewPort")
