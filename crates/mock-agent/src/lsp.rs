@@ -34,6 +34,12 @@
 //! the server was started for, or among the packages of the Python the client
 //! named in `python.pythonPath`. Without one it knows only a few modules of
 //! the standard library, as a Python that has nothing installed.
+//!
+//! And what Pyright does with a name nobody brought in: a word that begins with a
+//! capital letter and is called (`StaticFiles(`) is underlined with
+//! `"StaticFiles" is not defined`, under the code `reportUndefinedVariable`, unless
+//! an `import`, a `class`, a `def` or an assignment of the file names it. Like
+//! Pyright, it knows no fix for that.
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -267,6 +273,70 @@ fn unresolved_imports(text: &str, root: Option<&Path>, python: Option<&Path>) ->
         .collect()
 }
 
+/// Whether a letter can be part of a name.
+fn in_name(letter: char) -> bool {
+    letter.is_alphanumeric() || letter == '_'
+}
+
+/// The names a Python file calls that nothing in it brings in, each underlined the way Pyright
+/// does it. Only names that begin with a capital letter and are followed by a bracket are looked
+/// at: a class that is made. What the file imports, defines or assigns is known.
+fn undefined_names(text: &str) -> Vec<Value> {
+    // The lines that bring names in, joined.
+    let mut known = String::new();
+    let mut in_brackets = false;
+    for line in text.lines() {
+        let bare = line.trim_start();
+        let brings = ["import ", "from ", "class ", "def ", "async def "].iter().any(|start| bare.starts_with(start));
+        if brings || in_brackets {
+            known.push_str(line);
+            known.push('\n');
+            // Brackets that open and do not close on the line go on until a line closes them.
+            in_brackets = !line.contains(')') && (in_brackets || line.contains('('));
+        } else if let Some((target, _)) = line.split_once('=')
+            && target.trim().chars().all(in_name)
+        {
+            // `Total = int`: one name and what it is from now on.
+            known.push_str(target);
+            known.push('\n');
+        }
+    }
+    let names = |text: &str| -> Vec<String> { text.split(|letter| !in_name(letter)).map(str::to_string).collect() };
+    let known = names(&known);
+    let mut found = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let bare = line.trim_start();
+        if ["import ", "from ", "class ", "def ", "async def ", "#"].iter().any(|start| bare.starts_with(start)) {
+            continue;
+        }
+        // What a comment says is nobody's code.
+        let line = line.split('#').next().unwrap_or_default();
+        let mut at = 0;
+        while let Some(open) = line[at..].find('(').map(|open| at + open) {
+            at = open + 1;
+            let start = line[..open].rfind(|letter| !in_name(letter)).map_or(0, |before| before + 1);
+            let name = &line[start..open];
+            let after_a_dot = line[..start].ends_with('.');
+            if name.chars().next().is_some_and(char::is_uppercase)
+                && !after_a_dot
+                && !known.iter().any(|one| one == name)
+            {
+                found.push(json!({
+                    "range": {
+                        "start": { "line": number, "character": column_of(line, start) },
+                        "end": { "line": number, "character": column_of(line, open) }
+                    },
+                    "severity": 1,
+                    "code": "reportUndefinedVariable",
+                    "source": "practice-names",
+                    "message": format!("\"{name}\" is not defined")
+                }));
+            }
+        }
+    }
+    found
+}
+
 /// The edit that puts `use <word>` at the top of a text, or nothing when the line is there already.
 fn use_edits(text: &str, word: &str) -> Vec<Value> {
     let line = format!("use {word}");
@@ -352,6 +422,7 @@ impl Server {
         let mut diagnostics = diagnostics_of(&text);
         if uri.ends_with(".py") {
             diagnostics.extend(unresolved_imports(&text, self.root.as_deref(), self.python.as_deref()));
+            diagnostics.extend(undefined_names(&text));
         }
         self.docs.insert(uri.to_string(), text);
         self.notify("textDocument/publishDiagnostics", json!({ "uri": uri, "diagnostics": diagnostics }));
@@ -664,6 +735,44 @@ mod tests {
         );
         assert_eq!(messages(Some(&env.join("bin/python"))), ["Import \"fastapi\" could not be resolved"]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_name_that_is_called_and_that_nothing_brings_in_is_not_defined() {
+        let text = "\
+from fastapi import FastAPI
+from typing import (
+    Optional,
+)
+
+class Order: ...
+Total = int
+
+app = FastAPI()
+app.mount(\"/static\", StaticFiles(directory=\"static\"))
+x = Optional(Order(Total(1)))  # Missing(
+y = module.Thing() or lower()
+    z = Привет(Unknown())
+";
+        let found = undefined_names(text);
+        let said: Vec<String> =
+            found.iter().map(|one| format!("{} {}", one["message"].as_str().unwrap(), one["range"]["start"])).collect();
+        assert_eq!(
+            said,
+            [
+                "\"StaticFiles\" is not defined {\"character\":21,\"line\":9}",
+                "\"Привет\" is not defined {\"character\":8,\"line\":12}",
+                "\"Unknown\" is not defined {\"character\":15,\"line\":12}"
+            ]
+        );
+        assert_eq!(found[0]["code"], "reportUndefinedVariable");
+        assert_eq!(found[0]["range"]["end"], json!({ "line": 9, "character": 32 }));
+        // Once the file imports the name, on one line or in brackets over several, it is known.
+        assert!(undefined_names("from fastapi.staticfiles import StaticFiles\nStaticFiles()\n").is_empty());
+        assert!(
+            undefined_names("from fastapi.staticfiles import (\n    Other,\n    StaticFiles,\n)\nStaticFiles()\n")
+                .is_empty()
+        );
     }
 
     #[test]
