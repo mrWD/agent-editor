@@ -27,7 +27,7 @@ const OUTPUT_PATIENCE: Duration = Duration::from_millis(1500);
 /// Where the programs the Preview runs are. `None` means: look for it on this computer.
 ///
 /// Tests name stand-ins here, and so do `AE_BROWSER`, `AE_XCRUN`, `AE_ADB`, `AE_EMULATOR`, `AE_IDB`,
-/// `AE_TERRAFORM`, `AE_HELM` and, for a folder, `AE_DERIVED_DATA`.
+/// `AE_TERRAFORM`, `AE_HELM`, for a folder `AE_DERIVED_DATA`, and for a file of loads `AE_VITALS_STAND_IN`.
 /// A program that is named is the only one used, even when it is not there:
 /// a test must never fall through to the real Chrome, Xcode or Android tools.
 #[derive(Debug, Clone, Default)]
@@ -46,6 +46,10 @@ pub struct Tools {
     /// `terraform` and `helm`, which the Infra view starts in a terminal when asked to.
     pub terraform: Option<PathBuf>,
     pub helm: Option<PathBuf>,
+    /// A file of loads of a page, written beforehand, that stand for what a browser would measure
+    /// (see `vitals`). With it no browser is started for a measurement: a shell script can stand in
+    /// for a browser that takes a picture, not for one that is talked to while a page loads.
+    pub vitals: Option<PathBuf>,
     /// How long any one run may take, instead of each kind's own limit. For tests of a program that hangs.
     pub patience: Option<Duration>,
 }
@@ -63,6 +67,7 @@ impl Tools {
             derived_data: named("AE_DERIVED_DATA"),
             terraform: named("AE_TERRAFORM"),
             helm: named("AE_HELM"),
+            vitals: named("AE_VITALS_STAND_IN"),
             patience: None,
         }
     }
@@ -198,7 +203,7 @@ fn gather<R: AsyncRead + Unpin + Send + 'static>(
 /// Waits until the program has ended, without collecting it. Until it is collected the system
 /// keeps its number for it, so "the group of that number" cannot have become somebody else's.
 #[cfg(unix)]
-async fn ended(child: &mut Child, pid: Option<u32>) {
+pub(crate) async fn ended(child: &mut Child, pid: Option<u32>) {
     let Some(pid) = pid else { return };
     let seen = tokio::task::spawn_blocking(move || {
         loop {
@@ -224,7 +229,7 @@ async fn ended(child: &mut Child, pid: Option<u32>) {
 }
 
 #[cfg(not(unix))]
-async fn ended(child: &mut Child, _pid: Option<u32>) {
+pub(crate) async fn ended(child: &mut Child, _pid: Option<u32>) {
     let _ = child.wait().await;
 }
 

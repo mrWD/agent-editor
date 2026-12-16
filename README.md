@@ -116,7 +116,11 @@ Every automated test uses the practice agent, stand-ins for `gh`, `glab` and
 runners of tests (`pytest` in a project's environment, `vitest`), a local
 stand-in for Linear, and a home folder of its own in which the "conversations
 of Claude Code" are written by the test, so nothing is spent, no real account
-is touched and no real device is started. The test cases are listed in [docs/TEST-CASES.md](docs/TEST-CASES.md).
+is touched and no real device is started. One file of the core's tests is the
+exception (`crates/core/tests/vitals.rs`): it starts the Chrome, Chromium or
+Edge of this computer, without a window and with a profile of its own, to
+measure a page that the test itself serves; on a computer without one it says
+so and measures nothing. The test cases are listed in [docs/TEST-CASES.md](docs/TEST-CASES.md).
 
 A local SonarQube run (needs Docker):
 
@@ -759,6 +763,103 @@ JavaScript, before the agent with your next message, each with its file;
 time is checked: going through a whole site, its robots.txt and its
 sitemap, is not here yet, and neither is `noindex` on a page that is in
 the sitemap.
+
+## Speed of a page in Preview
+
+How fast a page loads is one of the things a search engine ranks it by, and
+a task changes it without anybody looking: a picture loses its sizes, a
+script lands in the head, a banner comes late and pushes the text down. In
+Preview, under **App** and **Web**, the tools have a button **Speed** beside
+SEO. It opens a panel with **Measure**, which loads the page on show for
+real, several times, and says what the browser itself reported:
+
+- **LCP**: when the largest thing on the first screen was drawn, and which
+  element that is;
+- **CLS**: how much moved by itself while the page loaded, and which
+  elements moved, by how many pixels;
+- **TBT**: for how long scripts kept the page from answering, and the
+  longest stretches of it. How long a real tap waits (INP) needs a person
+  who taps; the blocking time stands in for it, as it does in every
+  measurement made in a laboratory;
+- **FCP** and **TTFB**: when the first text or picture was drawn, and when
+  the first byte of the page came;
+- **what the page weighed**, as it came over the network: the page itself,
+  scripts, style sheets, pictures, fonts and the rest, with the number of
+  requests of each;
+- **the usual causes** it shows: pictures without `width` and `height`
+  (which move what stands below them), scripts and style sheets the browser
+  waited for before it drew anything, fonts without `font-display` that the
+  page really asked for, pictures below the first screen that are loaded
+  with the page, and pictures of 20 KB or more that are a JPEG, a PNG or a
+  GIF. Each names the things it is about, with their weight.
+
+The page is loaded in the Chrome, Chromium or Edge of this computer, the
+one screenshots are taken with: started without a window, with a profile of
+its own that is thrown away, and stopped when the measurement is over,
+however it ended. It is not measured in the frames of the Preview: the
+desktop app shows them with the system's own engine, which on a Mac does
+not report these numbers. So a measurement is the page loaded anew, not
+signed in, and whatever the page asks of other sites is asked, as in any
+browser. Only the task's own service, and the base, are loaded. A computer
+without such a browser says so in the panel and names what to install;
+nothing else depends on it. Nothing is downloaded for any of this.
+
+There are two **profiles**, with the numbers Lighthouse measures by, so a
+number from here can be set beside one from there:
+
+| Profile | Screen                 | Network                                                            | Processor      |
+| ------- | ---------------------- | ------------------------------------------------------------------ | -------------- |
+| Mobile  | 412 by 823, as a phone | every answer waits 562.5 ms, then 1.47 Mbit/s down, 0.68 Mbit/s up | 4 times slower |
+| Desktop | 1350 by 940            | as it is                                                           | as it is       |
+
+The page is loaded 5 times (3 to 9 can be asked for), each time in a page
+that has seen nothing before: no cache, no cookies. One more load comes
+first and is not counted: a browser draws its first page slower than its
+later ones, and a dev server builds a page the first time it is asked for
+it. A load ends 2 seconds after the page has loaded and nothing it asked
+for is on its way, or after 45 seconds for a page that never goes quiet;
+what a page does a moment after it loaded is part of how it loads. For each
+number the **middle load** is told, with the best and the worst beside it.
+Loads that disagree say so instead of pretending: of five loads or more the
+best and the worst are set aside, and when the rest still lie further apart
+than a quarter of their middle (or 50 ms, or 0.02 of a shift, for numbers
+near nothing), the panel says that they are too far apart to trust.
+
+With a **base** running on this computer (the one the SEO check compares
+with: started by Run, known to the API view, or given under SEO), the same
+page of the base is loaded in the same measurement, in turns with the
+task's, and who goes first changes with every round: whatever else loads
+the computer falls on both alike. Each number is then compared with the
+base's and with nothing else: "the base 1.6 s: slower by 19%, more than
+the 10% allowed". By how much the task may be worse is kept for the
+project, 10% unless you say otherwise, and decides what is marked; a
+difference under 20 ms, or under 0.01 of a shift, is called the same,
+whatever share of the base it is. Each cause is marked as new with the
+task or as it was before, and what the base does and the task no longer
+does is listed as mended. Without a base the numbers stand against the
+thresholds Google publishes (2.5 s and 4 s for LCP, 0.1 and 0.25 for CLS;
+200 ms and 600 ms for TBT are Lighthouse's), in three steps that are said
+in a word as well as shown in a colour: Good, Needs work, Poor.
+
+After a measurement the three numbers stand as small marks at the head of
+the frames: the phone's on the frames narrower than 768 pixels, the
+desktop's on the wider ones, and only while the frames show the page that
+was measured. **Show on the page** outlines the largest thing and what
+moved in every frame, each named in words. The elements are found in the
+frames by the same selector "Pick an element" writes, and where one was
+written comes from there too: **Open in code** when the page says the file
+and the line, **No file is known** when it does not, and a line that says
+so when the frames do not have the element at all (a banner only the
+measured page showed). **Show it to the agent** puts the numbers, the
+elements and the causes before the agent with your next message; **Write a
+task from this** makes them the text of a new task, with what done means.
+
+A measurement goes on in the core when the window is closed or loaded
+anew, and can be stopped; what was gathered before the stop is told. One
+page is measured at a time on a computer: two would slow each other down.
+These are numbers of a laboratory, of this computer and of a dev server:
+they tell a task from its base, and say nothing certain about the visitors
+of the published site, whose numbers only they can give.
 
 ## A limit on the processor
 

@@ -50,6 +50,9 @@ prost-reflect = { version = "0.16", features = ["serde"] }
 html5ever = "0.40"
 # The addresses a page names are made whole with this. ureq brings it already.
 url = "2"
+# The browser a page's speed is measured in is talked to over a WebSocket, as a client of it.
+# axum brings this already, with the same features, for the server's side.
+tokio-tungstenite = "0.29"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

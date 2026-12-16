@@ -6012,6 +6012,161 @@ button.api-change-op:hover {
   gap: 8px;
 }
 
+/* How fast the page on show loads. The panel is laid out as the SEO one is. */
+.speed-going {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.speed-going progress {
+  flex: none;
+  width: 160px;
+}
+/* One number to a row: its short name, what it means with its value, the rating, and the base. */
+.speed-numbers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.speed-numbers li {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 2px 10px;
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+}
+.speed-numbers li[data-rating='good'] {
+  border-left-color: var(--green);
+}
+.speed-numbers li[data-rating='needs'] {
+  border-left-color: var(--accent);
+}
+.speed-numbers li[data-rating='poor'] {
+  border-left-color: var(--red);
+}
+.speed-name {
+  font-weight: 600;
+}
+.speed-said {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.speed-said .unsteady {
+  display: block;
+  color: var(--accent);
+}
+/* The rating is said in a word, and coloured for those who see colours. */
+.speed-rating[data-rating='good'],
+.speed-mark[data-rating='good'] {
+  border-color: var(--green);
+  color: var(--green);
+}
+.speed-rating[data-rating='needs'],
+.speed-mark[data-rating='needs'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.speed-rating[data-rating='poor'],
+.speed-mark[data-rating='poor'] {
+  border-color: var(--red);
+  color: var(--red);
+}
+.speed-against {
+  grid-column: 2 / -1;
+  color: var(--text-2);
+}
+.speed-against[data-tone='bad'] {
+  color: var(--red);
+}
+.speed-against[data-tone='good'] {
+  color: var(--green);
+}
+.speed-element {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+/* What moved has no level to say: the row is what moved and where it was written. */
+.speed-moved li {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+@container (max-width: 640px) {
+  .speed-moved li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .speed-moved .seo-place {
+    grid-column: 1;
+  }
+}
+.speed-weight {
+  border-collapse: collapse;
+}
+.speed-weight th,
+.speed-weight td {
+  padding: 2px 16px 2px 0;
+  font-weight: 400;
+  text-align: left;
+}
+.speed-weight thead th {
+  color: var(--text-3);
+  font-size: 12px;
+}
+.speed-weight td {
+  font-variant-numeric: tabular-nums;
+}
+.speed-causes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.speed-causes > li {
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+}
+.speed-causes ul {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.speed-causes ul li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  overflow-wrap: anywhere;
+}
+/* The marks of the last measurement, above the page they are of. */
+.preview-frame-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+.speed-mark {
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.speed-mark-name {
+  font-weight: 600;
+}
+
 /* Where the time of a request went */
 .api-trace {
   display: flex;

@@ -29,6 +29,7 @@ import { PackageView } from '../components/PreviewPackage';
 import { JobsView } from '../components/PreviewJobs';
 import { PerfView } from '../components/PreviewPerf';
 import { createSeo, SeoPanel, type SeoFrame } from '../components/PreviewSeo';
+import { createSpeed, SpeedMarks, SpeedPanel, type SpeedFrame } from '../components/PreviewVitals';
 import { ScreenRequests } from '../components/ScreenRequests';
 import { core } from '../core/client';
 import { MAX_PICTURES } from '../core/pictures';
@@ -625,6 +626,21 @@ export function PreviewView(props: { task: Task }): JSX.Element {
   };
   const seo = createSeo({ taskId, origin, frame: seoFrame, host: frameHost });
 
+  // ----- how fast the page loads -----
+
+  /** The frames whose pages can be asked for the elements a measurement named: every width on show. */
+  const speedFrames = (): SpeedFrame[] =>
+    webOn() && pageUrl()
+      ? shown().map((width) => ({
+          width,
+          window: iframes.get(width)?.contentWindow ?? null,
+          ready: frames[String(width)]?.ready === true,
+          loads: frames[String(width)]?.loads ?? 0,
+        }))
+      : [];
+  /** The page that is measured: the one the frame the SEO check reads is on. */
+  const speed = createSpeed({ taskId, origin, path: () => seoFrame()?.path ?? null, frames: speedFrames });
+
   const onMessage = (event: MessageEvent) => {
     const data = event.data as { source?: string; type?: string; [key: string]: unknown } | null;
     if (!data || data.source !== FROM_PAGE || event.origin !== origin()) return;
@@ -1029,6 +1045,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
             </button>
           </div>
         </div>
+        <SpeedMarks speed={speed} width={width} />
         <Show when={note()}>
           <p class="fine preview-frame-note">{note()}</p>
         </Show>
@@ -1348,6 +1365,16 @@ export function PreviewView(props: { task: Task }): JSX.Element {
             </button>
             <button
               type="button"
+              aria-pressed={speed.open()}
+              aria-busy={speed.going() !== null}
+              disabled={!pageUrl()}
+              title="How fast the page on show loads in a real browser: when its largest thing is drawn, what moves, how long scripts hold it up"
+              onClick={() => speed.setOpen(!speed.open())}
+            >
+              Speed
+            </button>
+            <button
+              type="button"
               disabled={
                 !pageUrl() || shotRefused() !== null || shooting() || shotPlan(shown(), shotRoom()).take.length === 0
               }
@@ -1388,6 +1415,9 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       </Show>
       <Show when={webOn() && loaded() && pageUrl() && seo.open()}>
         <SeoPanel seo={seo} taskId={taskId} cwd={props.task.info.cwd} origin={origin()} />
+      </Show>
+      <Show when={webOn() && loaded() && pageUrl() && speed.open()}>
+        <SpeedPanel speed={speed} taskId={taskId} cwd={props.task.info.cwd} />
       </Show>
       <Show when={webOn() && pageUrl()}>
         {/* The same page of the base, while there is a base to set this one against. Nobody sees it. */}

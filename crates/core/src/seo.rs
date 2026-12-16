@@ -335,7 +335,7 @@ fn pages_of(manager: &Manager, task_id: &str) -> Vec<Other> {
 
 /// Where the base of a task's pages runs, and who said so: the address given for pages ("here"),
 /// else the base the API view compares with ("api"), which is the one Run starts when there is one.
-fn base_said(manager: &Manager, task_id: &str, project_id: &str) -> (String, &'static str) {
+pub(crate) fn base_said(manager: &Manager, task_id: &str, project_id: &str) -> (String, &'static str) {
     match kept(manager, &project_key(project_id, "base")) {
         Some(here) => (here, "here"),
         None => (crate::api::base_kept(manager, task_id, project_id), "api"),
@@ -343,7 +343,7 @@ fn base_said(manager: &Manager, task_id: &str, project_id: &str) -> (String, &'s
 }
 
 /// The base as a service of this computer, or why it is none. Pages are read only from here.
-fn base_target(said: &str, task: &Target) -> Result<Target> {
+pub(crate) fn base_target(said: &str, task: &Target) -> Result<Target> {
     let plain = said.trim().trim_start_matches("http://");
     let target = Target::parse(plain).map_err(|_| {
         anyhow!("The base is at {}, which is not on this computer. Pages are compared only with a base that runs here: start the base branch on another port and give its address.", said.trim())
