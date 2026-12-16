@@ -643,6 +643,18 @@ pub fn decides(path: &str) -> bool {
         || (name.starts_with("requirements") && name.ends_with(".txt"))
 }
 
+/// Whether what was heard about the files of a task makes its list outdated. `paths`: the files
+/// that were named; `other_entries`: the folders in which something came or went, where the watch
+/// says that apart from the paths; `much`: more happened than was named.
+///
+/// A folder whose entries changed counts by itself. A watch that follows folders one by one, as
+/// the one of Linux does, does not name a file written into a folder made a moment before: it
+/// only says that the folder above has a new entry. Without this, such a module was listed only
+/// when the list grew old.
+pub fn outdated_by(paths: &[String], other_entries: Option<&[String]>, much: bool) -> bool {
+    much || other_entries.is_some_and(|folders| !folders.is_empty()) || paths.iter().any(|path| decides(path))
+}
+
 /// What one file of the project gave when it was last read, and the state it was read in.
 #[derive(Debug, Clone)]
 pub struct OwnFile {
@@ -1502,6 +1514,20 @@ addopts = -q
             (modules_of(&listed, "second"), listed.called("kept_from_before").len()),
             (vec!["main".to_string()], 0)
         );
+    }
+
+    #[test]
+    fn a_folder_with_new_entries_outdates_the_list_though_no_file_is_named() {
+        let named = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect::<Vec<_>>();
+        // The editor's own doing names the files; only those the list is made from count.
+        assert!(outdated_by(&named(&["app/models.py"]), None, false));
+        assert!(!outdated_by(&named(&["README.md"]), None, false));
+        // The watch of Linux, for `mkdir app` and a file written into it at once: the folder above
+        // has a new entry, and no file is named.
+        assert!(outdated_by(&[], Some(&named(&[""])), false));
+        assert!(!outdated_by(&[], Some(&[]), false));
+        // More happened than was named.
+        assert!(outdated_by(&[], None, true));
     }
 
     #[test]

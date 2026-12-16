@@ -990,7 +990,7 @@ impl Lsp {
                 let much = data.get("all").and_then(Value::as_bool).unwrap_or(false);
                 let paths = words("paths");
                 // What the task can import by name follows from these files: see `names.rs`.
-                if much || paths.iter().any(|path| names::decides(path)) {
+                if names::outdated_by(&paths, other_entries.as_deref(), much) {
                     lsp.names.outdated(task_id);
                 }
                 lsp.tell_of_files(task_id, &paths, other_entries.as_deref(), much);
