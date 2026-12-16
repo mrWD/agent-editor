@@ -1069,7 +1069,27 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   imports the file has. (The language server offers a module only once some
   open file imports it; the editor lists what is installed in the project's
   environment, the project's own packages and the usual modules of Python
-  itself.) The names in the tree have the
+  itself.) A name inside a module is offered the same way, with the module
+  it comes from beside it: `StaticFiles`, "Auto-import from
+  fastapi.staticfiles". Taking it writes `from fastapi.staticfiles import
+  StaticFiles` under the imports, or adds the name to the line that imports
+  from that module already, also when that line is a list in brackets over
+  several lines. A name several modules have is offered once for each. The
+  names of the project's own modules come first, then those of the packages
+  the project uses, then what the language server found elsewhere. A name
+  the server underlines as not defined has a fix for each module that has
+  it, "Import StaticFiles from fastapi.staticfiles", in its popup and under
+  Cmd+. (The names come from the core, which reads the modules of the
+  packages the project uses as text and never runs them: the packages its
+  files import, the ones `requirements*.txt`, `pyproject.toml` or
+  `setup.cfg` name, and the ones that were installed by name; and the
+  project's own modules. It takes what is defined at the top of a module,
+  what `__all__` lists and what is imported to be passed on, so a name comes
+  from the package you use and not from the one that defines it; names and
+  modules that begin with an underscore are left out. The list is made in
+  the background, at most 600 files and 12 MB of a package, and made again
+  when a package is installed or a file of the project is written, with no
+  restart.) The names in the tree have the
   colour of what git says of them since the last commit, with a letter for
   who does not tell colours apart: N for a new file, M for a changed one, !
   for one a merge left in conflict; a folder has the colour of what it
