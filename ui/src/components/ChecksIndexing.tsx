@@ -64,7 +64,7 @@ export function createIndexing(taskId: string) {
       if (event.event === 'link.open') void load();
       if (event.data?.taskId !== taskId) return;
       // The walk ended; or a service of the task came up or went down, or another address was given
-      // for the site: what is gone through may be another now.
+      // for the site (here or under AI search): what is gone through may be another now.
       if (['indexing.changed', 'run.changed', 'site.changed'].includes(event.event)) void load();
       if (event.event === 'indexing.progress') {
         const progress = readWalkProgress(event.data, taskId);
@@ -434,7 +434,8 @@ export function IndexingPanel(props: {
           <p class="fine">
             Off, no other site is asked anything. On, at most 30 links to other sites are asked whether they answer,
             each once and without its page being read, with a wait of 5 seconds for each, in the time the walk has left
-            and 30 seconds at most; a redirect is not followed.
+            and 30 seconds at most; a redirect is not followed. The links of llms.txt, in AI search, go by the same
+            choice.
           </p>
         </details>
       </section>

@@ -1,7 +1,9 @@
 import { createMemo, createSignal, For, Match, Show, Switch, type JSX } from 'solid-js';
 import { go, taskHref } from '../app/router';
 import { ago } from '../components/bits';
+import { AiSearchPanel, createAiSearch } from '../components/ChecksAiSearch';
 import { createIndexing, IndexingPanel } from '../components/ChecksIndexing';
+import { aiMark, aiNote } from '../core/aisearch';
 import {
   addCheck,
   addLine,
@@ -48,14 +50,15 @@ export function failedPrompt(check: Check): string {
 }
 
 /** What is looked at of the site a task serves, beside the lines of "Done when". */
-type SiteCheck = 'indexing';
+type SiteCheck = 'indexing' | 'aisearch';
 
 /**
  * The Checks view of a task: "Done when". Lines a machine can check are the
  * project's own commands; the others wait for the user's OK. Under them
  * stands what is looked at of the site the task serves: whether a search
- * robot can index it. That is no line of "Done when": the site is gone
- * through when asked, and what was found is shown in the middle.
+ * robot can index it, and whether an AI search can read and quote it. Those
+ * two are no lines of "Done when": each is gone through when asked, and
+ * what it found is shown in the middle.
  */
 export function ChecksView(props: { task: Task }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
@@ -69,6 +72,7 @@ export function ChecksView(props: { task: Task }): JSX.Element {
   const [draft, setDraft] = createSignal('');
   const [why, setWhy] = createSignal<string | null>(null);
   const indexing = createIndexing(taskId);
+  const aiSearch = createAiSearch(taskId);
 
   const act = async (work: () => Promise<unknown>) => {
     if (busy()) return;
@@ -86,7 +90,7 @@ export function ChecksView(props: { task: Task }): JSX.Element {
   // The line shown in the middle: the one picked, else the first that needs a look.
   const shown = createMemo<{ check?: Check; line?: DoneLine; site?: SiteCheck } | null>(() => {
     const id = picked();
-    if (id === 's:indexing') return { site: 'indexing' };
+    if (id === 's:indexing' || id === 's:aisearch') return { site: id === 's:indexing' ? 'indexing' : 'aisearch' };
     const known = state();
     if (!known) return null;
     const check = known.checks.find((one) => `c:${one.id}` === id);
@@ -240,9 +244,19 @@ export function ChecksView(props: { task: Task }): JSX.Element {
               <span class="check-title">Indexing</span>
               <span class="fine">{indexNote(indexing.state())}</span>
             </button>
+            <button
+              type="button"
+              class="check-row"
+              aria-current={isShown('s:aisearch') ? 'true' : undefined}
+              onClick={() => setPicked('s:aisearch')}
+            >
+              <Mark state={aiMark(aiSearch.kept(), aiSearch.looking())} />
+              <span class="check-title">AI search</span>
+              <span class="fine">{aiNote(aiSearch.kept(), aiSearch.looking())}</span>
+            </button>
           </div>
           <span class="fine">
-            Gone through when you ask, on this task's own service. It does not count toward “Done when”.
+            Gone through when you ask, on this task's own service. Neither counts toward “Done when”.
           </span>
         </div>
 
@@ -295,6 +309,9 @@ export function ChecksView(props: { task: Task }): JSX.Element {
         >
           <Match when={shown()?.site === 'indexing'}>
             <IndexingPanel indexing={indexing} taskId={taskId} cwd={props.task.info.cwd} />
+          </Match>
+          <Match when={shown()?.site === 'aisearch'}>
+            <AiSearchPanel ai={aiSearch} taskId={taskId} agentName={agentName()} canAsk={canAsk()} />
           </Match>
           <Match when={shown()?.check}>
             {(check) => (
