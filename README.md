@@ -738,9 +738,156 @@ page in other languages, nothing else.
 **Show it to the agent** puts the findings, or what is missing without
 JavaScript, before the agent with your next message, each with its file;
 **Write a task from this** makes them the text of a new task. One page at a
-time is checked: going through a whole site, its robots.txt and its
-sitemap, is not here yet, and neither is `noindex` on a page that is in
-the sitemap.
+time is checked here. The whole site, with its robots.txt and its sitemap,
+is gone through in Checks (see below); `noindex` on a page that is in the
+sitemap is a finding of that walk.
+
+## Indexing of a site in Checks
+
+A search robot does not see one page, it sees a site: it reads robots.txt,
+takes the sitemap, and follows the links. Checks has, under the lines of
+"Done when", **The site this task serves**, and in it **Indexing**. It is
+no line of "Done when". **Go through the site** walks the task's own
+service the way a robot does: from the first page and from the sitemap,
+every address once, with no script run. It asks no model. The walk runs
+beside everything else, says how far it is, and can be stopped; what it
+found stays with the task until the next walk.
+
+What is said of the site, each an error or a warning:
+
+- **robots.txt**, read as RFC 9309 says (groups by the robots they name,
+  the longest rule deciding, `Allow` winning a tie, `*` and `$`): an error
+  when the server fails over it (robots then take the whole site for
+  closed) or when it closes the whole site to Googlebot, to Bingbot or to
+  every robot; a warning for each line robots skip (a misspelt
+  `Disallow`, a rule that does not begin with `/`, `Crawl-delay`), with the
+  number of the line; an error when it names a sitemap that is not there.
+  A file that is not there closes nothing and is no finding;
+- the **sitemap**, a list of addresses or an index of sitemaps, read as
+  sitemaps.org says: an error when it is not XML a robot can read (with the
+  line and the column where it breaks), when it lists more than 50,000
+  addresses or an address that is not whole, and for each address in it
+  that does not answer 200, that robots.txt closes, or that keeps itself
+  out of the index (`noindex`); a warning for a day of `lastmod` that has
+  not come yet or cannot be read, for an address that names another page
+  as canonical, for a sitemap robots.txt does not name, and for a site
+  that has none;
+- **answers**: an address pages link to that answers 4xx or 5xx is an
+  error, as is a redirect that runs in a ring or ends at an error; a
+  redirect that takes more than one step is a warning, and so is a
+  redirect "for now" (302, 303, 307) between two ways of writing one
+  address (another case, the closing slash, `index.html`), which is
+  plainly for good;
+- a **soft 404**: a page that answers 200 while its title or its main
+  heading says it is not found ("404", "not found", "no such page" and a
+  few more), and a service that answers 200 to an address that was made up
+  to see. Both are warnings: they are told by words;
+- **canonical addresses** across the site: an error for a page that names
+  as canonical a page which is not canonical itself (it answers an error,
+  redirects, keeps itself out of the index, is closed by robots.txt, or
+  names a third page); a warning for one page that answers under two
+  addresses without both naming one canonical, with what differs between
+  them;
+- **orphans**: a page of the sitemap that no page of the site links to, a
+  warning; and a page robots may index that is not in the sitemap.
+
+Under the findings stands the **table of addresses**, the ones with
+something wrong first: what each answered and where it redirects, its
+canonical, whether the sitemap lists it, whether robots.txt closes it.
+Then robots.txt as it was sent, with what it closes to Googlebot, to
+Bingbot and to every other robot, and the sitemaps. A finding about a line
+of robots.txt or of the sitemap has **Open in code** when the server sent
+a file of the task as it is.
+
+The walk is held in. It stops after 200 addresses and 60 seconds; both are
+set under **What is gone through, and how far** and kept for the project,
+and a walk that was cut short says so, with how many addresses it knew and
+did not ask. It then leaves unsaid what only a walk to the end can tell (a
+page nothing links to). Only the task's service is asked: an address on
+another host is noted and never followed. With **Ask other sites whether
+the links to them answer** ticked, at most 30 links to other sites are
+asked, each once and without its page being read; a redirect is not
+followed. The service is the one the Preview shows or Run started, or the
+address given here.
+
+A sitemap names its addresses at the host the site is published at
+(`https://shop.example/tea`), not at localhost. When nobody said where the
+site is published and the addresses all name one host, that host is taken
+for the site's own and asked on the task's service, and the list says so.
+
+With a **base** running on this computer (the one SEO in the Preview
+compares with), the same walk goes through the base. The list leads with
+**New with this task**, then **Fixed by this task**; **As before** is
+folded. Two things only the two side by side can tell are said too: a
+redirect that was 301 on the base and is 302 now, and a page of the base
+that answers an error with the task while nothing leads to it any more.
+An address the base does not have is marked **new** in the table.
+**Show it to the agent** puts all of it before the agent with your next
+message; **Write a task from this** makes a task of what the task brought.
+
+## AI search in Checks
+
+Assistants and AI search engines answer from pages their crawlers fetched.
+Whether a site is in those answers is settled by plain things: whether the
+crawler is let in, whether the server answers it, whether the text is in
+the HTML, whether a passage can be lifted from the page. **AI search**,
+beside Indexing, looks at those on the task's own service. **Look at the
+site** asks no other site and no model.
+
+- **Crawlers.** For each known crawler of an AI company the table says what
+  robots.txt tells it (let in, closed, or kept from some of the routes the
+  sitemap and the pages name) and what the server answered when the first
+  page and one more were asked for under its name, set against what a
+  browser gets. A crawler robots.txt lets in and the server turns away,
+  with a 403 or with a page that asks whether it is human, is an error: a
+  firewall does that, and nobody sees it. A crawler the site closes by
+  robots.txt is said and is no fault. The rows stand under what each
+  crawler is for: **AI search** (they build the index answers come from),
+  **Acting for a person** (they fetch a page when somebody asks about it),
+  **Training**. Which crawlers are known, what each is for and what each
+  calls itself is a list beside the code
+  (`crates/core/src/seo/crawlers.json`), fourteen today; its first lines
+  say that it is to be kept current.
+- **What the page tells AI systems**: `noai`, `noimageai`, `nosnippet` and
+  `noindex` in its robots tags and its `X-Robots-Tag` headers, and a tag
+  for one crawler by name. These are notes, not errors.
+- **Its text without JavaScript.** The page is shown in a frame nobody
+  sees and read as it stands, so the block can say how much of the text a
+  reader sees is in the HTML the server sends: under 50% is an error, under
+  90% a warning. Nearly every AI crawler runs no scripts.
+- **llms.txt** and **llms-full.txt**: whether each is there; the first read
+  by the format it is proposed in (a title, a summary, sections of links),
+  with a warning for each line that is not what the format asks for; an
+  error for a link that does not answer 200; a warning for a link named as
+  Markdown (`page.md`) that the server answers with HTML. Links to other
+  sites are asked only with the box under Indexing ticked, ten at most. A
+  site without the file is told so in a note: it is a proposal, not a
+  standard.
+- **How quotable the page is**, by ten rules, each a line with why it
+  matters: one main heading; sections under `<h2>` and `<h3>`; a short
+  answer (up to 80 words) right under a heading that is a question; lists
+  or tables; no paragraph over 150 words; the author, in the markup and in
+  the text; the dates, in the markup and in the text; links to sources on
+  other sites; Article, Organization, Person or FAQPage in schema.org;
+  numbers in the text and not only in a picture that is a chart by its
+  name. The page is read as the server sends it. There is no score: a
+  number out of a hundred would hide which line it came from.
+
+With a **base**, a crawler that stands otherwise than on the base and a
+line the base does not have are marked **new**, and **Better with this
+task** lists what the task mended. **Show it to the agent** and **Write a
+task from this** work as under Indexing.
+
+Two buttons are for a model, and neither calls one: the editor has no
+model of its own. **Draft llms.txt** writes a message that asks the
+task's agent to draft the file from the pages of the site (their
+addresses, titles and headings, found by a short walk); **Ask a model**
+writes one that asks the agent to answer 3 to 5 questions from the text of
+the page alone and to quote the paragraphs it used. The message is shown,
+to be changed or dropped, with the note that sending it spends the agent's
+tokens like any other message. What it will cost cannot be known before
+the answer, and no figure is made up; the head of the conversation shows
+what the task has cost so far.
 
 ## A limit on the processor
 
