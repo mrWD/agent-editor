@@ -3,7 +3,8 @@
 // It runs inside the app's page, which the interface cannot touch from outside,
 // and does three things when the interface asks: shows the page in a light or a
 // dark theme, lets the user pick an element, and lets the user draw on the page.
-// It also notes what the page asks its services for, to say so when asked.
+// It also notes what the page asks its services for, to say so when asked, and
+// writes the page out as it stands, for the checks a search robot would make.
 // It talks to the interface in messages between windows and to nobody else.
 //
 // Plain JavaScript without anything newer than every current browser engine
@@ -88,6 +89,10 @@
       case 'forget':
         // A new recording without a new load: what comes from now on is what is noted.
         asked = [];
+        break;
+      case 'standing':
+        // Asked to check the page the way a search robot reads it: see "the page as it stands".
+        tellStanding(message.id, message.wait);
         break;
     }
   }
@@ -219,6 +224,185 @@
       }
       return nativeSend.apply(this, arguments);
     };
+  }
+
+  // ---------- the page as it stands ----------
+  //
+  // A search robot reads a page as text. To check the page the way it is after its scripts
+  // ran, the interface asks for the document as it stands now: its HTML, written out of a
+  // copy, so the page itself is not touched. The copy carries what the text alone would not
+  // say: where an element was written (the same reading "Pick an element" shows), what the
+  // page's styles keep from the reader, and which link only a script makes work.
+
+  /** Elements a listener for a click was added to. Kept weakly: an element that goes is forgotten. */
+  var clicked = typeof WeakSet === 'function' ? new WeakSet() : null;
+  if (clicked && window.EventTarget && EventTarget.prototype.addEventListener) {
+    var nativeListen = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = function (type) {
+      try {
+        if (type === 'click' && this && this.nodeType === 1) clicked.add(this);
+      } catch (error) {
+        // The listener is added all the same: only the note of it is lost.
+      }
+      return nativeListen.apply(this, arguments);
+    };
+  }
+
+  /** Whether a script answers a click on an element, as far as a page lets that be seen. */
+  function answersClick(el) {
+    if (typeof el.onclick === 'function' || el.hasAttribute('onclick')) return true;
+    if (clicked && clicked.has(el)) return true;
+    // Vue keeps its listeners on the element; Svelte 5 keeps a click it hands up to the page there.
+    if ((el._vei && el._vei.onClick) || el.__click) return true;
+    // React listens at the top of the page and keeps what each element was given on the element.
+    for (var key in el) {
+      if (key.indexOf('__reactProps$') === 0 || key.indexOf('__reactEventHandlers$') === 0) {
+        return Boolean(el[key] && typeof el[key].onClick === 'function');
+      }
+    }
+    return false;
+  }
+
+  /** Whether a link has an address a robot could follow: not a place on this page, not a line of script. */
+  function leads(el) {
+    var href = String(el.getAttribute('href') || '').trim();
+    return href !== '' && href.charAt(0) !== '#' && !/^javascript:/i.test(href);
+  }
+
+  /** Whether the page's own styles keep an element, and so all that is in it, from the reader. */
+  function notShown(el) {
+    if (el.hidden) return true;
+    var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+    return Boolean(style) && (style.display === 'none' || style.visibility === 'hidden');
+  }
+
+  /** How many elements are marked with where they were written, and how many are asked for their style. */
+  var MOST_PLACES = 2000;
+  var MOST_STYLED = 20000;
+  /** A page longer than this as text is not handed over: it is said to be too long instead. */
+  var MOST_STANDING = 3500000;
+  /** The elements whose place is worth knowing wherever they stand: a finding may be about any of them. */
+  var PLACED = /^(HTML|HEAD|BODY|TITLE|META|LINK|H[1-6])$/;
+
+  /** The document as it stands, as text, with our marks on it and the places beside it. */
+  function standing() {
+    var root = document.documentElement;
+    var copy = root.cloneNode(true);
+    var places = [];
+    var styled = 0;
+
+    function place(el, twin) {
+      if (places.length >= MOST_PLACES) return;
+      var trace = traceOf(el);
+      if (!trace.file) return;
+      twin.setAttribute('data-ae-at', String(places.length));
+      places.push({ file: String(trace.file), line: trace.line, column: trace.column, nearby: trace.nearby });
+    }
+
+    function walk(el, twin, inBody) {
+      var name = String(el.tagName).toUpperCase();
+      // What the theme tool rewrote is put back in the copy: the page is judged by what it wrote.
+      if (el.hasAttribute('data-ae-before')) {
+        twin.setAttribute('content', el.getAttribute('data-ae-before'));
+        twin.removeAttribute('data-ae-before');
+      }
+      if (inBody && styled < MOST_STYLED) {
+        styled++;
+        if (notShown(el)) {
+          twin.setAttribute('data-ae-off', '');
+          return;
+        }
+      }
+      var link = name === 'A' || String(el.getAttribute('role')).toLowerCase() === 'link';
+      var bare = link && !leads(el);
+      if (bare && answersClick(el)) twin.setAttribute('data-ae-click', '');
+      var described =
+        name === 'SCRIPT'
+          ? /^application\/ld\+json$/i.test(String(el.getAttribute('type')).trim())
+          : el.hasAttribute('itemscope');
+      if (PLACED.test(name) || bare || described || (name === 'IMG' && !el.hasAttribute('alt'))) place(el, twin);
+
+      var kids = el.children;
+      var twins = twin.children;
+      // From the last to the first, so taking one out of the copy leaves the others where they were.
+      for (var index = kids.length - 1; index >= 0; index--) {
+        var kid = kids[index];
+        var other = twins[index];
+        if (!other) continue;
+        var ours =
+          kid === overlayHost ||
+          (kid.tagName === 'SCRIPT' && String(kid.getAttribute('src')).indexOf('/__ae_preview/page.js') >= 0);
+        if (ours) twin.removeChild(other);
+        else walk(kid, other, inBody || kid === document.body);
+      }
+    }
+
+    walk(root, copy, false);
+    var doctype = document.doctype ? '<!DOCTYPE ' + document.doctype.name + '>\n' : '';
+    return { html: doctype + copy.outerHTML, places: places };
+  }
+
+  /** How long a page must have stood still to count as done with itself. */
+  var STILL = 300;
+
+  /**
+   * Says the page as it stands, once it has come to rest: it has loaded, nothing it asked its
+   * services for is still on its way, and nothing in it changed for a moment. A page that never
+   * rests (a clock, a ticker) is taken as it is after `wait` milliseconds.
+   */
+  function tellStanding(id, wait) {
+    var most = Math.max(0, Math.min(Number(wait) || 0, 10000));
+    var done = false;
+    var still = null;
+    var watch = null;
+
+    function tell() {
+      if (done) return;
+      done = true;
+      clearTimeout(still);
+      clearTimeout(limit);
+      if (watch) watch.disconnect();
+      var said;
+      try {
+        said = standing();
+      } catch (error) {
+        say('standing', { id: id, problem: String((error && error.message) || error) });
+        return;
+      }
+      if (said.html.length > MOST_STANDING) {
+        say('standing', { id: id, tooLong: true });
+        return;
+      }
+      say('standing', {
+        id: id,
+        html: said.html,
+        places: said.places,
+        path: window.location.pathname + window.location.search + window.location.hash,
+      });
+    }
+    function waiting() {
+      return asked.some(function (one) {
+        return one.took === null;
+      });
+    }
+    function rest() {
+      clearTimeout(still);
+      still = setTimeout(function () {
+        if (waiting()) rest();
+        else tell();
+      }, STILL);
+    }
+    var limit = setTimeout(tell, most);
+    function begin() {
+      if (typeof MutationObserver === 'function') {
+        watch = new MutationObserver(rest);
+        watch.observe(document, { childList: true, subtree: true, characterData: true });
+      }
+      rest();
+    }
+    if (most === 0) tell();
+    else if (document.readyState === 'complete') begin();
+    else window.addEventListener('load', begin);
   }
 
   // ---------- what the page is ----------
