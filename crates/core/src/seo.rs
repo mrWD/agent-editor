@@ -33,9 +33,11 @@
 //! companies are let in and what the server answers them, the site's llms.txt
 //! (`llms`), and how quotable a page is, rule by rule (`quotable`).
 //!
-//! What comes after builds on this, and is not here: the lines of "Done
-//! when". `check` reads one page for any of them; `fetch::page` and
-//! `page::Facts::read` are the two readings by themselves.
+//! Any of this can be written down as a line of "Done when" that a machine
+//! checks (`sitelines`). A check that runs by itself has nobody to show it a
+//! page, so it gathers what it needs here: `known` says where the site of a
+//! task is served, and `rendered` loads a page in a browser without a window
+//! to see it as it stands.
 
 pub mod aisearch;
 pub mod crawl;
@@ -260,6 +262,8 @@ pub fn check(asking: Asking) -> Result<Value> {
                 let mut base_asker = Asker::new(base_site.clone(), asking.outside);
                 let base_about = About { url: &base_url, headers: &base_headers, others: &[] };
                 let theirs = findings::of(base_judged, &base_about, &mut base_asker);
+                let base_errors = theirs.iter().filter(|finding| finding.level == findings::Level::Error).count();
+                let base_warnings = theirs.len() - base_errors;
                 // What the task is set against the base by: the same reading of its own page.
                 let mine: Vec<Finding> = match (how, &read.sent) {
                     ("sent", Some((_, _, sent))) if read.shown.is_some() => {
@@ -300,6 +304,11 @@ pub fn check(asking: Asking) -> Result<Value> {
                 base = json!({
                     "state": "compared", "address": at, "status": status, "read": how,
                     "share": base_share, "moved": moved,
+                    // What a line of "Done when" holds the task's page to, and what a summary says it was.
+                    "title": base_judged.title().map(|title| title.text.clone()).unwrap_or_default(),
+                    "description": base_judged.description().map(|said| said.text.clone()).unwrap_or_default(),
+                    "canonical": findings::canonical_of(base_judged, &base_url, &base_site),
+                    "counts": { "errors": base_errors, "warnings": base_warnings },
                     "note": (how == "sent" && read.shown.is_some()).then_some(
                         "The page of the base could not be shown here, so the two are compared as their servers send them, without JavaScript.",
                     ),
@@ -408,36 +417,204 @@ fn keep_service(manager: &Manager, task_id: &str, address: &str) -> Result<()> {
 /// ("here"); else the app the Preview shows or was last told to show ("preview"); else what a
 /// command of Run serves right now ("run"). `None` when nobody knows.
 async fn service_said(state: &AppState, task_id: &str) -> Option<(String, &'static str)> {
-    let manager = &state.manager;
+    service_of(&state.manager, Some(&state.previews), Some(&state.terminals), task_id)
+}
+
+/// The same for whoever has no whole core at hand, such as a check that runs by itself: the
+/// Preview and the terminals are looked at when they are given.
+fn service_of(
+    manager: &Manager,
+    previews: Option<&Previews>,
+    terminals: Option<&crate::terminals::Terminals>,
+    task_id: &str,
+) -> Option<(String, &'static str)> {
     if let Some(here) = kept(manager, &service_key(task_id)) {
         return Some((here, "here"));
     }
-    if let Some(relay) = state.previews.state(task_id) {
+    if let Some(relay) = previews.and_then(|previews| previews.state(task_id)) {
         return Some((relay.target, "preview"));
     }
     if let Some(target) = crate::preview::kept_target(manager, task_id) {
         return Some((target.authority(), "preview"));
     }
-    let root = manager.cwd(task_id).ok()?;
+    let (root, terminals) = (manager.cwd(task_id).ok()?, terminals?);
     let served = crate::runner::scripts(&root).into_iter().find_map(|script| {
-        let running = state.terminals.find(task_id, &format!("run:{}", script.name))?;
-        state.terminals.address(running.term_id)
+        let running = terminals.find(task_id, &format!("run:{}", script.name))?;
+        terminals.address(running.term_id)
     })?;
     Target::parse(&served).ok().map(|target| (target.authority(), "run"))
 }
 
 /// The site of a task for what goes through all of it, or the words that say how to give one.
 async fn site_known(state: &AppState, task_id: &str, project_id: &str) -> Result<Site> {
-    let Some((service, _)) = service_said(state, task_id).await else {
+    site_at(&state.manager, Some(&state.previews), service_said(state, task_id).await, task_id, project_id)
+}
+
+fn site_at(
+    manager: &Manager,
+    previews: Option<&Previews>,
+    service: Option<(String, &'static str)>,
+    task_id: &str,
+    project_id: &str,
+) -> Result<Site> {
+    let Some((service, _)) = service else {
         bail!(
             "No service of this task is known. Start the app in Run, show it in the Preview, or give its address here."
         );
     };
     let mut site = Site::of(Target::parse(&service)?);
     // A page shown through the Preview's relay takes that address for its own.
-    site.relays = state.previews.state(task_id).map(|relay| relay.port).into_iter().collect();
-    site.published = kept(&state.manager, &project_key(project_id, "site")).and_then(|at| Site::published_at(&at).ok());
+    site.relays = previews.and_then(|previews| previews.state(task_id)).map(|relay| relay.port).into_iter().collect();
+    site.published = kept(manager, &project_key(project_id, "site")).and_then(|at| Site::published_at(&at).ok());
     Ok(site)
+}
+
+/// What a check that runs by itself knows of the site of a task (see `sitechecks`).
+pub(crate) struct Known {
+    pub site: Site,
+    /// The base as a service of this computer, or the words that say why it is none to compare
+    /// with. `None` when no base is known at all.
+    pub base: Option<Result<Target>>,
+    /// The folder the task works in.
+    pub root: std::path::PathBuf,
+    pub project_id: String,
+    /// Whether addresses on other hosts may be asked: by a check of one page, and by a walk.
+    pub outside: bool,
+    pub walk_outside: bool,
+}
+
+impl Known {
+    /// The base to compare with, when there is one and it is a service of this computer.
+    pub fn base_target(&self) -> Option<Target> {
+        self.base.as_ref().and_then(|base| base.as_ref().ok()).cloned()
+    }
+
+    /// Why the base that is known cannot be compared with, as a look says it of itself.
+    pub fn base_refused(&self) -> Option<Value> {
+        let why = self.base.as_ref()?.as_ref().err()?;
+        Some(json!({ "state": "refused", "note": why.to_string() }))
+    }
+}
+
+/// Gathers what is known of the site of a task without anybody showing it: where it is served,
+/// where its base runs, and what the project allows. An error says how to give the address.
+pub(crate) fn known(manager: &Manager, task_id: &str) -> Result<Known> {
+    let (place, project_id) = crate::runner::place_of(manager, task_id)?;
+    let previews = manager.lent_previews();
+    let terminals = manager.lent_terminals();
+    let service = service_of(manager, previews.as_deref(), terminals.as_deref(), task_id);
+    let site = site_at(manager, previews.as_deref(), service, task_id, &project_id).map_err(|_| {
+        anyhow!("No service of this task is known. Start the app in Run, show it in the Preview, or give its address in the Indexing panel of Checks. The check goes where that says.")
+    })?;
+    let (said, _) = base_said(manager, task_id, &project_id);
+    let base = (!said.is_empty()).then(|| base_target(&said, &site.target));
+    Ok(Known {
+        site,
+        base,
+        root: place.root.clone(),
+        outside: kept(manager, &project_key(&project_id, "outside")).is_some(),
+        walk_outside: kept(manager, &project_key(&project_id, "walk.outside")).is_some(),
+        project_id,
+    })
+}
+
+/// How long a browser may take to load a page and write it out.
+const RENDER_LIMIT: std::time::Duration = std::time::Duration::from_secs(40);
+/// How long the scripts of a page are given before the page is written out, in the browser's
+/// own time, which runs ahead while nothing happens: a page that waits for an answer and then
+/// draws has drawn by then.
+const RENDER_BUDGET_MS: u32 = 8000;
+/// What a check says when no browser is found. The words name what to install.
+pub(crate) const NEEDS_BROWSER: &str = "Seeing a page as a reader sees it needs Chrome, Chromium or Edge on this computer: the page is loaded in that browser, without a window. Install one of them and run this again.";
+
+/// A page as it stands after its scripts ran, with nobody showing it: the browser of this
+/// computer loads it without a window and writes the document out. What the Preview hands over
+/// when a person looks is this, for a check that looks by itself. The places things were written
+/// in are not known this way.
+pub(crate) async fn rendered(
+    tools: &crate::tools::Tools,
+    data_dir: &Path,
+    target: &Target,
+    path: &str,
+) -> Result<Shown> {
+    let browser = crate::shots::find_browser(tools).ok_or_else(|| anyhow!(NEEDS_BROWSER))?;
+    let scratch = crate::shots::Scratch::new(data_dir, "pages")?;
+    let asked = path.split('#').next().unwrap_or("/");
+    let mut profile = std::ffi::OsString::from("--user-data-dir=");
+    profile.push(scratch.0.join("profile").as_os_str());
+    let mut args = crate::tools::words([
+        "--headless=new",
+        "--dump-dom",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--mute-audio",
+        // Nothing but the page is asked for: the browser's own errands are left undone.
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-sync",
+        "--disable-default-apps",
+    ]);
+    args.push(format!("--virtual-time-budget={RENDER_BUDGET_MS}").into());
+    // A profile of its own, thrown away afterwards: with the user's own, a Chrome that is
+    // already open would be handed the address and nothing would be written out.
+    args.push(profile);
+    args.push(format!("{}{asked}", target.origin()).into());
+    let ran = crate::tools::run(&browser.program, args, tools.limit(RENDER_LIMIT)).await?;
+    if ran.timed_out {
+        bail!("{} took too long over `{asked}` and was stopped, so the page a reader sees is not known.", browser.name);
+    }
+    let html = ran.text();
+    if html.trim().is_empty() {
+        bail!("{} wrote out no page for `{asked}`. It said: {}", browser.name, ran.last_words());
+    }
+    Shown::read(&json!({ "html": html }))
+}
+
+fn stood_key(task_id: &str) -> String {
+    format!("task.{task_id}.seo.stood")
+}
+
+/// How the pages of a task stood when each was last checked, by page: what a summary of the
+/// task is written from (see `sitechecks::summary`). `{ "<path>": { at, read, line, errors,
+/// warnings, base: { errors, warnings } | null, share, baseShare } }`. `line` says a line of "Done
+/// when" looked at the page, and not only somebody passing through it in the Preview.
+pub(crate) fn stood(manager: &Manager, task_id: &str) -> Value {
+    kept(manager, &stood_key(task_id)).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_else(|| json!({}))
+}
+
+/// Notes how a page stood, from what `check` gave. Only the last look at each page is kept.
+/// `by_line` says a line of "Done when" made the look.
+pub(crate) fn note_stood(manager: &Manager, task_id: &str, path: &str, result: &Value, by_line: bool) {
+    let count = |level: &str| {
+        result["findings"].as_array().into_iter().flatten().filter(|finding| finding["level"] == level).count()
+    };
+    let compared = result["base"]["state"] == "compared";
+    let mut all = stood(manager, task_id);
+    let key = page_key(path);
+    let line = by_line || all[&key]["line"] == true;
+    all[key] = json!({
+        "at": crate::tasks::now_ms(),
+        "read": result["read"],
+        "line": line,
+        "errors": count("error"),
+        "warnings": count("warning"),
+        "base": compared.then(|| result["base"]["counts"].clone()),
+        "share": result["without"]["share"],
+        "baseShare": result["base"]["share"],
+    });
+    // The pages looked at last are the ones kept.
+    if let Some(pages) = all.as_object_mut()
+        && pages.len() > MOST_PAGES
+    {
+        let mut by_age: Vec<(String, u64)> =
+            pages.iter().map(|(path, said)| (path.clone(), said["at"].as_u64().unwrap_or(0))).collect();
+        by_age.sort_by_key(|(_, at)| *at);
+        for (path, _) in by_age.iter().take(pages.len() - MOST_PAGES) {
+            pages.remove(path);
+        }
+    }
+    let _ = manager.store().set_setting(&stood_key(task_id), Some(&all.to_string()));
 }
 
 /// The commands of the SEO part of the Preview.
@@ -569,10 +746,12 @@ pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<V
                 manager.store().set_setting(&pages_key(&task_id), Some(&serde_json::to_string(&pages)?))?;
             }
             result["pages"] = json!(pages.len());
+            note_stood(&manager, &task_id, &path, &result, false);
             Ok(result)
         }
         "seo.forget" => {
             manager.store().set_setting(&pages_key(&task_id), None)?;
+            manager.store().set_setting(&stood_key(&task_id), None)?;
             Ok(json!({}))
         }
         other => bail!("Unknown method: {other}"),

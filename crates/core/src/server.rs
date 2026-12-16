@@ -145,6 +145,8 @@ impl AppState {
         let runner = Arc::new(Runner::new(terminals.clone(), manager.docker_path(), manager.data_dir().to_path_buf()));
         let lsp = Arc::new(Lsp::new(manager.clone()));
         let previews = Arc::new(crate::preview::Previews::new());
+        // A check of a task's site that runs by itself finds the site and the browser through them.
+        manager.lend_previews(previews.clone());
         Self { manager, terminals, search: Arc::new(Search::new()), runner, lsp, previews, desktop: None }
     }
 
@@ -1489,6 +1491,16 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             manager.project_check_turn(text_param(params, "projectId")?, text_param(params, "id")?, on)?;
             Ok(json!({}))
         }
+        "health.siteSet" => {
+            // The project's set of checks of its site. Without `set`, what is kept is given.
+            let project_id = text_param(params, "projectId")?;
+            let set = match params.get("set") {
+                Some(given) => manager.set_site_set(project_id, given)?,
+                None => manager.site_set(project_id),
+            };
+            let lines: Vec<String> = set.lines().iter().map(crate::sitelines::Line::written).collect();
+            Ok(json!({ "set": set, "lines": lines }))
+        }
         "automations.list" => Ok(json!({ "automations": manager.automations() })),
         "automations.turn" => {
             let on = params.get("on").and_then(Value::as_bool).unwrap_or(true);
@@ -1577,6 +1589,17 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
                 slower: params.get("slower").and_then(Value::as_u64).and_then(|percent| u32::try_from(percent).ok()),
             };
             manager.check_add_requests(text_param(params, "taskId")?, &budget)?;
+            Ok(json!({}))
+        }
+        "checks.addSite" => {
+            // A line about the site of the task: `sitelines::Line::asked` says what each kind takes.
+            let line = crate::sitelines::Line::asked(params)?;
+            let added = manager.check_add_site(text_param(params, "taskId")?, &line)?;
+            Ok(json!({ "id": added.id, "line": added.command, "title": added.title }))
+        }
+        "checks.turnHere" => {
+            let on = params.get("on").and_then(Value::as_bool);
+            manager.check_turn_here(text_param(params, "taskId")?, text_param(params, "id")?, on)?;
             Ok(json!({}))
         }
         "checks.remove" => {

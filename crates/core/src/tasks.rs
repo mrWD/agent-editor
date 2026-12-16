@@ -248,6 +248,9 @@ pub struct Manager {
     seated: RwLock<HashMap<String, Arc<terminal::Seat>>>,
     /// The terminals such agents run in, lent by the server once it has them.
     terminals: OnceLock<Arc<crate::terminals::Terminals>>,
+    /// The relays of the Preview and the programs it runs, lent by the server: a check of a
+    /// task's site that runs by itself finds the site and the browser through them.
+    previews: RwLock<Option<Arc<crate::preview::Previews>>>,
     /// How long such an agent must print nothing for its turn to be over, in
     /// milliseconds. Zero: as long as the core was started to wait.
     terminal_quiet_ms: std::sync::atomic::AtomicU64,
@@ -323,6 +326,7 @@ impl Manager {
             chats: Default::default(),
             seated: RwLock::new(HashMap::new()),
             terminals: OnceLock::new(),
+            previews: RwLock::new(None),
             terminal_quiet_ms: Default::default(),
             shells_apart: Mutex::new(None),
             seqs: Mutex::new(HashMap::new()),
@@ -500,6 +504,17 @@ impl Manager {
     /// The terminals the server lent, once it has.
     pub(crate) fn lent_terminals(&self) -> Option<Arc<crate::terminals::Terminals>> {
         self.terminals.get().cloned()
+    }
+
+    /// Lends the relays of the Preview to what runs without a whole core at hand. Lent again, the
+    /// newer ones take the place of the older.
+    pub fn lend_previews(&self, previews: Arc<crate::preview::Previews>) {
+        *self.previews.write().unwrap() = Some(previews);
+    }
+
+    /// The relays of the Preview the server lent, once it has.
+    pub(crate) fn lent_previews(&self) -> Option<Arc<crate::preview::Previews>> {
+        self.previews.read().unwrap().clone()
     }
 
     fn info(&self, row: TaskRow) -> TaskInfo {

@@ -735,7 +735,15 @@ pub fn check(asking: &Asking, base: Option<Result<Site>>) -> Result<Value> {
                         line.against = None;
                     }
                     fixed.extend(against_base(&mut looked.llms, &theirs.llms));
-                    said = json!({ "state": "compared", "address": at });
+                    // How the base stood by itself: what a summary of the task says it was.
+                    let their_lines: Vec<Line> = their_page.iter().chain(theirs.llms.iter()).cloned().collect();
+                    said = json!({
+                        "state": "compared", "address": at,
+                        "counts": {
+                            "errors": count(&their_lines, &theirs.rows, Mark::Error),
+                            "warnings": count(&their_lines, &theirs.rows, Mark::Warning),
+                        },
+                    });
                 }
             }
         }
@@ -889,6 +897,18 @@ fn path_key(task_id: &str) -> String {
 /// What the last look at the site of a task found, as `check` gave it. `None` before the first.
 pub fn kept_result(manager: &Manager, task_id: &str) -> Option<Value> {
     kept(manager, &result_key(task_id)).and_then(|text| serde_json::from_str(&text).ok())
+}
+
+/// Keeps what a look found as the last of its task, and says so: the block shows it whoever
+/// looked, a press or a line of "Done when".
+pub(crate) fn keep(manager: &Manager, task_id: &str, result: &Value) {
+    let _ = manager.store().set_setting(&result_key(task_id), Some(&result.to_string()));
+    manager.broadcast("aisearch.changed", json!({ "taskId": task_id }));
+}
+
+/// The names the known crawlers go by in robots.txt.
+pub(crate) fn tokens() -> Vec<&'static str> {
+    known().crawlers.iter().map(|crawler| crawler.token.as_str()).collect()
 }
 
 /// The name the relay goes by that shows the task's page to be asked how it stands.
