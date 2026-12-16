@@ -390,8 +390,12 @@ export function RequestCard(props: {
           onInput={(event) => setBody(event.currentTarget.value)}
         />
         <span class="fine">
-          Written from the commits{props.task.info.issue ? ' and the issue' : ''}. It goes into{' '}
-          {info()?.defaults?.base ?? 'the base branch'}; the branch is pushed first.
+          Written from the commits{props.task.info.issue ? ' and the issue' : ''}
+          {/* The summary of the site is the editor's own words: said, so that nobody takes it for the agent's. */}
+          {(info()?.defaults?.body ?? '').includes('SEO / AI search / Vitals: was → is')
+            ? ', and from what was last found about the site of this task in the Preview and in Checks'
+            : ''}
+          . It goes into {info()?.defaults?.base ?? 'the base branch'}; the branch is pushed first.
         </span>
         <div class="actions">
           <button

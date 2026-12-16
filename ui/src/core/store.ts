@@ -1162,12 +1162,46 @@ export type Health = {
   ignored: number;
   /** When the package managers were last asked for their audit. */
   auditedAt: number | null;
-  /** The checks of each project, with whether each is on. */
+  /** The checks of each project, with whether each is on, and the set of checks of its site. */
   projects: {
     projectId: string;
     checks: { id: string; title: string; command: string; from: string; on: boolean }[];
+    site: SiteSet;
   }[];
+  /** The crawlers of AI companies a set may name, by the names robots.txt knows them by. */
+  crawlers: string[];
+  /** The files a page is made of, when a project does not say: what a set starts from. */
+  frontend: string[];
 };
+
+/** What is checked of the site of a project, how strictly, and for which of its tasks. */
+export type SiteSet = {
+  /** The pages that are checked one by one, from the site's own top. */
+  routes: string[];
+  seo: boolean;
+  nojs: boolean;
+  indexing: boolean;
+  geo: boolean;
+  vitals: boolean;
+  /** At least this share of a page's text is in the HTML, in percent. `null`: no less than on the base. */
+  share: number | null;
+  /** By how many percent the largest paint of a page may be slower than the base's. */
+  percent: number;
+  /** The most a page may shift, and the latest its largest thing may be drawn, in milliseconds. `null`: not asked. */
+  cls: number | null;
+  lcp: number | null;
+  profiles: string[];
+  crawlers: string[];
+  /** Every task gets the lines. `false`: only a task that changes the frontend. */
+  everyTask: boolean;
+  /** What the frontend is: patterns of the files a page is made of. */
+  frontend: string[];
+};
+
+/** Keeps the set of checks of a project's site. Gives it as it was kept, and the lines it comes to. */
+export function keepSiteSet(projectId: string, set: SiteSet) {
+  return core.request<{ set: SiteSet; lines: string[] }>('health.siteSet', { projectId, set });
+}
 
 export function getHealth() {
   return core.request<Health>('health.get');

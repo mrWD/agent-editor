@@ -759,7 +759,9 @@ page in other languages, nothing else.
 
 **Show it to the agent** puts the findings, or what is missing without
 JavaScript, before the agent with your next message, each with its file;
-**Write a task from this** makes them the text of a new task. One page at a
+**Write a task from this** makes them the text of a new task. **Keep it
+true** writes either down as a line of "Done when" the editor checks
+itself (see "What was found about the site, kept true"). One page at a
 time is checked here. The whole site, with its robots.txt and its sitemap,
 is gone through in Checks (see below); `noindex` on a page that is in the
 sitemap is a finding of that walk.
@@ -845,7 +847,9 @@ redirect that was 301 on the base and is 302 now, and a page of the base
 that answers an error with the task while nothing leads to it any more.
 An address the base does not have is marked **new** in the table.
 **Show it to the agent** puts all of it before the agent with your next
-message; **Write a task from this** makes a task of what the task brought.
+message; **Write a task from this** makes a task of what the task brought;
+**Keep it true** writes the walk down as a line of "Done when" the editor
+checks itself (see "What was found about the site, kept true").
 
 ## AI search in Checks
 
@@ -897,8 +901,8 @@ site** asks no other site and no model.
 
 With a **base**, a crawler that stands otherwise than on the base and a
 line the base does not have are marked **new**, and **Better with this
-task** lists what the task mended. **Show it to the agent** and **Write a
-task from this** work as under Indexing.
+task** lists what the task mended. **Show it to the agent**, **Write a
+task from this** and **Keep it true** work as under Indexing.
 
 Two buttons are for a model, and neither calls one: the editor has no
 model of its own. **Draft llms.txt** writes a message that asks the
@@ -999,7 +1003,9 @@ and the line, **No file is known** when it does not, and a line that says
 so when the frames do not have the element at all (a banner only the
 measured page showed). **Show it to the agent** puts the numbers, the
 elements and the causes before the agent with your next message; **Write a
-task from this** makes them the text of a new task, with what done means.
+task from this** makes them the text of a new task, with what done means;
+**Keep it true** writes the numbers down as a line of "Done when" (see
+"What was found about the site, kept true").
 
 A measurement goes on in the core when the window is closed or loaded
 anew, and can be stopped; what was gathered before the stop is told. One
@@ -1007,6 +1013,99 @@ page is measured at a time on a computer: two would slow each other down.
 These are numbers of a laboratory, of this computer and of a dev server:
 they tell a task from its base, and say nothing certain about the visitors
 of the published site, whose numbers only they can give.
+
+## What was found about the site, kept true
+
+What the Preview and Checks find about the site a task serves is looked at
+once, by a person who thought of it. **Keep it true**, under what each of
+them found, writes it down as a line of **Done when**: a check beside the
+project's lint and tests, kept as one line a person can read, the way a
+budget over a set of requests is (see "A service in Preview"). The line is
+shown before the press, and "Change what it asks" changes it first. There
+are five kinds:
+
+- the SEO of a page, from the SEO panel:
+  `seo "/pricing": no new errors, canonical and title as the base`;
+- the page without JavaScript, from the same panel under "Without
+  JavaScript":
+  `nojs "/pricing": at least 90 % of the text in the HTML, nothing moved out of the HTML`;
+- the walk through the site, from Indexing: `indexing: no new errors`;
+- AI search:
+  `geo: GPTBot, ClaudeBot and PerplexityBot are allowed; llms.txt links answer 200`;
+- the speed of a page, from the Speed panel:
+  `vitals "/" mobile: LCP not slower than the base by more than 10 %, CLS ≤ 0.1`.
+
+"No new errors" counts what the task brought; "no errors" counts every one,
+and the same goes for warnings. A crawler is allowed when robots.txt keeps
+it from no route and the server does not turn it away. A number of a load
+is held to the base by a percentage (the same arithmetic as the Speed
+panel's, with the line's own percent) or to a number (`LCP ≤ 2.5 s`,
+`TBT ≤ 200 ms`). A line typed into "Add a line" and added as a command is
+taken for what it is, and one that does not read says why.
+
+No command of the project runs for such a line: the editor looks itself,
+on the task's own service, wherever that is known to answer (the address
+given in Checks, the app the Preview shows or last showed, what Run
+serves), with the Preview open or not. It reads the page with the base's
+page beside it, walks the site, asks for pages under the crawlers' names,
+or loads the page in a browser, and what it found is what the panel of
+that kind shows afterwards. To see a page as a reader sees it, the editor
+loads it in Chrome, Chromium or Edge without a window; without one of
+them a page is read as its server sends it, which the check says, and a
+line about the page without JavaScript fails saying what to install. One
+line at a time loads pages in a browser, and a measurement waits for its
+turn, so "Run all" takes as long as the pages take one after another:
+half a minute to two minutes for each measured page.
+
+A line that does not hold says what failed in words: each finding with
+whether the task brought it, the table of addresses of a walk, the table
+of numbers of a measurement with the base's beside them, the crawler that
+is kept out, the link of llms.txt that is dead. A finding written in a
+file of the task opens that file at the line, like a problem a linter
+names. "Send to the agent" hands all of it over. What is new with a task
+cannot be told without a base: a line that asks for it then fails, and
+says to start the base branch or to give its address. A verdict on the
+speed that rests on loads which overlap or disagree fails and says to run
+it again before trusting it.
+
+**The project's set.** In Health, under "Checks of the site", each project
+has a set: the pages to check, which of the five kinds every task gets,
+and how strictly (the share of a page's text that must be in the HTML, by
+how many percent the largest paint may be slower than the base's, the most
+a page may shift, the phone or the desktop, the crawlers that must stay
+let in). The lines are written from the set each time they are asked for,
+so a task that begins later has them from its first moment and a
+threshold changed in the set is changed in every task. The set says which
+tasks get them: every task, or **a task that changes the frontend**. A
+machine tells that by the files: a task changes the frontend when a file
+that differs from the commit its branch left the base branch at
+(committed, not committed, or new) matches one of the project's patterns.
+The list starts with what a page is made of (`*.html`, `*.css`, `*.tsx`,
+`*.vue`, pictures and fonts, `public/**`, `robots.txt`, `llms.txt` and the
+like, without tests and `docs/**`) and is the project's to change. In a
+task that has changed none of them the lines stand in Checks, off, saying
+so, and do not count; they turn on with the first such file. A task
+without git gets them, since nothing can be told of it. Any line is
+turned on or off for one task in its Checks, whatever the set says, and a
+line kept by hand follows the same rule but is on in the task it was kept
+from.
+
+**Write a task from this**, in the same four places, writes the first
+line of the new task's "Done when" as one of these lines, from the
+findings and by no hand: `seo "/pricing": no errors, no warnings`. The
+task brings it along as a check of its own, in that task alone. Nothing
+runs before the task is started.
+
+**In the merge request.** The description the request card offers ends
+with "SEO / AI search / Vitals: was → is": for every page that was
+checked its errors and warnings on the base and now, and the share of its
+text that is in the HTML; the walk through the site; AI search, with the
+crawlers that stand otherwise than on the base; and LCP, CLS and TBT of
+every measured page, the base's number before the task's. It is written
+from what was last found for the task, by a line or by a press, says
+which of it was looked at before the newest commit, and can be changed
+before the request is opened. The agent does not write it and no model is
+asked.
 
 ## A limit on the processor
 

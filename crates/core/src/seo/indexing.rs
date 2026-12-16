@@ -721,6 +721,7 @@ pub fn run(running: &Running) -> Result<Value> {
             Err(why) => base = json!({ "state": "silent", "address": at, "note": why.to_string() }),
             Ok(theirs) => {
                 let base_found = judge(&theirs, None);
+                let (base_errors, base_warnings) = counts(&base_found);
                 let caller = Caller::new(running.site.target.clone());
                 let asks = |path: &str| {
                     let patience = Duration::from_secs(5);
@@ -738,6 +739,8 @@ pub fn run(running: &Running) -> Result<Value> {
                     "address": at,
                     "pages": theirs.pages.len(),
                     "cut": theirs.cut,
+                    // How the base stood by itself: what a summary of the task says it was.
+                    "counts": { "errors": base_errors, "warnings": base_warnings },
                     "note": theirs.cut.map(|_| "The walk through the base was cut short too, so an address is not called new, and a page the base has and this task has not is not looked for."),
                 });
             }
@@ -801,8 +804,17 @@ pub fn kept(manager: &Manager, task_id: &str) -> Option<Value> {
     super::kept(manager, &result_key(task_id)).and_then(|text| serde_json::from_str(&text).ok())
 }
 
+/// Keeps what a walk found as the last of its task, and says so: the panel shows it whoever
+/// started the walk, a press or a line of "Done when".
+pub(crate) fn keep(manager: &Manager, task_id: &str, result: &Value) {
+    let store = manager.store();
+    let _ = store.set_setting(&result_key(task_id), Some(&result.to_string()));
+    let _ = store.set_setting(&problem_key(task_id), None);
+    manager.broadcast("indexing.changed", json!({ "taskId": task_id }));
+}
+
 /// How far a walk is held, as the project keeps it.
-fn caps_of(manager: &Manager, project_id: &str) -> Caps {
+pub(crate) fn caps_of(manager: &Manager, project_id: &str) -> Caps {
     let number = |name: &str| {
         super::kept(manager, &super::project_key(project_id, name)).and_then(|text| text.parse::<u64>().ok())
     };

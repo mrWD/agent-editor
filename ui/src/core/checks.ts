@@ -7,10 +7,12 @@ export type Check = {
   id: string;
   title: string;
   command: string;
-  kind: 'lint' | 'types' | 'format' | 'test' | 'e2e' | 'custom';
-  /** Where it was found: a file's name, or "you". */
+  kind: 'lint' | 'types' | 'format' | 'test' | 'e2e' | 'custom' | 'requests' | SiteKind;
+  /** Where it was found: a file's name, "you", "the project's set" or "this task". */
   from: string;
   on: boolean;
+  /** For a line about the site of the task: who gets it, and how it stands in this task. */
+  site?: SiteStanding;
   state: 'none' | 'running' | 'passed' | 'failed';
   exitCode?: number;
   /** How long the run took. */
@@ -23,6 +25,29 @@ export type Check = {
   tail?: string;
   problems?: Omit<Problem, 'from'>[];
 };
+
+/** The kinds of line about the site a task serves, which the core checks itself. */
+export type SiteKind = 'seo' | 'nojs' | 'indexing' | 'geo' | 'vitals';
+export const SITE_KINDS: readonly string[] = ['seo', 'nojs', 'indexing', 'geo', 'vitals'];
+
+/** How a line about the site stands in one task. */
+export type SiteStanding = {
+  /** The task brought the line with it, in its first message. */
+  own: boolean;
+  /** Every task gets it, whatever the task changes. */
+  everyTask: boolean;
+  /** It counts in this task when nobody said otherwise for the task. */
+  applies: boolean;
+  /** The files that make the task one that changes the frontend. `null` when that cannot be told. */
+  files: string[] | null;
+  /** What was said for this task alone: on, off, or nothing. */
+  here: boolean | null;
+  /** Whether it is on for the project, whatever this task makes of it. */
+  project: boolean;
+};
+
+/** Whether a check is on for its project. For a line about the site that is not the same as being on in a task. */
+export const onForProject = (check: Pick<Check, 'on' | 'site'>): boolean => check.site?.project ?? check.on;
 
 /** A line only a person can confirm. */
 export type DoneLine = { id: string; text: string; done: boolean; from: 'issue' | 'you' };
@@ -75,6 +100,12 @@ export const turnCheck = (taskId: string, id: string, on: boolean) => core.reque
 export const addCheck = (taskId: string, command: string, title = '') =>
   core.request('checks.add', { taskId, command, title });
 export const removeCheck = (taskId: string, id: string) => core.request('checks.remove', { taskId, id });
+/** Keeps a line about the site of the task as a check of “Done when”. Gives the line as the core wrote it. */
+export const keepSiteLine = (taskId: string, ask: object) =>
+  core.request<{ id: string; line: string; title: string }>('checks.addSite', { taskId, ...ask });
+/** Turns a line about the site on or off for this task alone; `null` takes that word back. */
+export const turnCheckHere = (taskId: string, id: string, on: boolean | null) =>
+  core.request('checks.turnHere', { taskId, id, on: on ?? undefined });
 export const addLine = (taskId: string, text: string) => core.request('checks.addLine', { taskId, text });
 export const setLine = (taskId: string, id: string, done: boolean) =>
   core.request('checks.setLine', { taskId, id, done });
@@ -89,7 +120,14 @@ export function took(ms: number): string {
 
 /** One line on how a check stands. */
 export function checkNote(check: Check): string {
-  if (!check.on && check.state === 'none') return 'off for this project';
+  if (!check.on && check.state === 'none') return offNote(check);
+  // A line about the site is no command that passes with a code: it holds or it does not.
+  if (check.site && check.state === 'passed') {
+    return check.stale ? 'held before the last change' : `holds, looked in ${took(check.ms ?? 0)}`;
+  }
+  if (check.site && check.state === 'failed') {
+    return check.stale ? 'did not hold before the last change' : 'does not hold';
+  }
   switch (check.state) {
     case 'running':
       return 'running';
@@ -105,4 +143,30 @@ export function checkNote(check: Check): string {
     case 'none':
       return 'not run yet';
   }
+}
+
+/** Why a check that is off is off. A line about the site may be off for this task alone. */
+export function offNote(check: Check): string {
+  const site = check.site;
+  if (!site) return 'off for this project';
+  if (site.here === false) return 'off for this task';
+  if (!site.project) return 'off for this project';
+  if (!site.applies) return 'off: this task changes no file of the frontend';
+  return 'off for this project';
+}
+
+/** Who gets a line about the site, in a sentence for the page of the check. */
+export function siteScope(check: Check): string | null {
+  const site = check.site;
+  if (!site) return null;
+  if (site.own) return 'This task brought the line with it, in its first message. It is checked in this task only.';
+  // What was said for this task alone stands over what the task changed.
+  const here = site.here === null ? '' : ` It was turned ${site.here ? 'on' : 'off'} for this task.`;
+  if (site.everyTask) return `Every task of this project gets this line.${here}`;
+  const rule = 'A task of this project gets this line when it changes the frontend.';
+  if (site.files === null) {
+    return `${rule} What this task changed cannot be told without git, so it gets the line.${here}`;
+  }
+  if (site.files.length === 0) return `${rule} This task has changed no file a page is made of.${here}`;
+  return `${rule} This task changed ${site.files.join(', ')}.${here}`;
 }

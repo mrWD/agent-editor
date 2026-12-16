@@ -15,6 +15,16 @@
 //! of requests (see `api::budget`). The core runs it itself, by sending the
 //! set to the task's service and to the one that runs the base. It is kept
 //! and shown like any other check, with what was asked written as its line.
+//!
+//! The lines about the site a task serves are checks of that sort too (see
+//! `sitelines`): the SEO of a page, the page without JavaScript, the indexing
+//! of the site, AI search, and the speed of a page. They come from three
+//! places: a line somebody kept by hand ("Keep it true"), which is the
+//! project's like a budget; the project's set (`sitechecks::SiteSet`), whose
+//! lines are written anew from the set each time; and the first message of a
+//! task, whose "Done when" may list such lines for that task alone. A line of
+//! the first two counts in a task that changes the frontend, unless the
+//! project says every task, and can be turned on or off for one task.
 
 use crate::tasks::{Manager, now_ms};
 use anyhow::{Result, anyhow, bail};
@@ -42,9 +52,10 @@ pub struct CheckDef {
     pub id: String,
     pub title: String,
     pub command: String,
-    /// "lint", "types", "format", "test", "e2e", "custom" or "requests".
+    /// "lint", "types", "format", "test", "e2e", "custom", "requests", or one of the kinds of line
+    /// about the site of a task: "seo", "nojs", "indexing", "geo", "vitals".
     pub kind: String,
-    /// Where it was found: a file's name, or "you".
+    /// Where it was found: a file's name, "you", "the project's set" or "this task".
     pub from: String,
 }
 
@@ -434,6 +445,39 @@ pub struct Checks {
     scrub: Mutex<Vec<String>>,
     /// When the files of each task last changed, so an older verdict can be told as stale.
     changed_at: Mutex<HashMap<String, u64>>,
+    /// Which files make each task one that changes the frontend, as last looked up: git is
+    /// asked for it, and the state of the checks is asked for far more often than files change.
+    frontend: Mutex<HashMap<String, Looked>>,
+}
+
+/// What git said of a task's files, and when: the files that make it one that changes the
+/// frontend, or `None` when that could not be told.
+type Looked = (std::time::Instant, Option<Vec<String>>);
+
+/// For how long what git said of a task's files is taken as it is.
+const FRONTEND_FRESH: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether a check is a line about the site of a task, which the core checks itself.
+fn about_site(check: &CheckDef) -> bool {
+    crate::sitelines::KINDS.contains(&check.kind.as_str())
+}
+
+/// How the lines about the site stand in one task.
+struct SiteRule {
+    /// Every task of the project gets them, whatever it changes.
+    every_task: bool,
+    /// The files that make the task one that changes the frontend. `None`: that cannot be told.
+    files: Option<Vec<String>>,
+    /// The lines the user turned on or off for this task alone.
+    here: HashMap<String, bool>,
+}
+
+impl SiteRule {
+    /// Whether the lines count in the task when nobody said otherwise for it. A task of which
+    /// it cannot be told what it changed gets them: a check too many says so, one too few is silent.
+    fn applies(&self) -> bool {
+        self.every_task || self.files.as_ref().is_none_or(|files| !files.is_empty())
+    }
 }
 
 impl Checks {
@@ -461,6 +505,7 @@ impl Checks {
     /// Notes that files of a task changed just now.
     pub fn note_change(&self, task_id: &str) {
         self.changed_at.lock().unwrap().insert(task_id.to_string(), now_ms());
+        self.frontend.lock().unwrap().remove(task_id);
     }
 }
 
@@ -494,6 +539,16 @@ fn project_key(project_id: &str) -> String {
 
 fn lines_key(task_id: &str) -> String {
     format!("task.{task_id}.lines")
+}
+
+/// The lines about the site a task brought with it in its first message.
+fn own_key(task_id: &str) -> String {
+    format!("task.{task_id}.checks.own")
+}
+
+/// The lines about the site that were turned on or off for one task alone.
+fn here_key(task_id: &str) -> String {
+    format!("task.{task_id}.checks.here")
 }
 
 fn kill_family(pid: u32) {
@@ -586,25 +641,97 @@ impl Manager {
                 (check, on)
             })
             .collect();
-        all.extend(config.custom.into_iter().map(|check| {
+        all.extend(config.custom.iter().cloned().map(|check| {
             let on = !config.off.contains(&check.id);
             (check, on)
         }));
+        // The lines of the project's set, but those somebody keeps by hand in words of their own:
+        // one line for one thing.
+        for check in self.site_set_defs(project_id) {
+            if !all.iter().any(|(known, _)| known.title == check.title) {
+                let on = !config.off.contains(&check.id);
+                all.push((check, on));
+            }
+        }
         all
     }
 
-    /// Every check of a task's project, as found in the task's own working copy.
+    /// The lines about the site a task brought with it: the ones its first message lists under
+    /// "Done when". Read once, when the message is there.
+    fn own_checks(&self, task_id: &str) -> Vec<CheckDef> {
+        if let Ok(Some(text)) = self.store().setting(&own_key(task_id)) {
+            return serde_json::from_str(&text).unwrap_or_default();
+        }
+        let Ok(events) = self.store().events(task_id) else { return Vec::new() };
+        // Before the first message was said there is nothing to read, and nothing is settled.
+        let Some(first) = events.iter().find(|event| event["type"] == "user_message") else { return Vec::new() };
+        let own: Vec<CheckDef> = crate::sitechecks::lines_in_message(first["text"].as_str().unwrap_or_default())
+            .iter()
+            .map(|line| crate::sitechecks::def_of(line, "task", crate::sitechecks::FROM_TASK))
+            .collect();
+        if let Ok(text) = serde_json::to_string(&own) {
+            let _ = self.store().set_setting(&own_key(task_id), Some(&text));
+        }
+        own
+    }
+
+    /// What was turned on or off for one task alone, by the id of the line.
+    fn turned_here(&self, task_id: &str) -> HashMap<String, bool> {
+        let kept = self.store().setting(&here_key(task_id)).ok().flatten();
+        kept.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    /// How the lines about the site stand in a task: who gets them, and whether this task does.
+    fn site_rule(&self, task_id: &str, project_id: &str) -> SiteRule {
+        let set = self.site_set(project_id);
+        let files = match set.every_task {
+            true => None,
+            false => {
+                let known = self.checks.frontend.lock().unwrap().get(task_id).cloned();
+                match known.filter(|(at, _)| at.elapsed() < FRONTEND_FRESH) {
+                    Some((_, files)) => files,
+                    None => {
+                        let files = self.frontend_files(task_id, &set.frontend);
+                        let looked = (std::time::Instant::now(), files.clone());
+                        self.checks.frontend.lock().unwrap().insert(task_id.to_string(), looked);
+                        files
+                    }
+                }
+            }
+        };
+        SiteRule { every_task: set.every_task, files, here: self.turned_here(task_id) }
+    }
+
+    /// Every check of a task: those of its project, as found in the task's own working copy, and
+    /// the lines the task brought with it.
     fn check_defs(&self, task_id: &str) -> Result<Place> {
         let task = self.store().task(task_id)?;
         let root = PathBuf::from(&task.cwd);
-        let all = self.checks_in(&task.project_id, &root);
+        let mut all = self.checks_in(&task.project_id, &root);
+        if all.iter().any(|(check, _)| about_site(check)) {
+            let rule = self.site_rule(task_id, &task.project_id);
+            for (check, on) in all.iter_mut().filter(|(check, _)| about_site(check)) {
+                *on = rule.here.get(&check.id).copied().unwrap_or(*on && rule.applies());
+            }
+        }
+        // What the task brought with it is its own whatever it changes. A line the project
+        // has about the same thing stands for it.
+        let here = self.turned_here(task_id);
+        for check in self.own_checks(task_id) {
+            if !all.iter().any(|(known, _)| known.title == check.title) {
+                let on = here.get(&check.id).copied().unwrap_or(true);
+                all.push((check, on));
+            }
+        }
         Ok((root, task.project_id, all))
     }
 
     /// "Done when" for a task: every line, how it stands, and how many are done.
     pub fn checks_state(&self, task_id: &str) -> Result<Value> {
-        let (root, _, defs) = self.check_defs(task_id)?;
+        let (root, project_id, defs) = self.check_defs(task_id)?;
         let changed_at = self.checks.changed_at.lock().unwrap().get(task_id).copied().unwrap_or(0);
+        let rule = defs.iter().any(|(check, _)| about_site(check)).then(|| self.site_rule(task_id, &project_id));
+        let off_for_project = rule.as_ref().map(|_| self.project_checks(&project_id).off).unwrap_or_default();
         let mut checks = Vec::new();
         let (mut done, mut total, mut failed, mut running) = (0, 0, 0, 0);
         for (check, on) in defs {
@@ -612,6 +739,19 @@ impl Manager {
             let mut entry = json!(check);
             entry["on"] = json!(on);
             entry["state"] = json!("none");
+            if let Some(rule) = rule.as_ref().filter(|_| about_site(&check)) {
+                // Why a line about the site is on or off in this task, for the interface to say.
+                let own = check.from == crate::sitechecks::FROM_TASK;
+                entry["site"] = json!({
+                    "own": own,
+                    "everyTask": rule.every_task || own,
+                    "applies": own || rule.applies(),
+                    "files": rule.files,
+                    "here": rule.here.get(&check.id),
+                    // Whether it is on for the project, whatever this task makes of it.
+                    "project": !off_for_project.contains(&check.id),
+                });
+            }
             if let Some(run) = run {
                 let ended = *run.ended.lock().unwrap();
                 let plain = run.plain_output();
@@ -681,6 +821,9 @@ impl Manager {
         if check.kind == REQUESTS {
             return self.start_requests_check(task_id, key, &check);
         }
+        if about_site(&check) {
+            return self.start_site_check(task_id, key, &check);
+        }
         // A project of Python keeps its tools in an environment of its own: they are found there first.
         let python = self.python_of(task_id, root);
         let (run, child) = spawn_command(&check.command, root, &self.checks.scrub(), python.as_ref())?;
@@ -732,13 +875,47 @@ impl Manager {
         Ok(())
     }
 
+    /// Makes the look a line about the site asks for: the core looks itself, and what it finds
+    /// is the check's output and its verdict. While it goes, the output says what is being done.
+    fn start_site_check(self: &Arc<Self>, task_id: &str, key: (String, String), check: &CheckDef) -> Result<()> {
+        let line = crate::sitelines::Line::read(&check.command)?;
+        let run = Arc::new(Run {
+            started_at: now_ms(),
+            output: Mutex::new(Vec::new()),
+            ended: Mutex::new(None),
+            pid: Mutex::new(None),
+            stopped: Default::default(),
+        });
+        self.checks.runs.lock().unwrap().insert(key, run.clone());
+        // A page is loaded in a browser on the core's own runtime, which this thread is not of.
+        let runtime = tokio::runtime::Handle::try_current().ok();
+        let (manager, task_id) = (self.clone(), task_id.to_string());
+        std::thread::spawn(move || {
+            let say = |doing: &str| {
+                *run.output.lock().unwrap() = doing.as_bytes().to_vec();
+                manager.broadcast("checks.changed", json!({ "taskId": task_id }));
+            };
+            let (held, text) = crate::sitechecks::run(&manager, &task_id, &line, &run.stopped, runtime.as_ref(), &say);
+            *run.output.lock().unwrap() = text.into_bytes();
+            if !run.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                *run.ended.lock().unwrap() = Some((i32::from(!held), now_ms().saturating_sub(run.started_at)));
+            }
+            manager.broadcast("checks.changed", json!({ "taskId": task_id }));
+        });
+        Ok(())
+    }
+
     /// Stops a running check. It gets no verdict.
     pub fn check_stop(&self, task_id: &str, id: &str) -> Result<()> {
         let run = self.checks.runs.lock().unwrap().get(&(task_id.to_string(), id.to_string())).cloned();
         if let Some(run) = run {
             run.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-            // A budget has no program to stop: the set it is sending is told to end.
-            if run.pid.lock().unwrap().is_none() && run.ended.lock().unwrap().is_none() {
+            // A budget has no program to stop: the set it is sending is told to end. A line about
+            // the site ends by the same word that marks it stopped, which its look listens for.
+            let budget = self
+                .check_defs(task_id)
+                .is_ok_and(|(_, _, defs)| defs.iter().any(|(check, _)| check.id == id && check.kind == REQUESTS));
+            if budget && run.pid.lock().unwrap().is_none() && run.ended.lock().unwrap().is_none() {
                 let _ = crate::api::measure::stop(&json!({ "taskId": task_id }));
             }
             run.stop();
@@ -766,7 +943,16 @@ impl Manager {
     /// Turns a check of the task's project on or off, for every task of that project.
     pub fn check_turn(&self, task_id: &str, id: &str, on: bool) -> Result<()> {
         let (_, project_id, defs) = self.check_defs(task_id)?;
+        // A line the task brought with it is no check of the project's: it is turned in the task.
+        if defs.iter().any(|(check, _)| check.id == id && check.from == crate::sitechecks::FROM_TASK) {
+            return self.check_turn_here(task_id, id, Some(on));
+        }
         self.turn(&project_id, &defs, id, on)?;
+        // What was said of it for this task alone gives way to what is said for the project now.
+        let mut here = self.turned_here(task_id);
+        if here.remove(id).is_some() {
+            self.store().set_setting(&here_key(task_id), Some(&serde_json::to_string(&here)?))?;
+        }
         self.broadcast("checks.changed", json!({ "taskId": task_id }));
         Ok(())
     }
@@ -801,6 +987,11 @@ impl Manager {
         if command.is_empty() {
             bail!("Give the command to run");
         }
+        // A line about the site that somebody typed is the line, not a command for a shell.
+        if crate::sitelines::Line::begins_as_one(command) {
+            let line = crate::sitelines::Line::read(command)?;
+            return self.check_add_site(task_id, &line).map(|_| ());
+        }
         let (_, project_id, _) = self.check_defs(task_id)?;
         let mut config = self.project_checks(&project_id);
         let id = format!("own-{}", uuid::Uuid::new_v4().simple().to_string().split_at(8).0);
@@ -831,14 +1022,81 @@ impl Manager {
         Ok(())
     }
 
+    /// Adds a line about the site to the project's checks, as "Keep it true" asks. One line for
+    /// one thing: asked for again, it takes the place of the one that was there. It counts in
+    /// the task it was asked from whatever that task changes: whoever asks for it there means it there.
+    pub fn check_add_site(&self, task_id: &str, line: &crate::sitelines::Line) -> Result<CheckDef> {
+        line.sound()?;
+        let mut line = line.clone();
+        if let crate::sitelines::Line::Geo(asked) = &mut line {
+            // A crawler is written as its maker writes it, however it was typed.
+            let known = crate::seo::aisearch::tokens();
+            for name in asked.allowed.iter_mut() {
+                let Some(token) = known.iter().find(|token| token.eq_ignore_ascii_case(name)) else {
+                    bail!("{name} is not a crawler that is looked at. The known ones: {}.", known.join(", "));
+                };
+                *name = token.to_string();
+            }
+        }
+        let (_, project_id, _) = self.check_defs(task_id)?;
+        let mut config = self.project_checks(&project_id);
+        let (title, kind) = (line.title(), line.kind());
+        let id = match config.custom.iter().position(|check| check.kind == kind && check.title == title) {
+            Some(at) => config.custom.remove(at).id,
+            None => format!("own-{}", uuid::Uuid::new_v4().simple().to_string().split_at(8).0),
+        };
+        let added = def(&id, &title, line.written(), kind, "you");
+        config.custom.push(added.clone());
+        // Asked for anew, it is on anew, and what the line it took the place of came to is no verdict of this one.
+        config.off.retain(|one| *one != id);
+        self.checks.runs.lock().unwrap().retain(|(_, check), _| *check != id);
+        self.store().set_setting(&project_key(&project_id), Some(&serde_json::to_string(&config)?))?;
+        let mut here = self.turned_here(task_id);
+        here.insert(id, true);
+        self.store().set_setting(&here_key(task_id), Some(&serde_json::to_string(&here)?))?;
+        for task in self.store().tasks()?.into_iter().filter(|task| task.project_id == project_id) {
+            self.broadcast("checks.changed", json!({ "taskId": task.id }));
+        }
+        Ok(added)
+    }
+
+    /// Turns a line about the site on or off for one task alone. `None` takes that word back:
+    /// the line stands in the task as it stands in the project.
+    pub fn check_turn_here(&self, task_id: &str, id: &str, on: Option<bool>) -> Result<()> {
+        let (_, _, defs) = self.check_defs(task_id)?;
+        if !defs.iter().any(|(check, _)| check.id == id && about_site(check)) {
+            bail!(
+                "Only a line about the site of a task is turned on or off for one task. Any other check is the project's."
+            );
+        }
+        let mut here = self.turned_here(task_id);
+        match on {
+            Some(on) => here.insert(id.to_string(), on),
+            None => here.remove(id),
+        };
+        self.store().set_setting(&here_key(task_id), Some(&serde_json::to_string(&here)?))?;
+        self.broadcast("checks.changed", json!({ "taskId": task_id }));
+        Ok(())
+    }
+
     /// Takes a command the user added out of the project's checks.
     pub fn check_remove(&self, task_id: &str, id: &str) -> Result<()> {
+        // A line the task brought with it is taken out of the task, and of nothing else.
+        let mut own = self.own_checks(task_id);
+        if let Some(at) = own.iter().position(|check| check.id == id) {
+            own.remove(at);
+            self.store().set_setting(&own_key(task_id), Some(&serde_json::to_string(&own)?))?;
+            self.broadcast("checks.changed", json!({ "taskId": task_id }));
+            return Ok(());
+        }
         let (_, project_id, _) = self.check_defs(task_id)?;
         let mut config = self.project_checks(&project_id);
         let before = config.custom.len();
         config.custom.retain(|check| check.id != id);
         if config.custom.len() == before {
-            bail!("Only a check you added can be removed. One found in the project can be turned off.");
+            bail!(
+                "Only a check you added can be removed. One found in the project, or written from the project's set, can be turned off."
+            );
         }
         config.off.retain(|one| one != id);
         self.store().set_setting(&project_key(&project_id), Some(&serde_json::to_string(&config)?))?;

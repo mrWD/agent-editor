@@ -285,13 +285,22 @@ impl Manager {
                     "fix": format!("An agent noticed this while working on another task: {title}. {detail}\n\nLook into it and put it right. Say what you found."),
                 }));
             }
-            projects.push(json!({ "projectId": project.id, "checks": self.project_checks_list(&project)? }));
+            projects.push(json!({
+                "projectId": project.id,
+                "checks": self.project_checks_list(&project)?,
+                // The set of checks of the project's site (see `sitechecks`).
+                "site": self.site_set(&project.id),
+            }));
         }
         Ok(json!({
             "findings": findings,
             "ignored": left_out,
             "auditedAt": audit.get("at").cloned().unwrap_or(Value::Null),
             "projects": projects,
+            // What a set of checks of a site may name and starts from: the crawlers that are
+            // known, and the files a page is made of when a project does not say.
+            "crawlers": crate::seo::aisearch::tokens(),
+            "frontend": crate::sitechecks::FRONTEND.to_vec(),
             "sonar": self.sonar_status(),
         }))
     }

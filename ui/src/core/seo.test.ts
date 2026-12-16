@@ -341,12 +341,21 @@ describe('the SEO check of a page', () => {
     expect(task.title).toBe('Fix what search robots find wrong on /pricing: 2 findings');
     expect(task.text).toContain('/pricing has 2 findings for search robots, 1 error among them.');
     expect(task.text).toContain('Where: near src/app/layout.tsx, line 12.');
-    expect(task.text).toContain('Done when:\n- none of the findings above is found on the page any more');
+    // What "done" means is a line the editor checks itself, by the kinds of finding the task is about.
+    expect(task.text.split('\n').slice(-5)).toEqual([
+      'Done when:',
+      '- seo "/pricing": no errors, no warnings',
+      '- the page looks and works as it did',
+      '',
+      'The editor checks the first line of “Done when” itself: it is a check in Checks of this task.',
+    ]);
 
     const moved = taskFromSeo(read(), '/work/shop', true);
     expect(moved.title).toBe('Send the content of /pricing in the HTML, not only after JavaScript');
     expect(moved.text).toContain("12% of the page's text is in the HTML the server sends");
-    expect(moved.text).toContain('- the headings, the text and the links above are in the HTML the server sends');
+    expect(moved.text).toContain(
+      'Done when:\n- nojs "/pricing": at least 90 % of the text in the HTML\n- the headings, the text and the links above are in the HTML the server sends',
+    );
   });
 
   it('makes the page as sent ready for a frame that runs nothing', () => {

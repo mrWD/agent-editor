@@ -24,6 +24,7 @@ import { remember } from '../core/kept';
 import { addShown } from '../core/previewState';
 import { placeOf, type SeoFinding } from '../core/seo';
 import { openInEditor } from '../core/work';
+import { KeepIndexing } from './KeepTrue';
 import { Marked, TASK_DRAFT } from './PreviewApi';
 
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -370,6 +371,7 @@ export function IndexingPanel(props: {
                   </span>
                 </Show>
               </div>
+              <KeepIndexing taskId={props.taskId} result={found()} />
             </>
           )}
         </Show>

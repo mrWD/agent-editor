@@ -394,6 +394,10 @@ test.describe('The speed of a page in the Preview', () => {
       "- LCP of /tea is not worse than the base's by more than 10%, measured the same way (now 1.9 s, the base 1.6 s)",
     );
     await expect(goes.getByLabel('What was found')).toContainText('- the page looks and works as it did');
+    // The first line of what done means is one the editor measures for itself.
+    await expect(goes.getByLabel('What was found')).toContainText(
+      '- vitals "/tea" mobile: LCP not slower than the base by more than 10 %, CLS not worse than the base by more than 10 %, TBT not slower than the base by more than 10 %, FCP not slower than the base by more than 10 %',
+    );
   });
 
   test('CWV-08 without a browser the panel says what to install, and the rest of the Preview works', async ({

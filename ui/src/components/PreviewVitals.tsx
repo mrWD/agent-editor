@@ -57,6 +57,7 @@ import {
 } from '../core/vitals';
 import { openInEditor } from '../core/work';
 import { clock } from './bits';
+import { KeepSpeed } from './KeepTrue';
 import { Marked, TASK_DRAFT } from './PreviewApi';
 
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -678,6 +679,7 @@ export function SpeedPanel(props: {
                 </span>
               </Show>
             </div>
+            <KeepSpeed taskId={props.taskId} result={measured()} />
           </>
         )}
       </Show>

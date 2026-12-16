@@ -4,6 +4,7 @@
  * and putting it into words for the user, for the agent and for a new task.
  * Nothing here touches the screen or the core, so all of it is tested as is.
  */
+import { CHECKED_BY_EDITOR, lineOf, noneOf } from './sitelines';
 
 /** How a line stands: something in the way, something worth fixing, something worth knowing, or as it should be. */
 export type AiLevel = 'error' | 'warning' | 'note' | 'good';
@@ -441,8 +442,10 @@ export function taskFromAi(result: AiResult): { title: string; text: string } {
     ...lines.map((line) => `- [${LEVEL_WORD[line.level]}] ${plain(line.text)} Why it matters: ${line.why}`),
     '',
     'Done when:',
-    '- looking at the site again shows none of the above',
+    `- ${lineOf({ kind: 'geo', path: result.path, ...noneOf([...crawlers, ...lines], 'any') })}`,
     '- the pages look and work as they did',
+    '',
+    CHECKED_BY_EDITOR,
   ];
   return {
     title: `Make the site readable and quotable for AI search: ${many(all, 'finding', 'findings')}`,

@@ -562,12 +562,15 @@ describe('the speed of a page', () => {
     const made = taskFromSpeed(read(), '/work/shop', {});
     expect(made.title).toBe('Make /tea load as it did on the base: LCP 1.9 s, CLS 0.07, TBT 450 ms');
     const lines = made.text.split('\n');
-    expect(lines.slice(-5)).toEqual([
+    expect(lines.slice(-8)).toEqual([
       'Done when:',
+      '- vitals "/tea" mobile: LCP not slower than the base by more than 10 %, CLS not worse than the base by more than 10 %, TBT not slower than the base by more than 10 %',
       "- LCP of /tea is not worse than the base's by more than 10%, measured the same way (now 1.9 s, the base 1.6 s)",
       "- CLS of /tea is not worse than the base's by more than 10%, measured the same way (now 0.07, the base 0)",
       "- TBT of /tea is not worse than the base's by more than 10%, measured the same way (now 450 ms, the base 10 ms)",
       '- the page looks and works as it did',
+      '',
+      'The editor checks the first line of “Done when” itself: it is a check in Checks of this task.',
     ]);
     expect(lines).toContain('Everything above was measured, not guessed.');
 
@@ -578,7 +581,9 @@ describe('the speed of a page', () => {
     });
     const plain = taskFromSpeed(alone, '/work/shop', {});
     expect(plain.title).toBe('Make /tea load faster: TBT 450 ms');
-    expect(plain.text).toContain('- TBT of /tea is 200 ms or less, measured the same way (now 450 ms)');
+    expect(plain.text).toContain(
+      'Done when:\n- vitals "/tea" mobile: TBT ≤ 200 ms\n- TBT of /tea is 200 ms or less, measured the same way (now 450 ms)',
+    );
     // With nothing to mend the task still says what done means.
     const fine = read((raw) => {
       raw.base.state = 'none';
@@ -588,5 +593,7 @@ describe('the speed of a page', () => {
     const kept = taskFromSpeed(fine, '/work/shop', {});
     expect(kept.title).toBe('Make /tea load faster');
     expect(kept.text).toContain('- the numbers above are better, measured the same way');
+    // Nothing is over and nothing is poor: there is no number to hold the page to.
+    expect(kept.text).not.toContain('vitals "');
   });
 });

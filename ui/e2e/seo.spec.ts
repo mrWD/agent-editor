@@ -339,9 +339,8 @@ test.describe('The SEO of a page in the Preview', () => {
     await expect(goes).toContainText('What was found goes to the agent with the task');
     await goes.getByText('Read it').click();
     await expect(goes.getByLabel('What was found')).toContainText('- [error] The page has no meta name="viewport"');
-    await expect(goes.getByLabel('What was found')).toContainText(
-      '- none of the findings above is found on the page any more',
-    );
+    // What done means is a line the editor checks itself, by the kinds of finding the page has.
+    await expect(goes.getByLabel('What was found')).toContainText('- seo "/tea": no errors, no warnings');
   });
 
   test('SEO-10 two pages of a task with one title are an error, until the pages are forgotten', async ({

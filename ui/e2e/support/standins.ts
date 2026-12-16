@@ -313,6 +313,12 @@ for word in "$@"; do
     http://*) url="$word" ;;
   esac
 done
+# Asked to write a page out as it stands after its scripts ran, it asks the page's own server what
+# that is, under a name of its own: a test's site answers that name with the page "as a browser shows it".
+case " $* " in *" --dump-dom "*)
+  curl -s -H 'X-Stand-In: after-scripts' "$url"
+  exit 0 ;;
+esac
 [ -n "$file" ] || { echo "no --screenshot= was given" >&2; exit 2; }
 # What a browser does: it asks for the page it was sent to and, once the app's page in it has
 # loaded, for the wait that page asks for, saying how high its window is.

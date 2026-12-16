@@ -301,6 +301,7 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
       '- [error] PerplexityBot: /robots.txt lets it in, and at / it answers 403 where a browser gets 200.',
     );
     await expect(goes.getByLabel('What was found')).toContainText('Why it matters:');
+    await expect(goes.getByLabel('What was found')).toContainText(/- geo( "\/[a-z]+")?: no errors; no warnings/);
   });
 
   for (const theme of ['dark', 'light'] as const) {

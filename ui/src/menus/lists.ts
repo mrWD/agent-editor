@@ -12,9 +12,21 @@ type Copy = (text: string) => unknown;
 /** Why nothing can be started right now, when something else is under way. */
 const whileBusy = (busy: boolean): string | undefined => (busy ? 'Wait until what is under way has ended' : undefined);
 
-/** A check of the Checks view: a command of the project. */
+/**
+ * A check of the Checks view: a command of the project, or a line about the site of the task
+ * (`site`), which is turned on and off for one task too, and is the task's alone when the task
+ * brought it (`site.own`).
+ */
 export function checkItems(
-  check: { title: string; command: string; state: 'none' | 'running' | 'passed' | 'failed'; on: boolean; from: string },
+  check: {
+    title: string;
+    command: string;
+    state: 'none' | 'running' | 'passed' | 'failed';
+    on: boolean;
+    from: string;
+    /** `project` says whether the line is on for the project, which a task may see otherwise. */
+    site?: { own: boolean; project?: boolean };
+  },
   about: { busy: boolean; canAsk: boolean; agentName: string },
   does: {
     show: () => void;
@@ -22,6 +34,8 @@ export function checkItems(
     stop: () => unknown;
     send: () => unknown;
     turn: () => unknown;
+    /** Turns a line about the site on or off for this task alone. */
+    turnHere?: () => unknown;
     remove: () => unknown;
     copy?: Copy;
   },
@@ -38,13 +52,28 @@ export function checkItems(
           run: does.run,
         },
   );
+  if (check.site && does.turnHere) {
+    items.push({
+      group: 'edit',
+      label: check.on ? 'Turn off for this task' : 'Turn on for this task',
+      disabled: whileBusy(about.busy),
+      run: does.turnHere,
+    });
+  }
+  // A line the task brought with it is no check of the project's.
+  if (!check.site?.own) {
+    items.push({
+      group: 'edit',
+      label: (check.site?.project ?? check.on) ? 'Turn off for this project' : 'Turn on for this project',
+      disabled: whileBusy(about.busy),
+      run: does.turn,
+    });
+  }
   items.push({
-    group: 'edit',
-    label: check.on ? 'Turn off for this project' : 'Turn on for this project',
-    disabled: whileBusy(about.busy),
-    run: does.turn,
+    group: 'clipboard',
+    label: check.site ? 'Copy the line' : 'Copy the command',
+    run: () => copy(check.command),
   });
-  items.push({ group: 'clipboard', label: 'Copy the command', run: () => copy(check.command) });
   if (check.state === 'failed') {
     items.push({
       group: 'agent',
@@ -55,7 +84,7 @@ export function checkItems(
       run: does.send,
     });
   }
-  if (check.from === 'you') {
+  if (check.from === 'you' || check.site?.own) {
     items.push({ group: 'danger', label: 'Remove', disabled: whileBusy(about.busy), run: does.remove });
   }
   return items;

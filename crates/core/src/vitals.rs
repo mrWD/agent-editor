@@ -692,21 +692,31 @@ pub fn last(manager: &Manager, task_id: &str) -> Value {
 /// Measures one page of a task from the asking to the result, and keeps the result as the task's
 /// last for its profile. Starts a browser and stops it; so it takes as long as the loads take.
 pub async fn measure(state: &AppState, task_id: &str, ask: &Ask, run: &Run) -> Result<Value> {
-    let manager = &state.manager;
-    let (_, project_id) = crate::runner::place_of(manager, task_id)?;
-    let tools = state.previews.tools();
-    let browser = find_browser(tools).ok_or_else(|| anyhow!(NEEDS))?;
     let relay = state
         .previews
         .state(task_id)
         .ok_or_else(|| anyhow!("Show the app in the Preview first: there is no page to measure."))?;
     let target = Target::parse(&relay.target)?;
+    measure_at(&state.manager, state.previews.tools(), task_id, &target, ask, run).await
+}
+
+/// The same for a service whose address is known without the Preview showing it.
+async fn measure_at(
+    manager: &Manager,
+    tools: &crate::tools::Tools,
+    task_id: &str,
+    target: &Target,
+    ask: &Ask,
+    run: &Run,
+) -> Result<Value> {
+    let (_, project_id) = crate::runner::place_of(manager, task_id)?;
+    let browser = find_browser(tools).ok_or_else(|| anyhow!(NEEDS))?;
     let percent = percent_of(manager, &project_id);
 
     // The base is the one the SEO check compares pages with.
     let (said, from) = crate::seo::base_said(manager, task_id, &project_id);
     let mut base_state = json!({ "state": "none" });
-    let base = match (ask.compare && !said.is_empty()).then(|| crate::seo::base_target(&said, &target)) {
+    let base = match (ask.compare && !said.is_empty()).then(|| crate::seo::base_target(&said, target)) {
         Some(Ok(base)) => Some(base),
         Some(Err(why)) => {
             base_state = json!({ "state": "refused", "address": said.trim(), "note": why.to_string(), "from": from });
@@ -726,7 +736,7 @@ pub async fn measure(state: &AppState, task_id: &str, ask: &Ask, run: &Run) -> R
         *run.doing.lock().unwrap() = doing.clone();
         manager.broadcast("vitals.progress", doing);
     };
-    let gathered = rounds(&mut loads, &target, base.as_ref(), ask, run, &told).await;
+    let gathered = rounds(&mut loads, target, base.as_ref(), ask, run, &told).await;
     // The browser is stopped whatever came of the loads.
     loads.close().await;
     let gathered = gathered?;
@@ -765,6 +775,62 @@ pub async fn measure(state: &AppState, task_id: &str, ask: &Ask, run: &Run) -> R
     both[ask.profile.id] = result.clone();
     manager.store().set_setting(&last_key(task_id), Some(&both.to_string()))?;
     Ok(result)
+}
+
+/// How often a check that waits for its turn to measure looks whether the place is free.
+const TURN_EVERY: Duration = Duration::from_millis(500);
+/// How long it waits at most. A measurement takes two minutes at its longest, and a project
+/// keeps a handful of them.
+const TURN_PATIENCE: Duration = Duration::from_secs(20 * 60);
+
+/// Measures one page of a task for a line of "Done when": at the address the site of the task
+/// is known to be served at, whether or not the Preview shows it, and in its turn. One page is
+/// measured at a time on this computer, so a check waits for whoever measures now, a person in
+/// the Preview or another check, and does not fail for it. `stop` ends the wait and the
+/// measurement. What it measured is kept as the task's last for the profile, as a measurement
+/// started in the Preview is, and the Preview is told.
+pub(crate) async fn measure_in_turn(
+    manager: &Manager,
+    tools: &crate::tools::Tools,
+    task_id: &str,
+    target: &Target,
+    ask: &Ask,
+    stop: &AtomicBool,
+) -> Result<Value> {
+    let began = Instant::now();
+    let going = loop {
+        if stop.load(Ordering::Relaxed) {
+            bail!("The check was stopped while it waited for its turn to measure.");
+        }
+        match Going::begin(task_id) {
+            Ok(going) => break going,
+            Err(_) if began.elapsed() < TURN_PATIENCE => tokio::time::sleep(TURN_EVERY).await,
+            Err(why) => bail!("{why} It did not end in {} minutes.", TURN_PATIENCE.as_secs() / 60),
+        }
+    };
+    let outcome = {
+        let measuring = measure_at(manager, tools, task_id, target, ask, &going.run);
+        tokio::pin!(measuring);
+        loop {
+            tokio::select! {
+                outcome = &mut measuring => break outcome,
+                () = tokio::time::sleep(Duration::from_millis(100)) => {
+                    if stop.load(Ordering::Relaxed) {
+                        going.run.stop.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+    };
+    let problem = outcome.as_ref().err().map(|why| format!("{why:#}"));
+    if let Some(problem) = &problem {
+        FAILED.lock().unwrap().insert(task_id.to_string(), problem.clone());
+    }
+    let said = json!({ "taskId": task_id, "profile": ask.profile.id, "problem": problem });
+    // Free before it is said to be over: whoever hears that may start the next one at once.
+    drop(going);
+    manager.broadcast("vitals.done", said);
+    outcome
 }
 
 /// The commands of the speed part of the Preview.

@@ -9,12 +9,15 @@ import {
   addLine,
   checkNote,
   checksOf,
+  onForProject,
   removeCheck,
   removeLine,
   runChecks,
   setLine,
+  siteScope,
   stopCheck,
   turnCheck,
+  turnCheckHere,
   type Check,
   type DoneLine,
 } from '../core/checks';
@@ -46,6 +49,10 @@ const markOf = (check: Check) => {
 /** What the agent is told about a check that failed. */
 export function failedPrompt(check: Check): string {
   const end = (check.tail ?? '').split('\n').slice(-40).join('\n');
+  // A line about the site is no command: the editor looked itself, and what it found is the proof.
+  if (check.site) {
+    return `The line of “Done when” “${check.title}” does not hold: \`${check.command}\`. What the editor found when it looked at the site of this task:\n\n\`\`\`\n${end}\n\`\`\`\n\nFix what it names, then say what you changed.`;
+  }
   return `The check “${check.title}” (\`${check.command}\`) failed with exit code ${check.exitCode ?? 1}. The end of what it printed:\n\n\`\`\`\n${end}\n\`\`\`\n\nFix what it complains about, then say what you changed.`;
 }
 
@@ -57,8 +64,10 @@ type SiteCheck = 'indexing' | 'aisearch';
  * project's own commands; the others wait for the user's OK. Under them
  * stands what is looked at of the site the task serves: whether a search
  * robot can index it, and whether an AI search can read and quote it. Those
- * two are no lines of "Done when": each is gone through when asked, and
- * what it found is shown in the middle.
+ * two are no lines of "Done when" by themselves: each is gone through when
+ * asked, and what it found is shown in the middle. "Keep it true" under
+ * what one found writes it down as a line, which is then a check like the
+ * others, on for the tasks that change the frontend.
  */
 export function ChecksView(props: { task: Task }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
@@ -181,7 +190,8 @@ export function ChecksView(props: { task: Task }): JSX.Element {
                         run: () => act(() => runChecks(taskId, check.id)),
                         stop: () => act(() => stopCheck(taskId, check.id)),
                         send: () => act(() => sendPrompt(taskId, failedPrompt(check))),
-                        turn: () => act(() => turnCheck(taskId, check.id, !check.on)),
+                        turn: () => act(() => turnCheck(taskId, check.id, !onForProject(check))),
+                        turnHere: () => act(() => turnCheckHere(taskId, check.id, !check.on)),
                         remove: () => act(() => removeCheck(taskId, check.id)),
                       },
                     ),
@@ -256,7 +266,8 @@ export function ChecksView(props: { task: Task }): JSX.Element {
             </button>
           </div>
           <span class="fine">
-            Gone through when you ask, on this task's own service. Neither counts toward “Done when”.
+            Gone through when you ask, on this task's own service. Neither counts toward “Done when” by itself: “Keep it
+            true” under what one found adds a line that does.
           </span>
         </div>
 
@@ -291,7 +302,9 @@ export function ChecksView(props: { task: Task }): JSX.Element {
           </div>
           <span class="fine">
             Checks come from the project's own files and count for every task of the project. Lines you confirm belong
-            to this task; a task list in its issue becomes such lines.
+            to this task; a task list in its issue becomes such lines. A line about the site, such as{' '}
+            <span class="mono">indexing: no new errors</span>, is checked by the editor itself when it is added as a
+            command.
           </span>
         </div>
       </section>
@@ -362,15 +375,27 @@ export function ChecksView(props: { task: Task }): JSX.Element {
                       <Show when={check().at}> · last run {ago(check().at!)}</Show>
                     </span>
                     <span class="grow" />
-                    <button
-                      type="button"
-                      class="btn tiny ghost"
-                      disabled={busy()}
-                      onClick={() => act(() => turnCheck(taskId, check().id, !check().on))}
-                    >
-                      {check().on ? 'Turn off for this project' : 'Turn on for this project'}
-                    </button>
-                    <Show when={check().from === 'you'}>
+                    <Show when={check().site}>
+                      <button
+                        type="button"
+                        class="btn tiny ghost"
+                        disabled={busy()}
+                        onClick={() => act(() => turnCheckHere(taskId, check().id, !check().on))}
+                      >
+                        {check().on ? 'Turn off for this task' : 'Turn on for this task'}
+                      </button>
+                    </Show>
+                    <Show when={!check().site?.own}>
+                      <button
+                        type="button"
+                        class="btn tiny ghost"
+                        disabled={busy()}
+                        onClick={() => act(() => turnCheck(taskId, check().id, !onForProject(check())))}
+                      >
+                        {onForProject(check()) ? 'Turn off for this project' : 'Turn on for this project'}
+                      </button>
+                    </Show>
+                    <Show when={check().from === 'you' || check().site?.own}>
                       <button
                         type="button"
                         class="btn tiny ghost"
@@ -381,6 +406,14 @@ export function ChecksView(props: { task: Task }): JSX.Element {
                       </button>
                     </Show>
                   </p>
+                  <Show when={siteScope(check())}>
+                    {(scope) => (
+                      <p class="diff-note">
+                        The editor checks this line itself, on the service of this task: no command of the project runs.{' '}
+                        {scope()}
+                      </p>
+                    )}
+                  </Show>
                   <Show when={check().stale}>
                     <p class="diff-note">The files changed after this run. Run it again to know how it stands now.</p>
                   </Show>
@@ -414,7 +447,10 @@ export function ChecksView(props: { task: Task }): JSX.Element {
                       </p>
                     }
                   >
-                    <h3 class="git-sub">What it printed{check().state === 'running' ? ' so far' : ''}</h3>
+                    <h3 class="git-sub">
+                      {check().site ? 'What it found' : 'What it printed'}
+                      {check().state === 'running' ? ' so far' : ''}
+                    </h3>
                     <pre class="check-output" aria-label={`Output of ${check().title}`}>
                       {check().tail}
                     </pre>

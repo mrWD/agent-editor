@@ -218,7 +218,11 @@ async fn with_a_base_what_the_task_changed_for_ai_search_is_marked() {
     asked(&state, "seo.set", json!({ "taskId": task_id, "base": format!("localhost:{base}") })).await.unwrap();
 
     let result = asked(&state, "aisearch.check", json!({ "taskId": task_id })).await.unwrap();
-    assert_eq!(result["base"], json!({ "state": "compared", "address": format!("localhost:{base}"), "from": "here" }));
+    // How the base stood by itself goes along: a crawler turned away and a dead link of llms.txt are its two errors.
+    assert_eq!(
+        result["base"],
+        json!({ "state": "compared", "address": format!("localhost:{base}"), "from": "here", "counts": { "errors": 2, "warnings": 3 } })
+    );
     let closed = by(&result["crawlers"], "token", "GPTBot");
     assert_eq!((closed["against"].as_str(), closed["whole"].clone()), (Some("new"), json!(true)));
     assert_eq!(closed["was"], "Let in by `/robots.txt`, and the server answers it as it answers a browser.");

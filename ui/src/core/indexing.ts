@@ -5,6 +5,7 @@
  * or the core, so all of it is tested as is.
  */
 import { placeOf, type SeoFinding, type SeoPlace } from './seo';
+import { CHECKED_BY_EDITOR, lineOf, noneOf } from './sitelines';
 
 /** How far a walk may go. */
 export type WalkCaps = { pages: number; seconds: number };
@@ -499,8 +500,12 @@ export function taskFromIndexing(result: IndexResult, cwd: string): { title: str
     ...findings.map((one) => findingForAgent(one, cwd)),
     '',
     'Done when:',
-    '- going through the site again finds none of the above',
+    // The line the editor checks itself. What the task alone brought is held to "nothing new": the
+    // base has findings of its own that this task is not about.
+    `- ${lineOf({ kind: 'indexing', ...noneOf(findings, fresh.length > 0 ? 'new' : 'any') })}`,
     '- the pages look and work as they did',
+    '',
+    CHECKED_BY_EDITOR,
   ];
   return {
     title: `Fix what keeps search robots from indexing the site: ${many(findings.length, 'finding', 'findings')}`,

@@ -315,6 +315,9 @@ describe('what was found for an AI search, handed on', () => {
     );
     expect(task.text).not.toContain('GPTBot');
     expect(task.text).not.toContain('one main heading');
+    expect(task.text).toContain(
+      'Done when:\n- geo "/tea": no errors; no warnings\n- the pages look and work as they did',
+    );
   });
 
   it('says before a message is sent who answers it and that its cost cannot be known', () => {
