@@ -983,9 +983,13 @@ mod tests {
 
     /// A walk through the site at `port`, held to `caps`.
     fn walked(port: u16, caps: Caps, outside: bool, stop: bool) -> Walk {
+        walked_through(site_at(port), caps, outside, stop)
+    }
+
+    fn walked_through(site: Site, caps: Caps, outside: bool, stop: bool) -> Walk {
         let stop = AtomicBool::new(stop);
         crawl::walk(&crawl::Asking {
-            site: site_at(port),
+            site,
             caps,
             outside,
             stop: &stop,
@@ -1579,7 +1583,10 @@ mod tests {
             ),
             _ => Answer::status(404),
         });
-        let found = judge(&walked(port, Caps::USUAL, false, false), None);
+        // By its number, not its name: on Windows `localhost` is tried at `::1` first, where nothing
+        // listens, and each of these many addresses would wait two seconds, past the walk's cap of time.
+        let site = Site::of(Target::parse(&format!("127.0.0.1:{port}")).unwrap());
+        let found = judge(&walked_through(site, Caps::USUAL, false, false), None);
         let broken: Vec<&Finding> = found.iter().filter(|finding| finding.kind == "link.broken").collect();
         assert_eq!(broken.len(), MOST_ALIKE + 1);
         let last = broken.last().unwrap();

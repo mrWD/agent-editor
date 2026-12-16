@@ -1054,6 +1054,8 @@ mod tests {
         // An element named in the measured page is looked for in the frames of the Preview by its
         // selector, so both scripts have to write the same one: the function is held to the same text.
         let function = |script: &str| {
+            // A checkout on Windows ends its lines the Windows way.
+            let script = &script.replace("\r\n", "\n");
             let from = script.find("  function selectorOf(el) {").expect("the script has the function");
             let to = script[from..].find("\n  }\n").expect("the function ends") + from;
             script[from..to].to_string()
