@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, on, onCleanup, onMount, Show, type Acc
 import { go, taskHref } from '../app/router';
 import { core } from '../core/client';
 import { createKept, remember } from '../core/kept';
-import { frameLabel, FROM_PAGE, TO_PAGE } from '../core/preview';
+import { frameLabel } from '../core/preview';
 import { addShown } from '../core/previewState';
 import {
   baseLine,
@@ -12,7 +12,6 @@ import {
   placeOf,
   readSeo,
   readSeoKept,
-  readStanding,
   robotName,
   SEO_ROBOTS,
   seoBadge,
@@ -28,6 +27,7 @@ import {
   type SeoResult,
   type Standing,
 } from '../core/seo';
+import { createPageTalk } from '../core/standing';
 import { openInEditor } from '../core/work';
 import { Marked, SETTLE, TASK_DRAFT } from './PreviewApi';
 
@@ -96,46 +96,8 @@ export function createSeo(options: {
 
   // ----- talking to the pages -----
 
-  type Waiter = { from: Window; origin: string; type: string; id?: number; done: (data: unknown) => void };
-  const waiters = new Set<Waiter>();
-  const onMessage = (event: MessageEvent) => {
-    const data = event.data as { source?: string; type?: string; id?: unknown } | null;
-    if (!data || data.source !== FROM_PAGE) return;
-    for (const waiter of [...waiters]) {
-      const mine = event.source === waiter.from && event.origin === waiter.origin && data.type === waiter.type;
-      if (!mine || (waiter.id !== undefined && data.id !== waiter.id)) continue;
-      waiters.delete(waiter);
-      waiter.done(data);
-    }
-  };
-  /** Waits for a page to say something. `null` when it does not in time. */
-  const heard = (from: Window, origin: string, type: string, id: number | undefined, patience: number) =>
-    new Promise<unknown>((resolve) => {
-      const waiter: Waiter = {
-        from,
-        origin,
-        type,
-        id,
-        done: (data) => {
-          clearTimeout(timer);
-          resolve(data);
-        },
-      };
-      const timer = setTimeout(() => {
-        waiters.delete(waiter);
-        resolve(null);
-      }, patience);
-      waiters.add(waiter);
-    });
-
-  let asked = 0;
-  /** Asks a page how it stands, once it has come to rest. `null` when it does not answer. */
-  const standingOf = async (page: Window, origin: string, rest: number): Promise<Standing | null> => {
-    const id = ++asked;
-    const answer = heard(page, origin, 'standing', id, rest + 4000);
-    page.postMessage({ source: TO_PAGE, type: 'standing', id, wait: rest }, origin);
-    return readStanding(await answer, id);
-  };
+  const talk = createPageTalk();
+  const { heard, standingOf } = talk;
 
   /** Loads the same page of the base in a frame nobody sees, and asks it how it stands. */
   const baseStanding = async (port: number, path: string): Promise<Standing | null> => {
@@ -239,7 +201,7 @@ export function createSeo(options: {
   createEffect(on([robot, open], () => checkSoon(0), { defer: true }));
 
   onMount(() => {
-    window.addEventListener('message', onMessage);
+    window.addEventListener('message', talk.onMessage);
     void loadKept();
     const stop = core.onEvent((event) => {
       if (event.event === 'link.open') {
@@ -254,8 +216,8 @@ export function createSeo(options: {
       gone = true;
       stop();
       clearTimeout(soon);
-      window.removeEventListener('message', onMessage);
-      for (const waiter of [...waiters]) waiter.done(null);
+      window.removeEventListener('message', talk.onMessage);
+      talk.forget();
     });
   });
 
