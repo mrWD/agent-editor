@@ -243,6 +243,17 @@ const frame = EditorView.theme(
     '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { padding: '4px 10px', lineHeight: '1.5' },
     '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: 'var(--pressed)', color: 'var(--text)' },
     '.cm-completionDetail': { color: 'var(--text-3)', fontStyle: 'normal' },
+    // What an abbreviation becomes, whole, beside the list: code, with its lines as they will stand.
+    '.cm-abbreviation-whole': {
+      margin: '0',
+      padding: '8px 10px',
+      maxHeight: '260px',
+      overflow: 'hidden',
+      fontFamily: 'var(--mono)',
+      fontSize: '12px',
+      lineHeight: '1.5',
+      whiteSpace: 'pre',
+    },
     '.cm-completionMatchedText': { textDecoration: 'none', color: 'var(--accent)' },
     '.cm-placeholder': { color: 'var(--text-3)' },
   },

@@ -18,7 +18,8 @@ import { Switch } from './bits';
 /**
  * The rows of Settings about typing in the editor: which key takes a
  * suggestion, where the line for the longest line stands, whether a file opens
- * with its imports folded, what is pinned above the code, the indentation of all files, and the rules that
+ * with its imports folded, whether abbreviations are offered, what is pinned above the code, the indentation
+ * of all files, and the rules that
  * override it for the file endings they name. Each change is sent to the core
  * as it is made; what the core refuses is said next to the row it was made in.
  */
@@ -225,6 +226,26 @@ export function EditingSettings(props: {
           label="Fold imports when a file opens"
           disabled={busy()}
           onChange={(on) => void send('foldImports', { foldImports: on })}
+        />
+      </div>
+
+      <div class="stage-row setting-row">
+        <div class="setting-what">
+          <span class="name">Offer abbreviations</span>
+          <span class="soft">
+            A few letters stand for a whole piece of code: <code>!</code> in an HTML file for the skeleton of a page,{' '}
+            <code>ul&gt;li*3</code> for a list of three, <code>m10</code> in a style sheet for a margin,{' '}
+            <code>def</code> or <code>clg</code> on a line of their own for a statement with its gaps. The abbreviation
+            is the first row of the list of suggestions and is taken with the same key as any suggestion; until then
+            what you typed stays as typed.
+          </span>
+          {problemOf('abbreviations')}
+        </div>
+        <Switch
+          on={props.editing.abbreviations}
+          label="Offer abbreviations"
+          disabled={busy()}
+          onChange={(on) => void send('abbreviations', { abbreviations: on })}
         />
       </div>
 

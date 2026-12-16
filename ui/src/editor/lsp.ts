@@ -22,6 +22,7 @@ import { EditorView, hoverTooltip, keymap, type Tooltip } from '@codemirror/view
 import { createSignal, type Accessor } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { toHtml } from '../components/Markdown';
+import { abbreviationSource } from './abbreviations';
 import { blocksOf } from './blocks';
 import { importedNames, importLine, importPlace, modulesToOffer } from './pythonImports';
 import { colourBlocks, coloured } from './coloured';
@@ -708,7 +709,8 @@ export class LspSession {
     ];
     if (can.completionProvider) {
       // The server's completions come first; what the editor offered before is what is left when it has none.
-      added.push(autocompletion({ override: [(context) => this.complete(file, server, context)] }));
+      // An abbreviation is a row of its own before both: the letters of one are seldom a name the server knows.
+      added.push(autocompletion({ override: [abbreviationSource, (context) => this.complete(file, server, context)] }));
     }
     if (can.hoverProvider) {
       added.push(
@@ -1236,7 +1238,10 @@ async function completeAsBefore(context: CompletionContext): Promise<CompletionR
     'autocomplete',
     context.pos,
   );
-  const sources = known.map((one) => (typeof one === 'function' ? one : completeFromList(one)));
+  const sources = known
+    // Abbreviations are asked beside the server already: asked here again, one would be offered twice.
+    .filter((one) => one !== abbreviationSource)
+    .map((one) => (typeof one === 'function' ? one : completeFromList(one)));
   const results = (
     await Promise.all(sources.map((source) => Promise.resolve(source(context)).catch(() => null)))
   ).filter((result) => result !== null);

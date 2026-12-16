@@ -23,6 +23,8 @@ export type Editing = {
   pinned: boolean;
   /** How many lines are pinned at most. */
   pinnedMost: number;
+  /** Whether abbreviations (`!`, `ul>li*3`, `def`) are offered among the suggestions. */
+  abbreviations: boolean;
 };
 
 /** What the editor comes with. The core says the same; this holds until its answer is there. */
@@ -32,6 +34,7 @@ export const EDITING_DEFAULT: Editing = {
   foldImports: false,
   pinned: true,
   pinnedMost: 5,
+  abbreviations: true,
   indent: {
     size: 4,
     tabs: false,
@@ -129,6 +132,7 @@ function take(now: Editing | undefined) {
     foldImports: now.foldImports ?? EDITING_DEFAULT.foldImports,
     pinned: now.pinned ?? EDITING_DEFAULT.pinned,
     pinnedMost: now.pinnedMost ?? EDITING_DEFAULT.pinnedMost,
+    abbreviations: now.abbreviations ?? EDITING_DEFAULT.abbreviations,
   };
   setEditing(all);
   for (const listener of listeners) listener(all);

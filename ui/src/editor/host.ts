@@ -29,6 +29,7 @@ import { createStore } from 'solid-js/store';
 import { editing, onEditing, type Editing } from '../core/editing';
 import type { Run } from '../core/store';
 import { lineChanges } from '../core/unsaved';
+import { abbreviationKindOf, abbreviations, abbreviationSource } from './abbreviations';
 import { completionKeys } from './accept';
 import { blockSource } from './blocks';
 import { folding } from './folding';
@@ -129,6 +130,8 @@ export class EditorHost {
   private ruler = new Compartment();
   /** The first lines of the blocks around the top of the screen, pinned above the code as Settings say. The same for every file. */
   private pinned = new Compartment();
+  /** Whether abbreviations are offered in a file, as Settings say, and as what kind of file. */
+  private abbreviated = new Compartment();
   /** The column with the marks of the tests: only a file that holds tests has it. */
   private tests = new Compartment();
   /** The marks each file was last given, to tell a change from the same again. */
@@ -169,8 +172,9 @@ export class EditorHost {
       closeBrackets(),
       // Which key takes a suggestion is the user's choice: see `keys`.
       autocompletion({ defaultKeymap: false }),
-      // Whole blocks, such as `try` with what catches an error, are suggested in every file whose language has them.
-      EditorState.languageData.of(() => [{ autocomplete: blockSource }]),
+      // Whole blocks, such as `try` with what catches an error, are suggested in every file whose language has
+      // them, and so are abbreviations, such as `!` for the skeleton of a page.
+      EditorState.languageData.of(() => [{ autocomplete: blockSource }, { autocomplete: abbreviationSource }]),
       // Placed from the corner of the window in every browser: left to itself, the editor does so in
       // some and falls back to its own frame in others, where the frame then cuts the popups off.
       tooltips({ parent: this.popups, position: 'absolute' }),
@@ -421,7 +425,7 @@ export class EditorHost {
     });
   }
 
-  /** Settings changed: every open file gets the new key for suggestions, the line for the longest line and the pinned lines, and its indentation is looked at anew. */
+  /** Settings changed: every open file gets the new key for suggestions, the line for the longest line, the pinned lines and whether abbreviations are offered, and its indentation is looked at anew. */
   private applyEditing(now: Editing) {
     this.editing = now;
     for (const path of [...this.states.keys()]) {
@@ -433,6 +437,7 @@ export class EditorHost {
           this.indent.reconfigure(this.indentOf(path, state.doc.iterLines())),
           this.ruler.reconfigure(ruler(now.ruler)),
           this.pinned.reconfigure(pinnedLines(now.pinned ? now.pinnedMost : 0)),
+          this.abbreviated.reconfigure(abbreviations(abbreviationKindOf(path), now.abbreviations)),
         ],
       });
     }
@@ -515,6 +520,7 @@ export class EditorHost {
       this.indent.of(this.indentOf(path, text.split(/\r\n?|\n/))),
       this.ruler.of(ruler(this.editing.ruler)),
       this.pinned.of(pinnedLines(this.editing.pinned ? this.editing.pinnedMost : 0)),
+      this.abbreviated.of(abbreviations(abbreviationKindOf(path), this.editing.abbreviations)),
       this.tests.of([]),
       guides(isOffside(path)),
       importFolding(importKindOf(path)),

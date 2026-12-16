@@ -1,8 +1,9 @@
 //! What the user chose for typing in the editor: which key takes a suggestion,
 //! how files are indented, after how many characters a line stands that
 //! shows where a line of code gets too long, whether a file opens with
-//! its imports folded, and whether the first lines of the blocks around the
-//! top of the screen are pinned above the code, and how many of them.
+//! its imports folded, whether the first lines of the blocks around the
+//! top of the screen are pinned above the code, and how many of them, and
+//! whether abbreviations are offered among the suggestions.
 //!
 //! All are kept in the settings table and hold for every project. The
 //! interface reads them with the other settings and applies them to the files
@@ -44,6 +45,9 @@ pub(crate) const PINNED_MOST: &str = "editor.pinnedMost";
 const PINNED_AS_IT_COMES: u64 = 5;
 /// The most that can be asked for. More than this and the pinned lines are the screen.
 const PINNED_LAST: u64 = 10;
+
+/// "off" when abbreviations (`!`, `ul>li*3`, `def`) are not offered among the suggestions. Absent: they are.
+pub(crate) const ABBREVIATIONS: &str = "editor.abbreviations";
 
 /// The widest indentation that can be set. Wider than this no code is written.
 const WIDEST: u64 = 8;

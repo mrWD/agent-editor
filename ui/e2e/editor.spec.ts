@@ -1013,6 +1013,157 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await expect(right.locator('.cm-pinned-line')).toHaveCount(4);
   });
 
+  test('G-39 an abbreviation is the first suggestion and becomes code when it is taken: ! is the skeleton of a page, tags and properties expand, a statement comes with its gaps; nothing is offered in Markdown or inside quotes', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = withFiles(await project(), {
+      'site/index.html': '',
+      'site/list.html': '<body>\n\n</body>\n',
+      'site/site.css': 'a {\n\n}\n',
+      'site/notes.md': '# Notes\n\n',
+      'site/code.ts': "const text = '';\n\n",
+      'site/shop.py': 'class Shop:\n    pass\n',
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    /** The row of an abbreviation in the list: what was typed, and what it becomes. */
+    const row = (typed: string, becomes: string) =>
+      completions(app).first().filter({ hasText: typed }).filter({ hasText: becomes });
+    /** Presses the key that takes a suggestion. The editor ignores a key in the instant the list appears. */
+    const take = async (key: 'Tab' | 'Enter') => {
+      await app.page.waitForTimeout(200);
+      await app.page.keyboard.press(key);
+      await expect(completions(app)).toHaveCount(0);
+    };
+    /** Long enough for a list to open, where none is to open. */
+    const noList = async () => {
+      await app.page.waitForTimeout(400);
+      await expect(completions(app)).toHaveCount(0);
+    };
+
+    // An empty page: ! is offered with what it becomes, and stays a ! until the suggestion is taken.
+    await app.openFile('site/index.html');
+    await expect(app.editor).toHaveAttribute('data-language', 'html');
+    await app.editor.click();
+    await app.page.keyboard.type('!');
+    await expect(row('!', '<!DOCTYPE html> …')).toBeVisible();
+    await expect(completions(app)).toHaveCount(1);
+    expect(await textOf(app, 1)).toBe('!');
+    // What it becomes is shown whole beside the list.
+    await expect(app.page.locator('.cm-abbreviation-whole')).toContainText('<title>Document</title>');
+    await take('Tab');
+    await expect(codeLine(app, 1)).toHaveText('<!DOCTYPE html>');
+    expect(await textOf(app, 2)).toBe('<html lang="en">');
+    expect(await textOf(app, 5)).toBe('  <meta name="viewport" content="width=device-width, initial-scale=1.0">');
+    expect(await textOf(app, 11)).toBe('</html>');
+    // The caret is in the title, on the word to write over; Tab goes on to the body.
+    await expect(statusPlace(app)).toHaveText('Line 6, column 18');
+    await app.page.keyboard.type('Shop');
+    expect(await textOf(app, 6)).toBe('  <title>Shop</title>');
+    await app.page.keyboard.press('Tab');
+    await expect(statusPlace(app)).toHaveText('Line 9, column 3');
+    await app.page.keyboard.type('Open all night');
+    expect(await textOf(app, 9)).toBe('  Open all night');
+
+    // Tags inside one another and a number of them. Escape hides the suggestion, and the text stays as typed.
+    await app.openFile('site/list.html');
+    await expect(app.editor).toHaveAttribute('data-language', 'html');
+    await codeLine(app, 2).click();
+    await app.page.keyboard.type('ul>li*3');
+    await expect(row('ul>li*3', '<ul> …')).toBeVisible();
+    await app.page.keyboard.press('Escape');
+    await expect(completions(app)).toHaveCount(0);
+    expect(await textOf(app, 2)).toBe('ul>li*3');
+    await app.page.keyboard.press('Backspace');
+    await app.page.keyboard.type('2');
+    await expect(row('ul>li*2', '<ul> …')).toBeVisible();
+    await take('Tab');
+    expect([await textOf(app, 2), await textOf(app, 3), await textOf(app, 4), await textOf(app, 5)]).toEqual([
+      '<ul>',
+      '  <li></li>',
+      '  <li></li>',
+      '</ul>',
+    ]);
+    await app.page.keyboard.type('one');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('two');
+    expect([await textOf(app, 3), await textOf(app, 4)]).toEqual(['  <li>one</li>', '  <li>two</li>']);
+    // In the middle of a sentence a word that is also a tag is a word.
+    await app.typeAtEndOf('</ul>', '\nthe main');
+    await noList();
+
+    // Enter chosen in Settings takes an abbreviation as it takes any suggestion: a property in a style sheet.
+    await core.request('settings.set', { acceptWith: 'enter' });
+    await app.openFile('site/site.css');
+    await expect(app.editor).toHaveAttribute('data-language', 'css');
+    await codeLine(app, 2).click();
+    await app.page.keyboard.type('m10');
+    await expect(row('m10', 'margin: 10px;')).toBeVisible();
+    await take('Enter');
+    expect(await textOf(app, 2)).toBe('margin: 10px;');
+    await app.page.keyboard.press('Enter');
+    await app.page.keyboard.type('df');
+    await expect(row('df', 'display: flex;')).toBeVisible();
+    await take('Enter');
+    // The new line stands inside the block, one step in, and the property is written there.
+    expect(await textOf(app, 3)).toBe('  display: flex;');
+    await core.request('settings.set', { acceptWith: 'tab' });
+
+    // Markdown has no abbreviations, and neither has a text in quotes.
+    await app.openFile('site/notes.md');
+    await expect(app.editor).toHaveAttribute('data-language', 'markdown');
+    await codeLine(app, 3).click();
+    await app.page.keyboard.type('ul>li*3');
+    await noList();
+    // Tab does what it does with no list open: it indents the line.
+    await app.page.keyboard.press('Tab');
+    expect(await textOf(app, 3)).toBe('  ul>li*3');
+    await app.openFile('site/code.ts');
+    await expect(app.editor).toHaveAttribute('data-language', 'typescript');
+    await app.typeAtEndOf("const text = '';", '');
+    await app.page.keyboard.press('ArrowLeft');
+    await app.page.keyboard.press('ArrowLeft');
+    await app.page.keyboard.type('clg');
+    await noList();
+    expect(await textOf(app, 1)).toBe("const text = 'clg';");
+    // On a line of its own the same letters are a statement.
+    await codeLine(app, 2).click();
+    await app.page.keyboard.type('clg');
+    await expect(row('clg', 'console.log();')).toBeVisible();
+    await take('Tab');
+    await app.page.keyboard.type('text');
+    expect(await textOf(app, 2)).toBe('console.log(text);');
+
+    // A statement of Python, first in the list before what the language itself suggests for the same letters.
+    await app.openFile('site/shop.py');
+    await expect(app.editor).toHaveAttribute('data-language', 'python');
+    await app.typeAtEndOf('    pass', '\n');
+    await app.page.keyboard.type('def');
+    await expect(row('def', 'def name(): …')).toBeVisible();
+    await expect(completions(app).nth(1)).toBeVisible();
+    await take('Tab');
+    expect([await textOf(app, 3), await textOf(app, 4)]).toEqual(['    def name():', '        pass']);
+    await app.page.keyboard.type('total');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('self');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('return 0');
+    expect([await textOf(app, 3), await textOf(app, 4)]).toEqual(['    def total(self):', '        return 0']);
+
+    // Turned off in Settings, the same letters get what the language suggests and no abbreviation.
+    await core.request('settings.set', { abbreviations: false });
+    await app.page.keyboard.press('Escape');
+    await app.page.keyboard.type('\ndef');
+    await expect(completions(app).first()).toBeVisible();
+    await expect(completions(app).filter({ hasText: 'def name(): …' })).toHaveCount(0);
+    await app.page.keyboard.press('Escape');
+    await app.tab('list.html').click();
+    await app.typeAtEndOf('the main', '\nul>li*3');
+    await noList();
+  });
+
   test('G-23 thin lines show how deep each line of code is, and run on through the empty lines of a block', async ({
     app,
     project,

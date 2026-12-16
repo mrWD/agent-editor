@@ -1505,6 +1505,33 @@ Typing in the editor:
   the first letters of its words ("tryca", "trfin", "trcfin"), is written
   out with the indentation of the file, and Tab goes from one of its gaps to
   the next.
+- **Abbreviations.** A few letters are taken for a whole piece of code. In an
+  HTML file `!` is the skeleton of a page, with the caret on the title and
+  Tab going on to the body; `div.card>h2+p` is tags inside and beside one
+  another, `ul>li*3` a list of three, `a[href]` and `input:email` tags with
+  their attributes, `lorem10` ten words of filler text. In a block of a
+  style sheet (CSS, SCSS, Less, and `<style>` in a page) `m10` is
+  `margin: 10px;` and `df` is `display: flex;`. These are Emmet's
+  abbreviations, expanded by the Emmet library, which is fetched when the
+  first one is typed (72 kB, 26 kB as it is sent). They also work in the
+  text between the tags of JSX and TSX, where `class` is written
+  `className`, and in the template of a Vue or Svelte file. A statement has
+  its letters too, typed on a line of its own: in Python `def`, `class`,
+  `ifmain`, `for`, `with`, `async def` (or `adef`); in JavaScript and
+  TypeScript `fn`, `afn`, `imp`, `clg`, `forof` (or `for of`) and `switch`.
+  Nothing expands by itself: what was typed stays as typed, and the
+  abbreviation is the first row of the list of suggestions, with what it
+  becomes in the row and the whole of it beside the list. It is taken with
+  the key that takes any suggestion (Tab, or Enter if Settings say so),
+  before what a language server suggests for the same letters; Escape hides
+  it. It is offered only where it can be meant: tags at the start of a line
+  or right after a tag, and only for names that are tags (so `index.html` in
+  a sentence is left alone); properties where a property can stand; never in
+  Markdown, in a text in quotes or in a comment. Settings, "The editor",
+  "Offer abbreviations" turns them off. Not there: abbreviations of your own
+  (in Settings or in a file of the project), a skeleton for a new empty file
+  (`Dockerfile`, a workflow), and tags in templates of Django, Jinja and ERB
+  unless the file ends in `.html`.
 - **The note over a name.** With a language server, the pointer over a name
   shows what the server knows about it, under the name, with the code in it
   in the colours of the editor. Below that it says where the name is

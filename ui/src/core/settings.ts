@@ -113,6 +113,8 @@ export function setSettings(change: {
   pinned?: boolean;
   /** How many lines are pinned at most. */
   pinnedMost?: number;
+  /** Whether abbreviations are offered among the suggestions. */
+  abbreviations?: boolean;
 }) {
   return core.request<Settings>('settings.set', change);
 }

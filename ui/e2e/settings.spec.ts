@@ -696,6 +696,53 @@ test.describe('Settings: the section', () => {
     await expect.poll(kept).toEqual([true, 3]);
     await expect(most()).toBeEnabled();
   });
+
+  test('ST-14 abbreviations are turned off and on in Settings, and an open file follows', async ({
+    app,
+    core,
+    project,
+  }) => {
+    type Kept = { editor: { abbreviations: boolean } };
+    const kept = async () => (await core.request<Kept>('settings.get')).editor.abbreviations;
+    const turned = (how: 'on' | 'off') =>
+      app.page.getByRole('region', { name: 'The editor' }).getByRole('button', { name: `Offer abbreviations: ${how}` });
+    const suggestions = app.page.locator('.cm-tooltip-autocomplete').getByRole('option');
+    const shop = await project();
+    shop.write('shop.py', 'class Shop:\n    pass\n');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'A file of Python']);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+
+    // As the editor comes: the letters of a statement are offered the statement, before what the language suggests.
+    expect(await kept()).toBe(true);
+    await app.openFile('shop.py');
+    await expect(app.editor).toHaveAttribute('data-language', 'python');
+    await app.typeAtEndOf('    pass', '\ndef');
+    await expect(suggestions.first()).toContainText('def name(): …');
+    await app.page.keyboard.press('Escape');
+
+    await openSettings(app);
+    await turned('on').click();
+    await expect(turned('off')).toBeVisible();
+    await expect.poll(kept).toBe(false);
+
+    // Off: the same letters, typed again, are offered what the language knows for them, and no abbreviation.
+    await app.openTask(taskId);
+    await expect(app.editor).toHaveAttribute('data-language', 'python');
+    await app.typeAtEndOf('    def', '');
+    for (let letter = 0; letter < 3; letter++) await app.page.keyboard.press('Backspace');
+    await app.page.keyboard.type('def');
+    await expect(suggestions.first()).toBeVisible();
+    await expect(suggestions.filter({ hasText: 'def name(): …' })).toHaveCount(0);
+    await app.page.keyboard.press('Escape');
+
+    // Kept by the core, and turned on again.
+    await openSettings(app);
+    await app.page.reload();
+    await turned('off').click();
+    await expect.poll(kept).toBe(true);
+  });
 });
 
 test.describe('Settings: an agent that does not start', () => {
