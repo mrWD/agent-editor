@@ -62,7 +62,7 @@ function ActIcon(props: { what: CiAct }): JSX.Element {
   );
 }
 
-function Chevron(props: { down: boolean }): JSX.Element {
+export function Chevron(props: { down: boolean }): JSX.Element {
   return (
     <svg {...drawn}>
       <path d={props.down ? 'M4 6l4 4 4-4' : 'M6 4l4 4-4 4'} />
@@ -134,7 +134,8 @@ export function PipelineCard(props: {
       // A folder without git, or a remote that is neither host: there is no pipeline to speak of, and no fault to report.
       // The same for a repository the host does not know (not pushed there yet, or not this account's
       // to see): the request card above says so already, and a second red line would say nothing new.
-      const none = ['without git', 'not on GitHub or GitLab', 'knows no repository'];
+      // And for a tool that is not installed: the request card says so, with the button that installs it.
+      const none = ['without git', 'not on GitHub or GitLab', 'knows no repository', 'command was not found'];
       if (none.some((words) => why.includes(words))) setNowhere(true);
       else setProblem(why);
     }
@@ -174,6 +175,7 @@ export function PipelineCard(props: {
     // A request that was opened or changed may get a pipeline of its own.
     const stop = core.onEvent((event) => {
       if (event.event === 'mr.changed' && event.data.taskId === taskId) expectOne();
+      if (event.event === 'tools.changed') void look();
     });
     onCleanup(() => {
       clearInterval(again);

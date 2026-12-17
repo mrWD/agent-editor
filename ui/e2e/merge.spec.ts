@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
+import path from 'node:path';
 import {
   DEMO_FILE,
   DEMO_TEXT,
@@ -108,6 +109,11 @@ test.describe('The merge request of a task', () => {
     await expect(gate(app, 'Conflicts')).toContainText('None');
     await expect(gate(app, 'Checks')).toContainText('1 passed');
     await expect(gate(app, 'Review')).toContainText('Not required');
+    // What the merge does is one line at the foot of the column; the choices open under it.
+    await expect(app.request.getByRole('group', { name: 'Merge' })).toContainText(
+      'Squash · delete branch · archive task',
+    );
+    await app.request.getByRole('button', { name: 'Change what happens at the merge' }).click();
     for (const what of ['Squash the commits into one', 'Delete the branch and its working copy', 'Archive this task']) {
       await expect(app.request.getByRole('checkbox', { name: what })).toBeChecked();
     }
@@ -149,7 +155,8 @@ test.describe('The merge request of a task', () => {
   }) => {
     const shop = await project({ remote: 'github' });
     const merge = app.request.getByRole('button', { name: 'Merge now' });
-    const locked = app.request.getByText('Merge now unlocks when nothing above stands in the way.');
+    // The card says first, in one line, the one thing in the way.
+    const verdict = app.request.getByRole('status');
 
     const failed = unique('Describe the failed checks');
     shop.setPullTemplate(pullTemplate({ checks: 'failed' }));
@@ -157,7 +164,7 @@ test.describe('The merge request of a task', () => {
     await openRequest(app, 'Checks will fail');
     await expect(gate(app, 'Checks')).toContainText('0 passed, 1 failed');
     await expect(merge).toBeDisabled();
-    await expect(locked).toBeVisible();
+    await expect(verdict).toContainText('Can’t merge yet: 1 check failed on GitHub');
 
     const running = unique('Describe the running checks');
     shop.setPullTemplate(pullTemplate({ checks: 'pending', review: 'REVIEW_REQUIRED' }));
@@ -167,6 +174,7 @@ test.describe('The merge request of a task', () => {
     await expect(gate(app, 'Checks')).toContainText('1 passed, 1 running');
     await expect(gate(app, 'Review')).toContainText('Waiting for a review');
     await expect(merge).toBeDisabled();
+    await expect(verdict).toContainText('Waiting for the checks on GitHub');
 
     const conflict = unique('Describe the conflict');
     shop.setPullTemplate(pullTemplate({ mergeable: 'CONFLICTING' }));
@@ -176,7 +184,7 @@ test.describe('The merge request of a task', () => {
     await expect(gate(app, 'Conflicts')).toContainText('It conflicts with its target. Update the branch.');
     await expect(gate(app, 'Checks')).toContainText('1 passed');
     await expect(merge).toBeDisabled();
-    await expect(locked).toBeVisible();
+    await expect(verdict).toContainText('Can’t merge yet: it conflicts with main');
 
     // Home puts each of them where it belongs.
     await app.goHome();
@@ -260,6 +268,7 @@ test.describe('Finishing merge requests from Home', () => {
     await openRequest(app, 'Allow six attempts');
 
     // Merge, but keep the branch, the working copy and the task.
+    await app.request.getByRole('button', { name: 'Change what happens at the merge' }).click();
     await app.request.getByRole('checkbox', { name: 'Delete the branch and its working copy' }).uncheck();
     await app.request.getByRole('checkbox', { name: 'Archive this task' }).uncheck();
     await app.request.getByRole('button', { name: 'Merge now' }).click();
@@ -279,5 +288,76 @@ test.describe('Finishing merge requests from Home', () => {
     expect(existsSync(task.cwd)).toBe(false);
     expect(shop.git(['branch', '--list', 'task/*'])).toBe('');
     expect(await app.core.request<unknown[]>('tasks.list')).toEqual([]);
+  });
+});
+
+test.describe('Draft and approval', () => {
+  test('M-12 M-13 a draft is taken out of draft from its card, and approved in the user’s name', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github' });
+    shop.setPullTemplate(pullTemplate({ draft: true }));
+    await taskWithAChange(app, shop, unique('Describe the draft'));
+    await openRequest(app, 'A draft first');
+    const merge = app.request.getByRole('button', { name: 'Merge now' });
+
+    // The draft is what stands in the way, and the line that says so takes it away.
+    const draft = gate(app, 'Draft');
+    const chip = app.request.locator('.mr-chip');
+    await expect(draft).toContainText('A draft cannot be merged');
+    await expect(chip).toHaveText('Draft');
+    await expect(app.request.getByRole('status')).toContainText('Can’t merge yet: it is a draft');
+    await expect(merge).toBeDisabled();
+    await app.request.getByRole('button', { name: 'Mark as ready' }).click();
+    await expect(draft).toContainText('Not a draft');
+    await expect(chip).toHaveCount(0);
+    await expect(app.request.getByRole('status')).toContainText('Ready to merge');
+    await expect(merge).toBeEnabled();
+    expect(app.core.calls('gh').filter((call) => call.startsWith('pr ready'))).toEqual([
+      `pr ready 128 -R ${shop.slug}`,
+    ]);
+    // And back, for a request that was not ready after all.
+    await draft.getByRole('button', { name: 'Back to draft' }).click();
+    await expect(draft).toContainText('A draft cannot be merged');
+    await expect(merge).toBeDisabled();
+    await app.request.getByRole('button', { name: 'Mark as ready' }).click();
+    await expect(merge).toBeEnabled();
+
+    // Somebody else opened it, so the user may approve it; once approved, the button goes.
+    const review = gate(app, 'Review');
+    await app.request.getByRole('button', { name: 'Approve' }).click();
+    await expect(review).toContainText('Approved · approved by e2e');
+    await expect(app.request.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+    expect(app.core.calls('gh')).toContain(`pr review 128 -R ${shop.slug} --approve`);
+  });
+});
+
+test.describe('A tool that is not installed', () => {
+  // The stand-in for gh is taken away: no other test may share this core.
+  test.use({ freshCore: true });
+
+  test('M-14 a missing gh is said once, with a button that installs it, and the cards look again by themselves', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github' });
+    rmSync(path.join(app.core.toolsDir, 'gh'));
+    await app.openHome();
+    await app.createTask({ text: unique('Without gh'), folder: shop.dir });
+    await app.showView('Changes');
+    await app.showChanges('Pushed');
+
+    const missing = app.request.getByRole('alert', { name: 'gh is not installed' });
+    await expect(missing).toContainText('GitHub is reached through it');
+    // Said once: the pipeline card under it keeps quiet rather than say it again.
+    await expect(app.page.getByText('The `gh` command was not found')).toHaveCount(0);
+    await expect(app.page.getByRole('region', { name: 'Pipeline' })).toHaveCount(0);
+
+    await missing.getByRole('button', { name: 'Install gh' }).click();
+    await expect(missing).toHaveCount(0);
+    await expect(app.request).toContainText('none yet');
+    await expect(app.page.getByRole('region', { name: 'Pipeline' })).toBeVisible();
+    expect(app.core.calls('brew')).toEqual(['install gh']);
   });
 });

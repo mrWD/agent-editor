@@ -1,5 +1,4 @@
 import { createDetails, DetailDock, RequestPanel } from './DetailPanel';
-import type { Detail } from '../core/details';
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { createKept, recall, remember } from '../core/kept';
 import { createStore, reconcile } from 'solid-js/store';
@@ -9,33 +8,46 @@ import { core } from '../core/client';
 import { refreshRequests } from '../core/requests';
 import {
   agentOf,
+  approveRequest,
   createRequest,
   getRequest,
   joinRequest,
   mergeRequest,
   replyToComment,
+  requestApproval,
   requestComments,
   sendPrompt,
   setAutoMerge,
+  setRequestReady,
   taskIssueRequests,
+  type Approval,
   type IssueRequest,
   type RequestInfo,
   type ReviewComment,
   type Task,
 } from '../core/store';
 import { openInEditor } from '../core/work';
+import { gateOf, type Detail } from '../core/details';
+import { mergeWords, verdictOf } from '../core/mergeVerdict';
+import { ToolProblem } from './ToolProblem';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** One line of "Before it can merge": a mark, what it is about, and how it stands. */
-function Gate(props: { state: 'good' | 'wait' | 'bad'; title: string; note: string }): JSX.Element {
+/** One line of "Before it can merge": a mark, what it is about, how it stands, and what clears it. */
+function Gate(props: {
+  state: 'good' | 'wait' | 'bad';
+  title: string;
+  note: string;
+  children?: JSX.Element;
+}): JSX.Element {
   return (
-    <div class="gate">
+    <div class={`gate ${props.state}`}>
       <span class={`gate-mark ${props.state}`} aria-hidden="true">
         {props.state === 'good' ? '✓' : props.state === 'bad' ? '!' : '…'}
       </span>
       <span class="gate-title">{props.title}</span>
-      <span class="fine">{props.note}</span>
+      <span class="fine grow">{props.note}</span>
+      {props.children}
     </div>
   );
 }
@@ -65,6 +77,8 @@ export function RequestCard(props: {
   /** How many lines of this task another open task changes too. */
   overlaps?: number;
   onChanged: () => void;
+  /** What goes between the request and its merge: the pipeline and what is pushed. */
+  children?: JSX.Element;
 }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task, so the id never changes under it
   const taskId = props.task.info.id;
@@ -92,6 +106,17 @@ export function RequestCard(props: {
   const local = () => checksOf(taskId);
   const redHere = () => (local()?.failed ?? 0) > 0;
   const canAsk = () => props.task.info.state === 'idle' || props.task.info.state === 'asleep';
+
+  /** Who approved the open request, and whether the user may: asked beside the request itself. */
+  const [approval, setApproval] = createSignal<Approval | null>(null);
+  const loadApproval = async () => {
+    try {
+      setApproval((await requestApproval(taskId)).approval);
+    } catch {
+      // The request shows without it; only the Approve button is missing.
+      setApproval(null);
+    }
+  };
 
   const loadComments = async () => {
     try {
@@ -122,8 +147,13 @@ export function RequestCard(props: {
       const got = await getRequest(taskId, fresh);
       setInfo(got);
       setProblem(null);
-      if (got.request?.state === 'open') void loadComments();
-      else setComments([]);
+      if (got.request?.state === 'open') {
+        void loadComments();
+        void loadApproval();
+      } else {
+        setComments([]);
+        setApproval(null);
+      }
       if (got.request) setOthers([]);
       else if (got.host) void loadOthers();
     } catch (error) {
@@ -153,6 +183,8 @@ export function RequestCard(props: {
     onCleanup(() => clearTimeout(forget));
     const stop = core.onEvent((event) => {
       if (event.event === 'mr.changed' && event.data.taskId === taskId) void load();
+      // `gh` or `glab` was just installed: what could not be asked can be now.
+      if (event.event === 'tools.changed') void load();
     });
     // Checks and reviews move on the host; look again now and then while the card is on screen.
     const timer = setInterval(() => {
@@ -227,6 +259,21 @@ export function RequestCard(props: {
       else await load();
     });
 
+  /** Approves the request in the user's name, or takes the approval back. */
+  const approve = (yes: boolean) =>
+    act('approve', async () => {
+      await approveRequest(taskId, yes);
+      await load(true);
+    });
+
+  /** Takes the request out of draft, or puts it back. */
+  const markReady = (ready: boolean) =>
+    act('ready', async () => {
+      await setRequestReady(taskId, ready);
+      await load(true);
+      void refreshRequests();
+    });
+
   const options = () => ({ squash: squash(), deleteBranch: remove(), archive: archive() });
   const mergeByItself = (on: boolean) =>
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
@@ -253,176 +300,256 @@ export function RequestCard(props: {
   const word = () => info()?.host?.word ?? 'merge request';
   const Word = () => word().charAt(0).toUpperCase() + word().slice(1);
 
+  /** Where the request goes: the base it was opened against, as the host reported it. */
+  const target = () => info()?.defaults?.base ?? 'main';
+  /** What the card says first: whether the open request can merge, and the one thing in the way if not. */
+  const verdict = () => {
+    const request = info()?.request;
+    if (!request || request.state !== 'open' || !info()?.host) return null;
+    return verdictOf(request, local(), Boolean(info()?.ready) && !redHere(), info()!.host!.name, target());
+  };
+  /** The host's own gates (conflicts, its checks, its review), as the panel of the request lists them too. */
+  const hostGates = () => {
+    const request = info()?.request;
+    return request ? gateOf(request, info()?.host?.name ?? 'The host') : [];
+  };
+  const hereState = (): 'good' | 'wait' | 'bad' => (redHere() ? 'bad' : (local()?.running ?? 0) > 0 ? 'wait' : 'good');
+  /** How many lines of "Before it can merge" are still open, of how many. */
+  const tally = () => {
+    const request = info()?.request;
+    if (!request) return { open: 0, all: 0 };
+    const states = [
+      request.draft ? 'bad' : 'good',
+      ...((local()?.total ?? 0) > 0 ? [hereState()] : []),
+      ...((props.overlaps ?? 0) > 0 ? ['wait'] : []),
+      ...hostGates().map((gate) => gate.state),
+    ];
+    return { open: states.filter((state) => state !== 'good').length, all: states.length };
+  };
+  /** The choices of what happens at the merge are one line until they are asked for. */
+  const [choosing, setChoosing] = createSignal(false);
+  const openDetails = (number: number) =>
+    details.open({
+      id: `request:${taskId}`,
+      title: `${Word()} ${number}`,
+      projectId: props.task.info.projectId,
+      taskId,
+      ask: () => core.request<Detail>('mr.detail', { taskId }),
+    });
+
   return (
-    <section class="git-mr-card" aria-label="Merge request">
+    <section class="mr-card" aria-label="Merge request">
       <DetailDock>
         <RequestPanel details={details} />
       </DetailDock>
-      <div class="git-head">
-        <h2 class="pane-title">{Word()}</h2>
-        <Show when={info()?.request} fallback={<span class="grow fine">{info() ? 'none yet' : ''}</span>}>
+
+      {/* The request in one look: what it is, whether it can merge, and the press that moves it on. */}
+      <div class="mr-hero">
+        <div class="mr-hero-top">
+          <h2 class="mr-kind">{Word()}</h2>
+          <Show when={info()?.request} fallback={<span class="grow fine">{info() ? 'none yet' : ''}</span>}>
+            {(request) => (
+              <>
+                <span class="fine">
+                  Number {request().number} · {request().state}
+                </span>
+                <Show when={request().draft}>
+                  <span class="mr-chip draft">Draft</span>
+                </Show>
+                <span class="grow" />
+                <a class="mr-open" href={request().url} target="_blank" rel="noreferrer">
+                  Open on {info()!.host!.name}
+                  <span aria-hidden="true"> ↗</span>
+                </a>
+              </>
+            )}
+          </Show>
+          <Show when={info() && info()!.host && !info()!.request && !form()}>
+            <button
+              type="button"
+              class="btn tiny"
+              disabled={props.commits === 0}
+              title={props.commits === 0 ? 'Commit something first' : undefined}
+              onClick={() => void openForm()}
+            >
+              Create
+            </button>
+          </Show>
+        </div>
+        <Show when={info()?.request}>
           {(request) => (
             <>
-              <span class="grow fine">
-                Number {request().number} · {request().state}
-                {request().draft ? ' · draft' : ''}
-              </span>
-              <button
-                type="button"
-                class="btn tiny"
-                title="Read it here: the description, who is on it and what was written under it"
-                onClick={() =>
-                  details.open({
-                    id: `request:${taskId}`,
-                    title: `${Word()} ${request().number}`,
-                    projectId: props.task.info.projectId,
-                    taskId,
-                    ask: () => core.request<Detail>('mr.detail', { taskId }),
-                  })
-                }
-              >
-                Details
-              </button>
-              <a class="btn tiny" href={request().url} target="_blank" rel="noreferrer">
-                Open on {info()!.host!.name}
-              </a>
+              <h3 class="mr-title">{request().title}</h3>
+              <Show when={request().state !== 'open'}>
+                <p class="fine">
+                  {request().state === 'merged' ? 'It is merged.' : 'It was closed without merging.'} This task can be
+                  archived from Home.
+                </p>
+              </Show>
+              <Show when={verdict()}>
+                {(said) => (
+                  <div class={`mr-verdict ${said().tone}`} role="status">
+                    <span class="mr-verdict-mark" aria-hidden="true">
+                      {said().tone === 'ready' ? '✓' : said().tone === 'bad' ? '!' : '…'}
+                    </span>
+                    <span class="mr-verdict-text">
+                      <strong>{said().title}</strong>
+                      <span>{said().hint}</span>
+                    </span>
+                  </div>
+                )}
+              </Show>
+              <div class="actions">
+                <Show when={verdict()?.fix === 'ready'}>
+                  <button
+                    type="button"
+                    class="btn small primary"
+                    disabled={Boolean(busy())}
+                    title={`Take the ${word()} out of draft on ${info()!.host!.name}: reviewers are told it is ready`}
+                    onClick={() => void markReady(true)}
+                  >
+                    {busy() === 'ready' ? 'Asking' : 'Mark as ready'}
+                  </button>
+                </Show>
+                <Show when={verdict()?.fix === 'checks'}>
+                  <a class="btn small primary" href={taskHref(taskId, 'checks')}>
+                    Open Checks
+                  </a>
+                </Show>
+                <Show when={request().state === 'open' && approval()?.canApprove}>
+                  <button
+                    type="button"
+                    class="btn small"
+                    disabled={Boolean(busy())}
+                    title={`Approve the ${word()} on ${info()!.host!.name} in your name`}
+                    onClick={() => void approve(true)}
+                  >
+                    {busy() === 'approve' ? 'Approving' : 'Approve'}
+                  </button>
+                </Show>
+                <button
+                  type="button"
+                  class="btn small ghost"
+                  title="Read it here: the description, who is on it and what was written under it"
+                  onClick={() => openDetails(request().number)}
+                >
+                  Details
+                </button>
+              </div>
             </>
           )}
         </Show>
-        <Show when={info() && info()!.host && !info()!.request && !form()}>
-          <button
-            type="button"
-            class="btn tiny"
-            disabled={props.commits === 0}
-            title={props.commits === 0 ? 'Commit something first' : undefined}
-            onClick={() => void openForm()}
-          >
-            Create
-          </button>
+
+        <Show when={problem()}>{(said) => <ToolProblem said={said()} />}</Show>
+        <Show when={info() && !info()!.host}>
+          <p class="fine">This project's remote is not on GitHub or GitLab, so a request cannot be opened from here.</p>
+        </Show>
+
+        {/* Work on the task's issue that is under way on another branch: it can be read here, and the task can go over to it. */}
+        <Show when={info()?.host && !info()?.request && !form()}>
+          <For each={others()}>
+            {(other) => (
+              <div class="request-other" role="group" aria-label={`${other.name} of the issue`}>
+                <p>
+                  {props.task.info.issue?.key ?? 'The issue'} has{' '}
+                  <a href={other.url} target="_blank" rel="noreferrer">
+                    {other.name}
+                  </a>{' '}
+                  open already: {other.title}
+                </p>
+                <p class="fine">
+                  {other.draft ? 'Draft · ' : ''}
+                  <span class="mono">{other.branch}</span> into <span class="mono">{other.base}</span>. This task is on
+                  a branch of its own, so that request is not its own yet.
+                </p>
+                <div class="actions">
+                  <button
+                    type="button"
+                    class="btn small primary"
+                    disabled={Boolean(busy())}
+                    title={`The task's folder goes to ${other.branch} as it stands, and ${other.name} becomes the task's request. Refused while something here is not committed or not on that branch.`}
+                    onClick={() => void join(other)}
+                  >
+                    {busy() === 'join' ? 'Going over' : `Go on with ${other.name}`}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn small"
+                    title="Read it here: the description, who is on it and what was written under it"
+                    onClick={() =>
+                      details.open({
+                        id: `request:${props.task.info.projectId}:${other.number}`,
+                        title: other.title,
+                        projectId: props.task.info.projectId,
+                        ask: () =>
+                          core.request<Detail>('mr.detailOf', {
+                            projectId: props.task.info.projectId,
+                            number: other.number,
+                          }),
+                      })
+                    }
+                  >
+                    Read {other.name}
+                  </button>
+                </div>
+              </div>
+            )}
+          </For>
+          <Show when={props.commits === 0 && others().length === 0}>
+            <p class="fine">
+              Nothing is committed on this branch yet, so there is nothing to ask to merge: a {word()} can be opened
+              once there is a commit.
+            </p>
+          </Show>
+        </Show>
+
+        <Show when={form()}>
+          <label class="fine" for={`mr-title-${taskId}`}>
+            Title
+          </label>
+          <input
+            id={`mr-title-${taskId}`}
+            class="field"
+            value={title()}
+            onInput={(event) => setTitle(event.currentTarget.value)}
+          />
+          <label class="fine" for={`mr-body-${taskId}`}>
+            Description
+          </label>
+          <textarea
+            id={`mr-body-${taskId}`}
+            class="git-message"
+            rows="4"
+            value={body()}
+            onInput={(event) => setBody(event.currentTarget.value)}
+          />
+          <span class="fine">
+            Written from the commits{props.task.info.issue ? ' and the issue' : ''}
+            {/* The summary of the site is the editor's own words: said, so that nobody takes it for the agent's. */}
+            {(info()?.defaults?.body ?? '').includes('SEO / AI search / Vitals: was → is')
+              ? ', and from what was last found about the site of this task in the Preview and in Checks'
+              : ''}
+            . It goes into {info()?.defaults?.base ?? 'the base branch'}; the branch is pushed first.
+          </span>
+          <div class="actions">
+            <button
+              type="button"
+              class="btn primary"
+              disabled={Boolean(busy()) || title().trim() === ''}
+              onClick={create}
+            >
+              {busy() === 'create' ? 'Opening' : `Push and open the ${word()}`}
+            </button>
+            <button type="button" class="btn ghost" onClick={() => setForm(false)}>
+              Cancel
+            </button>
+          </div>
         </Show>
       </div>
 
-      <Show when={problem()}>
-        <p class="banner danger flush" role="alert">
-          <span class="grow">{problem()}</span>
-        </p>
-      </Show>
-      <Show when={info() && !info()!.host}>
-        <p class="fine">This project's remote is not on GitHub or GitLab, so a request cannot be opened from here.</p>
-      </Show>
-
-      {/* Work on the task's issue that is under way on another branch: it can be read here, and the task can go over to it. */}
-      <Show when={info()?.host && !info()?.request && !form()}>
-        <For each={others()}>
-          {(other) => (
-            <div class="request-other" role="group" aria-label={`${other.name} of the issue`}>
-              <p>
-                {props.task.info.issue?.key ?? 'The issue'} has{' '}
-                <a href={other.url} target="_blank" rel="noreferrer">
-                  {other.name}
-                </a>{' '}
-                open already: {other.title}
-              </p>
-              <p class="fine">
-                {other.draft ? 'Draft · ' : ''}
-                <span class="mono">{other.branch}</span> into <span class="mono">{other.base}</span>. This task is on a
-                branch of its own, so that request is not its own yet.
-              </p>
-              <div class="actions">
-                <button
-                  type="button"
-                  class="btn small primary"
-                  disabled={Boolean(busy())}
-                  title={`The task's folder goes to ${other.branch} as it stands, and ${other.name} becomes the task's request. Refused while something here is not committed or not on that branch.`}
-                  onClick={() => void join(other)}
-                >
-                  {busy() === 'join' ? 'Going over' : `Go on with ${other.name}`}
-                </button>
-                <button
-                  type="button"
-                  class="btn small"
-                  title="Read it here: the description, who is on it and what was written under it"
-                  onClick={() =>
-                    details.open({
-                      id: `request:${props.task.info.projectId}:${other.number}`,
-                      title: other.title,
-                      projectId: props.task.info.projectId,
-                      ask: () =>
-                        core.request<Detail>('mr.detailOf', {
-                          projectId: props.task.info.projectId,
-                          number: other.number,
-                        }),
-                    })
-                  }
-                >
-                  Read {other.name}
-                </button>
-              </div>
-            </div>
-          )}
-        </For>
-        <Show when={props.commits === 0 && others().length === 0}>
-          <p class="fine">
-            Nothing is committed on this branch yet, so there is nothing to ask to merge: a {word()} can be opened once
-            there is a commit.
-          </p>
-        </Show>
-      </Show>
-
-      <Show when={form()}>
-        <label class="fine" for={`mr-title-${taskId}`}>
-          Title
-        </label>
-        <input
-          id={`mr-title-${taskId}`}
-          class="field"
-          value={title()}
-          onInput={(event) => setTitle(event.currentTarget.value)}
-        />
-        <label class="fine" for={`mr-body-${taskId}`}>
-          Description
-        </label>
-        <textarea
-          id={`mr-body-${taskId}`}
-          class="git-message"
-          rows="4"
-          value={body()}
-          onInput={(event) => setBody(event.currentTarget.value)}
-        />
-        <span class="fine">
-          Written from the commits{props.task.info.issue ? ' and the issue' : ''}
-          {/* The summary of the site is the editor's own words: said, so that nobody takes it for the agent's. */}
-          {(info()?.defaults?.body ?? '').includes('SEO / AI search / Vitals: was → is')
-            ? ', and from what was last found about the site of this task in the Preview and in Checks'
-            : ''}
-          . It goes into {info()?.defaults?.base ?? 'the base branch'}; the branch is pushed first.
-        </span>
-        <div class="actions">
-          <button
-            type="button"
-            class="btn primary"
-            disabled={Boolean(busy()) || title().trim() === ''}
-            onClick={create}
-          >
-            {busy() === 'create' ? 'Opening' : `Push and open the ${word()}`}
-          </button>
-          <button type="button" class="btn ghost" onClick={() => setForm(false)}>
-            Cancel
-          </button>
-        </div>
-      </Show>
-
-      <Show when={info()?.request}>
+      <Show when={info()?.request?.state === 'open' ? info()!.request : null}>
         {(request) => (
-          <Show
-            when={request().state === 'open'}
-            fallback={
-              <p class="fine">
-                {request().state === 'merged' ? 'It is merged.' : 'It was closed without merging.'} This task can be
-                archived from Home.
-              </p>
-            }
-          >
+          <>
             <Show when={comments().length > 0}>
               <div class="git-head">
                 <h3 class="git-sub grow">Review comments</h3>
@@ -493,134 +620,175 @@ export function RequestCard(props: {
               </For>
             </Show>
 
-            <h3 class="git-sub">Before it can merge</h3>
-            <Show when={(local()?.total ?? 0) > 0}>
-              <Gate
-                state={redHere() ? 'bad' : (local()!.running ?? 0) > 0 ? 'wait' : 'good'}
-                title="Checks here"
-                note={
-                  redHere()
-                    ? `${local()!.failed} failed on this computer. See the Checks view.`
-                    : `${local()!.done} of ${local()!.total} lines of “Done when” are done`
-                }
-              />
-            </Show>
-            <Show when={(props.overlaps ?? 0) > 0}>
-              <Gate
-                state="wait"
-                title="Other tasks"
-                note={`${props.overlaps === 1 ? 'One place is' : `${props.overlaps} places are`} also changed in another task. Whichever merges second gets the conflict.`}
-              />
-            </Show>
-            <Gate
-              state={request().mergeable === false ? 'bad' : request().mergeable === null ? 'wait' : 'good'}
-              title="Conflicts"
-              note={
-                request().mergeable === false
-                  ? 'It conflicts with its target. Update the branch.'
-                  : request().mergeable === null
-                    ? `${info()!.host!.name} is still working it out`
-                    : 'None'
-              }
-            />
-            <Gate
-              state={
-                request().checks.state === 'failed' ? 'bad' : request().checks.state === 'pending' ? 'wait' : 'good'
-              }
-              title="Checks"
-              note={
-                request().checks.state === 'none'
-                  ? 'This project runs no checks on requests'
-                  : `${request().checks.passed} passed` +
-                    (request().checks.failed ? `, ${request().checks.failed} failed` : '') +
-                    (request().checks.pending ? `, ${request().checks.pending} running` : '')
-              }
-            />
-            <Gate
-              state={
-                request().review === 'changes_requested'
-                  ? 'bad'
-                  : request().review === 'review_required'
-                    ? 'wait'
-                    : 'good'
-              }
-              title="Review"
-              note={
-                {
-                  approved: 'Approved',
-                  changes_requested: 'Changes were asked for',
-                  review_required: 'Waiting for a review',
-                  none: 'Not required',
-                }[request().review]
-              }
-            />
-
-            <h3 class="git-sub">When it merges</h3>
-            <label class="git-amend">
-              <input type="checkbox" checked={squash()} onChange={(event) => setSquash(event.currentTarget.checked)} />
-              Squash the commits into one
-            </label>
-            <label class="git-amend">
-              <input type="checkbox" checked={remove()} onChange={(event) => setRemove(event.currentTarget.checked)} />
-              Delete the branch and its working copy
-            </label>
-            <label class="git-amend">
-              <input
-                type="checkbox"
-                checked={archive()}
-                onChange={(event) => setArchive(event.currentTarget.checked)}
-              />
-              Archive this task
-            </label>
-            <Show when={props.task.info.issue}>
-              {(issue) => (
-                <span class="fine">
-                  {issue().source === 'linear'
-                    ? `${issue().key} is set to Done in Linear.`
-                    : `${issue().key} closes by itself if the description says “Closes ${issue().key}”.`}
+            <div class="mr-gates">
+              <h3 class="mr-label">
+                Before it can merge{' '}
+                <span class="mr-tally">
+                  · {tally().open === 0 ? 'all clear' : `${tally().open} of ${tally().all} open`}
                 </span>
-              )}
-            </Show>
-            <Show
-              when={info()!.auto}
-              fallback={
-                <Show when={!info()!.ready}>
+              </h3>
+              {/* A draft is never merged: this line says so. The button that takes it out of draft is above. */}
+              <Gate
+                state={request().draft ? 'bad' : 'good'}
+                title="Draft"
+                note={request().draft ? 'A draft cannot be merged' : 'Not a draft'}
+              >
+                <Show when={!request().draft}>
                   <button
                     type="button"
-                    class="btn tall"
+                    class="btn tiny ghost"
                     disabled={Boolean(busy())}
-                    onClick={() => void mergeByItself(true)}
+                    title={`Put the ${word()} back into draft on ${info()!.host!.name}`}
+                    onClick={() => void markReady(false)}
                   >
-                    Merge by itself when everything is green
+                    {busy() === 'ready' ? 'Asking' : 'Back to draft'}
                   </button>
                 </Show>
-              }
-            >
-              <p class="banner review flush">
-                <span class="grow">It will merge by itself when everything above is green.</span>
-                <button
-                  type="button"
-                  class="btn tiny"
-                  disabled={Boolean(busy())}
-                  onClick={() => void mergeByItself(false)}
+              </Gate>
+              <Show when={(local()?.total ?? 0) > 0}>
+                <Gate
+                  state={hereState()}
+                  title="Checks here"
+                  note={
+                    redHere()
+                      ? `${local()!.failed} failed on this computer. See the Checks view.`
+                      : `${local()!.done} of ${local()!.total} lines of “Done when” are done`
+                  }
                 >
-                  Do not
-                </button>
-              </p>
-            </Show>
+                  <a class="btn tiny ghost" href={taskHref(taskId, 'checks')}>
+                    Open
+                  </a>
+                </Gate>
+              </Show>
+              <Show when={(props.overlaps ?? 0) > 0}>
+                <Gate
+                  state="wait"
+                  title="Other tasks"
+                  note={`${props.overlaps === 1 ? 'One place is' : `${props.overlaps} places are`} also changed in another task. Whichever merges second gets the conflict.`}
+                />
+              </Show>
+              <For each={hostGates()}>
+                {(gate) => (
+                  <Gate
+                    state={gate.state}
+                    title={gate.title}
+                    note={
+                      gate.title === 'Review' && approval()?.by.length
+                        ? `${gate.note} · approved by ${approval()!.by.join(', ')}`
+                        : gate.note
+                    }
+                  >
+                    <Show when={gate.title === 'Review' && approval()?.canTakeBack}>
+                      <button
+                        type="button"
+                        class="btn tiny ghost"
+                        disabled={Boolean(busy())}
+                        title={`Take back your approval on ${info()!.host!.name}`}
+                        onClick={() => void approve(false)}
+                      >
+                        {busy() === 'approve' ? 'Asking' : 'Take back approval'}
+                      </button>
+                    </Show>
+                  </Gate>
+                )}
+              </For>
+            </div>
+          </>
+        )}
+      </Show>
+
+      {/* The pipeline and what is pushed, from the view around this card. */}
+      {props.children}
+
+      {/* The merge stays at the foot of the column, however far down it is scrolled. */}
+      <Show when={info()?.request?.state === 'open'}>
+        <div class="mr-merge" role="group" aria-label="Merge">
+          <div class="mr-merge-how">
+            <span class="grow fine">{mergeWords(options())}</span>
             <button
               type="button"
-              class="btn primary tall"
+              class="btn tiny ghost"
+              aria-expanded={choosing()}
+              aria-label="Change what happens at the merge"
+              onClick={() => setChoosing(!choosing())}
+            >
+              {choosing() ? 'Done' : 'Change'}
+            </button>
+          </div>
+          <Show when={choosing()}>
+            <div class="mr-merge-choices">
+              <label class="git-amend">
+                <input
+                  type="checkbox"
+                  checked={squash()}
+                  onChange={(event) => setSquash(event.currentTarget.checked)}
+                />
+                Squash the commits into one
+              </label>
+              <label class="git-amend">
+                <input
+                  type="checkbox"
+                  checked={remove()}
+                  onChange={(event) => setRemove(event.currentTarget.checked)}
+                />
+                Delete the branch and its working copy
+              </label>
+              <label class="git-amend">
+                <input
+                  type="checkbox"
+                  checked={archive()}
+                  onChange={(event) => setArchive(event.currentTarget.checked)}
+                />
+                Archive this task
+              </label>
+              <Show when={props.task.info.issue}>
+                {(issue) => (
+                  <span class="fine">
+                    {issue().source === 'linear'
+                      ? `${issue().key} is set to Done in Linear.`
+                      : `${issue().key} closes by itself if the description says “Closes ${issue().key}”.`}
+                  </span>
+                )}
+              </Show>
+            </div>
+          </Show>
+          <Show when={info()!.auto}>
+            <p class="mr-merge-auto">
+              <span class="grow">It will merge by itself when everything above is green.</span>
+              <button
+                type="button"
+                class="btn tiny"
+                disabled={Boolean(busy())}
+                onClick={() => void mergeByItself(false)}
+              >
+                Do not
+              </button>
+            </p>
+          </Show>
+          <div class="mr-merge-do">
+            <button
+              type="button"
+              class="btn primary"
               disabled={Boolean(busy()) || !info()!.ready || redHere()}
+              title={!info()!.ready || redHere() ? 'Merge now unlocks when nothing above stands in the way' : undefined}
               onClick={merge}
             >
               {busy() === 'merge' ? 'Merging' : 'Merge now'}
             </button>
-            <Show when={!info()!.ready || redHere()}>
-              <span class="fine">Merge now unlocks when nothing above stands in the way.</span>
+            <Show when={!info()!.auto && !info()!.ready}>
+              <button
+                type="button"
+                class="btn"
+                disabled={Boolean(busy())}
+                aria-label="Merge by itself when everything is green"
+                title="Merge by itself when everything is green"
+                onClick={() => void mergeByItself(true)}
+              >
+                Merge when green
+              </button>
             </Show>
-          </Show>
-        )}
+          </div>
+        </div>
       </Show>
     </section>
   );

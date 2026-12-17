@@ -54,7 +54,7 @@ test.describe('Changes: what goes into a commit', () => {
     await expect(views.getByRole('link', { name: /^Changes/ }).getByTitle('files that are not committed')).toHaveText(
       '3',
     );
-    await expect(app.git.getByText('Ticked files go into the commit')).toBeVisible();
+    await expect(app.git.getByText('3 of 3 ticked go into the commit')).toBeVisible();
     // Three files wait for a commit; nothing is committed or pushed yet.
     await expect(app.changesTab('Not committed')).toHaveText('Not committed3');
     await expect(app.changesTab('Not committed')).toHaveAttribute('aria-pressed', 'true');
