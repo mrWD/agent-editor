@@ -2007,10 +2007,85 @@ Typing in the editor:
   or right after a tag, and only for names that are tags (so `index.html` in
   a sentence is left alone); properties where a property can stand; never in
   Markdown, in a text in quotes or in a comment. Settings, "The editor",
-  "Offer abbreviations" turns them off. Not there: abbreviations of your own
-  (in Settings or in a file of the project), a skeleton for a new empty file
-  (`Dockerfile`, a workflow), and tags in templates of Django, Jinja and ERB
-  unless the file ends in `.html`.
+  "Offer abbreviations" turns them off, and with them everything in the four
+  points below.
+- **Abbreviations of your own.** Settings, "The editor", "Your own
+  abbreviations": a few letters, the code they stand for, and the language
+  it is offered in, or every language. They are kept by the core for every
+  project, and are added, changed and removed there. The code is written the
+  way VS Code writes a snippet: `${1:name}` is a gap with a word in it, `$1`
+  a gap without one (the same number in two places is one gap, written in
+  both at once), `${1|one,two|}` a gap that starts with the first of its
+  choices, `$0` where the caret ends up; Tab goes from gap to gap, and
+  without a `$0` the caret ends after the snippet. The field takes no Tab,
+  so the code is indented with spaces, and each step of yours becomes a step
+  of the file it is taken in. Yours are offered as the editor's own are (the
+  first row of the list, taken with the key that takes any suggestion, never
+  by themselves, before what a language server suggests), where their
+  letters stand as a word of their own: not in the tail of a longer name,
+  not after a dot. One with the letters of a statement of the editor (`def`,
+  `clg`) takes its place. A snippet for one language is offered in files of
+  that language (TypeScript also in TSX, JavaScript in JSX); one for every
+  language is offered wherever code is written, and not in Markdown or plain
+  text, where one that names Markdown is. Nothing is offered in a text in
+  quotes, in a comment or inside a tag.
+- **Snippets of a project.** A team shares its snippets as files in the
+  project: `.vscode/*.code-snippets`, which is where VS Code keeps them and
+  is read as it is, and `.agent-editor/*.code-snippets`, the editor's own
+  folder for files of the same form (there was no folder of the editor in a
+  project before this; this is the first use of it). Such a file is JSON as
+  people write it, with comments and a comma after the last entry: each
+  entry has a name, `prefix` (what is typed, one or several), `body` (one
+  piece or a list of lines), and may have `scope` (languages by the names VS
+  Code gives them, parted by commas; left out, every language) and
+  `description`, which is shown beside the list. The files are read when a
+  task opens and again whenever one of them is saved, made, renamed or
+  removed, in the editor or outside it. A broken file does not take the rest
+  along: where a file is no JSON, the line under the code names the file,
+  with the line and the column when the pointer rests on the words, and a
+  press opens it; an entry that is no snippet is named the same way and left
+  out, and the entries around it are offered. Of the words VS Code fills in,
+  these are filled in: `TM_FILENAME`, `TM_FILENAME_BASE`,
+  `RELATIVE_FILEPATH`, the `CURRENT_…` words for the date and the time
+  (`CURRENT_YEAR`, `CURRENT_YEAR_SHORT`, `CURRENT_MONTH`,
+  `CURRENT_MONTH_NAME`, `CURRENT_MONTH_NAME_SHORT`, `CURRENT_DATE`,
+  `CURRENT_DAY_NAME`, `CURRENT_DAY_NAME_SHORT`, `CURRENT_HOUR`,
+  `CURRENT_MINUTE`, `CURRENT_SECOND`, `CURRENT_SECONDS_UNIX`), and
+  `LINE_COMMENT`, `BLOCK_COMMENT_START`, `BLOCK_COMMENT_END` where the
+  language of the file has them. A word can be rewritten,
+  `${TM_FILENAME/(.*)\..+$/$1/}`, with `$1`, `${1:/upcase}`,
+  `${1:/downcase}` and `${1:/capitalize}` in what is put back. Every other
+  word (`CLIPBOARD`, `TM_SELECTED_TEXT`, `TM_DIRECTORY`, `WORKSPACE_NAME`,
+  `CURRENT_TIMEZONE_OFFSET`, `UUID` and the rest) becomes what the snippet gives in its place,
+  `${CLIPBOARD:nothing}`, or a gap with its own name in it. Not read: a gap
+  that is rewritten as it is typed (it is a plain gap), the conditions of a
+  rewriting (`${1:+yes}`), and the snippets VS Code keeps for one user
+  outside the project. A gap inside the word of another gap becomes a gap
+  next to it.
+- **The skeleton of an empty file.** A `Dockerfile` (also `Dockerfile.dev`
+  and `web.dockerfile`), a workflow of GitHub Actions
+  (`.github/workflows/*.yml` or `.yaml`) and a page (`.html`) that is still
+  empty says so in grey where its first line will be: "Type ! and press Tab
+  for the skeleton of a Dockerfile." Nothing is written into the file by
+  itself. `!`, or the key that asks for suggestions (Ctrl+Space) in the
+  empty file, offers the skeleton as a suggestion; taken, it stands in the
+  file with its gaps (the image and its tag, the name of the workflow, its
+  branch and its job), indented as the file is. In a file that has anything
+  in it `!` is an exclamation mark. A Java or Kotlin file still gets its
+  `package` line and its class as it is made; that is the core's doing and
+  is not changed by this.
+- **Tags in templates.** A template of Jinja or Django (`.jinja`, `.jinja2`,
+  `.j2`, `.djhtml`) or ERB (`.erb`) that is a page is coloured as a page,
+  and tags are abbreviated in its text as in any page, also right after a
+  mark of the template language (`{% block body %}div.card`). Inside a mark,
+  `{% … %}`, `{{ … }}`, `{# … #}`, `<% … %>`, nothing is offered: what is
+  written there is the template's own language. Whether a template is a page
+  is read off its name: `page.html.j2` and `show.html.erb` are, and so is a
+  name that says nothing more (`page.jinja`, `show.erb`); `site.yml.j2` is
+  YAML and is coloured as YAML, with no tags offered; `nginx.conf.j2` is
+  text with the marks of Jinja coloured. The marks themselves are not
+  coloured inside a page: there is one grammar for a file, and it is the
+  page's.
 - **The note over a name.** With a language server, the pointer over a name
   shows what the server knows about it, under the name, with the code in it
   in the colours of the editor. Below that it says where the name is
