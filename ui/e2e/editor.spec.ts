@@ -1164,6 +1164,269 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await noList();
   });
 
+  test('G-40 the snippets a project brings in its files are offered in their language and taken with their gaps; a broken file is said under the code while the rest is offered, and a file that changes is read anew', async ({
+    app,
+    project,
+  }) => {
+    const shop = withFiles(await project(), {
+      '.vscode/team.code-snippets': [
+        '{',
+        '  // What the team logs with.',
+        '  "Log a value": {',
+        '    "scope": "typescript,javascript",',
+        '    "prefix": ["lg", "logv"],',
+        '    "body": ["console.log(\'${1:value}:\', $1);", "$0"],',
+        '    "description": "Log a value with its name",',
+        '  },',
+        '  "Header": { "prefix": "hdr", "body": "// $TM_FILENAME: ${1:what it is for}" },',
+        '}',
+        '',
+      ].join('\n'),
+      '.agent-editor/ours.code-snippets':
+        '{ "Guard": { "scope": "python", "prefix": "guard", "body": ["if ${1:value} is None:", "\\treturn ${2:None}"] } }\n',
+      '.vscode/broken.code-snippets':
+        '{\n  "A": { "prefix": "aa", "body": "one" }\n  "B": { "prefix": "bb", "body": "two" }\n}\n',
+      'src/code.ts': 'const total = 1;\n\n\n',
+      'shop.py': 'def total(value):\n    pass\n',
+      'notes.md': '# Notes\n\n',
+    });
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const row = (typed: string, becomes: string) =>
+      completions(app).first().filter({ hasText: typed }).filter({ hasText: becomes });
+    const take = async () => {
+      await app.page.waitForTimeout(200);
+      await app.page.keyboard.press('Tab');
+      await expect(completions(app)).toHaveCount(0);
+    };
+    const broken = app.page.locator('.statusline .snippet-problem');
+
+    // A snippet of the team in the language it names: first in the list, with what its file says of it.
+    await app.openFile('src/code.ts');
+    await expect(app.editor).toHaveAttribute('data-language', 'typescript');
+    await codeLine(app, 2).click();
+    await app.page.keyboard.type('lg');
+    await expect(row('lg', "console.log('value:', value); …")).toBeVisible();
+    await expect(app.page.locator('.cm-abbreviation-about')).toHaveText('Log a value with its name');
+    await take();
+    // The gap stands in two places and is written in both at once; Tab goes on to where the snippet ends.
+    await app.page.keyboard.type('total');
+    expect(await textOf(app, 2)).toBe("console.log('total:', total);");
+    await app.page.keyboard.press('Tab');
+    await expect(statusPlace(app)).toHaveText('Line 3, column 1');
+    // A snippet for every language, with the name of the file filled in.
+    await app.page.keyboard.type('hdr');
+    await expect(row('hdr', '// code.ts: what it is for')).toBeVisible();
+    await take();
+    await app.page.keyboard.type('the totals');
+    expect(await textOf(app, 3)).toBe('// code.ts: the totals');
+
+    // The file that is broken is named under the code, with the line; the snippets of the other files are there.
+    await expect(broken).toHaveText('A snippet file is broken: .vscode/broken.code-snippets');
+    await expect(broken).toHaveAttribute('title', /A comma or } was expected here \(line 3, column 3\)\./);
+
+    // The editor's own file of snippets, in Python: indented as the file is.
+    await app.openFile('shop.py');
+    await expect(app.editor).toHaveAttribute('data-language', 'python');
+    await app.typeAtEndOf('    pass', '\nguard');
+    await expect(row('guard', 'if value is None: …')).toBeVisible();
+    await take();
+    expect([await textOf(app, 3), await textOf(app, 4)]).toEqual(['    if value is None:', '        return None']);
+    // What is written for TypeScript is not offered in Python, and a snippet for every language not in Markdown.
+    await app.page.keyboard.press('Escape');
+    await app.page.keyboard.press('End');
+    await app.page.keyboard.type('\nlg');
+    await app.page.waitForTimeout(400);
+    await expect(completions(app).filter({ hasText: 'console.log' })).toHaveCount(0);
+    await app.page.keyboard.press('Escape');
+    await app.openFile('notes.md');
+    await expect(app.editor).toHaveAttribute('data-language', 'markdown');
+    await codeLine(app, 3).click();
+    await app.page.keyboard.type('hdr');
+    await app.page.waitForTimeout(400);
+    await expect(completions(app)).toHaveCount(0);
+
+    // A press on the words opens the broken file. Mended and saved, its snippets are offered and the words go.
+    await broken.click();
+    await expect(app.tab('broken.code-snippets')).toHaveAttribute('aria-selected', 'true');
+    await app.typeAtEndOf('"A": { "prefix": "aa", "body": "one" }', ',');
+    await app.saveWithKeyboard();
+    await expect(broken).toHaveCount(0);
+    await app.tab('code.ts').click();
+    await app.typeAtEndOf('// code.ts: the totals', '\nbb');
+    await expect(row('bb', 'two')).toBeVisible();
+    await take();
+    expect(await textOf(app, 4)).toBe('two');
+
+    // A file of snippets written from outside the editor is read too: what is wrong in it is said, the rest offered.
+    writeIn(
+      await app.folderOf(taskId),
+      '.agent-editor/more.code-snippets',
+      '{ "Fresh": { "prefix": "fresh", "body": "made outside" }, "Empty": {} }\n',
+    );
+    await expect(broken).toHaveText('A snippet file is broken: .agent-editor/more.code-snippets');
+    await expect(broken).toHaveAttribute('title', /"Empty" has no "prefix"/);
+    await app.page.keyboard.type('\nfresh');
+    await expect(row('fresh', 'made outside')).toBeVisible();
+  });
+
+  test('G-41 an empty Dockerfile, workflow or page says what it can start as, and gets its skeleton for ! or when suggestions are asked for; nothing is written by itself', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = withFiles(await project(), {
+      Dockerfile: '',
+      'docker/web.dockerfile': '',
+      'api/Dockerfile.dev': 'FROM alpine\n',
+      '.github/workflows/ci.yml': '',
+      'site/index.html': '',
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const row = (becomes: string) => completions(app).first().filter({ hasText: '!' }).filter({ hasText: becomes });
+    const take = async (key: 'Tab' | 'Enter' = 'Tab') => {
+      await app.page.waitForTimeout(200);
+      await app.page.keyboard.press(key);
+      await expect(completions(app)).toHaveCount(0);
+    };
+    const hint = app.editor.locator('.cm-placeholder');
+
+    // An empty Dockerfile: the grey words say what to type, and the file itself stays empty.
+    await app.openFile('Dockerfile');
+    await expect(hint).toHaveText('Type ! and press Tab for the skeleton of a Dockerfile.');
+    await expect(app.saved).toBeVisible();
+    await app.editor.click();
+    await app.page.keyboard.type('!');
+    await expect(hint).toHaveCount(0);
+    await expect(row('FROM image:tag …')).toBeVisible();
+    await expect(completions(app)).toHaveCount(1);
+    expect(await textOf(app, 1)).toBe('!');
+    await take();
+    // The gaps are walked with Tab, from the image on.
+    await app.page.keyboard.type('node');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('22');
+    expect([await textOf(app, 1), await textOf(app, 3), await textOf(app, 5), await textOf(app, 9)]).toEqual([
+      'FROM node:22',
+      'WORKDIR /app',
+      'COPY . .',
+      'CMD ["command"]',
+    ]);
+
+    // A Dockerfile with something in it is left alone: ! is an exclamation mark there, and no words are shown.
+    await app.openFile('api/Dockerfile.dev');
+    await expect(hint).toHaveCount(0);
+    await app.typeAtEndOf('FROM alpine', '\n!');
+    await app.page.waitForTimeout(400);
+    await expect(completions(app)).toHaveCount(0);
+
+    // A workflow, asked for with the key that asks for suggestions: YAML, indented as the file is.
+    await app.openFile('.github/workflows/ci.yml');
+    await expect(app.editor).toHaveAttribute('data-language', 'yaml');
+    await expect(hint).toHaveText('Type ! and press Tab for the skeleton of a workflow.');
+    await app.editor.click();
+    await app.page.keyboard.press('Control+Space');
+    await expect(row('name: CI …')).toBeVisible();
+    await take();
+    await app.page.keyboard.type('Checks');
+    expect([
+      await textOf(app, 1),
+      await textOf(app, 4),
+      await textOf(app, 5),
+      await textOf(app, 9),
+      await textOf(app, 12),
+    ]).toEqual(['name: Checks', '  push:', '    branches: [main]', '  build:', '      - uses: actions/checkout@v4']);
+
+    // A page: the same skeleton ! gives, when suggestions are asked for in the empty file.
+    await app.openFile('site/index.html');
+    await expect(app.editor).toHaveAttribute('data-language', 'html');
+    await expect(hint).toHaveText('Type ! and press Tab for the skeleton of a page.');
+    await app.editor.click();
+    await app.page.keyboard.press('Control+Space');
+    await expect(row('<!DOCTYPE html> …')).toBeVisible();
+    await take();
+    await expect(codeLine(app, 1)).toHaveText('<!DOCTYPE html>');
+
+    // The words name the key chosen in Settings, and are gone with abbreviations turned off.
+    await core.request('settings.set', { acceptWith: 'enter' });
+    await app.openFile('docker/web.dockerfile');
+    await expect(hint).toHaveText('Type ! and press Enter for the skeleton of a Dockerfile.');
+    await app.editor.click();
+    await app.page.keyboard.type('!');
+    await expect(row('FROM image:tag …')).toBeVisible();
+    await app.page.keyboard.press('Escape');
+    await app.page.keyboard.press('Backspace');
+    await core.request('settings.set', { abbreviations: false });
+    await expect(hint).toHaveCount(0);
+    await app.page.keyboard.type('!');
+    await app.page.waitForTimeout(400);
+    await expect(completions(app)).toHaveCount(0);
+  });
+
+  test('G-42 tags are abbreviated in a template of a page, and not inside a mark of the template language or in a template of something else', async ({
+    app,
+    project,
+  }) => {
+    const shop = withFiles(await project(), {
+      'templates/page.html.j2': '{% extends "base.html" %}\n{% block body %}\n\n{% endblock %}\n',
+      'templates/show.erb': '<% if admin %>\n\n<% end %>\n',
+      'roles/site.yml.j2': 'name: {{ name }}\n\n',
+    });
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const row = (typed: string, becomes: string) =>
+      completions(app).first().filter({ hasText: typed }).filter({ hasText: becomes });
+    const take = async () => {
+      await app.page.waitForTimeout(200);
+      await app.page.keyboard.press('Tab');
+      await expect(completions(app)).toHaveCount(0);
+    };
+    const noList = async () => {
+      await app.page.waitForTimeout(400);
+      await expect(completions(app)).toHaveCount(0);
+    };
+
+    // A template of Jinja that is a page: coloured as a page, and its text is a place for tags.
+    await app.openFile('templates/page.html.j2');
+    await expect(app.editor).toHaveAttribute('data-language', 'html');
+    await codeLine(app, 3).click();
+    await app.page.keyboard.type('ul>li*2');
+    await expect(row('ul>li*2', '<ul> …')).toBeVisible();
+    await take();
+    // A file of this ending has no indentation of its own in Settings: the one for all files, four spaces.
+    expect([await textOf(app, 3), await textOf(app, 4), await textOf(app, 6)]).toEqual([
+      '<ul>',
+      '    <li></li>',
+      '</ul>',
+    ]);
+    // Right after a mark a tag can start; inside the mark the same letters are the template's own.
+    await app.typeAtEndOf('{% block body %}', 'p');
+    await expect(row('p', '<p></p>')).toBeVisible();
+    await app.page.keyboard.press('Escape');
+    await app.page.keyboard.press('Backspace');
+    for (let step = 0; step < 3; step++) await app.page.keyboard.press('ArrowLeft');
+    await app.page.keyboard.type(' div');
+    await noList();
+    expect(await textOf(app, 2)).toBe('{% block body div %}');
+
+    // ERB, the same way.
+    await app.openFile('templates/show.erb');
+    await expect(app.editor).toHaveAttribute('data-language', 'html');
+    await codeLine(app, 2).click();
+    await app.page.keyboard.type('div.card');
+    await expect(row('div.card', '<div class="card"></div>')).toBeVisible();
+    await take();
+    expect(await textOf(app, 2)).toBe('<div class="card"></div>');
+
+    // A template of YAML is YAML: no tags are meant there.
+    await app.openFile('roles/site.yml.j2');
+    await expect(app.editor).toHaveAttribute('data-language', 'yaml');
+    await codeLine(app, 2).click();
+    await app.page.keyboard.type('ul>li*3');
+    await noList();
+  });
+
   test('G-23 thin lines show how deep each line of code is, and run on through the empty lines of a block', async ({
     app,
     project,

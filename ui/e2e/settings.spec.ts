@@ -743,6 +743,113 @@ test.describe('Settings: the section', () => {
     await turned('off').click();
     await expect.poll(kept).toBe(true);
   });
+
+  test("ST-15 an abbreviation of one's own is written in Settings, offered in its language and taken with its gaps, changed and removed", async ({
+    app,
+    core,
+    project,
+  }) => {
+    type Own = { typed: string; text: string; language: string | null };
+    const kept = async () => (await core.request<{ editor: { snippets: Own[] } }>('settings.get')).editor.snippets;
+    const own = () =>
+      app.page.getByRole('region', { name: 'The editor' }).getByRole('group', { name: 'Your own abbreviations' });
+    const listed = () => own().getByRole('list', { name: 'The abbreviations you wrote' }).getByRole('listitem');
+    const suggestions = app.page.locator('.cm-tooltip-autocomplete').getByRole('option');
+    const lineOf = (number: number) => app.editor.locator('.cm-line').nth(number - 1);
+    const take = async () => {
+      await app.page.waitForTimeout(200);
+      await app.page.keyboard.press('Tab');
+      await expect(suggestions).toHaveCount(0);
+    };
+    const shop = await project();
+    shop.write('shop.py', 'def main():\n    pass\n');
+    shop.write('notes.go', 'package notes\n\n');
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'A file of Python and one of Go']);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+
+    // None until one is written. A form without the letters or without the code says what is missing.
+    await openSettings(app);
+    expect(await kept()).toEqual([]);
+    await expect(listed()).toHaveCount(0);
+    await own().getByRole('button', { name: 'Add an abbreviation' }).click();
+    const form = own().getByRole('form', { name: 'A new abbreviation' });
+    await form.getByRole('button', { name: 'Add the abbreviation' }).click();
+    await expect(form.getByRole('alert')).toHaveText('Say what is typed for it: a few letters, such as todo.');
+    await form.getByLabel('Typed as').fill('each');
+    await form.getByRole('button', { name: 'Add the abbreviation' }).click();
+    await expect(form.getByRole('alert')).toHaveText('Write the code the letters stand for.');
+    // Written with two spaces a step, for Python.
+    const code = 'for ${1:item} in ${2:items}:\n  print($1)\n$0';
+    await form.getByLabel('Offered in').selectOption({ label: 'Python' });
+    await form.getByLabel('The code it stands for').fill(code);
+    await form.getByRole('button', { name: 'Add the abbreviation' }).click();
+    await expect(form).toHaveCount(0);
+    await expect(listed()).toHaveText(['eachPythonfor item in items: …ChangeRemove']);
+    expect(await kept()).toEqual([{ typed: 'each', text: code, language: 'python' }]);
+
+    // The same letters for the same language a second time: the core says no, in the form, and nothing changes.
+    await own().getByRole('button', { name: 'Add an abbreviation' }).click();
+    await form.getByLabel('Typed as').fill('each');
+    await form.getByLabel('Offered in').selectOption({ label: 'Python' });
+    await form.getByLabel('The code it stands for').fill('pass');
+    await form.getByRole('button', { name: 'Add the abbreviation' }).click();
+    await expect(form.getByRole('alert')).toHaveText('"each" is there twice for python');
+    await form.getByRole('button', { name: 'Cancel' }).click();
+    await expect(listed()).toHaveCount(1);
+
+    // In a file of Python it is the first suggestion; taken, it is indented as the file is, and Tab walks its gaps.
+    await app.openTask(taskId);
+    await app.openFile('shop.py');
+    await expect(app.editor).toHaveAttribute('data-language', 'python');
+    await app.typeAtEndOf('    pass', '\neach');
+    await expect(suggestions.first()).toContainText('for item in items: …');
+    await take();
+    await app.page.keyboard.type('order');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('orders');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('# done');
+    await expect(lineOf(3)).toHaveText('    for order in orders:');
+    await expect(lineOf(4)).toHaveText('        print(order)');
+    await expect(lineOf(5)).toHaveText('    # done');
+    // Not in a file of another language.
+    await app.openFile('notes.go');
+    await expect(app.editor).toHaveAttribute('data-language', 'go');
+    await lineOf(2).click();
+    await app.page.keyboard.type('each');
+    await app.page.waitForTimeout(400);
+    await expect(suggestions.filter({ hasText: 'for item in items' })).toHaveCount(0);
+    await app.page.keyboard.press('Escape');
+
+    // Changed to every language, it is offered there too.
+    await openSettings(app);
+    await own().getByRole('button', { name: 'Change each' }).click();
+    const changing = own().getByRole('form', { name: 'The abbreviation being changed' });
+    await expect(changing.getByLabel('Typed as')).toHaveValue('each');
+    await expect(changing.getByLabel('The code it stands for')).toHaveValue(code);
+    await changing.getByLabel('Offered in').selectOption({ label: 'Every language' });
+    await changing.getByRole('button', { name: 'Save the abbreviation' }).click();
+    await expect(listed()).toHaveText(['eachEvery languagefor item in items: …ChangeRemove']);
+    expect(await kept()).toEqual([{ typed: 'each', text: code, language: null }]);
+    await app.openTask(taskId);
+    await app.tab('notes.go').click();
+    await expect(app.editor).toHaveAttribute('data-language', 'go');
+    await app.typeAtEndOf('each', '');
+    for (let letter = 0; letter < 4; letter++) await app.page.keyboard.press('Backspace');
+    await app.page.keyboard.type('each');
+    await expect(suggestions.first()).toContainText('for item in items: …');
+    await app.page.keyboard.press('Escape');
+
+    // Removed, it is gone from the list, from the core and from the suggestions; the list outlives a reload until then.
+    await openSettings(app);
+    await app.page.reload();
+    await expect(listed()).toHaveCount(1);
+    await own().getByRole('button', { name: 'Remove each' }).click();
+    await expect(listed()).toHaveCount(0);
+    expect(await kept()).toEqual([]);
+  });
 });
 
 test.describe('Settings: an agent that does not start', () => {

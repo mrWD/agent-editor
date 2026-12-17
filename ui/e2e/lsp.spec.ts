@@ -729,6 +729,32 @@ test.describe('Language servers: the practice server in place of the TypeScript 
     await app.page.keyboard.type('\npra');
     await expect(completions(app).first()).toContainText('practiceAlpha');
   });
+
+  test("LS-27 an abbreviation of one's own stands before the editor's and the server's, and takes the place of the editor's under the same letters", async ({
+    app,
+    core,
+    project,
+  }) => {
+    await core.request('settings.set', {
+      snippets: [{ typed: 'clg', text: "console.info('${1:what}', $0);", language: 'typescript' }],
+    });
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    await app.openFile(APP_FILE);
+    await expect(serverNote(app, SERVER_ON)).toBeVisible();
+    await expect(app.editor.locator('span', { hasText: /^export$/ }).first()).toBeVisible();
+
+    await app.typeAtEndOf('const orders: Order[] = [];', '\nclg');
+    await expect(completions(app).first()).toContainText("console.info('what', );");
+    // The statement the editor has for these letters is not offered beside the user's.
+    await expect(completions(app).filter({ hasText: 'console.log();' })).toHaveCount(0);
+    await takeFirstCompletion(app);
+    await app.page.keyboard.type('orders');
+    await app.page.keyboard.press('Tab');
+    await app.page.keyboard.type('orders.length');
+    await expect(line(app, 7)).toHaveText("console.info('orders', orders.length);");
+  });
 });
 
 /** Where the environment of a project keeps what is installed in it. */
