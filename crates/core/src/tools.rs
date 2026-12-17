@@ -268,6 +268,63 @@ pub(crate) fn first_file(places: impl IntoIterator<Item = PathBuf>) -> Option<Pa
     places.into_iter().find(|place| place.is_file())
 }
 
+/// Where the program `given` is, asked anew each time.
+///
+/// A path with a folder in it is taken as it is, there or not: tests point at their stand-ins
+/// that way, or at a place where nothing is, to have a tool missing. A bare name is looked for
+/// on the PATH, then in the folders package managers put programs in. A desktop app may not
+/// have the PATH of a terminal (its shell did not answer when it started), and a program
+/// installed while the app is open is not where the app looked when it started.
+pub fn find_program(given: &Path) -> Option<PathBuf> {
+    if given.components().count() != 1 {
+        return given.is_file().then(|| given.to_path_buf());
+    }
+    if let Ok(found) = which::which(given) {
+        return found.is_file().then_some(found);
+    }
+    let names: Vec<OsString> = if cfg!(windows) && given.extension().is_none() {
+        vec![given.with_extension("exe").into_os_string(), given.as_os_str().to_os_string()]
+    } else {
+        vec![given.as_os_str().to_os_string()]
+    };
+    first_file(program_folders().into_iter().flat_map(|folder| names.iter().map(move |name| folder.join(name))))
+}
+
+/// The folders programs are installed in when not on the PATH a desktop app is given.
+fn program_folders() -> Vec<PathBuf> {
+    let under = |variable: &str, rest: &str| std::env::var_os(variable).map(|base| PathBuf::from(base).join(rest));
+    let home = |rest: &str| dirs::home_dir().map(|home| home.join(rest));
+    let folders = if cfg!(windows) {
+        vec![
+            under("LOCALAPPDATA", "Microsoft\\WinGet\\Links"),
+            under("LOCALAPPDATA", "Microsoft\\WindowsApps"),
+            under("ProgramFiles", "GitHub CLI"),
+            under("ProgramFiles", "glab"),
+            under("ProgramFiles(x86)", "glab"),
+            under("ProgramFiles", "Docker\\Docker\\resources\\bin"),
+            home("scoop\\shims"),
+        ]
+    } else {
+        vec![
+            // Homebrew on a Mac with Apple silicon, then on an Intel Mac, then on Linux.
+            Some(PathBuf::from("/opt/homebrew/bin")),
+            Some(PathBuf::from("/usr/local/bin")),
+            Some(PathBuf::from("/home/linuxbrew/.linuxbrew/bin")),
+            home(".linuxbrew/bin"),
+            // MacPorts, snaps, Nix, `go install`, and a person's own folders.
+            Some(PathBuf::from("/opt/local/bin")),
+            Some(PathBuf::from("/snap/bin")),
+            home(".nix-profile/bin"),
+            home("go/bin"),
+            home(".local/bin"),
+            home("bin"),
+            Some(PathBuf::from("/usr/bin")),
+            Some(PathBuf::from("/bin")),
+        ]
+    };
+    folders.into_iter().flatten().collect()
+}
+
 /// Words for the command line of a program, from plain text.
 pub(crate) fn words<const N: usize>(list: [&str; N]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
@@ -351,5 +408,22 @@ mod tests {
         let took = started.elapsed();
         assert!(took >= OUTPUT_PATIENCE, "the helper really held the output open: {took:?}");
         assert!(took < Duration::from_secs(6), "and the answer did not wait for the helper to end: {took:?}");
+    }
+
+    #[test]
+    fn a_program_named_by_its_path_is_that_one_or_none_and_a_bare_name_is_found_on_the_path() {
+        let here = std::env::temp_dir().join(format!("ae-find-program-{}", std::process::id()));
+        std::fs::create_dir_all(&here).unwrap();
+        let named = here.join("glab");
+        // Named by a path, nothing else is looked for: a test's missing tool stays missing.
+        assert_eq!(find_program(&named), None);
+        std::fs::write(&named, "").unwrap();
+        assert_eq!(find_program(&named), Some(named.clone()));
+        std::fs::remove_dir_all(&here).unwrap();
+
+        let shell = if cfg!(windows) { "cmd" } else { "sh" };
+        let found = find_program(Path::new(shell)).expect("every computer has a shell on its PATH");
+        assert!(found.is_absolute() && found.is_file(), "{}", found.display());
+        assert_eq!(find_program(Path::new("ae-no-such-program-anywhere")), None);
     }
 }

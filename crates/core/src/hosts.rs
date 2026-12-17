@@ -8,6 +8,7 @@
 //!
 //! Everything here blocks and may use the network. Call it from `spawn_blocking`.
 
+use crate::tools::find_program;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,6 +32,32 @@ impl HostKind {
             HostKind::GitHub => "GitHub",
             HostKind::GitLab => "GitLab",
         }
+    }
+    /// The command-line tool the host is reached through.
+    pub fn tool(self) -> &'static str {
+        match self {
+            HostKind::GitHub => "gh",
+            HostKind::GitLab => "glab",
+        }
+    }
+    /// The page that says how to install the tool, for a computer this app cannot install it on.
+    pub fn tool_page(self) -> &'static str {
+        match self {
+            HostKind::GitHub => "https://cli.github.com",
+            HostKind::GitLab => "https://gitlab.com/gitlab-org/cli#installation",
+        }
+    }
+    /// The tool's name in winget, the package manager of Windows.
+    fn winget_id(self) -> &'static str {
+        match self {
+            HostKind::GitHub => "GitHub.cli",
+            HostKind::GitLab => "GLab.GLab",
+        }
+    }
+    /// What is said when the tool is not on this computer. The interface offers to install it
+    /// when it reads these words, so they stay as they are.
+    pub fn tool_missing(self) -> String {
+        format!("The `{}` command was not found. Install it to work with {} from here.", self.tool(), self.name())
     }
     /// What a request to merge a branch is called there.
     pub fn request_word(self) -> &'static str {
@@ -183,6 +210,20 @@ pub struct Request {
     pub review: &'static str,
 }
 
+/// Who approved a request, and what the signed-in user may do about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Approval {
+    /// The names of the people who approved it.
+    pub by: Vec<String>,
+    /// The signed-in user is among them.
+    pub mine: bool,
+    /// The signed-in user may approve it: not its author on GitHub, as GitLab's rules say there.
+    pub can_approve: bool,
+    /// An approval of one's own can be taken back from here: on GitLab. GitHub has no command for it.
+    pub can_take_back: bool,
+}
+
 /// What a reviewer wrote about a line of a pull request or merge request, and nobody has settled yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -283,6 +324,31 @@ pub(crate) fn said_plainly(remote: &Remote, error: anyhow::Error) -> anyhow::Err
         remote.kind.name(),
         remote.slug
     )
+}
+
+/// Why a tool did not start, in words for the user. Only a tool that is not there is "not found":
+/// one that is there and cannot be started says what stopped it.
+fn could_not_start(kind: HostKind, tool: &Path, error: &std::io::Error) -> anyhow::Error {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        anyhow!("{}", kind.tool_missing())
+    } else {
+        anyhow!("`{}` is at {} but could not be started: {error}", kind.tool(), tool.display())
+    }
+}
+
+/// The end of what a package manager printed, where it says what went wrong: a few lines, on one line.
+fn last_words(said: &str) -> String {
+    let lines: Vec<&str> = said.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let end = lines[lines.len().saturating_sub(3)..].join(" ");
+    let end = end.trim_end_matches('.');
+    if end.chars().count() > 400 {
+        let cut: String = end.chars().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect();
+        format!("…{cut}")
+    } else if end.is_empty() {
+        "it said nothing".into()
+    } else {
+        end.to_string()
+    }
 }
 
 /// Milliseconds since 1970 for a time like `2026-11-12T19:05:30Z`. Zero when it cannot be read.
@@ -552,6 +618,41 @@ pub fn parse_gitlab_request(json: &str) -> Result<Request> {
     })
 }
 
+/// Who approved a pull request, from `gh pr view --json author,latestReviews`, for the user `me`.
+pub fn parse_github_approval(json: &str, me: &str) -> Result<Approval> {
+    let item: Value = serde_json::from_str(json).context("GitHub's answer could not be read")?;
+    let author = item.pointer("/author/login").and_then(Value::as_str).unwrap_or_default();
+    let by: Vec<String> = item
+        .get("latestReviews")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|review| text_of(review, "state") == "APPROVED")
+        .filter_map(|review| review.pointer("/author/login").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let mine = !me.is_empty() && by.iter().any(|login| login == me);
+    // GitHub never lets the author approve their own pull request.
+    Ok(Approval { mine, can_approve: !mine && !me.is_empty() && author != me, can_take_back: false, by })
+}
+
+/// Who approved a merge request, from GitLab's `approvals` of it, which speaks for the signed-in user.
+pub fn parse_gitlab_approval(json: &str) -> Result<Approval> {
+    let item: Value = serde_json::from_str(json).context("GitLab's answer could not be read")?;
+    let by = item
+        .get("approved_by")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|one| {
+            let user = one.get("user")?;
+            user.get("name").or_else(|| user.get("username")).and_then(Value::as_str).map(str::to_string)
+        })
+        .collect();
+    let flag = |key: &str| item.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let mine = flag("user_has_approved");
+    Ok(Approval { by, mine, can_approve: !mine && flag("user_can_approve"), can_take_back: mine })
+}
+
 /// Issues as Linear's API returns them.
 pub fn parse_linear_issues(answer: &Value) -> Result<Vec<Issue>> {
     if let Some(errors) = answer.get("errors").and_then(Value::as_array).filter(|list| !list.is_empty()) {
@@ -613,12 +714,27 @@ pub struct ToolState {
 }
 
 /// The way out to the services. Tests swap the tools for scripts and Linear for a local server.
+///
+/// A tool is named by its bare name, or by a path when it was set (`AE_GH`, `AE_GLAB`, `AE_DOCKER`
+/// or a test). A bare name is looked for each time the tool is needed: see [`find_program`].
 #[derive(Debug, Clone)]
 pub struct Hosts {
     gh: PathBuf,
     glab: PathBuf,
     docker: PathBuf,
+    installer: Installer,
     linear_url: String,
+}
+
+/// What installs a missing `gh` or `glab`.
+#[derive(Debug, Clone)]
+enum Installer {
+    /// Homebrew, or winget on Windows, wherever it is on this computer.
+    Look,
+    /// This program, which takes the arguments of Homebrew (`AE_BREW`, or a test's stand-in).
+    At(PathBuf),
+    /// Nothing: tests that never install.
+    Nothing,
 }
 
 impl Default for Hosts {
@@ -629,28 +745,91 @@ impl Default for Hosts {
 
 impl Hosts {
     pub fn detect() -> Self {
-        let find = |name: &str| which::which(name).unwrap_or_else(|_| PathBuf::from(name));
+        let named = |variable: &str| std::env::var_os(variable).filter(|value| !value.is_empty()).map(PathBuf::from);
         Self {
-            gh: find("gh"),
-            glab: find("glab"),
-            docker: find("docker"),
+            gh: named("AE_GH").unwrap_or_else(|| PathBuf::from("gh")),
+            glab: named("AE_GLAB").unwrap_or_else(|| PathBuf::from("glab")),
+            docker: named("AE_DOCKER").unwrap_or_else(|| PathBuf::from("docker")),
+            installer: named("AE_BREW").map_or(Installer::Look, Installer::At),
             linear_url: std::env::var("AE_LINEAR_URL").unwrap_or_else(|_| "https://api.linear.app/graphql".into()),
         }
     }
 
     pub fn with(gh: PathBuf, glab: PathBuf, docker: PathBuf, linear_url: String) -> Self {
-        Self { gh, glab, docker, linear_url }
+        Self { gh, glab, docker, installer: Installer::Nothing, linear_url }
     }
 
-    pub fn docker(&self) -> &Path {
-        &self.docker
+    /// The same, with a stand-in for Homebrew that installs a missing tool.
+    pub fn installing_with(mut self, brew: PathBuf) -> Self {
+        self.installer = Installer::At(brew);
+        self
     }
 
-    fn tool(&self, kind: HostKind) -> &Path {
+    /// Where the Docker program is, or its bare name when it is nowhere.
+    pub fn docker(&self) -> PathBuf {
+        find_program(&self.docker).unwrap_or_else(|| self.docker.clone())
+    }
+
+    fn named(&self, kind: HostKind) -> &Path {
         match kind {
             HostKind::GitHub => &self.gh,
             HostKind::GitLab => &self.glab,
         }
+    }
+
+    /// Where the tool for a host is, or what it was named when it is nowhere: then starting it fails as "not found".
+    fn tool(&self, kind: HostKind) -> PathBuf {
+        find_program(self.named(kind)).unwrap_or_else(|| self.named(kind).to_path_buf())
+    }
+
+    /// Whether the tool for a host is on this computer.
+    pub fn has_tool(&self, kind: HostKind) -> bool {
+        find_program(self.named(kind)).is_some()
+    }
+
+    /// Installs the tool for a host with the package manager of this computer: Homebrew, or winget on
+    /// Windows. Signing in stays with the user. Takes as long as the package manager takes.
+    pub fn install(&self, kind: HostKind) -> Result<()> {
+        let name = kind.tool();
+        let by_hand = format!("Install `{name}` as {} says, then press Look again.", kind.tool_page());
+        let program = match &self.installer {
+            Installer::Nothing => None,
+            Installer::At(path) => path.is_file().then(|| path.clone()),
+            Installer::Look => find_program(Path::new(if cfg!(windows) { "winget" } else { "brew" })),
+        };
+        let Some(program) = program else {
+            let manager = if cfg!(windows) { "winget" } else { "Homebrew" };
+            bail!("{manager} is not on this computer, so `{name}` cannot be installed from here. {by_hand}");
+        };
+        let winget = program.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("winget"));
+        let by = if winget { "winget" } else { "Homebrew" };
+        let mut command = Command::new(&program);
+        if winget {
+            command.args(["install", "--id", kind.winget_id(), "--exact", "--silent"]);
+            command.args(["--accept-package-agreements", "--accept-source-agreements"]);
+        } else {
+            command
+                .args(["install", name])
+                // Only the one tool: updating every formula first may take minutes.
+                .env("HOMEBREW_NO_AUTO_UPDATE", "1")
+                .env("HOMEBREW_NO_ENV_HINTS", "1")
+                .env("NONINTERACTIVE", "1");
+        }
+        let output = command
+            .stdin(std::process::Stdio::null())
+            .output()
+            .with_context(|| format!("Could not start {}", program.display()))?;
+        if !output.status.success() {
+            let said =
+                format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            bail!("{by} could not install `{name}`: {}. {by_hand}", last_words(&said));
+        }
+        if !self.has_tool(kind) {
+            bail!(
+                "{by} installed `{name}`, but it is not where this app looks for programs. Quit the app and open it again."
+            );
+        }
+        Ok(())
     }
 
     /// Runs one of the tools against one server and returns what it printed, or its complaint as the error. Without it `gh` asks github.com and `glab` asks gitlab.com,
@@ -662,8 +841,7 @@ impl Hosts {
     /// The same, giving what the tool printed as it is: for an answer that is not text, such as a picture.
     pub(crate) fn run_bytes_at(&self, kind: HostKind, host: Option<&str>, args: &[&str]) -> Result<Vec<u8>> {
         let tool = self.tool(kind);
-        let name = if kind == HostKind::GitHub { "gh" } else { "glab" };
-        let mut command = Command::new(tool);
+        let mut command = Command::new(&tool);
         if let Some(host) = host {
             command.env(if kind == HostKind::GitHub { "GH_HOST" } else { "GITLAB_HOST" }, host);
         }
@@ -675,9 +853,7 @@ impl Hosts {
             .env("GLAB_NO_PROMPT", "1")
             .stdin(std::process::Stdio::null())
             .output()
-            .map_err(|_| {
-                anyhow!("The `{name}` command was not found. Install it to work with {} from here.", kind.name())
-            })?;
+            .map_err(|error| could_not_start(kind, &tool, &error))?;
         if !output.status.success() {
             let complaint = String::from_utf8_lossy(&output.stderr);
             let complaint =
@@ -690,9 +866,8 @@ impl Hosts {
     /// Whether the tool for a host is installed and signed in to every server the projects live on.
     /// With no project on such a server, signed in anywhere is enough.
     pub fn tool_state(&self, kind: HostKind, servers: &[String]) -> ToolState {
-        let name = if kind == HostKind::GitHub { "gh" } else { "glab" };
-        let installed = self.tool(kind).is_file() || which::which(self.tool(kind)).is_ok();
-        if !installed {
+        let name = kind.tool();
+        if !self.has_tool(kind) {
             return ToolState {
                 installed: false,
                 signed_in: false,
@@ -750,15 +925,15 @@ impl Hosts {
 
     /// Whether Docker is installed and its engine is running.
     pub fn docker_state(&self) -> ToolState {
-        let installed = self.docker.is_file() || which::which(&self.docker).is_ok();
-        if !installed {
+        let docker = self.docker();
+        if !docker.is_file() {
             return ToolState {
                 installed: false,
                 signed_in: false,
                 hint: Some("Docker is not installed on this machine.".into()),
             };
         }
-        let running = Command::new(&self.docker)
+        let running = Command::new(&docker)
             .args(["info", "--format", "{{.ServerVersion}}"])
             .stdin(std::process::Stdio::null())
             .output()
@@ -1157,10 +1332,77 @@ impl Hosts {
         }
         Ok(())
     }
+
+    /// Who approved a request, and whether the signed-in user may approve it.
+    pub fn approval(&self, remote: &Remote, number: u64) -> Result<Approval> {
+        let number = number.to_string();
+        match remote.kind {
+            HostKind::GitHub => {
+                let me = self.run_at(HostKind::GitHub, Some(&remote.host), &["api", "user", "--jq", ".login"])?;
+                let args = ["pr", "view", &number, "-R", &remote.slug, "--json", "author,latestReviews"];
+                let answer = self.run_at(HostKind::GitHub, Some(&remote.host), &args)?;
+                parse_github_approval(&answer, me.trim())
+            }
+            HostKind::GitLab => {
+                let path = format!("projects/{}/merge_requests/{number}/approvals", gitlab_project(&remote.slug));
+                let answer =
+                    self.run_at(HostKind::GitLab, Some(&remote.host), &["api", "--hostname", &remote.host, &path])?;
+                parse_gitlab_approval(&answer)
+            }
+        }
+    }
+
+    /// Approves a request in the signed-in user's name, or takes that approval back (GitLab only).
+    pub fn approve(&self, remote: &Remote, number: u64, approve: bool) -> Result<()> {
+        let number = number.to_string();
+        let slug = remote.slug.as_str();
+        let args = match (remote.kind, approve) {
+            (HostKind::GitHub, true) => vec!["pr", "review", &number, "-R", slug, "--approve"],
+            (HostKind::GitHub, false) => bail!("GitHub takes an approval back only on the pull request's page"),
+            (HostKind::GitLab, true) => vec!["mr", "approve", &number, "-R", slug],
+            (HostKind::GitLab, false) => vec!["mr", "revoke", &number, "-R", slug],
+        };
+        self.run_at(remote.kind, Some(&remote.host), &args).map(drop)
+    }
+
+    /// Takes a request out of draft, so it can be reviewed and merged, or puts it back into draft.
+    pub fn set_request_ready(&self, remote: &Remote, number: u64, ready: bool) -> Result<()> {
+        let number = number.to_string();
+        let slug = remote.slug.as_str();
+        let args = match (remote.kind, ready) {
+            (HostKind::GitHub, true) => vec!["pr", "ready", &number, "-R", slug],
+            (HostKind::GitHub, false) => vec!["pr", "ready", &number, "-R", slug, "--undo"],
+            (HostKind::GitLab, true) => vec!["mr", "update", &number, "-R", slug, "--ready"],
+            (HostKind::GitLab, false) => vec!["mr", "update", &number, "-R", slug, "--draft"],
+        };
+        self.run_at(remote.kind, Some(&remote.host), &args).map(drop)
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn who_approved_is_read_and_the_author_may_not_approve_on_github() {
+        let pull = r#"{"author":{"login":"viktor"},"latestReviews":[
+            {"author":{"login":"anna"},"state":"APPROVED"},
+            {"author":{"login":"bob"},"state":"CHANGES_REQUESTED"}]}"#;
+        let mine = super::parse_github_approval(pull, "viktor").unwrap();
+        assert_eq!(mine.by, ["anna"]);
+        assert!(!mine.mine && !mine.can_approve && !mine.can_take_back, "the author cannot approve: {mine:?}");
+        let theirs = super::parse_github_approval(pull, "bob").unwrap();
+        assert!(theirs.can_approve);
+        assert!(super::parse_github_approval(pull, "anna").unwrap().mine);
+
+        let gitlab = r#"{"approved_by":[{"user":{"name":"Anna Lee","username":"anna"}}],
+            "user_has_approved":false,"user_can_approve":true,"approvals_left":1}"#;
+        let open = super::parse_gitlab_approval(gitlab).unwrap();
+        assert_eq!((open.by.as_slice(), open.mine, open.can_approve), (&["Anna Lee".to_string()][..], false, true));
+        let given =
+            super::parse_gitlab_approval(r#"{"approved_by":[],"user_has_approved":true,"user_can_approve":false}"#)
+                .unwrap();
+        assert!(given.mine && given.can_take_back && !given.can_approve);
+    }
+
     #[test]
     fn review_comments_are_read_and_settled_ones_left_out() {
         let github = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[

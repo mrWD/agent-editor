@@ -829,6 +829,18 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
 
         "load.get" | "load.release" | "load.important" => crate::load::command(manager, method, params),
         "ci.get" | "ci.act" => crate::ci::command(manager, method, params).await,
+        "tools.install" => {
+            let kind = match text_param(params, "tool")? {
+                "gh" => crate::hosts::HostKind::GitHub,
+                "glab" => crate::hosts::HostKind::GitLab,
+                other => bail!("`{other}` is not a tool this app installs"),
+            };
+            let installing = manager.clone();
+            tokio::task::spawn_blocking(move || installing.hosts.install(kind)).await??;
+            // Every card that said the tool is missing may look again.
+            manager.broadcast("tools.changed", json!({ "tool": kind.tool() }));
+            Ok(json!({}))
+        }
         "deploys.get" => crate::deploys::command(manager, method, params).await,
         "sonar.status" | "sonar.connect" | "sonar.key" => crate::sonar::command(manager, method, params).await,
         "sentry.status"
@@ -1412,6 +1424,25 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             let waiting = manager.clone();
             let _ = tokio::task::spawn_blocking(move || waiting.on_request_event(&task_id, false)).await;
             Ok(json!({ "request": request }))
+        }
+        "mr.ready" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let ready = params.get("ready").and_then(Value::as_bool).unwrap_or(true);
+            let manager = manager.clone();
+            let request = tokio::task::spawn_blocking(move || manager.set_request_ready(&task_id, ready)).await??;
+            Ok(json!({ "request": request }))
+        }
+        "mr.approval" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.request_approval(&task_id)).await?
+        }
+        "mr.approve" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let approve = params.get("approve").and_then(Value::as_bool).unwrap_or(true);
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.approve_request(&task_id, approve)).await??;
+            Ok(json!({}))
         }
         "mr.comments" => {
             let task_id = text_param(params, "taskId")?.to_string();

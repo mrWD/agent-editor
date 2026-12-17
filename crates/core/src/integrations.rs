@@ -105,7 +105,7 @@ fn auto_merge_key(task_id: &str) -> String {
 impl Manager {
     /// Where the Docker program is, for the part of the core that runs projects.
     pub fn docker_path(&self) -> PathBuf {
-        self.hosts.docker().to_path_buf()
+        self.hosts.docker()
     }
 
     /// A project's name, or a plain word when the project is gone.
@@ -762,6 +762,62 @@ impl Manager {
         }
         self.broadcast("mr.changed", json!({ "taskId": task_id }));
         Ok(merged)
+    }
+
+    /// Takes the task's request out of draft, or puts it back. Says so in the conversation.
+    pub fn set_request_ready(&self, task_id: &str, ready: bool) -> Result<Request> {
+        let (_, _, branch, remote) = self.request_place(task_id)?;
+        let word = remote.kind.request_word();
+        let Some(request) = self.hosts.request(&remote, &branch)? else {
+            bail!("This task has no {word} yet");
+        };
+        if request.state != "open" {
+            bail!("This {word} is not open any more");
+        }
+        if request.draft != ready {
+            // Already as asked: somebody did it on the host a moment ago.
+            return Ok(request);
+        }
+        self.hosts.set_request_ready(&remote, request.number, ready)?;
+        let changed = Request { draft: !ready, ..request };
+        self.remember_request(task_id, Some(changed.clone()), Instant::now());
+        let said = if ready {
+            format!("The {word} {} was marked as ready: it is no longer a draft.", changed.number)
+        } else {
+            format!("The {word} {} was put back into draft.", changed.number)
+        };
+        self.emit(task_id, json!({ "type": "tracker", "text": said }));
+        self.broadcast("mr.changed", json!({ "taskId": task_id }));
+        Ok(changed)
+    }
+
+    /// Who approved the task's request, and whether the signed-in user may. `null` without an open request.
+    pub fn request_approval(&self, task_id: &str) -> Result<Value> {
+        let (_, _, branch, remote) = self.request_place(task_id)?;
+        match self.hosts.request(&remote, &branch)? {
+            Some(request) if request.state == "open" => {
+                Ok(json!({ "approval": self.hosts.approval(&remote, request.number)? }))
+            }
+            _ => Ok(json!({ "approval": null })),
+        }
+    }
+
+    /// Approves the task's request in the user's name, or takes the approval back. Says so in the conversation.
+    pub fn approve_request(&self, task_id: &str, approve: bool) -> Result<()> {
+        let (_, _, branch, remote) = self.request_place(task_id)?;
+        let word = remote.kind.request_word();
+        let Some(request) = self.hosts.request(&remote, &branch)?.filter(|request| request.state == "open") else {
+            bail!("This task has no open {word}");
+        };
+        self.hosts.approve(&remote, request.number, approve)?;
+        let said = if approve {
+            format!("You approved the {word} {}.", request.number)
+        } else {
+            format!("You took back your approval of the {word} {}.", request.number)
+        };
+        self.emit(task_id, json!({ "type": "tracker", "text": said }));
+        self.broadcast("mr.changed", json!({ "taskId": task_id }));
+        Ok(())
     }
 
     /// The merge request of every open task that has pushed its branch. Hosts are asked
