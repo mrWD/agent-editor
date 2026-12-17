@@ -11,7 +11,7 @@
 //!   whether a correction of an agent's line offers to make a rule of it,
 //!   which key takes a suggestion, how files are indented, whether a file
 //!   opens with its imports folded, what is pinned above the code and
-//!   whether abbreviations are offered (see `editing`).
+//!   whether abbreviations are offered, and the abbreviations the user wrote (see `editing`).
 //!
 //! Formatting on save is a start, not a rule: each project has its own switch,
 //! and a project that exists already keeps what it has. The offer of a rule is
@@ -21,8 +21,9 @@
 use crate::acp::{Connection, RpcError};
 use crate::agents::{AgentDef, Registry, Speaks, find_program};
 use crate::editing::{
-    ABBREVIATIONS, ACCEPT_WITH, AcceptWith, FOLD_IMPORTS, INDENT, Indent, PINNED, PINNED_MOST, RULER, kept_pinned_most,
-    kept_ruler, off_unless_kept, on_unless_kept, read_pinned_most, read_ruler, read_switch, ruler_word,
+    ABBREVIATIONS, ACCEPT_WITH, AcceptWith, FOLD_IMPORTS, INDENT, Indent, PINNED, PINNED_MOST, RULER, SNIPPETS,
+    kept_pinned_most, kept_ruler, kept_snippets, off_unless_kept, on_unless_kept, read_pinned_most, read_ruler,
+    read_snippets, read_switch, ruler_word,
 };
 use crate::store::Store;
 use crate::tasks::Manager;
@@ -569,8 +570,8 @@ impl Manager {
     /// What the user chose for typing in the editor: the key that takes a suggestion, the indentation,
     /// after how many characters the line for the longest line stands (`null`: there is none),
     /// whether a file opens with its imports folded, and whether the first lines of the blocks
-    /// around the top of the screen are pinned above the code, and how many at most, and
-    /// whether abbreviations are offered among the suggestions.
+    /// around the top of the screen are pinned above the code, and how many at most,
+    /// whether abbreviations are offered among the suggestions, and the abbreviations the user wrote.
     /// The interface applies it to the files that are open.
     pub fn editing(&self) -> Value {
         let kept = |key: &str| self.store().setting(key).ok().flatten();
@@ -581,7 +582,8 @@ impl Manager {
             "foldImports": off_unless_kept(kept(FOLD_IMPORTS).as_deref()),
             "pinned": on_unless_kept(kept(PINNED).as_deref()),
             "pinnedMost": kept_pinned_most(kept(PINNED_MOST).as_deref()),
-            "abbreviations": on_unless_kept(kept(ABBREVIATIONS).as_deref())
+            "abbreviations": on_unless_kept(kept(ABBREVIATIONS).as_deref()),
+            "snippets": kept_snippets(kept(SNIPPETS).as_deref())
         })
     }
 
@@ -646,6 +648,12 @@ impl Manager {
                 }
                 "pinnedMost" => {
                     self.store().set_setting(PINNED_MOST, Some(&read_pinned_most(value)?.to_string()))?;
+                }
+                "snippets" => {
+                    let snippets = read_snippets(value)?;
+                    // None left: nothing is kept, as before the first one was written.
+                    let kept = (!snippets.is_empty()).then(|| serde_json::to_string(&snippets)).transpose()?;
+                    self.store().set_setting(SNIPPETS, kept.as_deref())?;
                 }
                 other => bail!("There is no setting called {other}"),
             }

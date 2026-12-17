@@ -61,6 +61,7 @@ pub mod setup;
 pub mod shots;
 pub mod sitechecks;
 pub mod sitelines;
+pub mod snippets;
 pub mod sonar;
 pub mod starter;
 pub mod startup;

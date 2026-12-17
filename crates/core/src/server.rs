@@ -1075,6 +1075,12 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             let entries = tokio::task::spawn_blocking(move || crate::files::list(&root, &path)).await??;
             Ok(json!({ "entries": entries }))
         }
+        "snippets.project" => {
+            // The files of snippets the project of a task brings with it, for the interface to read.
+            let root = manager.cwd(text_param(params, "taskId")?)?;
+            let files = tokio::task::spawn_blocking(move || crate::snippets::of_project(&root)).await?;
+            Ok(json!({ "files": files }))
+        }
         "files.read" => {
             let task_id = text_param(params, "taskId")?.to_string();
             let path = text_param(params, "path")?.to_string();

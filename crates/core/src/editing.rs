@@ -2,8 +2,9 @@
 //! how files are indented, after how many characters a line stands that
 //! shows where a line of code gets too long, whether a file opens with
 //! its imports folded, whether the first lines of the blocks around the
-//! top of the screen are pinned above the code, and how many of them, and
-//! whether abbreviations are offered among the suggestions.
+//! top of the screen are pinned above the code, and how many of them,
+//! whether abbreviations are offered among the suggestions, and the
+//! abbreviations the user wrote.
 //!
 //! All are kept in the settings table and hold for every project. The
 //! interface reads them with the other settings and applies them to the files
@@ -48,6 +49,14 @@ const PINNED_LAST: u64 = 10;
 
 /// "off" when abbreviations (`!`, `ul>li*3`, `def`) are not offered among the suggestions. Absent: they are.
 pub(crate) const ABBREVIATIONS: &str = "editor.abbreviations";
+
+/// The abbreviations the user wrote, as JSON. Absent: there are none.
+pub(crate) const SNIPPETS: &str = "editor.snippets";
+/// How many of them there can be, and how long one is typed and written. Far more than anyone needs;
+/// the list goes to every window with every change of a setting.
+const MOST_SNIPPETS: usize = 200;
+const LONGEST_TYPED: usize = 40;
+const LONGEST_TEXT: usize = 20_000;
 
 /// The widest indentation that can be set. Wider than this no code is written.
 const WIDEST: u64 = 8;
@@ -278,10 +287,148 @@ impl Indent {
     }
 }
 
+/// An abbreviation the user wrote: what is typed, and the piece of code it is taken for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snippet {
+    /// What is typed for it.
+    pub typed: String,
+    /// The code, with `${1:name}`, `$1` and `$0` for its gaps. The interface reads the gaps; the core keeps the text.
+    pub text: String,
+    /// The language it is offered in, by the name the interface gives it ("python"). `None`: every language.
+    pub language: Option<String>,
+}
+
+/// The language an abbreviation is for, as the interface sent it. Left out, or empty, means every language.
+fn language_of(value: Option<&Value>) -> Result<Option<String>> {
+    let written = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(value) => {
+            value.as_str().ok_or_else(|| anyhow!("The language of an abbreviation is a name, or left out"))?
+        }
+    };
+    let name = written.trim().to_lowercase();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let fits = name.chars().count() <= 40
+        && name.chars().all(|letter| letter.is_ascii_alphanumeric() || ['+', '#', '.', '_', '-'].contains(&letter));
+    if !fits {
+        bail!("\"{written}\" cannot be the name of a language");
+    }
+    Ok(Some(name))
+}
+
+/// Reads the abbreviations the interface sent, and says in words what is wrong with them.
+pub(crate) fn read_snippets(value: &Value) -> Result<Vec<Snippet>> {
+    let listed = value.as_array().ok_or_else(|| anyhow!("The abbreviations are a list"))?;
+    if listed.len() > MOST_SNIPPETS {
+        bail!("There can be {MOST_SNIPPETS} abbreviations at most");
+    }
+    let mut snippets: Vec<Snippet> = Vec::new();
+    for one in listed {
+        let typed = one.get("typed").and_then(Value::as_str).unwrap_or_default().trim();
+        if typed.is_empty() {
+            bail!("An abbreviation needs the letters it is typed with");
+        }
+        if typed.chars().count() > LONGEST_TYPED || typed.chars().any(|letter| letter.is_control()) {
+            bail!("An abbreviation is typed with {LONGEST_TYPED} characters at most, on one line");
+        }
+        let text = one.get("text").and_then(Value::as_str).unwrap_or_default();
+        if text.trim().is_empty() {
+            bail!("\"{typed}\" needs the code it stands for");
+        }
+        if text.chars().count() > LONGEST_TEXT {
+            bail!("The code of \"{typed}\" is longer than {LONGEST_TEXT} characters");
+        }
+        let language = language_of(one.get("language"))?;
+        // Two with the same letters in the same language: nobody could tell which one is meant.
+        if snippets.iter().any(|known| known.typed == typed && known.language == language) {
+            match &language {
+                Some(language) => bail!("\"{typed}\" is there twice for {language}"),
+                None => bail!("\"{typed}\" is there twice for every language"),
+            }
+        }
+        snippets.push(Snippet { typed: typed.to_string(), text: text.to_string(), language });
+    }
+    Ok(snippets)
+}
+
+/// Reads what was kept. Nothing kept, or something this version cannot read, is no abbreviations.
+pub(crate) fn kept_snippets(text: Option<&str>) -> Vec<Snippet> {
+    text.and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| read_snippets(&value).ok())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_abbreviation_of_ones_own_is_letters_code_and_a_language_or_none() {
+        assert!(kept_snippets(None).is_empty());
+        assert!(kept_snippets(Some("not json")).is_empty(), "what cannot be read is no abbreviations");
+        let read = read_snippets(&json!([
+            { "typed": " todo ", "text": "// TODO(${1:who}): $0", "language": "TypeScript" },
+            { "typed": "todo", "text": "# TODO: $0", "language": "python" },
+            { "typed": "sig", "text": "Regards", "language": "" },
+            { "typed": "hdr", "text": "#include <${1:stdio.h}>", "language": "c++" }
+        ]))
+        .unwrap();
+        assert_eq!(read[0].typed, "todo", "the letters are kept without the spaces around them");
+        assert_eq!(read[0].language.as_deref(), Some("typescript"));
+        assert_eq!(read[0].text, "// TODO(${1:who}): $0", "the code is kept as it was written");
+        assert_eq!(read[2].language, None, "no language named: every language");
+        assert_eq!(read[3].language.as_deref(), Some("c++"));
+        assert_eq!(kept_snippets(Some(&serde_json::to_string(&read).unwrap())), read, "what is kept is read back");
+
+        let no = |value: Value| read_snippets(&value).unwrap_err().to_string();
+        assert_eq!(no(json!("todo")), "The abbreviations are a list");
+        assert_eq!(no(json!([{ "typed": "  ", "text": "x" }])), "An abbreviation needs the letters it is typed with");
+        assert_eq!(
+            no(json!([{ "typed": "a\nb", "text": "x" }])),
+            "An abbreviation is typed with 40 characters at most, on one line"
+        );
+        assert_eq!(
+            no(json!([{ "typed": "a".repeat(41), "text": "x" }])),
+            "An abbreviation is typed with 40 characters at most, on one line"
+        );
+        assert_eq!(no(json!([{ "typed": "todo", "text": " \n" }])), "\"todo\" needs the code it stands for");
+        assert_eq!(
+            no(json!([{ "typed": "todo", "text": "x".repeat(20_001) }])),
+            "The code of \"todo\" is longer than 20000 characters"
+        );
+        assert_eq!(
+            no(json!([{ "typed": "todo", "text": "x", "language": "two words" }])),
+            "\"two words\" cannot be the name of a language"
+        );
+        assert_eq!(
+            no(json!([{ "typed": "todo", "text": "x", "language": 3 }])),
+            "The language of an abbreviation is a name, or left out"
+        );
+        assert_eq!(
+            no(
+                json!([{ "typed": "todo", "text": "x", "language": "go" }, { "typed": "todo", "text": "y", "language": "Go" }])
+            ),
+            "\"todo\" is there twice for go"
+        );
+        assert_eq!(
+            no(json!([{ "typed": "todo", "text": "x" }, { "typed": "todo", "text": "y" }])),
+            "\"todo\" is there twice for every language"
+        );
+        // The same letters in two languages are two abbreviations.
+        assert_eq!(
+            read_snippets(
+                &json!([{ "typed": "todo", "text": "x", "language": "go" }, { "typed": "todo", "text": "y" }])
+            )
+            .unwrap()
+            .len(),
+            2
+        );
+        let many: Vec<Value> = (0..201).map(|at| json!({ "typed": format!("a{at}"), "text": "x" })).collect();
+        assert_eq!(no(json!(many)), "There can be 200 abbreviations at most");
+    }
 
     #[test]
     fn the_line_for_the_longest_line_stands_after_100_characters_until_moved_or_taken_away() {

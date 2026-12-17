@@ -407,6 +407,7 @@ async fn the_key_for_a_suggestion_and_the_indentation_are_kept_and_every_window_
         "pinned": true,
         "pinnedMost": 5,
         "abbreviations": true,
+        "snippets": [],
         "indent": {
             "size": 4,
             "tabs": false,
@@ -454,6 +455,18 @@ async fn the_key_for_a_suggestion_and_the_indentation_are_kept_and_every_window_
     assert_eq!(dispatch(&again, "settings.get", &json!({})).await.unwrap()["editor"]["abbreviations"], false);
     assert_eq!(set(&again, json!({ "abbreviations": true })).await["editor"]["abbreviations"], true);
 
+    // The user's own abbreviations: kept as written, read back by a core started anew, and taken away again.
+    assert_eq!(read["editor"]["snippets"], json!([]), "there are none until one is written");
+    let own = json!([
+        { "typed": "todo", "text": "// TODO(${1:who}): $0", "language": "typescript" },
+        { "typed": "sig", "text": "Regards,\n${1:name}", "language": null }
+    ]);
+    assert_eq!(set(&again, json!({ "snippets": own })).await["editor"]["snippets"], own);
+    drop(again);
+    let again = AppState::new(sandbox.manager());
+    assert_eq!(dispatch(&again, "settings.get", &json!({})).await.unwrap()["editor"]["snippets"], own);
+    assert_eq!(set(&again, json!({ "snippets": [] })).await["editor"]["snippets"], json!([]));
+
     // No rules at all is a choice, not a reason to bring the first ones back.
     let bare = set(&again, json!({ "indent": { "size": 3, "tabs": true, "rules": [] } })).await;
     assert_eq!(bare["editor"]["indent"], json!({ "size": 3, "tabs": true, "rules": [] }));
@@ -471,6 +484,8 @@ async fn the_key_for_a_suggestion_and_the_indentation_are_kept_and_every_window_
         (json!({ "foldImports": "always" }), "foldImports is on or off"),
         (json!({ "pinned": 5 }), "pinned is on or off"),
         (json!({ "abbreviations": "emmet" }), "abbreviations is on or off"),
+        (json!({ "snippets": "todo" }), "The abbreviations are a list"),
+        (json!({ "snippets": [{ "typed": "todo", "text": "" }] }), "\"todo\" needs the code it stands for"),
         (json!({ "pinnedMost": 0 }), "The number of pinned lines is a whole number from 1 to 10"),
         (json!({ "pinnedMost": 11 }), "The number of pinned lines is a whole number from 1 to 10"),
         (json!({ "indent": { "size": 0 } }), "The width of an indentation is a whole number from 1 to 8"),
