@@ -15,6 +15,7 @@ import {
   asWritten,
   emmetOffer,
   inShort,
+  inTemplateMark,
   placeAt,
   statementOffer,
   type AbbreviationKind,
@@ -52,6 +53,23 @@ describe('abbreviationKindOf', () => {
     expect(abbreviationKindOf('shop/models.py')).toBe('python');
   });
 
+  it('takes a template of a page for markup, and a template of anything else for no place of tags', () => {
+    for (const path of [
+      'page.jinja',
+      'page.jinja2',
+      'page.j2',
+      'base.djhtml',
+      'show.erb',
+      'show.html.erb',
+      'a.html.j2',
+    ]) {
+      expect(abbreviationKindOf(`templates/${path}`), path).toBe('template');
+    }
+    for (const path of ['site.yml.j2', 'nginx.conf.j2', 'mail.text.erb', 'app.js.erb']) {
+      expect(abbreviationKindOf(`templates/${path}`), path).toBeNull();
+    }
+  });
+
   it('offers none in Markdown, in plain text, or in a file of a language it has none for', () => {
     for (const path of ['README.md', 'notes.txt', 'Dockerfile', 'main.go', 'data.json']) {
       expect(abbreviationKindOf(path)).toBeNull();
@@ -70,6 +88,29 @@ describe('placeAt', () => {
     expect(placeIn('<div cl|></div>', html(), 'html')).toBeNull();
     expect(placeIn('<a href="ul>li|"></a>', html(), 'html')).toBeNull();
     expect(placeIn('<!-- ul>li*3| -->', html(), 'html')).toBeNull();
+  });
+
+  it('takes the text of a template for the place of tags, and not what is inside a mark of its language', () => {
+    const TEMPLATE: Place = { what: 'markup', syntax: 'html', template: true };
+    expect(placeIn('{% block body %}\n  ul>li*3|\n{% endblock %}', html(), 'template')).toEqual(TEMPLATE);
+    expect(placeIn('<ul>\n{% for item in items %}li|{% endfor %}\n</ul>', html(), 'template')).toEqual(TEMPLATE);
+    expect(placeIn('<p>{{ user.name }} div|</p>', html(), 'template')).toEqual(TEMPLATE);
+    expect(placeIn('<% if admin %>\n  div.card|\n<% end %>', html(), 'template')).toEqual(TEMPLATE);
+    expect(placeIn('{% for li|', html(), 'template')).toBeNull();
+    expect(placeIn('<p>{{ user.div| }}</p>', html(), 'template')).toBeNull();
+    expect(placeIn('{# ul>li*3| #}', html(), 'template')).toBeNull();
+    expect(placeIn('<%= link|', html(), 'template')).toBeNull();
+    expect(placeIn('<div cl|></div>', html(), 'template')).toBeNull();
+    // A page that is no template has no such marks: braces there are text.
+    expect(placeIn('{{ div|', html(), 'html')).toEqual(MARKUP);
+  });
+
+  it('tells whether the last mark of a template that was opened is still open', () => {
+    expect(inTemplateMark('{% if a %} text ')).toBe(false);
+    expect(inTemplateMark('{% if a %} {{ b')).toBe(true);
+    expect(inTemplateMark('<p>{{ a }}</p> <% c')).toBe(true);
+    expect(inTemplateMark('<p>{{ a }}</p> <% c %>')).toBe(false);
+    expect(inTemplateMark('plain text')).toBe(false);
   });
 
   it('reads the style and the script of a page as the languages they are', () => {
@@ -229,6 +270,18 @@ describe('emmetOffer', () => {
     expect(offer('e.g')).toBeNull();
     expect(offer('ul>item*3')).toBeNull();
     expect(offer('x')).toBeNull();
+  });
+
+  it('takes a mark of a template for as good a start as a tag, and reads the abbreviation from its end', () => {
+    const template: Place = { what: 'markup', syntax: 'html', template: true };
+    const after = (line: string, place: Place) => emmetOffer(line, line.length, place as never, emmet)?.typed ?? null;
+    expect(after('{% block body %}div.card', template)).toBe('div.card');
+    expect(after('{{ title }}p', template)).toBe('p');
+    expect(after('<% if admin %>ul>li', template)).toBe('ul>li');
+    // A line of a template without a mark is read from its start, as a line of any page.
+    expect(after('ul>li*2', template)).toBe('ul>li*2');
+    expect(after('  div.card', template)).toBe('div.card');
+    expect(after('Some words div.card', template)).toBeNull();
   });
 
   it('offers nothing in the middle of a sentence, or for an abbreviation that is still being typed', () => {

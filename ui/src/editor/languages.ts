@@ -96,13 +96,51 @@ const byName: Record<string, Language> = {
 
 const plain: Language = { name: 'Plain text', load: async () => [] };
 
+/** The endings of files that are templates: text of some other kind with the marks of a template language in it. */
+const TEMPLATES: Record<string, string> = {
+  jinja: 'Jinja',
+  jinja2: 'Jinja',
+  j2: 'Jinja',
+  djhtml: 'Django',
+  erb: 'ERB',
+};
+
+/**
+ * What a template is a template of, judged by its name. `page.html.j2` and `page.jinja` are pages:
+ * markup with the marks of the template language between the tags. `site.yml.j2` is YAML, and
+ * `nginx.conf.j2` is text nobody here knows the language of. `null` for a file that is no template.
+ */
+export function templateOf(path: string): { engine: string; markup: boolean; inner: Language | null } | null {
+  const name = (path.split('/').pop() ?? path).toLowerCase();
+  const dot = name.lastIndexOf('.');
+  const engine = dot > 0 ? TEMPLATES[name.slice(dot + 1)] : undefined;
+  if (!engine) return null;
+  const rest = name.slice(0, dot);
+  const before = rest.lastIndexOf('.');
+  // A page by its very ending, or a template with nothing said of what it is a template of: pages are the common case.
+  if (name.endsWith('.djhtml') || before <= 0) return { engine, markup: true, inner: null };
+  const inner = rest.slice(before + 1);
+  if (inner === 'html' || inner === 'htm') return { engine, markup: true, inner: null };
+  return { engine, markup: false, inner: byExtension[inner] ?? null };
+}
+
 /** The language of a file, judged by its name. */
 export function languageOf(path: string): Language {
   const name = (path.split('/').pop() ?? path).toLowerCase();
   if (byName[name]) return byName[name]!;
-  if (name.startsWith('dockerfile')) return byName.dockerfile!;
+  // `Dockerfile.dev` and `web.dockerfile` are both written.
+  if (name.startsWith('dockerfile') || name.endsWith('.dockerfile')) return byName.dockerfile!;
   if (name.startsWith('.env')) return byExtension.env!;
   const dot = name.lastIndexOf('.');
   if (dot < 0) return plain;
+  const template = templateOf(name);
+  if (template) {
+    // A page is coloured as the markup it is; the marks of the template language are text between its tags.
+    if (template.markup) return { name: template.engine, load: byExtension.html!.load };
+    if (template.inner) return template.inner;
+    return template.engine === 'Jinja'
+      ? { name: 'Jinja', load: () => legacy(async () => (await import('@codemirror/legacy-modes/mode/jinja2')).jinja2) }
+      : plain;
+  }
   return byExtension[name.slice(dot + 1)] ?? plain;
 }

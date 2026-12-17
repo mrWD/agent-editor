@@ -4,6 +4,7 @@ import { Facet, type EditorState, type Extension } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
 import type expand from 'emmet';
 import type { extract, resolveConfig } from 'emmet';
+import { templateOf } from './languages';
 
 /**
  * Abbreviations: a few letters that are taken for a whole piece of code.
@@ -20,8 +21,11 @@ import type { extract, resolveConfig } from 'emmet';
  * comment, or in Markdown.
  */
 
-/** What a file is, for abbreviations, judged by its name. */
-export type AbbreviationKind = 'html' | 'jsx' | 'script' | 'css' | 'scss' | 'less' | 'python';
+/**
+ * What a file is, for abbreviations, judged by its name. A `template` is a page with the marks of
+ * a template language in it (Jinja, Django, ERB): markup, except inside those marks.
+ */
+export type AbbreviationKind = 'html' | 'template' | 'jsx' | 'script' | 'css' | 'scss' | 'less' | 'python';
 
 const KINDS: Record<string, AbbreviationKind> = {
   html: 'html',
@@ -47,17 +51,37 @@ const KINDS: Record<string, AbbreviationKind> = {
 export function abbreviationKindOf(path: string): AbbreviationKind | null {
   const name = path.slice(path.lastIndexOf('/') + 1);
   const dot = name.lastIndexOf('.');
+  const template = templateOf(name);
+  // A template of something that is no page (`site.yml.j2`) has no tags to abbreviate.
+  if (template) return template.markup ? 'template' : null;
   return dot > 0 ? (KINDS[name.slice(dot + 1).toLowerCase()] ?? null) : null;
 }
 
 /** What can be meant at a place in a file: tags, properties of a style sheet, or a statement of a language. */
 export type Place =
-  | { what: 'markup'; syntax: 'html' | 'jsx' }
+  | { what: 'markup'; syntax: 'html' | 'jsx'; template?: boolean }
   | { what: 'stylesheet'; syntax: 'css' | 'scss' | 'less' }
   | { what: 'code'; language: 'python' | 'script' };
 
 /** How far back a style sheet without a grammar is read to see whether a place is inside a block. */
 const BLOCK_BACK_MOST = 50_000;
+
+/** How far back a template is read to see whether a place is inside a mark of the template language. */
+const MARK_BACK_MOST = 5_000;
+
+/**
+ * Whether a place of a template is inside a mark of its language: `{% … %}`, `{{ … }}`, `{# … #}`
+ * of Jinja and Django, `<% … %>` of ERB. What is written there is that language, not markup.
+ * Exported for tests.
+ */
+export function inTemplateMark(before: string): boolean {
+  let opened = -1;
+  let closed = -1;
+  for (const mark of ['{%', '{{', '{#', '<%']) opened = Math.max(opened, before.lastIndexOf(mark));
+  for (const mark of ['%}', '}}', '#}', '%>']) closed = Math.max(closed, before.lastIndexOf(mark));
+  // The mark that was opened last is still open when nothing was closed after it.
+  return opened > closed;
+}
 
 /**
  * What an abbreviation at `pos` would be, or `null` where none can be meant: in a text in
@@ -95,7 +119,12 @@ export function placeAt(state: EditorState, pos: number, kind: AbbreviationKind)
   // A page: its style and its script are languages of their own inside it.
   if (inside(['StyleSheet'])) return inside(['Block']) ? { what: 'stylesheet', syntax: 'css' } : null;
   if (inside(['Script', 'SingleExpression', 'SingleClassItem'])) return { what: 'code', language: 'script' };
-  return node.name === 'Text' ? { what: 'markup', syntax: 'html' } : null;
+  if (node.name !== 'Text') return null;
+  if (kind !== 'template') return { what: 'markup', syntax: 'html' };
+  // To the grammar of a page the marks of a template are text like any other: they are told by their letters.
+  return inTemplateMark(state.sliceDoc(Math.max(0, pos - MARK_BACK_MOST), pos))
+    ? null
+    : { what: 'markup', syntax: 'html', template: true };
 }
 
 // ----- statements of a language -----
@@ -189,6 +218,16 @@ function namesExist(typed: string, syntax: 'html' | 'jsx', library: Emmet): bool
   return true;
 }
 
+/** Where the last mark of a template before the caret ends in its line; 0 for a line without one. */
+function endOfLastMark(before: string): number {
+  let end = 0;
+  for (const mark of ['%}', '}}', '#}', '%>']) {
+    const at = before.lastIndexOf(mark);
+    if (at >= 0) end = Math.max(end, at + mark.length);
+  }
+  return end;
+}
+
 /**
  * The gaps of a piece of code in the order they are walked: Emmet counts the place where the
  * caret ends up as gap 0, and the editor walks gaps by their number, so that one becomes the
@@ -214,14 +253,21 @@ export function emmetOffer(
   library: Emmet,
 ): Offer | null {
   const markup = place.what === 'markup';
+  const template = place.what === 'markup' && place.template === true;
+  // To Emmet braces are text of a tag, and it would take a mark of a template before the caret into the
+  // abbreviation: in a template the line is read from the end of the last mark.
+  const skipped = template ? endOfLastMark(line.slice(0, column)) : 0;
   // With what stands right after the caret: the editor closes a bracket as soon as it is opened.
-  const found = library.extract(line, column, { type: place.what, lookAhead: true });
-  if (!found || found.abbreviation === '') return null;
-  const typed = found.abbreviation;
+  const read = library.extract(line.slice(skipped), column - skipped, { type: place.what, lookAhead: true });
+  if (!read || read.abbreviation === '') return null;
+  const found = { start: read.start + skipped, end: read.end + skipped };
+  const typed = read.abbreviation;
   const before = line.slice(0, found.start).trimEnd();
   if (markup) {
     // Tags are asked for at the start of a line or right after a tag, not in the middle of a sentence.
-    if (before !== '' && !before.endsWith('>')) return null;
+    // In a template a mark of its language is as good as a tag: `{% block body %}` often has the first tag after it.
+    const afterMark = template && /(?:%\}|\}\}|#\})$/.test(before);
+    if (before !== '' && !before.endsWith('>') && !afterMark) return null;
     // An abbreviation that ends in a mark is still being typed.
     if (typed !== '!' && !/[\w\])}]$/.test(typed)) return null;
     if (!namesExist(typed, place.syntax, library)) return null;
@@ -267,8 +313,11 @@ export function inShort(text: string): string {
   return lines.length > 1 ? `${lines[0]!.trim()} …` : lines[0]!.trim();
 }
 
-/** The row of the list for an abbreviation at a place of the file: what was typed, and what it becomes. */
-function completionOf(offer: Offer): Completion {
+/**
+ * The row of the list for an abbreviation at a place of the file: what was typed, and what it
+ * becomes. `about` says what it is, where its writer said so.
+ */
+export function completionOf(offer: Pick<Offer, 'typed' | 'text'>, about?: string): Completion {
   return {
     label: offer.typed,
     detail: inShort(offer.text),
@@ -278,7 +327,13 @@ function completionOf(offer: Offer): Completion {
       const whole = document.createElement('pre');
       whole.className = 'cm-abbreviation-whole';
       whole.textContent = asWritten(offer.text).replaceAll('\t', '  ');
-      return whole;
+      if (!about) return whole;
+      const both = document.createElement('div');
+      const said = document.createElement('p');
+      said.className = 'cm-abbreviation-about';
+      said.textContent = about;
+      both.append(said, whole);
+      return both;
     },
     apply: snippet(offer.text),
   };
@@ -286,6 +341,15 @@ function completionOf(offer: Offer): Completion {
 
 /** Whether abbreviations are offered in a file, and as what kind of file. */
 const kindOfFile = Facet.define<AbbreviationKind, AbbreviationKind | null>({ combine: (given) => given[0] ?? null });
+
+/**
+ * The abbreviations a file has from elsewhere under the same letters as a statement here: one
+ * written in Settings or brought by the project. The statement of that name is left out, so what
+ * the user wrote is not offered beside what it was written to replace.
+ */
+export const typedElsewhere = Facet.define<ReadonlySet<string>, ReadonlySet<string>>({
+  combine: (given) => given[0] ?? new Set(),
+});
 
 /**
  * Offers the abbreviation the caret stands after, as the only row of a list of its own. The
@@ -296,12 +360,20 @@ export async function abbreviationSource(context: CompletionContext): Promise<Co
   const { state, pos } = context;
   const kind = state.facet(kindOfFile);
   if (!kind) return null;
+  // A page that is still empty, and suggestions asked for: the skeleton of a page, as `!` gives it.
+  if ((kind === 'html' || kind === 'template') && context.explicit && state.doc.toString().trim() === '') {
+    const library = await emmet().catch(() => null);
+    const skeleton =
+      library && !context.aborted ? emmetOffer('!', 1, { what: 'markup', syntax: 'html' }, library) : null;
+    return skeleton ? { from: pos, to: pos, options: [completionOf(skeleton)], filter: false } : null;
+  }
   const place = placeAt(state, pos, kind);
   if (!place) return null;
   const line = state.doc.lineAt(pos);
   let offer: Offer | null;
   if (place.what === 'code') {
     offer = statementOffer(place.language, line.text.slice(0, pos - line.from));
+    if (offer && state.facet(typedElsewhere).has(offer.typed)) offer = null;
   } else {
     // Nothing of Emmet's can end in a space, so the library is not fetched for one.
     if (pos === line.from || /\s/.test(line.text[pos - line.from - 1]!)) return null;
