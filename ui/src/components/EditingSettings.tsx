@@ -14,11 +14,13 @@ import {
 } from '../core/editing';
 import { setSettings, type Settings } from '../core/settings';
 import { Switch } from './bits';
+import { SnippetSettings } from './SnippetSettings';
 
 /**
  * The rows of Settings about typing in the editor: which key takes a
  * suggestion, where the line for the longest line stands, whether a file opens
- * with its imports folded, whether abbreviations are offered, what is pinned above the code, the indentation
+ * with its imports folded, whether abbreviations are offered, the user's own abbreviations (see
+ * `SnippetSettings`), what is pinned above the code, the indentation
  * of all files, and the rules that
  * override it for the file endings they name. Each change is sent to the core
  * as it is made; what the core refuses is said next to the row it was made in.
@@ -248,6 +250,8 @@ export function EditingSettings(props: {
           onChange={(on) => void send('abbreviations', { abbreviations: on })}
         />
       </div>
+
+      <SnippetSettings snippets={props.editing.snippets} onChanged={props.onChanged} />
 
       <div class="stage-row setting-row" role="group" aria-label="Pinned lines">
         <div class="setting-what">

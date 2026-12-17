@@ -36,6 +36,8 @@ import { folding } from './folding';
 import { guides, isOffside } from './guides';
 import { importFolding, importKindOf, withImportsFolded } from './importBlock';
 import { indentInUse, type IndentInUse } from './indent';
+import type { WrittenSnippet } from './snippetFiles';
+import { snippets, snippetSource } from './snippets';
 import type { Language } from './languages';
 import { pinnedLines, scrollUnpinned } from './pinned';
 import { agentLineCount, authorsField, authorsFromRuns, fromOutside, marks, setAuthors } from './marks';
@@ -132,6 +134,10 @@ export class EditorHost {
   private pinned = new Compartment();
   /** Whether abbreviations are offered in a file, as Settings say, and as what kind of file. */
   private abbreviated = new Compartment();
+  /** The snippets a file is offered: the user's own, the project's, and the skeleton it can start as. */
+  private snipped = new Compartment();
+  /** The snippets the project brings in its files of snippets, as last read. */
+  private ofProject: WrittenSnippet[] = [];
   /** The column with the marks of the tests: only a file that holds tests has it. */
   private tests = new Compartment();
   /** The marks each file was last given, to tell a change from the same again. */
@@ -174,7 +180,12 @@ export class EditorHost {
       autocompletion({ defaultKeymap: false }),
       // Whole blocks, such as `try` with what catches an error, are suggested in every file whose language has
       // them, and so are abbreviations, such as `!` for the skeleton of a page.
-      EditorState.languageData.of(() => [{ autocomplete: blockSource }, { autocomplete: abbreviationSource }]),
+      // Before both stand the snippets the user wrote and the project brings.
+      EditorState.languageData.of(() => [
+        { autocomplete: snippetSource },
+        { autocomplete: blockSource },
+        { autocomplete: abbreviationSource },
+      ]),
       // Placed from the corner of the window in every browser: left to itself, the editor does so in
       // some and falls back to its own frame in others, where the frame then cuts the popups off.
       tooltips({ parent: this.popups, position: 'absolute' }),
@@ -438,8 +449,23 @@ export class EditorHost {
           this.ruler.reconfigure(ruler(now.ruler)),
           this.pinned.reconfigure(pinnedLines(now.pinned ? now.pinnedMost : 0)),
           this.abbreviated.reconfigure(abbreviations(abbreviationKindOf(path), now.abbreviations)),
+          this.snipped.reconfigure(this.snippetsOf(path)),
         ],
       });
+    }
+  }
+
+  /** The snippets a file is offered, as Settings and the project have them now. */
+  private snippetsOf(path: string): Extension {
+    const { abbreviations: on, snippets: own, acceptWith } = this.editing;
+    return snippets(path, on, own, this.ofProject, acceptWith);
+  }
+
+  /** The files of snippets of the project were read, for the first time or anew: every open file is offered what they hold now. */
+  setProjectSnippets(read: WrittenSnippet[]) {
+    this.ofProject = read;
+    for (const path of [...this.states.keys()]) {
+      if (this.stateOf(path)) this.change(path, { effects: this.snipped.reconfigure(this.snippetsOf(path)) });
     }
   }
 
@@ -521,6 +547,7 @@ export class EditorHost {
       this.ruler.of(ruler(this.editing.ruler)),
       this.pinned.of(pinnedLines(this.editing.pinned ? this.editing.pinnedMost : 0)),
       this.abbreviated.of(abbreviations(abbreviationKindOf(path), this.editing.abbreviations)),
+      this.snipped.of(this.snippetsOf(path)),
       this.tests.of([]),
       guides(isOffside(path)),
       importFolding(importKindOf(path)),

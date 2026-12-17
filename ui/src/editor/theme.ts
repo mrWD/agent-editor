@@ -243,6 +243,15 @@ const frame = EditorView.theme(
     '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { padding: '4px 10px', lineHeight: '1.5' },
     '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: 'var(--pressed)', color: 'var(--text)' },
     '.cm-completionDetail': { color: 'var(--text-3)', fontStyle: 'normal' },
+    // What a snippet is, as its writer said it, above its code.
+    '.cm-abbreviation-about': {
+      margin: '0',
+      padding: '8px 10px 0',
+      maxWidth: '360px',
+      color: 'var(--text-2)',
+      fontSize: '12.5px',
+      lineHeight: '1.4',
+    },
     // What an abbreviation becomes, whole, beside the list: code, with its lines as they will stand.
     '.cm-abbreviation-whole': {
       margin: '0',

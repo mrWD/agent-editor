@@ -24,6 +24,7 @@ import { createStore } from 'solid-js/store';
 import { toHtml } from '../components/Markdown';
 import { abbreviationSource } from './abbreviations';
 import { blocksOf } from './blocks';
+import { snippetSource } from './snippets';
 import {
   importDetail,
   importedBy,
@@ -744,7 +745,12 @@ export class LspSession {
     if (can.completionProvider) {
       // The server's completions come first; what the editor offered before is what is left when it has none.
       // An abbreviation is a row of its own before both: the letters of one are seldom a name the server knows.
-      added.push(autocompletion({ override: [abbreviationSource, (context) => this.complete(file, server, context)] }));
+      // A snippet the user wrote or the project brings stands before the editor's own.
+      added.push(
+        autocompletion({
+          override: [snippetSource, abbreviationSource, (context) => this.complete(file, server, context)],
+        }),
+      );
     }
     if (can.hoverProvider) {
       added.push(
@@ -1415,8 +1421,8 @@ async function completeAsBefore(context: CompletionContext): Promise<CompletionR
     context.pos,
   );
   const sources = known
-    // Abbreviations are asked beside the server already: asked here again, one would be offered twice.
-    .filter((one) => one !== abbreviationSource)
+    // Abbreviations and snippets are asked beside the server already: asked here again, one would be offered twice.
+    .filter((one) => one !== abbreviationSource && one !== snippetSource)
     .map((one) => (typeof one === 'function' ? one : completeFromList(one)));
   const results = (
     await Promise.all(sources.map((source) => Promise.resolve(source(context)).catch(() => null)))

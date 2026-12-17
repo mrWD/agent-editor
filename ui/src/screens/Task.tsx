@@ -18,6 +18,7 @@ import { createStore, reconcile } from 'solid-js/store';
 import { go, RACE_VIEW, taskHref, VIEWS, type View } from '../app/router';
 import { AgentPane } from '../components/AgentPane';
 import { FileIcon } from '../components/FileIcon';
+import { SnippetProblems } from '../components/SnippetProblems';
 import { createTabTip } from '../components/TabTip';
 import { foldersToName } from '../core/tabNames';
 import { FindPanel } from '../components/FindPanel';
@@ -96,6 +97,7 @@ import { NAME_AFTER, namesElsewhere, suggestion, usualEnding } from '../core/new
 import { keepOpenFolders, openFoldersOf } from '../core/treeOpen';
 import { changedTree, keepChangedAs, keptChangedAs, type ChangedAs, type ChangedNode } from '../core/changedTree';
 import { filesToRead, foldersToRead, oneAtATime, type DiskBatch } from '../core/disk';
+import { isSnippetPath, readProjectSnippets, touchesSnippets } from '../core/projectSnippets';
 import { canMoveInto, foldersTo, inFolder, landsIn, nameOf, type TreeEntry } from '../core/treeMove';
 import {
   bottomHeight,
@@ -111,6 +113,7 @@ import {
 } from '../core/work';
 import { watchGit, type GitWatch } from '../core/gitstate';
 import { EditorHost, type FileMeta } from '../editor/host';
+import type { FileProblem } from '../editor/snippetFiles';
 import {
   createBackups,
   layoutFrom,
@@ -1946,6 +1949,8 @@ function CodeView(props: {
       lsp.saved(path);
       // Saved: its copy is not needed. The core throws it away too; this also stops one on its way.
       backups.touch(path);
+      // A file of snippets of the project, saved: what it holds now is what is offered.
+      if (isSnippetPath(path)) void readSnippets('');
     } catch (error) {
       const text = message(error);
       setFiles(byPath(path), { saveProblem: text, stale: text.includes('changed on disk') });
@@ -2307,6 +2312,15 @@ function CodeView(props: {
   /** What the lists of files and the tabs borrow for their menus. */
   const reviewing: FileReviewing = { keep, undo, dirty: (path) => fileAt(path)?.dirty ?? false };
 
+  /** What is wrong in the files of snippets of the project, said in the line under the code. */
+  const [snippetProblems, setSnippetProblems] = createSignal<FileProblem[]>([]);
+  /** Reads the snippets the project brings, one read at a time, and offers them in every open file. */
+  const readSnippets = oneAtATime(async () => {
+    const read = await readProjectSnippets(taskId);
+    host?.setProjectSnippets(read.snippets);
+    setSnippetProblems(read.problems);
+  });
+
   onMount(() => {
     host = new EditorHost({
       short: agent()?.short ?? 'Ag',
@@ -2373,6 +2387,7 @@ function CodeView(props: {
     const stopSaver = registerSaver(taskId, saveEverything);
     // Asked for when the app is about to close.
     const stopFlusher = registerFlusher(taskId, backups.flush);
+    void readSnippets('');
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
     const stopEvents = core.onEvent((event) => {
       if (event.event === 'review.changed' && event.data.taskId === taskId) {
@@ -2385,6 +2400,11 @@ function CodeView(props: {
         const open = files.map((file) => file.path);
         for (const path of filesToRead(event.data as DiskBatch, open)) void refresh(path);
       }
+      // A file of snippets of the project was made, saved, renamed or removed, here or outside: they are read anew.
+      const about = ['files.disk', 'files.changed', 'review.changed'].includes(event.event);
+      if (about && event.data.taskId === taskId && touchesSnippets(event.data as DiskBatch)) void readSnippets('');
+      // The core may be another one, and what happened meanwhile was not heard.
+      if (event.event === 'link.open') void readSnippets('');
       // The core is back: whatever could not be kept while it was away is sent again.
       if (event.event === 'link.open') {
         for (const file of files) if (file.dirty || file.gone) backups.touch(file.path);
@@ -3065,6 +3085,7 @@ function CodeView(props: {
                 </span>
               </Show>
               <IndentStatus indent={host?.indentInUse(file().path)} />
+              <SnippetProblems problems={snippetProblems()} onOpen={(path) => void open(path)} />
               <LspStatus lsp={lsp} path={file().path} />
               <span class="grow" />
               {/* Worked on by hand, the task has nobody to ask. */}

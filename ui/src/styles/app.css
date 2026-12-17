@@ -8816,6 +8816,56 @@ button.picked-source:hover {
   width: 100%;
   font-size: 12.5px;
 }
+/* The user's own abbreviations in Settings: the letters, the language, how the code starts, and what can be done with it. */
+.own-snippets {
+  display: flex;
+  flex: 1 1 100%;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.own-snippet {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 13px;
+}
+.own-snippet-typed {
+  flex: none;
+  color: var(--text);
+  font-size: 12.5px;
+}
+.own-snippet-for {
+  flex: none;
+  color: var(--text-2);
+}
+.own-snippet-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A file of snippets of the project that could not be read whole, said in the line under the code. */
+.snippet-problem {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--red);
+  font: inherit;
+  cursor: pointer;
+}
+.snippet-problem:hover {
+  text-decoration: underline;
+}
 .icon-button[aria-current='page'] {
   background: var(--raised);
   color: var(--text);

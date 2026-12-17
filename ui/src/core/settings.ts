@@ -115,6 +115,8 @@ export function setSettings(change: {
   pinnedMost?: number;
   /** Whether abbreviations are offered among the suggestions. */
   abbreviations?: boolean;
+  /** The abbreviations the user wrote, all of them: what is sent takes the place of what was there. */
+  snippets?: Editing['snippets'];
 }) {
   return core.request<Settings>('settings.set', change);
 }

@@ -25,7 +25,12 @@ export type Editing = {
   pinnedMost: number;
   /** Whether abbreviations (`!`, `ul>li*3`, `def`) are offered among the suggestions. */
   abbreviations: boolean;
+  /** The abbreviations the user wrote, each for one language or for every one. */
+  snippets: Snippet[];
 };
+
+/** An abbreviation the user wrote: what is typed, the code it is taken for (with `${1:name}`, `$1`, `$0` for its gaps), and its language. */
+export type Snippet = { typed: string; text: string; language: string | null };
 
 /** What the editor comes with. The core says the same; this holds until its answer is there. */
 export const EDITING_DEFAULT: Editing = {
@@ -35,6 +40,7 @@ export const EDITING_DEFAULT: Editing = {
   pinned: true,
   pinnedMost: 5,
   abbreviations: true,
+  snippets: [],
   indent: {
     size: 4,
     tabs: false,
@@ -133,6 +139,7 @@ function take(now: Editing | undefined) {
     pinned: now.pinned ?? EDITING_DEFAULT.pinned,
     pinnedMost: now.pinnedMost ?? EDITING_DEFAULT.pinnedMost,
     abbreviations: now.abbreviations ?? EDITING_DEFAULT.abbreviations,
+    snippets: Array.isArray(now.snippets) ? now.snippets : EDITING_DEFAULT.snippets,
   };
   setEditing(all);
   for (const listener of listeners) listener(all);
