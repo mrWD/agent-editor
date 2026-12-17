@@ -7,7 +7,7 @@ import { go, taskHref } from '../app/router';
 import { ago, Chip } from '../components/bits';
 import { RequestCard } from '../components/RequestCard';
 import { RemoteBlock, StartGit } from '../components/GitStart';
-import { PipelineCard, type PipelineBrief } from '../components/PipelineCard';
+import { Chevron, PipelineCard, type PipelineBrief } from '../components/PipelineCard';
 import { firstTab, tabAfter, tabCount, type ChangesTab } from '../core/changesTabs';
 import { CI_WORDS } from '../core/ci';
 import { core } from '../core/client';
@@ -47,6 +47,9 @@ import { ChangesTabs, createSpan, SpanCenter, SpanFiles } from './Span';
 import { showCommit } from '../core/commits';
 import { barOf, changedFileItems, changeItems, commitItems, pressOwn } from '../menus/changes';
 import { showMenu } from '../menus/show';
+
+/** As many pushed commits as are listed without asking; more are one line until it is pressed. */
+const FEW_PUSHED = 3;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
@@ -156,6 +159,9 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
   const [pipeBrief, setPipeBrief] = createSignal<PipelineBrief | null>(null);
   /** Whether the form that connects a remote repository is open. */
   const [connecting, setConnecting] = createSignal(false);
+  /** The pushed commits, under the request: a few are listed, many are one line until asked for. */
+  const [pushedChoice, setPushedChoice] = createSignal<boolean | null>(null);
+  const pushedOpen = () => pushedChoice() ?? pushed().length <= FEW_PUSHED;
   let column: HTMLElement | undefined;
 
   const files = createMemo<GitFile[]>((before) => steady(before, git()?.files ?? []), []);
@@ -603,7 +609,11 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
               <span class="mono">{state().branch ?? 'no branch'}</span>
               <Show
                 when={state().base && state().baseAhead > 0}
-                fallback={<span class="grow fine">{state().base ? `up to date with ${state().base}` : ''}</span>}
+                fallback={
+                  <span class="grow fine" classList={{ 'git-even': Boolean(state().base) }}>
+                    {state().base ? `up to date with ${state().base}` : ''}
+                  </span>
+                }
               >
                 <span class="grow fine">
                   {state().base} has {plural(state().baseAhead, 'new commit')}
@@ -694,69 +704,6 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                   </section>
                 )}
               </For>
-              <section class="git-block">
-                <div class="git-head">
-                  <h2 class="pane-title grow">Not committed</h2>
-                  <Show when={files().length > 0}>
-                    <span class="fine">Ticked files go into the commit</span>
-                  </Show>
-                </div>
-                <Show when={files().length === 0}>
-                  <p class="fine">Everything is committed.</p>
-                </Show>
-                <Show when={state().noCommits && files().length > 0}>
-                  <p class="fine">Git was just started here: there is no commit yet, and the first one is yours.</p>
-                </Show>
-                <For each={files()}>
-                  {(file) => (
-                    <div
-                      class="git-file"
-                      aria-current={file.path === selected() ? 'true' : undefined}
-                      onContextMenu={(event) => fileMenu(event, file)}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={fileTicked(file.path)}
-                        ref={(el) =>
-                          createEffect(
-                            () => (el.indeterminate = fileTicked(file.path) && offChanges(file.path).length > 0),
-                          )
-                        }
-                        aria-label={`Put ${file.path} into the commit`}
-                        onChange={() => toggleFile(file.path)}
-                      />
-                      <button type="button" class="git-file-name" onClick={() => setSelected(file.path)}>
-                        <span class="path">{file.path}</span>
-                        <span class="git-file-meta">
-                          <Show when={file.added > 0}>
-                            <span class="plus">+{file.added}</span>
-                          </Show>
-                          <Show when={file.removed > 0}>
-                            <span class="minus">−{file.removed}</span>
-                          </Show>
-                          <Show when={file.kind !== 'modified'}>
-                            <span class="word">{file.kind === 'added' ? 'new' : 'deleted'}</span>
-                          </Show>
-                          {badges(file.path)}
-                          <Show when={file.changes > 1 && fileTicked(file.path) && offChanges(file.path).length > 0}>
-                            <span class="word">
-                              {tickedChanges(file)} of {file.changes} changes ticked
-                            </span>
-                          </Show>
-                        </span>
-                      </button>
-                      <Sure
-                        label="Revert"
-                        sure="Really revert?"
-                        disabled={Boolean(busy()) || !canRevert()}
-                        title={revertTitle(file.path)}
-                        onSure={() => act('revert', () => gitRevert(taskId, file.path))}
-                      />
-                    </div>
-                  )}
-                </For>
-              </section>
-
               <Show when={files().length > 0 || amend()}>
                 <section class="git-block">
                   <label class="pane-title" for={`commit-${taskId}`}>
@@ -850,6 +797,72 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                   </label>
                 </section>
               </Show>
+
+              <section class="git-block">
+                <div class="git-head">
+                  <h2 class="pane-title grow">Not committed</h2>
+                  <Show when={files().length > 0}>
+                    <span class="fine">
+                      {files().filter((file) => fileTicked(file.path)).length} of {files().length} ticked go into the
+                      commit
+                    </span>
+                  </Show>
+                </div>
+                <Show when={files().length === 0}>
+                  <p class="fine">Everything is committed.</p>
+                </Show>
+                <Show when={state().noCommits && files().length > 0}>
+                  <p class="fine">Git was just started here: there is no commit yet, and the first one is yours.</p>
+                </Show>
+                <For each={files()}>
+                  {(file) => (
+                    <div
+                      class="git-file"
+                      aria-current={file.path === selected() ? 'true' : undefined}
+                      onContextMenu={(event) => fileMenu(event, file)}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={fileTicked(file.path)}
+                        ref={(el) =>
+                          createEffect(
+                            () => (el.indeterminate = fileTicked(file.path) && offChanges(file.path).length > 0),
+                          )
+                        }
+                        aria-label={`Put ${file.path} into the commit`}
+                        onChange={() => toggleFile(file.path)}
+                      />
+                      <button type="button" class="git-file-name" onClick={() => setSelected(file.path)}>
+                        <span class="path">{file.path}</span>
+                        <span class="git-file-meta">
+                          <Show when={file.added > 0}>
+                            <span class="plus">+{file.added}</span>
+                          </Show>
+                          <Show when={file.removed > 0}>
+                            <span class="minus">−{file.removed}</span>
+                          </Show>
+                          <Show when={file.kind !== 'modified'}>
+                            <span class="word">{file.kind === 'added' ? 'new' : 'deleted'}</span>
+                          </Show>
+                          {badges(file.path)}
+                          <Show when={file.changes > 1 && fileTicked(file.path) && offChanges(file.path).length > 0}>
+                            <span class="word">
+                              {tickedChanges(file)} of {file.changes} changes ticked
+                            </span>
+                          </Show>
+                        </span>
+                      </button>
+                      <Sure
+                        label="Revert"
+                        sure="Really revert?"
+                        disabled={Boolean(busy()) || !canRevert()}
+                        title={revertTitle(file.path)}
+                        onSure={() => act('revert', () => gitRevert(taskId, file.path))}
+                      />
+                    </div>
+                  )}
+                </For>
+              </section>
             </div>
 
             <div class="git-tab" hidden={tab() !== 'ahead'}>
@@ -934,54 +947,70 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                 commits={state().commits.length}
                 overlaps={overlaps().length}
                 onChanged={() => void props.git.reload()}
-              />
-              <PipelineCard
-                task={props.task}
-                pushes={`${state().commits.length}:${state().notPushed}`}
-                onBrief={setPipeBrief}
-              />
-              <section class="git-block">
-                <div class="git-head">
-                  <h2 class="pane-title grow">Pushed</h2>
-                  <Show when={pushed().length > 0}>
-                    <span class="fine">{plural(pushed().length, 'commit')}</span>
-                  </Show>
-                </div>
-                <Show when={pushed().length === 0}>
-                  <p class="fine">
-                    {canPush() ? 'Nothing is pushed yet.' : 'There is no remote, so nothing can be pushed.'}
-                  </p>
-                </Show>
-                <For each={pushed()}>
-                  {(made) => (
-                    <div class="git-commit" onContextMenu={(event) => commitMenu(event, made, false)}>
-                      <div class="grow">
-                        <span class="subject">{made.subject}</span>
-                        <span class="git-commit-meta">
-                          <span class="mono">{made.short}</span>
-                          <span>
-                            {made.author}, {ago(made.at)}
-                          </span>
-                        </span>
-                      </div>
-                      <Sure
-                        label="Revert"
-                        sure="Really revert?"
-                        disabled={Boolean(busy())}
-                        title="Add a new commit that takes this one back"
-                        onSure={() => act('revert-commit', () => gitRevertCommit(taskId, made.hash))}
-                      />
-                    </div>
-                  )}
-                </For>
-              </section>
-              <Show when={pushed().length > 0}>
-                <SpanFiles
-                  span={span}
-                  title="What is pushed changes"
-                  none="No file differs from where the branch started."
+              >
+                <PipelineCard
+                  task={props.task}
+                  pushes={`${state().commits.length}:${state().notPushed}`}
+                  onBrief={setPipeBrief}
                 />
-              </Show>
+                {/* What is pushed is history: one line until it is asked for. */}
+                <section class="git-block mr-pushed" aria-label="Pushed">
+                  <div class="git-head">
+                    <h2 class="pane-title grow">Pushed</h2>
+                    <Show
+                      when={pushed().length > 0}
+                      fallback={
+                        <span class="fine">
+                          {canPush() ? 'Nothing is pushed yet.' : 'There is no remote, so nothing can be pushed.'}
+                        </span>
+                      }
+                    >
+                      <button
+                        type="button"
+                        class="btn tiny ghost"
+                        aria-expanded={pushedOpen()}
+                        onClick={() => setPushedChoice(!pushedOpen())}
+                      >
+                        {plural(pushed().length, 'commit')}
+                        <Chevron down={pushedOpen()} />
+                      </button>
+                    </Show>
+                  </div>
+                  <Show when={pushedOpen()}>
+                    <For each={pushed()}>
+                      {(made) => (
+                        <div class="git-commit" onContextMenu={(event) => commitMenu(event, made, false)}>
+                          <div class="grow">
+                            <span class="subject">{made.subject}</span>
+                            <span class="git-commit-meta">
+                              <span class="mono">{made.short}</span>
+                              <span>
+                                {made.author}, {ago(made.at)}
+                              </span>
+                            </span>
+                          </div>
+                          <Sure
+                            label="Revert"
+                            sure="Really revert?"
+                            disabled={Boolean(busy())}
+                            title="Add a new commit that takes this one back"
+                            onSure={() => act('revert-commit', () => gitRevertCommit(taskId, made.hash))}
+                          />
+                        </div>
+                      )}
+                    </For>
+                  </Show>
+                </section>
+                <Show when={pushedOpen()}>
+                  <Show when={pushed().length > 0}>
+                    <SpanFiles
+                      span={span}
+                      title="What is pushed changes"
+                      none="No file differs from where the branch started."
+                    />
+                  </Show>
+                </Show>
+              </RequestCard>
             </div>
           </section>
           <Grip name="changes" edge="right" label="Drag to make the column of changes wider or narrower" />

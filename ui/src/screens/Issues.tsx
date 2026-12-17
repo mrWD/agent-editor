@@ -50,6 +50,8 @@ import {
 import { issueItems, issueRowAt } from '../menus/lists';
 import { showMenu } from '../menus/show';
 import { taskAt } from '../menus/tasks';
+import { ToolProblem } from '../components/ToolProblem';
+import { missingTool } from '../core/tools';
 
 /** Where Linear makes personal API keys. It opens in the system's browser. */
 const LINEAR_KEYS = 'https://linear.app/settings/account/security';
@@ -305,7 +307,11 @@ export function Issues(): JSX.Element {
     void sync();
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler
     const stop = core.onEvent((event) => {
-      if (['integrations.changed', 'task.created', 'task.archived', 'projects.changed'].includes(event.event))
+      if (
+        ['integrations.changed', 'task.created', 'task.archived', 'projects.changed', 'tools.changed'].includes(
+          event.event,
+        )
+      )
         void sync();
     });
     onCleanup(stop);
@@ -888,7 +894,13 @@ export function Issues(): JSX.Element {
                 </div>
 
                 <Show when={project.problem}>
-                  <p class="stage-row plain danger">{project.problem}</p>
+                  {(said) => (
+                    <Show when={missingTool(said())} fallback={<p class="stage-row plain danger">{said()}</p>}>
+                      <div class="stage-row plain">
+                        <ToolProblem said={said()} />
+                      </div>
+                    </Show>
+                  )}
                 </Show>
                 <Show when={!project.problem && shown(project.issues).length === 0}>
                   <p class="stage-row plain">

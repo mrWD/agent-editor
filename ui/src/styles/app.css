@@ -1973,6 +1973,34 @@ button.what.cut:hover {
   background: var(--red-bg);
   padding: 8px 10px;
 }
+/* `gh` or `glab` is not on this computer: a step of setting up, not a fault, with the button that does it. */
+.tool-missing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(245, 181, 68, 0.45);
+  border-radius: 8px;
+  background: rgba(245, 181, 68, 0.08);
+  font-size: 13px;
+}
+.tool-missing-text {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tool-missing-note {
+  flex: 1 0 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.tool-missing-note.danger {
+  color: var(--red);
+}
 
 /* The code, in one pane or cut into several. Each pane has its place by numbers and never moves
    in the page, so cutting a pane or closing one leaves every other editor as it was. */
@@ -2666,6 +2694,13 @@ button.search-link:hover {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+/* The branch has everything its base has: said in the colour of what is fine. */
+.git-branch .git-even {
+  color: var(--green);
+}
+.git-branch .git-even::before {
+  content: '● ';
+}
 .git-block {
   display: flex;
   flex-direction: column;
@@ -3265,28 +3300,226 @@ button.issue-chip[aria-expanded='true'] {
   font-weight: 500;
   color: var(--text-3);
 }
+/* One line of "Before it can merge": a round mark, what it is about, how it stands, what clears it.
+   What is fine is said quietly; what is still open stands out. */
 .gate {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
+  min-height: 30px;
   font-size: 13px;
 }
 .gate-mark {
-  flex: 0 0 14px;
-  font-weight: 600;
-  text-align: center;
+  flex: 0 0 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
 }
 .gate-mark.good {
+  background: var(--green-bg);
   color: var(--green);
 }
 .gate-mark.wait {
+  background: var(--veil-3);
   color: var(--text-2);
 }
 .gate-mark.bad {
+  background: rgba(245, 181, 68, 0.18);
   color: var(--accent);
 }
 .gate-title {
-  flex: 0 0 70px;
+  flex: 0 0 88px;
+  font-weight: 500;
+}
+.gate.good .gate-title {
+  font-weight: 400;
+  color: var(--text-2);
+}
+.gate .grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.gate .btn {
+  flex: none;
+}
+
+/* ---------- The request of a task, on the third part of Changes ---------- */
+
+.mr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+/* The request in one look: what it is, whether it can merge, and the press that moves it on. */
+.mr-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--raised);
+}
+.mr-hero-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.mr-kind {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 14px;
+  font-weight: 600;
+}
+.mr-chip {
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.mr-chip.draft {
+  background: rgba(245, 181, 68, 0.16);
+  color: var(--accent);
+}
+.mr-open {
+  color: var(--text-2);
+  font-size: 12px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.mr-open:hover {
+  color: var(--text);
+}
+.mr-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 21px;
+  overflow-wrap: anywhere;
+}
+.mr-hero > .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* The verdict: the one thing in the way, or that nothing is. */
+.mr-verdict {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--veil-2);
+}
+.mr-verdict.bad {
+  border-color: rgba(245, 181, 68, 0.4);
+  background: rgba(245, 181, 68, 0.08);
+}
+.mr-verdict.ready {
+  border-color: rgba(91, 208, 138, 0.4);
+  background: var(--green-bg);
+}
+.mr-verdict-mark {
+  flex: none;
+  width: 12px;
+  font-weight: 700;
+  line-height: 19px;
+  text-align: center;
+  color: var(--text-2);
+}
+.mr-verdict.bad .mr-verdict-mark {
+  color: var(--accent);
+}
+.mr-verdict.ready .mr-verdict-mark {
+  color: var(--green);
+}
+.mr-verdict-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 19px;
+}
+.mr-verdict-text strong {
+  font-weight: 600;
+}
+.mr-verdict-text span {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 17px;
+}
+.mr-gates,
+.mr-pushed,
+.git-mr-card.pipeline {
+  padding: 4px 12px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.mr-label {
+  margin: 8px 0 4px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.mr-pushed {
+  padding-top: 8px;
+}
+.mr-pushed .git-head {
+  align-items: center;
+}
+/* The merge, at the foot of the column however far down it is scrolled: one line says what it
+   will do, the choices open under it, and the button is always in reach. */
+.mr-merge {
+  position: sticky;
+  bottom: -10px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 -10px -10px;
+  padding: 10px;
+  border-top: 1px solid var(--line);
+  background: var(--ground);
+}
+.mr-merge-how,
+.mr-merge-auto {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mr-merge-auto {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.mr-merge-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mr-merge-do {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mr-merge-do .btn.primary {
+  flex: 1 1 auto;
+}
+/* Locked, the merge is plainly not a thing to press: no colour until nothing stands in the way. */
+.mr-merge-do .btn.primary:disabled {
+  border: 1px solid var(--line-strong);
+  background: var(--raised);
+  color: var(--text-3);
+  opacity: 1;
 }
 
 /* ---------- Run tab ---------- */
@@ -9775,9 +10008,18 @@ button.picked-source:hover {
 }
 .pipe-group-name,
 .pipe-stage-name {
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   color: var(--text-3);
+}
+/* What waits for somebody says so in the colour of what needs a look. */
+.pipe-group[aria-label='Waits for you'] .pipe-group-name {
+  color: var(--accent);
+}
+.pipe-group[aria-label='Failed'] .pipe-group-name {
+  color: var(--red);
 }
 .pipe-group.quiet {
   margin-top: 4px;
@@ -9827,9 +10069,15 @@ button.picked-source:hover {
   padding: 3px 0;
   overflow-wrap: anywhere;
 }
+/* The stage of a job, as a small tag after its name. */
 .pipe-what .fine {
   display: inline-block;
-  margin-left: 4px;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--raised);
+  font-size: 11px;
+  line-height: 18px;
 }
 /* What is done to one job is a sign in a small square; armed or asking, it says so in words. */
 .pipe-act {

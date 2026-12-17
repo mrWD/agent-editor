@@ -67,6 +67,7 @@ export function Deploys(props: { taskId: string }): JSX.Element {
     // A request that was opened or changed: a pipeline may deploy for it any moment now.
     const stop = core.onEvent((event) => {
       if (event.event === 'mr.changed' && event.data.taskId === taskId) void look();
+      if (event.event === 'tools.changed') void look();
     });
     onCleanup(stop);
   });

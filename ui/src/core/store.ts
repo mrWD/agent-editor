@@ -1841,6 +1841,30 @@ export function mergeRequest(taskId: string, options: { squash: boolean; deleteB
   return core.request<{ request: MergeRequest }>('mr.merge', { taskId, ...options });
 }
 
+/** Who approved a task's request, and what the signed-in user may do about it. */
+export type Approval = {
+  by: string[];
+  mine: boolean;
+  canApprove: boolean;
+  /** GitLab only: GitHub takes an approval back on its own page. */
+  canTakeBack: boolean;
+};
+
+/** `null` while the task has no open request. */
+export function requestApproval(taskId: string) {
+  return core.request<{ approval: Approval | null }>('mr.approval', { taskId });
+}
+
+/** Approves a task's request in the user's name, or takes that approval back. */
+export function approveRequest(taskId: string, approve: boolean) {
+  return core.request('mr.approve', { taskId, approve });
+}
+
+/** Takes a task's request out of draft (`ready`), or puts it back into draft. */
+export function setRequestReady(taskId: string, ready: boolean) {
+  return core.request<{ request: MergeRequest }>('mr.ready', { taskId, ready });
+}
+
 export function requestsOverview() {
   return core.request<{ requests: { taskId: string; ready: boolean; request: MergeRequest }[] }>('mr.overview');
 }
