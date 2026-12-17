@@ -124,6 +124,12 @@ export class Core {
       // Terraform and Helm are stand-ins too: no test plans against a cloud or renders with a real chart.
       AE_TERRAFORM: path.join(this.toolsDir, 'terraform'),
       AE_HELM: path.join(this.toolsDir, 'helm'),
+      // gh, glab and Docker are named too: a tool the core does not find on its PATH is looked for
+      // where Homebrew puts it, and there are the real ones. Homebrew itself is a stand-in.
+      AE_GH: path.join(this.toolsDir, 'gh'),
+      AE_GLAB: path.join(this.toolsDir, 'glab'),
+      AE_DOCKER: path.join(this.toolsDir, 'docker'),
+      AE_BREW: path.join(this.toolsDir, 'brew'),
       AE_MOCK_DELAY_MS: String(options.mockDelayMs ?? 30),
       // An agent that runs in a terminal is taken to be done after this much quiet. Short, so tests need not wait.
       AE_TERMINAL_QUIET_MS: '500',
@@ -216,6 +222,9 @@ export class Core {
     if (first !== this.toolsDir) throw new Error('The stand-ins must be first on the PATH of the core');
     for (const name of STAND_INS) {
       if (!existsSync(path.join(first, name))) throw new Error(`The stand-in for ${name} is missing`);
+      if (this.env[`AE_${name.toUpperCase()}`] !== path.join(first, name)) {
+        throw new Error(`The core must be pointed at the stand-in for ${name}`);
+      }
     }
     // A program the core is pointed at is the only one it uses, there or not: it must point into the stand-ins.
     for (const name of NAMED_STAND_INS) {

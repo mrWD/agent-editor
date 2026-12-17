@@ -28,6 +28,7 @@ export function pullTemplate(options: {
   checks?: 'passed' | 'failed' | 'pending' | 'none';
   mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
   review?: '' | 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED';
+  draft?: boolean;
 }): string {
   const run = (status: string, conclusion: string) => ({ __typename: 'CheckRun', status, conclusion });
   const rollup = {
@@ -42,10 +43,13 @@ export function pullTemplate(options: {
     title: 'TITLE',
     url: 'https://github.com/__SLUG__/pull/__NUMBER__',
     state: 'OPEN',
-    isDraft: false,
+    isDraft: options.draft ?? false,
     mergeable: options.mergeable ?? 'MERGEABLE',
     reviewDecision: options.review ?? '',
     statusCheckRollup: rollup,
+    // Opened by somebody else, so the user of the tests ("e2e") may approve it.
+    author: { login: 'anna' },
+    latestReviews: [],
   }).replace('"__NUMBER__"', '__NUMBER__');
 }
 
@@ -101,6 +105,23 @@ case "$1 $2" in
     number=$((128 + count))
     sed "s/__NUMBER__/$number/g; s|__SLUG__|$slug|g" "$template" > "$state/pull-$(flat "$head").json"
     echo "https://github.com/$slug/pull/$number" ;;
+  "pr ready")
+    # Out of draft, or back into it with --undo.
+    from='"isDraft":true'; to='"isDraft":false'
+    case " $* " in *" --undo "*) from='"isDraft":false'; to='"isDraft":true' ;; esac
+    for file in "$state"/pull-*.json; do
+      [ -f "$file" ] || continue
+      if grep -q "\"number\":$3," "$file"; then sed "s/$from/$to/" "$file" > "$file.tmp" && mv "$file.tmp" "$file"; fi
+    done ;;
+  "pr review")
+    # Only an approval, by the user of the tests.
+    for file in "$state"/pull-*.json; do
+      [ -f "$file" ] || continue
+      if grep -q "\"number\":$3," "$file"; then
+        sed 's/"latestReviews":\[\]/"latestReviews":[{"author":{"login":"e2e"},"state":"APPROVED"}]/; s/"reviewDecision":"[A-Z_]*"/"reviewDecision":"APPROVED"/' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+      fi
+    done ;;
+  "api user") echo "e2e" ;;
   "pr merge")
     for file in "$state"/pull-*.json; do
       [ -f "$file" ] || continue
@@ -510,9 +531,27 @@ case "$1" in
 esac
 `;
 
+const BREW = String.raw`#!/bin/sh
+# A stand-in for Homebrew. "brew install gh" puts the stand-in for gh back where it was, from the
+# copy kept in state/brew; a test takes a stand-in away to see a tool missing. It fails when
+# state/brew/fails holds what it is to say.
+here="$(cd "$(dirname "$0")" && pwd)"
+printf '%s
+' "$*" >> "$here/brew.log"
+if [ -f "$here/state/brew/fails" ]; then cat "$here/state/brew/fails" >&2; exit 1; fi
+case "$1" in
+  install)
+    [ -f "$here/state/brew/$2" ] || { echo "Error: No available formula with the name "$2"." >&2; exit 1; }
+    cp "$here/state/brew/$2" "$here/$2" && chmod +x "$here/$2"
+    echo "==> Pouring $2" ;;
+  *) echo "unexpected call: $*" >&2; exit 2 ;;
+esac
+`;
+
+/** The stand-ins the core finds by name; it is pointed at each of them too (`AE_GH`, `AE_GLAB`, `AE_DOCKER`). */
 export const STAND_INS = ['gh', 'glab', 'docker'] as const;
 /** The stand-ins the core is pointed at one by one, instead of finding them on its PATH. */
-export const NAMED_STAND_INS = ['browser', 'xcrun', 'adb', 'emulator', 'idb', 'terraform', 'helm'] as const;
+export const NAMED_STAND_INS = ['browser', 'xcrun', 'adb', 'emulator', 'idb', 'terraform', 'helm', 'brew'] as const;
 export type StandIn = (typeof STAND_INS)[number] | (typeof NAMED_STAND_INS)[number];
 
 /** A PNG of one colour, made here so that no picture file has to be kept with the tests. */
@@ -760,7 +799,7 @@ export function writeVitest(projectDir: string) {
 
 /** Writes the stand-ins into `dir` and makes them runnable. */
 export function writeStandIns(dir: string) {
-  for (const name of ['gh', 'docker', 'browser', 'xcrun', 'adb', 'emulator']) {
+  for (const name of ['gh', 'docker', 'browser', 'xcrun', 'adb', 'emulator', 'brew']) {
     mkdirSync(path.join(dir, 'state', name), { recursive: true });
   }
   const scripts: Record<StandIn, string> = {
@@ -774,12 +813,16 @@ export function writeStandIns(dir: string) {
     idb: IDB,
     terraform: TERRAFORM,
     helm: HELM,
+    brew: BREW,
   };
   for (const name of [...STAND_INS, ...NAMED_STAND_INS]) {
     const file = path.join(dir, name);
     writeFileSync(file, scripts[name]);
     chmodSync(file, 0o755);
   }
+  // What the stand-in for Homebrew "installs": the stand-ins themselves.
+  writeFileSync(path.join(dir, 'state', 'brew', 'gh'), GH);
+  writeFileSync(path.join(dir, 'state', 'brew', 'glab'), GLAB);
   writeFileSync(path.join(dir, 'state', 'gh', 'template.json'), PULL_READY);
   // The pictures the stand-ins hand out: a "screenshot" of a page, and the "screens" of the devices.
   // No simulator and no emulator to begin with: a test says which there are.
