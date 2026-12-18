@@ -62,6 +62,8 @@ pub struct Item {
     pub kind: &'static str,
     /// What its users lean on, on one line.
     pub signature: String,
+    /// The line it is written on, from 1.
+    pub line: u32,
 }
 
 fn one_line(text: &str) -> String {
@@ -230,9 +232,11 @@ fn all_of(text: &str) -> Option<Vec<String>> {
 /// What a file hands on from other files: `export * from`, `pub use`, the imports of an `__init__.py`.
 fn handed_on(lang: Lang, path: &str, text: &str) -> Vec<Item> {
     let mut found = Vec::new();
-    let mut keep = |said: &str| {
+    // The line a statement starts on, told by where it starts in the text.
+    let line_of = |at: usize| u32::try_from(text[..at].matches('\n').count() + 1).unwrap_or(u32::MAX);
+    let mut keep = |said: &str, at: usize| {
         let said = one_line(said.trim().trim_end_matches(';'));
-        found.push(Item { name: said.clone(), kind: "re-export", signature: said });
+        found.push(Item { name: said.clone(), kind: "re-export", signature: said, line: line_of(at) });
     };
     match lang {
         Lang::Js => {
@@ -252,7 +256,7 @@ fn handed_on(lang: Lang, path: &str, text: &str) -> Vec<Item> {
                 let end = list + tail.find([';', '\n']).unwrap_or(tail.len());
                 let said = &text[start..start + end];
                 if said.contains(" from ") || said.contains("}from") {
-                    keep(said);
+                    keep(said, start);
                 }
             }
         }
@@ -262,13 +266,17 @@ fn handed_on(lang: Lang, path: &str, text: &str) -> Vec<Item> {
                 at = start + 8;
                 if start == 0 || text[..start].ends_with('\n') {
                     let end = text[start..].find(';').unwrap_or(text.len() - start);
-                    keep(&text[start..start + end]);
+                    keep(&text[start..start + end], start);
                 }
             }
         }
         Lang::Python if path.rsplit('/').next() == Some("__init__.py") => {
-            for line in text.lines().filter(|line| line.starts_with("from ") && line.contains(" import ")) {
-                keep(line);
+            let mut at = 0;
+            for line in text.split_inclusive('\n') {
+                if line.starts_with("from ") && line.contains(" import ") {
+                    keep(line.trim_end(), at);
+                }
+                at += line.len();
             }
         }
         _ => {}
@@ -341,7 +349,7 @@ pub fn items(path: &str, text: &str) -> Option<Vec<Item>> {
             "class" => class_head(lang, from),
             _ => one_line(whole),
         };
-        found.push(Item { name: name.clone(), kind, signature });
+        found.push(Item { name: name.clone(), kind, signature, line: *line });
     }
     found.extend(handed_on(lang, path, text));
     Some(found)
@@ -361,6 +369,9 @@ pub struct Change {
     pub after: Option<String>,
     /// For what moved: the file it is in now.
     pub to: Option<String>,
+    /// The line it is written on, from 1: where it is now, in `to` for what moved, and for what was
+    /// taken away, where it was in the base. `None` when that is not known.
+    pub line: Option<u32>,
     /// The signatures in full, to tell what only moved. Not sent to the interface.
     #[serde(skip)]
     full: (Option<String>, Option<String>),
@@ -373,21 +384,22 @@ fn shown(signature: &str) -> String {
     }
 }
 
-/// The items of a file by name. Several of one name (the overloads of a function) are one thing
-/// to its users, with all their signatures.
-fn by_name(items: &[Item]) -> BTreeMap<&str, (&'static str, String)> {
-    let mut found: BTreeMap<&str, (&'static str, Vec<&str>)> = BTreeMap::new();
+/// The items of a file by name, each with its kind, its signature and the line of its first one.
+/// Several of one name (the overloads of a function) are one thing to its users, with all their
+/// signatures.
+fn by_name(items: &[Item]) -> BTreeMap<&str, (&'static str, String, u32)> {
+    let mut found: BTreeMap<&str, (&'static str, Vec<&str>, u32)> = BTreeMap::new();
     for item in items {
-        found.entry(&item.name).or_insert((item.kind, Vec::new())).1.push(&item.signature);
+        found.entry(&item.name).or_insert((item.kind, Vec::new(), item.line)).1.push(&item.signature);
     }
-    found.into_iter().map(|(name, (kind, signatures))| (name, (kind, signatures.join(" | ")))).collect()
+    found.into_iter().map(|(name, (kind, signatures, line))| (name, (kind, signatures.join(" | "), line))).collect()
 }
 
 /// What differs in what one file hands out, between two states of it.
 pub fn compare(path: &str, before: &[Item], after: &[Item]) -> Vec<Change> {
     let (was, now) = (by_name(before), by_name(after));
     let mut changes = Vec::new();
-    let change = |name: &str, kind, change, level, before: Option<&String>, after: Option<&String>| Change {
+    let change = |name: &str, kind, change, level, before: Option<&String>, after: Option<&String>, line| Change {
         path: path.to_string(),
         name: name.to_string(),
         kind,
@@ -396,20 +408,21 @@ pub fn compare(path: &str, before: &[Item], after: &[Item]) -> Vec<Change> {
         before: before.map(|text| shown(text)),
         after: after.map(|text| shown(text)),
         to: None,
+        line: Some(line),
         full: (before.cloned(), after.cloned()),
     };
-    for (name, (kind, signature)) in &was {
+    for (name, (kind, signature, line)) in &was {
         match now.get(name) {
-            None => changes.push(change(name, kind, "removed", "breaking", Some(signature), None)),
-            Some((_, new)) if new != signature => {
-                changes.push(change(name, kind, "changed", "careful", Some(signature), Some(new)))
+            None => changes.push(change(name, kind, "removed", "breaking", Some(signature), None, *line)),
+            Some((_, new, at)) if new != signature => {
+                changes.push(change(name, kind, "changed", "careful", Some(signature), Some(new), *at))
             }
             Some(_) => {}
         }
     }
-    for (name, (kind, signature)) in &now {
+    for (name, (kind, signature, line)) in &now {
         if !was.contains_key(name) {
-            changes.push(change(name, kind, "added", "safe", None, Some(signature)));
+            changes.push(change(name, kind, "added", "safe", None, Some(signature), *line));
         }
     }
     changes
@@ -432,9 +445,9 @@ pub fn settle_moves(changes: &mut Vec<Change>) {
                 && !gone.contains(other)
         });
         if let Some(twin) = twin {
-            let to = changes[twin].path.clone();
+            let (to, line) = (changes[twin].path.clone(), changes[twin].line);
             let moved = &mut changes[at];
-            (moved.change, moved.level, moved.to) = ("moved", "careful", Some(to));
+            (moved.change, moved.level, moved.to, moved.line) = ("moved", "careful", Some(to), line);
             moved.after = moved.before.clone();
             gone.push(twin);
         }
@@ -604,6 +617,9 @@ mod tests {
             ],
             "another value of a constant and another body of a function are no difference"
         );
+        // Each says the line it is on: where it is now, and what was taken away where it was.
+        let lines: Vec<_> = changes.iter().map(|change| change.line).collect();
+        assert_eq!(lines, [Some(3), Some(3), Some(1), Some(6)], "{changes:?}");
         let total = &changes[2];
         assert_eq!(total.before.as_deref(), Some("export function total(list: number[]): number"));
         assert_eq!(total.after.as_deref(), Some("export function total(list: number[], tax = 0): number"));
@@ -611,8 +627,8 @@ mod tests {
         assert_eq!(changes[1].after.as_deref(), Some("export interface Order { id: string; }"));
         // Two things of one name are one thing to their users, with both signatures.
         let two = [
-            Item { name: "over".into(), kind: "function", signature: "over(a: string)".into() },
-            Item { name: "over".into(), kind: "function", signature: "over(a: number)".into() },
+            Item { name: "over".into(), kind: "function", signature: "over(a: string)".into(), line: 1 },
+            Item { name: "over".into(), kind: "function", signature: "over(a: number)".into(), line: 2 },
         ];
         let one = compare("src/a.ts", &two, &two[..1]);
         assert_eq!(one[0].before.as_deref(), Some("over(a: string) | over(a: number)"));
@@ -638,6 +654,7 @@ mod tests {
             vec![("src/old.ts", "total", "moved", Some("src/new.ts")), ("src/new.ts", "more", "added", None)]
         );
         assert_eq!(changes[0].level, "careful");
+        assert_eq!((changes[0].line, changes[1].line), (Some(1), Some(2)), "what moved is found where it is now");
         // A long signature is shown cut, and compared whole.
         let long = format!(
             "export type Wide = {{ {} }};\n",

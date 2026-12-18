@@ -373,9 +373,23 @@ fn stack_place(trimmed: &str, root: &Path) -> Option<(String, usize, Option<usiz
 /// names none, at the first place of the project it does). Understood: Vitest, Jest, pytest and
 /// cargo test, as they print with no colour.
 pub fn failed_tests(output: &str, root: &Path) -> Vec<Problem> {
-    let mut found: Vec<Problem> = Vec::new();
+    failed_tests_placed(output, root).into_iter().map(|failed| failed.problem).collect()
+}
+
+/// A test that failed, with every place of the project the output names under it: the line of
+/// its file of tests and the lines of the code it went through on the way (its stack), in the
+/// order they were printed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedTest {
+    pub problem: Problem,
+    pub places: Vec<(String, usize)>,
+}
+
+/// The same as [`failed_tests`], with all the places each test's output names.
+pub fn failed_tests_placed(output: &str, root: &Path) -> Vec<FailedTest> {
+    let mut found: Vec<FailedTest> = Vec::new();
     let mut current: Option<Failing> = None;
-    let flush = |failing: Option<Failing>, found: &mut Vec<Problem>| {
+    let flush = |failing: Option<Failing>, found: &mut Vec<FailedTest>| {
         let Some(failing) = failing else { return };
         let place = failing
             .places
@@ -383,16 +397,25 @@ pub fn failed_tests(output: &str, root: &Path) -> Vec<Problem> {
             .find(|(path, _, _)| crate::testrun::find::named_as_tests(path))
             .or_else(|| failing.places.first());
         let Some((path, line, column)) = place.cloned() else { return };
-        if found.iter().any(|known| known.test.as_deref() == Some(failing.name.as_str())) {
+        if found.iter().any(|known| known.problem.test.as_deref() == Some(failing.name.as_str())) {
             return;
         }
-        found.push(Problem {
-            path,
-            line,
-            column,
-            severity: "error",
-            message: failing.message.unwrap_or_else(|| "It failed".into()),
-            test: Some(failing.name),
+        let mut places: Vec<(String, usize)> = Vec::new();
+        for (path, line, _) in &failing.places {
+            if !places.iter().any(|(known, at)| known == path && at == line) {
+                places.push((path.clone(), *line));
+            }
+        }
+        found.push(FailedTest {
+            problem: Problem {
+                path,
+                line,
+                column,
+                severity: "error",
+                message: failing.message.unwrap_or_else(|| "It failed".into()),
+                test: Some(failing.name),
+            },
+            places,
         });
     };
     for raw in output.lines() {
@@ -1103,6 +1126,27 @@ impl Manager {
         )
     }
 
+    /// The tests that failed in a task's checks, as each check's runner told of them, with the
+    /// check each failed in: its id and its title. Only from runs that ended after the files last
+    /// changed: an older verdict says nothing about the lines as they are now.
+    pub(crate) fn failing_tests(&self, task_id: &str) -> Vec<(String, String, FailedTest)> {
+        let Ok((root, _, defs)) = self.check_defs(task_id) else { return Vec::new() };
+        let changed_at = self.checks.changed_at.lock().unwrap().get(task_id).copied().unwrap_or(0);
+        let mut found = Vec::new();
+        for (check, _) in defs.iter().filter(|(check, _)| !about_site(check) && check.kind != REQUESTS) {
+            let run = self.checks.runs.lock().unwrap().get(&(task_id.to_string(), check.id.clone())).cloned();
+            let Some(run) = run else { continue };
+            let ended = *run.ended.lock().unwrap();
+            if !matches!(ended, Some((code, _)) if code != 0) || changed_at > run.started_at {
+                continue;
+            }
+            for failed in failed_tests_placed(&run.plain_output(), &root) {
+                found.push((check.id.clone(), check.title.clone(), failed));
+            }
+        }
+        found
+    }
+
     /// Starts one check of a task, or every check that is on when `only` is `None`.
     pub fn checks_run(self: &Arc<Self>, task_id: &str, only: Option<&str>) -> Result<()> {
         let (root, _, defs) = self.check_defs(task_id)?;
@@ -1562,6 +1606,9 @@ mod tests {
             brief(vitest),
             ["sum > adds @ src/sum.test.ts:5 · AssertionError: expected 3 to be 4 // Object.is equality"]
         );
+        // Every place of the project its output names is kept with it: the code it went through, and the test.
+        let placed = failed_tests_placed(vitest, &dir);
+        assert_eq!(placed[0].places, [("src/sum.ts".to_string(), 2), ("src/sum.test.ts".to_string(), 5)]);
 
         // Jest: what is installed is passed over; the message is said under the name.
         let jest = " FAIL  src/b.test.js\n  ● b › says no\n\n    expect(received).toBe(expected)\n\n\

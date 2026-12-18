@@ -873,6 +873,11 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         }
 
         "tasks.list" => Ok(json!(manager.list()?)),
+        // What was finished since a moment: Home's "Done today" and "Earlier this week".
+        "tasks.finished" => {
+            let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
+            Ok(json!({ "tasks": manager.finished_since(since)? }))
+        }
         "tasks.create" => {
             let choices = choices_of(params);
             let task = manager
@@ -1342,6 +1347,25 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             let manager = manager.clone();
             tokio::task::spawn_blocking(move || manager.map_of(&task_id, center.as_ref())).await?
         }
+        // What the map knows of the places the steps of a drawn flow name: `{ steps: [...], failing: [...] }`.
+        "map.steps" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let steps: Vec<(String, u32)> = params
+                .get("steps")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .take(100)
+                .filter_map(|step| {
+                    let path = step.get("path")?.as_str()?.to_string();
+                    let line = step.get("line").and_then(Value::as_u64).unwrap_or(0).min(u64::from(u32::MAX)) as u32;
+                    Some((path, line))
+                })
+                .collect();
+            let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.map_steps(&task_id, &steps, since)).await?
+        }
         // The files a file of tests covers that the task changed: `{ files: [{ path, line, names, new, steps }] }`.
         "map.tested" => {
             let task_id = text_param(params, "taskId")?.to_string();
@@ -1756,7 +1780,7 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         | "api.profile" | "api.describe" | "api.described" | "api.describeStop" => {
             crate::api::command(state, method, params).await
         }
-        "jobs.get" | "jobs.set" | "jobs.run" | "jobs.state" | "jobs.stop" => {
+        "jobs.get" | "jobs.set" | "jobs.run" | "jobs.state" | "jobs.runs" | "jobs.stop" => {
             crate::jobs::command(state, method, params).await
         }
         "infra.has" | "infra.get" | "infra.all" | "infra.run" | "infra.state" | "infra.stop" => {

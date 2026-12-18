@@ -161,6 +161,52 @@ async fn a_job_is_started_with_its_arguments_and_what_it_printed_is_kept_after_i
 }
 
 #[tokio::test]
+async fn how_every_job_of_a_task_stands_is_told_in_one_answer_with_the_line_it_was_started_with() {
+    let sandbox = Sandbox::new("jobs-runs");
+    let project = sandbox.project();
+    std::fs::write(project.join("tasks.py"), format!("{TASKS}\n@shared_task\ndef digest():\n    ...\n")).unwrap();
+    std::fs::write(project.join(".env"), "SHOP_KEY=sk-secret-value-123\n").unwrap();
+    let state = AppState::new(sandbox.manager());
+    let added = state.manager.add_project(&project.to_string_lossy(), None).unwrap();
+    let task_id = idle_task(&state, &added.id).await;
+    let runs = || asked(&state, "jobs.runs", json!({ "taskId": task_id }));
+    assert_eq!(runs().await.unwrap(), json!({ "runs": {} }), "nothing ran yet");
+
+    // One ends by itself; the other is still running when it is asked about.
+    let own = "echo \"{name} with $AE_ARGS and $SHOP_KEY\"; case {name} in *digest) sleep 30;; esac; exit 2";
+    asked(&state, "jobs.set", json!({ "taskId": task_id, "kind": "celery", "template": own })).await.unwrap();
+    let receipt = "celery:tasks.send_receipt";
+    asked(&state, "jobs.run", json!({ "taskId": task_id, "id": receipt, "args": "[42]" })).await.unwrap();
+    state_until(&state, &task_id, receipt, |now| now["exit"].is_u64()).await;
+    asked(&state, "jobs.run", json!({ "taskId": task_id, "id": "celery:tasks.digest" })).await.unwrap();
+    state_until(&state, &task_id, "celery:tasks.digest", |now| now["running"] == true).await;
+
+    let all = runs().await.unwrap();
+    let all = all["runs"].as_object().unwrap();
+    assert_eq!(
+        all.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["celery:tasks.digest", "celery:tasks.send_receipt"]
+    );
+    let ended = &all[receipt];
+    assert_eq!((ended["running"].as_bool(), ended["exit"].as_u64()), (Some(false), Some(2)));
+    assert!(ended["output"].as_str().unwrap().contains("tasks.send_receipt with [42]"));
+    assert!(ended["tookMs"].is_u64() && ended["startedAt"].is_u64(), "{ended}");
+    let command = ended["command"].as_str().unwrap();
+    assert!(command.starts_with("echo \"tasks.send_receipt with $AE_ARGS"), "{command}");
+    assert!(!ended["output"].as_str().unwrap().contains("sk-secret-value-123"), "a secret is never shown");
+    let going = &all["celery:tasks.digest"];
+    assert_eq!((going["running"].as_bool(), going["tookMs"].is_null()), (Some(true), true));
+    assert!(going["command"].as_str().unwrap().starts_with("echo \"tasks.digest with"), "{going}");
+
+    // Stopped by hand, it is no longer anything to tell of.
+    asked(&state, "jobs.stop", json!({ "taskId": task_id, "id": "celery:tasks.digest" })).await.unwrap();
+    state_until(&state, &task_id, "celery:tasks.digest", |now| now["running"] == false).await;
+    let all = runs().await.unwrap();
+    assert_eq!(all["runs"].as_object().unwrap().keys().collect::<Vec<_>>(), [receipt]);
+    state.terminals.close_all();
+}
+
+#[tokio::test]
 async fn a_job_of_a_queue_is_run_here_past_its_queue_and_a_command_has_no_queue_to_pass() {
     let sandbox = Sandbox::new("jobs-here");
     let project = sandbox.project();

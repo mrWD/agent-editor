@@ -46,6 +46,20 @@ pub struct TaskRow {
     pub seen_seq: i64,
 }
 
+/// A task that was finished: archived after its request was merged from the editor. What Home
+/// lists under "Done today" once the task itself is gone from the lists.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Finished {
+    #[serde(flatten)]
+    pub task: TaskRow,
+    pub archived_at: u64,
+    /// When the editor merged its request: the moment of the conversation's line that says so.
+    pub merged_at: u64,
+    /// What was merged, as that line says it: "pull request 128", "merge request 48".
+    pub request: String,
+}
+
 /// A chat beside a task's own conversation, as stored. The task's own conversation is not one of
 /// these: it is the task itself, as it always was. See `tasks::chats`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -336,6 +350,37 @@ impl Store {
         )
         .optional()?
         .ok_or_else(|| anyhow!("No such task"))
+    }
+
+    /// The tasks archived at `since` or later whose request the editor merged, the latest archived
+    /// first. A task archived without a merge (put away, discarded after a race) is not finished;
+    /// neither is one whose request was merged somewhere else, since nothing here says when.
+    pub fn finished_since(&self, since: u64) -> Result<Vec<Finished>> {
+        let conn = self.conn.lock().unwrap();
+        let mut statement = conn.prepare(
+            "SELECT id, project_id, title, agent_id, cwd, branch, created_at, seen_seq, base_branch, issue_key, issue_id, issue_url, issue_title, issue_source, agent_session, archived_at
+             FROM tasks WHERE archived_at IS NOT NULL AND archived_at >= ?1 ORDER BY archived_at DESC, rowid DESC",
+        )?;
+        let rows =
+            statement.query_map([since as i64], |row| Ok((task_from_row(row)?, row.get::<_, i64>(15)? as u64)))?;
+        let archived: Vec<(TaskRow, u64)> = rows.collect::<rusqlite::Result<_>>()?;
+        // The line of the conversation the merge left: `{"type":"git","action":"merged","subject":"pull request 128"}`.
+        let mut merges = conn.prepare(
+            "SELECT at, body FROM events WHERE task_id = ?1 AND body LIKE '%\"action\":\"merged\"%' ORDER BY seq DESC",
+        )?;
+        let mut finished = Vec::new();
+        for (task, archived_at) in archived {
+            let lines = merges.query_map([&task.id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+            let merge = lines.filter_map(|line| line.ok()).find_map(|(at, body)| {
+                let event: Value = serde_json::from_str(&body).ok()?;
+                (event["type"] == "git" && event["action"] == "merged")
+                    .then(|| (at as u64, event["subject"].as_str().unwrap_or_default().to_string()))
+            });
+            if let Some((merged_at, request)) = merge {
+                finished.push(Finished { task, archived_at, merged_at, request });
+            }
+        }
+        Ok(finished)
     }
 
     pub fn insert_task(&self, task: &TaskRow) -> Result<()> {
@@ -1039,6 +1084,39 @@ mod tests {
         assert!(store.projects().unwrap().is_empty());
         assert_eq!(store.setting("project.p1.linearTeam").unwrap(), None);
         assert_eq!(store.setting("linear.key").unwrap().as_deref(), Some("kept"), "other settings stay");
+    }
+
+    #[test]
+    fn a_task_archived_after_the_editor_merged_its_request_is_finished() {
+        let store = Store::in_memory().unwrap();
+        store.insert_project(&project("p1", "/code/app")).unwrap();
+        for id in ["merged", "put-away", "long-ago", "still-open", "said-merged"] {
+            store.insert_task(&task(id, "p1")).unwrap();
+        }
+        let merge = json!({ "type": "git", "action": "merged", "subject": "pull request 128", "short": "" });
+        store.insert_event("merged", 0, 10, &json!({ "type": "state" })).unwrap();
+        store.insert_event("merged", 1, 120, &merge).unwrap();
+        store.insert_event("long-ago", 0, 20, &merge).unwrap();
+        store.insert_event("still-open", 0, 130, &merge).unwrap();
+        // A message that only says the words is no merge.
+        store.insert_event("said-merged", 0, 140, &json!({ "type": "user", "text": "\"action\":\"merged\"" })).unwrap();
+        store.archive_task("merged", 150).unwrap();
+        store.archive_task("put-away", 160).unwrap();
+        store.archive_task("long-ago", 30).unwrap();
+        store.archive_task("said-merged", 170).unwrap();
+
+        let finished = store.finished_since(100).unwrap();
+        assert_eq!(finished.len(), 1, "{finished:?}");
+        let one = &finished[0];
+        assert_eq!((one.task.id.as_str(), one.archived_at, one.merged_at), ("merged", 150, 120));
+        assert_eq!(one.request, "pull request 128");
+        // Told to the interface flat: the task's own fields beside when it was finished.
+        let told = serde_json::to_value(one).unwrap();
+        assert_eq!(told["id"], "merged");
+        assert_eq!(told["projectId"], "p1");
+        assert_eq!(told["mergedAt"], 120);
+        assert_eq!(told["request"], "pull request 128");
+        assert_eq!(store.finished_since(0).unwrap().len(), 2);
     }
 
     #[test]

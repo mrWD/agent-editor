@@ -538,6 +538,11 @@ impl Manager {
         TaskInfo { row, state, config, race }
     }
 
+    /// The tasks finished at `since` or later: archived after the editor merged their request.
+    pub fn finished_since(&self, since: u64) -> Result<Vec<crate::store::Finished>> {
+        self.store.finished_since(since)
+    }
+
     pub fn list(&self) -> Result<Vec<TaskInfo>> {
         Ok(self.store.tasks()?.into_iter().map(|row| self.info(row)).collect())
     }

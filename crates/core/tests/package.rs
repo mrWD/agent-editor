@@ -205,3 +205,84 @@ async fn a_project_with_nothing_to_show_is_not_offered_the_view_until_the_task_t
     assert_eq!(has().await, true);
     state.manager.stop_all().await;
 }
+
+#[tokio::test]
+async fn a_package_says_what_it_is_where_its_names_are_and_what_goes_into_it_when_asked() {
+    let sandbox = Sandbox::new("package-before-it-goes-out");
+    let project = git_project(&sandbox);
+    write(&project, "src/index.ts", INDEX);
+    write(&project, "README.md", README);
+    write(&project, "package.json", "{\n  \"name\": \"shop-client\",\n  \"version\": \"1.4.2\"\n}\n");
+    write(&project, "CHANGELOG.md", "# Changelog\n\n## 1.4.2\n\n- Totals.\n");
+    // A stand-in for npm that prints what npm prints, for a computer without npm: the project's
+    // environment puts it on the path. Where npm is installed, a login shell may find that one first.
+    let tools = sandbox.project().with_file_name("standins");
+    write(&tools, "npm", "#!/bin/sh\necho \"npm $*\"\necho 'Tarball Contents'\necho '1.2kB src/index.ts'\n");
+    std::fs::set_permissions(tools.join("npm"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write(&project, ".env", &format!("PATH={}:/usr/bin:/bin\n", tools.display()));
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "-q", "-m", "A library"]);
+    let state = AppState::new(sandbox.manager());
+    let added = state.manager.add_project(&project.to_string_lossy(), None).unwrap();
+    let mut events = state.manager.subscribe();
+    let task = state.manager.create(&added.id, "mock", "What is here?").await.unwrap();
+    until(&mut events, &task.row.id, |e| state_is(e, "idle")).await;
+    let task_id = task.row.id.clone();
+    let folder = state.manager.cwd(&task_id).unwrap();
+    let get = || async { asked(&state, "package.get", json!({ "taskId": task_id })).await.unwrap() };
+
+    let found = get().await;
+    assert_eq!(
+        found["manifest"],
+        json!({ "ecosystem": "npm", "path": "package.json", "name": "shop-client", "version": "1.4.2", "versionLine": 3, "private": false })
+    );
+    assert_eq!(found["changelog"], json!({ "path": "CHANGELOG.md", "heading": "1.4.2", "line": 3, "touched": false }));
+    assert_eq!(
+        found["commands"].as_array().unwrap().iter().map(|one| one["id"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["pack", "try"]
+    );
+    // Each example knows its line in the README.
+    assert_eq!(found["examples"][1]["line"], 12);
+
+    // The task takes a function away and adds one, and writes in the changelog: each name says its line,
+    // what was taken away the line it was on.
+    write(
+        &folder,
+        "src/index.ts",
+        &INDEX.replace("export function legacy(): void {}\n\n", "").replace(
+            "function helper() {}",
+            "function helper() {}\n\nexport function count(): number {\n  return 0;\n}",
+        ),
+    );
+    write(&folder, "CHANGELOG.md", "# Changelog\n\n## Unreleased\n\n- Count.\n\n## 1.4.2\n\n- Totals.\n");
+    let found = get().await;
+    let lines: Vec<(&str, u64)> = found["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| (change["name"].as_str().unwrap(), change["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(lines, [("legacy", 5), ("count", 13)]);
+    assert_eq!(
+        found["changelog"],
+        json!({ "path": "CHANGELOG.md", "heading": "Unreleased", "line": 3, "touched": true })
+    );
+
+    // What goes into the package is asked of npm, at the top of the task's folder; nothing is published.
+    let started = asked(&state, "package.run", json!({ "taskId": task_id, "id": "pack" })).await.unwrap();
+    assert_eq!(started["command"], "npm pack --dry-run");
+    let ran = ended(&state, &task_id, "pack").await;
+    assert_eq!(ran["exit"].as_u64(), Some(0));
+    let printed = ran["output"].as_str().unwrap();
+    assert!(printed.contains("Tarball Contents") && printed.contains("src/index.ts"), "{printed}");
+    // A command of the package is not an example of the README, and the other way round.
+    let never = asked(&state, "package.state", json!({ "taskId": task_id, "id": found["examples"][1]["id"] })).await;
+    assert_eq!(never.unwrap()["exit"], Value::Null);
+
+    // Without a version there is nothing to pack, and the command is no longer offered.
+    write(&folder, "package.json", "{ \"name\": \"shop-client\" }\n");
+    assert_eq!(get().await["commands"], json!([]));
+    let refused = asked(&state, "package.run", json!({ "taskId": task_id, "id": "pack" })).await.unwrap_err();
+    assert_eq!(refused.to_string(), "This package has no such command any more. Look again.");
+    state.manager.stop_all().await;
+}

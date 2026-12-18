@@ -109,13 +109,17 @@
   // A person waits for a screen, not for a request, and a screen asks for many things at once.
   // So every request the page makes with `fetch` or `XMLHttpRequest` is noted: where it went,
   // when it began and ended, what it was answered, and what it was sent with, so the same
-  // requests can be sent again. The requests themselves go out and come back untouched.
+  // requests can be sent again. The requests themselves go out and come back untouched. Of one
+  // that failed, the start of what came back is kept too: it usually says why.
 
   /** The requests of this page since it loaded, or since it was told to forget. */
   var asked = [];
   var MOST_ASKED = 300;
   /** A body longer than this is not kept: such a request is noted without it. */
   var MOST_BODY = 64 * 1024;
+  /** How much of the answer to a failed request is kept. One that says it is longer than the next is not read. */
+  var MOST_ANSWER = 4096;
+  var MOST_ANSWER_READ = 256 * 1024;
 
   function clock() {
     return window.performance && typeof performance.now === 'function' ? performance.now() : Date.now();
@@ -139,9 +143,33 @@
       status: null,
       headers: [],
       body: '',
+      answer: '',
     };
     asked.push(one);
     return one;
+  }
+
+  function failed(status) {
+    return typeof status === 'number' && status >= 400;
+  }
+
+  /** Reads the start of what a failed `fetch` was answered, from a copy: the page reads the answer itself. */
+  function keepAnswer(one, response) {
+    try {
+      var size = Number(response.headers.get('content-length'));
+      if (size > MOST_ANSWER_READ || typeof response.clone !== 'function') return;
+      response
+        .clone()
+        .text()
+        .then(
+          function (text) {
+            one.answer = String(text).slice(0, MOST_ANSWER);
+          },
+          function () {},
+        );
+    } catch (error) {
+      // The answer is the page's: only the note of it is lost.
+    }
   }
 
   function ended(one, status) {
@@ -184,6 +212,7 @@
         answered.then(
           function (response) {
             ended(one, response.status);
+            if (failed(response.status)) keepAnswer(one, response);
           },
           function () {
             ended(one, 0);
@@ -224,6 +253,15 @@
           if (typeof body === 'string' && body.length <= MOST_BODY) one.body = body;
           this.addEventListener('loadend', function () {
             ended(one, this.status || 0);
+            if (!failed(this.status)) return;
+            try {
+              var kind = this.responseType;
+              if (kind === '' || kind === 'text') one.answer = String(this.responseText).slice(0, MOST_ANSWER);
+              else if (kind === 'json' && this.response != null)
+                one.answer = JSON.stringify(this.response).slice(0, MOST_ANSWER);
+            } catch (error) {
+              // An answer that cannot be read as text is noted without it.
+            }
           });
         }
       } catch (error) {
