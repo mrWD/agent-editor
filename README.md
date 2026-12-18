@@ -180,12 +180,12 @@ scripts/sonar-local.sh
   error with its numbers and the stack trace of its newest event. Sentry is
   only read; it resolves an issue itself when a commit that says "Fixes
   SHOP-1A" reaches it, which is what the request of such a task says.
-- **SonarQube or SonarCloud** needs its address and a token, given on the
-  Health screen. Which of its projects a project is, is read from
-  `sonar-project.properties` or given there. "Check now" then also reads the
-  quality gate, the worst open findings and the places to review, and Health
-  shows them with the rest; "Fix" starts a task with the rule, the file and
-  the line of each.
+- **SonarQube or SonarCloud** needs its address and a token, given in its
+  row on the Health screen ("Connect SonarQube"). Which of its projects a
+  project is, is read from `sonar-project.properties` or given there. "Check
+  now" then also reads the quality gate, the worst open findings and the
+  places to review, and Health shows them in each project's place of that
+  row; "Fix" starts a task with the rule, the file and the line of each.
 - **Tool servers** (Model Context Protocol) are listed in Settings: a program
   an agent starts, or an address over HTTP or SSE, with the key each needs.
   Every agent that speaks the protocol is named them when its session opens.
@@ -204,6 +204,52 @@ example "Linear team APP, our own GitLab at gitlab.example.com"). It follows
 it reads where things stand, adds your repositories as projects and picks each
 project's Linear team. Signing in to `gh`, `glab` and Linear stays with you;
 the agent names the exact command or screen. It changes no code.
+
+## The app in Preview: every width and device on one screen
+
+**App** in Preview shows the running app in frames side by side: browser
+widths (each a page of the app at that width) and simulators and emulators
+(a picture of each one's screen, taken again and again). A bar above them,
+**Devices**, names what is on the screen in the order it stands: the widths
+that stand together as one group, then each simulator and emulator with a dot
+for how it stands (running, starting, off). A chip brings its frame into
+view.
+
+- **Add devices** lists the widths (320, 375, 768, 1024, 1200, 1440, 1600 and
+  widths of your own), the simulators Xcode has, under the system each runs
+  (iOS, watchOS and the others; a watch has no browser, so it shows its own
+  screen), the Android emulators of the Device Manager and phones plugged in
+  by USB. Ticking one puts it on the screen; one that is off is started then,
+  and shut down again when you leave Preview. One that ran already is left
+  alone. Several simulators and emulators run at once, each its own session
+  in the core; pictures are asked for only of the frames in view, and less
+  often the more there are, so a busy computer is not kept busier.
+- **Sets** saves what is on the screen under a name, for the project, and
+  shows a set again, in place of what is there or added to it.
+- **Order** lists the frames as they stand. A frame is moved by its handle
+  (dragged, or with the arrow keys once the handle has the keyboard), pinned
+  first, or hidden: it keeps its place and its page, and takes no pictures.
+  The order is the project's: every task of it shows its frames the same way.
+- **Mirror** repeats what you do in one browser frame (the one that leads) in
+  the others: a click, what is typed into a field, a box ticked, a choice, a
+  form sent, another page of the app. The element is found again by what it
+  is (its id, its test id, its label, its role and name), never by where it
+  stands, so it works across widths; a frame that cannot find it says so
+  ("Phone 320: no such button"). Each frame can stop following and be kept as
+  it was, to compare with. Simulators and emulators do not follow yet, and an
+  app of their own needs the accessibility tools of idb or Android, which are
+  not used here.
+
+Each frame has **⋯** with its buttons: See it big, Screenshot (a picture
+into your next message), how it looks (as all, light or dark), Hide and
+Remove; a device also has its buttons (Home, Back, typing), Rotate (an
+emulator by its console, a simulator through `idb`), Bring the Simulator
+forward, what it shows (the running app or an app the task built) and, for
+a simulator that folds and with `idb` on this Mac, how far it is open. At the
+bottom, **Fit** lays the frames out all on the screen at one scale (so sizes
+compare truly: a device is drawn at its own size in points, from Xcode's
+profile of it or the density Android reports), in one row to scroll sideways,
+or one at a time.
 
 ## The kinds of Preview a project has nothing for
 
@@ -284,9 +330,9 @@ columns that differ, before the agent with your next message.
 
 ## A service in Preview
 
-Preview shows a page at several widths and an app on a simulator. A service
-that answers in data has nothing to show that way, so Preview has three more
-things to look at, next to Web and the two devices.
+Preview shows a page at several widths and an app on simulators and
+emulators. A service that answers in data has nothing to show that way, so
+Preview has three more things to look at, next to App.
 
 - **API.** The operations of the service, read from its OpenAPI or Swagger
   description: a file of the project (`openapi.yaml`, `docs/openapi.json` and
@@ -304,7 +350,15 @@ things to look at, next to Web and the two devices.
   the branch left its base, the copy Perf builds in, and reads what it
   prints. No service is started. Each difference is weighed by what it does
   to a client written against the base: it breaks clients, it is worth a
-  look, or it is safe. Once
+  look, or it is safe. For a description of OpenAPI each difference also
+  says what changed in the field, the base before the task (`query
+  month.required: false → true`, `200 · total: number → string`), and in a
+  sentence why that matters to such a client. **Compare again** reads both
+  descriptions anew, the view says when it last compared them, the
+  operations the task left as they were are named under the changes, and
+  **Show the contract to the agent** (or, under one operation, **Show these
+  changes to the agent**) puts the changes before the agent with the next
+  message. Once
   there is something to compare with, the list holds only the operations the
   task added or changed; "All" above it brings the whole API back, with what
   the task touched first.
@@ -354,7 +408,15 @@ things to look at, next to Web and the two devices.
   A change that makes a service faster has two things to show: that it is
   faster, and that it answers as before. For the first, **Send** can send a
   request 5, 10, 20 or 50 times and say the middle time and how far the times
-  lie apart. For both, requests are kept together as a **set** ("Add to a
+  lie apart, with the 50th and the 95th percentile the core reckons from
+  them. With a base that runs on this computer, **Send to the base too**
+  sends the same request to it as many times: the answer then says what the
+  base took ("was 31 ms on the base", and how much faster or slower the task
+  is), and the two answers are compared field by field the way a set
+  compares them; a request that changes data says first that it changes
+  the base's data too. A service that says its own time in a
+  `Server-Timing` header has it shown under the answer as it said it. For
+  both, requests are kept together as a **set** ("Add to a
   set" under a request; the reads of one screen, say), and **Sets** sends a
   set in rounds: to the task's service alone, or, with **Compare with the
   base**, to the service that runs the base branch as well. Each request then
@@ -367,8 +429,13 @@ things to look at, next to Web and the two devices.
   41 in the task). A field that one service gives differently to two calls of
   its own is not held against the task, and fields can be named to be left
   out. Only readings are sent unless you tick the box, and the base is
-  compared with only when it runs on this computer. "Show it to the agent"
-  hands the table over in words.
+  compared with only when it runs on this computer. Over the table a run is
+  said in short: how many requests the task answered without a failure, the
+  slowest by its 95th percentile, how many got faster or slower than the
+  base, and how many answers differ and where the first one parts. A field
+  that differs is left out of the next comparison with **Leave it out**
+  beside it. With traces, the slowest request also says where its time went
+  in the last round. "Show it to the agent" hands the table over in words.
 
   "It is slow" says little; "three quarters of it is the service's own code"
   says where to look, and that an index will not help. A service that runs
@@ -391,7 +458,9 @@ things to look at, next to Web and the two devices.
   answers are those of the base; no request makes more queries than in the
   base; no request is more than so many percent slower than the base, in the
   same run. The core runs the check itself, beside the project's lint and
-  tests, and what it prints is a line for each request and the verdict.
+  tests, and what it prints is a line for each request and the verdict. A
+  set that is such a check says so above "Keep it true", with its line and
+  how its last run went, and **Run the check now** runs it from there.
 
   A person waits for a screen, not for a request. **Requests**, among the
   tools of the page in Preview, lists every request the page made with
@@ -418,30 +487,62 @@ things to look at, next to Web and the two devices.
   a new task on Home whose text is everything that was measured, so the
   agent starts from numbers, not from "it is slow"; nothing starts until you
   start it.
-- **Database.** The migrations the task added or changed, read from their
-  text and said step by step, with the steps that can lose data or break the
-  code that still runs marked and said why. Alembic, Django, Prisma, Rails,
-  Laravel, Knex, Diesel, Ecto, golang-migrate, Drizzle and plain SQL files are
-  known. **Try them** runs the migrations on the task's own database, takes
-  back the ones the task added and runs them again, and says what they did to
-  the tables and whether the way back left the tables as they were. The
+- **Database.** A workbench. On the left every migration of the project, in
+  the order its tool runs them (Alembic by the revisions each names, the
+  others by their names): the task's own first, with "new", "changed" or
+  "removed" and a dot for how they stand, then the latest three and "N more,
+  all on main". Under them the tables, with their rows and size for
+  PostgreSQL (from its catalogue) and their columns and indexes when opened:
+  what the task's migrations change has a dot, what they add says "new". A
+  filter is over both. At the foot **Catalogue**, **Trial** and **Snapshot**
+  with how each stands. On the right the query, and a tab beside it for each
+  migration, trial, catalogue or snapshot that is opened, each closed with
+  its cross.
+
+  A migration in its tab is read from its text and said step by step:
+  each step with its line in the file (a button that opens the file there),
+  what is written there, and marks for what it comes to: takes a lock,
+  rewrites the table, cannot be undone, fails on a table with rows, breaks
+  code that uses the old name, written by hand, or safe. On PostgreSQL each
+  step names the lock PostgreSQL takes for that kind of statement, by its own
+  name for it (`CREATE INDEX` takes SHARE: reads go on, nothing can write;
+  `CONCURRENTLY` takes SHARE UPDATE EXCLUSIVE and stops nobody; a changed
+  type takes ACCESS EXCLUSIVE and writes the table anew; `SET NOT NULL` reads
+  every row; a new key reads the table under SHARE ROW EXCLUSIVE), for how
+  long (a moment, or while it reads, rewrites or indexes the table, with the
+  table's size from the catalogue), and PostgreSQL's own way to the same
+  without holding the lock so long. A verdict on top counts the steps in
+  four cells (safe, takes a lock, rewrites the table, cannot be undone) and
+  says in a sentence what that comes to. How long a lock lasts is not
+  guessed. The way back is read too (Alembic's `downgrade`, the part after
+  the way-back mark of a file of SQL, the `.down.sql` of golang-migrate and
+  Diesel), with its line. **Show it to the agent** puts the review before the
+  agent; **Ask agent to make it safe** opens the conversation with the file
+  and the review going along with your next message, and its ▾ does the same
+  for another agent in a new chat that may change files. Alembic, Django,
+  Prisma, Rails, Laravel, Knex, Diesel, Ecto, golang-migrate, Drizzle and
+  plain SQL files are known.
+
+  **Try up, down and up again** runs the migrations on the task's own
+  database, takes back the ones the task added and runs them again, and
+  says in a tab of its own what they did to the tables and whether the way
+  back left the tables as they were, with what each command printed. The
   commands run with the task's environment, so they change the database the
   project's own settings point at. The trial is asked for twice, and refused
   on a database other tasks may use and when the task's environment points
-  at a database on another computer. Under that are the tables,
-  and a query that is run for reading only until you allow changes. A
-  database is reached as a service of the task's compose project (through the
-  client in its own container, so nothing is installed and no password is
-  handled), by the address in the task's environment (`DATABASE_URL`, with
-  `psql` or `mysql` of this computer), or as a file of SQLite.
-
-  A step of a migration that stops its table while it runs is marked apart
-  from one that loses data: an index built the plain way, a column whose
-  type changes, a column that may no longer be empty. On a small table
-  nobody notices; on a large one the service waits. An index built
+  at a database on another computer. The query is run for reading only until
+  you allow changes; **Rows** beside an opened table writes and runs the
+  query for it. A database is reached as a service of the task's compose
+  project (through the client in its own container, so nothing is installed
+  and no password is handled), by the address in the task's environment
+  (`DATABASE_URL`, with `psql` or `mysql` of this computer), or as a file of
+  SQLite. For a database that is not PostgreSQL a step that stops its table
+  is still marked, without a mode: an index built the plain way, a column
+  whose type changes, a column that may no longer be empty. An index built
   concurrently, or on a table the same migration makes, is not marked.
 
-  For PostgreSQL there is more. **Catalogue** asks the database's own books:
+  For PostgreSQL there is more. **Catalogue**, opened from the foot of the
+  left, asks the database's own books:
   how large each table is, a key to another table that no index starts with,
   two indexes over the same thing, an index nobody used. The last is said as
   "not used here", never as "not needed": the counts are those of this
@@ -456,7 +557,8 @@ things to look at, next to Web and the two devices.
   "Where the time went" has **Plan**, which does the same where the query
   stands.
 
-  **Snapshot** keeps data worth measuring on: a request measured on an empty
+  **Snapshot**, opened from the foot of the left too, keeps data worth
+  measuring on: a request measured on an empty
   database says nothing. Give a path outside the project under Set up; "Take
   one from this database" writes what the database holds there (`pg_dump` for
   PostgreSQL, a copy for SQLite), and "Put it back", with two presses,
@@ -752,9 +854,9 @@ nothing is sent, and no mail client is asked.
 
 A task that works on a site changes how search robots see it, and nobody
 looks: a title goes missing, a page that used to arrive whole now builds
-itself in the browser. In Preview, under **App** and **Web**, the rail of
+itself in the browser. In Preview, under **App**, the rail of
 tools down the left has one more button, **SEO**, with the number of
-findings of the page on show; its list opens under the frames.
+findings of the page on show; its panel opens under the frames.
 It works on the task's own service on this computer, never on the published
 site, and it asks no model: everything is read off the HTML of the page and
 off the answers of the addresses the page names. The page is checked when it
@@ -796,14 +898,42 @@ that runs scripts indexes. Each is an error or a warning:
   known is a warning. What is known of schema.org is a table beside the
   code (`crates/core/src/seo/schema.json`), a part of it and not all.
 
-Beside each finding stands the tag it is about and where that tag was
-written, with **Open in code**. The place is known in two ways and no
-third: the page says so, as it does for "Pick an element" (frameworks and
-build plugins leave it on elements in development), or the server sent a
-file of the project byte for byte, as a static site does, and the line is
-the line of that file. What is missing has no tag: its place is that of the
-`<head>` or `<body>` it would be written in, and is said to be around it.
-Without either, the finding says **No file is known**; nothing is guessed.
+The panel has two sides. On the left, where the page stands: the count of
+errors and warnings, the gravest finding and whether the task brought it,
+with **Ask agent to fix all**; under it, the page as a search result shows
+it, with its address, its title and its description cut where results cut
+them (60 and 160 characters), or the words that say it has none, each
+marked with the numbers of the findings about it. On the right, every
+finding as a card, numbered as the result marks them: what is wrong, the
+level, the tag it is about, a button to where it was written, and **Ask
+agent to fix**, which sends that finding to the agent with its tag and file
+and asks for a fix (while the agent works, it waits for its turn). **Looked
+at and fine** lists, folded, the rules the page has no finding of and
+whether it answered 200 without a redirect. The time of the last check
+stands beside **Check again**.
+
+Where a thing was written is known in three ways, tried in order. The page
+says so, as it does for "Pick an element" (frameworks and build plugins
+leave it on elements in development). Or the server sent a file of the
+project byte for byte, as a static site does, and the line is the line of
+that file. Or, when neither says, what the finding is about is looked for,
+as written, in the task's files: the text of the title or of the
+description, the address of a picture (also behind the image services of
+Next.js and Nuxt), the words of a heading, the address a canonical or a
+page in another language names, the type a block of schema.org describes,
+the `X-Robots-Tag` a server sends. Found on one line, with what says what
+it is near it (the word "title" by a title, `<h3` or `###` by a heading of
+the third level), that line is the place: **Open src/pages/Tea.tsx:5**
+opens the editor there. Found in several places, the card names them all,
+each with its button, and picks none ("“/leaf.png” is in 2 places"); words
+that stand somewhere with nothing beside them that says what they are are
+named as such. What is missing has no tag: its place is the head it would
+be written in, found the same way (`<head>`, `<Head>`, `<Helmet>`,
+`useHead(`, `<svelte:head>`, the `metadata` of Next.js), and is said to be
+around it. Only files that can make a page are read: no tests, no builds,
+no packages, nothing git ignores. Found nowhere, the card says **No file is
+known** and why ("“Cups” is in none of the task's files"); nothing is
+guessed.
 
 **Without JavaScript** sets the page as it was sent against the page as it
 stands. It says how much of the text a reader sees is in the HTML the
@@ -837,7 +967,8 @@ answer, each with a wait of 5 seconds: the picture for shared links and the
 page in other languages, nothing else.
 
 **Show it to the agent** puts the findings, or what is missing without
-JavaScript, before the agent with your next message, each with its file;
+JavaScript, before the agent with your next message, each with its file
+(or the places its text stands in);
 **Write a task from this** makes them the text of a new task. **Keep it
 true** writes either down as a line of "Done when" the editor checks
 itself (see "What was found about the site, kept true"). One page at a
@@ -999,7 +1130,7 @@ what the task has cost so far.
 How fast a page loads is one of the things a search engine ranks it by, and
 a task changes it without anybody looking: a picture loses its sizes, a
 script lands in the head, a banner comes late and pushes the text down. In
-Preview, under **App** and **Web**, the rail of tools has a button **Speed**
+Preview, under **App**, the rail of tools has a button **Speed**
 under SEO, with how many of the three numbers Google ranks by are not good.
 It opens a panel under the frames with **Measure**, which loads the page on
 show for real, several times, and says what the browser itself reported:
@@ -1023,6 +1154,30 @@ show for real, several times, and says what the browser itself reported:
   page really asked for, pictures below the first screen that are loaded
   with the page, and pictures of 20 KB or more that are a JPEG, a PNG or a
   GIF. Each names the things it is about, with their weight.
+
+What a measurement came to is laid out from the top down. The head says
+how the numbers were made and when ("5 loads in Chrome, in turns with the
+base · 14:32") beside **Measure again**. Then the number that most wants
+looking at, in one sentence of what happened: "At 2.3 s 3 things moved 75
+pixels down", "Scripts keep the page from answering for 450 ms", or
+"Every number is good" when none is worse than Google's thresholds or than
+the base allows; under it its rating with the thresholds, how it stands
+against the base, and the longest stretch a script held the page for. A
+tile for each of the five numbers follows: the value, what it means in
+words, the spread of the loads and the base with the allowance, edged in
+the colour of its rating. Under the tiles is **the middle load on a line
+of time**: the one of the loads whose LCP is the middle one, as the page's
+own clock told it. Each request it made is a bar from when it went to when
+the last of its answer came; what no load of the base asked for is marked
+**new with this task**; above the line stand the first paint, the largest
+paint and the largest shift with its time; below the requests are the
+stretches scripts held the page for (with the TBT of that load) and the
+base's own largest paint and shift, loaded in turns. A page that makes
+more than twelve requests shows the page itself, those new with the task,
+those that failed and the longest, with **Show all** for the rest. The
+times are the page's own (Resource Timing), so they are on the same clock
+as the paints and the shifts; a request of a frame inside the page, or one
+that was sent on to another address, is counted but not drawn.
 
 The page is loaded in the Chrome, Chromium or Edge of this computer, the
 one screenshots are taken with: started without a window, with a profile of
@@ -1081,11 +1236,14 @@ frames by the same selector "Pick an element" writes, and where one was
 written comes from there too: **Open in code** when the page says the file
 and the line, **No file is known** when it does not, and a line that says
 so when the frames do not have the element at all (a banner only the
-measured page showed). **Show it to the agent** puts the numbers, the
-elements and the causes before the agent with your next message; **Write a
-task from this** makes them the text of a new task, with what done means;
-**Keep it true** writes the numbers down as a line of "Done when" (see
-"What was found about the site, kept true").
+measured page showed). **Ask <agent> to fix**, there when a number is
+worse than the base allows or not good, sends the task's agent the numbers
+to mend, what to keep as it is, and everything that was measured with the
+elements and their files; **Show it to the agent** puts the same before
+the agent with your next message instead; **Write a task from this** makes
+them the text of a new task, with what done means; **Keep it true** writes
+the numbers down as a line of "Done when" (see "What was found about the
+site, kept true").
 
 A measurement goes on in the core when the window is closed or loaded
 anew, and can be stopped; what was gathered before the stop is told. One
@@ -1148,8 +1306,8 @@ says to start the base branch or to give its address. A verdict on the
 speed that rests on loads which overlap or disagree fails and says to run
 it again before trusting it.
 
-**The project's set.** In Health, under "Checks of the site", each project
-has a set: the pages to check, which of the five kinds every task gets,
+**The project's set.** In Health, in the row "Pages checked on each task",
+each project has a set, opened under the row with "Set up" or "Edit": the pages to check, which of the five kinds every task gets,
 and how strictly (the share of a page's text that must be in the HTML, by
 how many percent the largest paint may be slower than the base's, the most
 a page may shift, the phone or the desktop, the crawlers that must stay
@@ -1466,7 +1624,7 @@ an edge it opens to the other side of the pointer.
 | Checks: a line of "Done when"          | Show it · Yes, this is done or Not done after all · Copy the line · Remove                                                                                                                                                                        |
 | Map: a file, a definition, a box       | Open the file · the two paths                                                                                                                                                                                                                     |
 | Health: a finding                      | Start a task that fixes it · Ignore · Copy what is missing                                                                                                                                                                                        |
-| Automations: an automation             | Turn on or Turn off · Remove (one of your own)                                                                                                                                                                                                    |
+| Automations: an automation             | Run now (one that goes by the clock) · Turn on or Turn off · Remove (one of your own)                                                                                                                                                             |
 | Anywhere else                          | Copy for selected text · Open the link in the browser, Copy the link for a link out of the app · Copy the code block · and nothing where there is nothing of these                                                                                |
 
 "Add to your message" and "Add the output to your message" are not offered in
@@ -1522,7 +1680,7 @@ agent, the buttons of its issue and its request, where it stands (the
 agent's last words, the checks, the step of its plan) and what can be done.
 Columns with the fewest tasks fold into a narrow rail when room is short; a
 rail opens again when pressed. The list has the same groups, a row per task.
-The project switch, "Set up with an agent" and "Bring in from Claude Code"
+The project switch, "Set up with an agent" and "Bring in a conversation"
 are at the head, the new task under it.
 
 **Issues** is a list with the sources at its left, or a board. The list has
@@ -1535,6 +1693,69 @@ and "Start" or "Open task". The board has three columns: no task yet (with
 the agent a task starts with), in work, and has a request, each issue a card
 with the buttons of its issue and request. While a preview is open the
 sources fold into a rail, and on the board the first column does.
+
+## Health
+
+**Health** is a table of what the editor looks for in each project's own
+files: a row for each thing, a column for each project, in parts. Nothing
+is guessed and no model reads anything.
+
+- **Tests**: the command that runs the tests and the one that runs lint, by
+  what the project's files call them and which file says so; the checks
+  every task of the project gets, each with its switch.
+- **Pipeline**: the pipeline file and how many jobs it has (for GitLab and
+  GitHub, whose jobs the editor reads; jobs a GitLab file includes from
+  elsewhere are said, not counted), and the job that runs the lint and the
+  one that runs the tests. A job runs something when its name or its
+  commands say so; the image it runs in does not count.
+- **Secrets**: files in git named as secrets are (`.env`, keys), and the
+  `.gitignore`.
+- **Dependencies**: the lock file, and known vulnerabilities from npm's
+  audit, asked only with "Check now" (it reaches the network; a project
+  without a `package-lock.json` is said to have nothing to audit).
+- **Code quality**: SonarQube, connected in its row, with what it found in
+  each project's place.
+- **Site**: the set of checks of each project's site in a few words, opened
+  under the row with "Set up" or "Edit".
+- **Noticed by agents**: what an agent reported while it worked on another
+  task, a row for each.
+
+A place that is missing says so with "Fix" (a task for the agent picked in
+"Fix with", told what is missing) and "Ignore". An ignored place says
+"Ignored" and has "Show again"; "Show them again" under the table brings
+back all. Each project's column and each part say how many things there
+are to fix.
+## Agents
+
+**Agents** (in the top bar) says what the agents cost, how close they are to
+their limits and who is doing what, across all projects. Nothing on it is
+estimated: the numbers are what each agent reports with its answers.
+
+- **On top, what waits for a decision.** When an agent says its limit refused
+  it, the tasks it was working in are stopped: "Claude hit its limit; 2 tasks
+  stopped. It resets at 18:40." "Continue both with Codex" hands them to
+  another agent that is installed and not stopped itself, and tells it to go
+  on (the new agent is told what was said so far). "Wait" puts the question
+  away in this browser; a task stopped later asks again. A task is no longer
+  stopped once an agent answers in it again, it is handed to another agent,
+  or the window resets. An agent near a limit (it warned, or 80% of a window
+  is used) is one line: "Claude has used 84% of this week's Opus limit. It
+  resets on Monday at 09:00.", with "Start new tasks with Codex" while new
+  tasks start with that agent.
+- **A card per agent**: whether it is working, idle or hit its limit; what it
+  does now (the task, its project and the step of its plan, the question it
+  asks, or its last words; or what its tasks wait for); what it spent today
+  and this week; how many of the races it ran in it won; each window of its
+  limit as it last told it, with when it resets; and its open tasks with how
+  each stands and what this agent spent on it today. Limits are read from
+  the note Claude's agent leaves with its answers; an agent that told none
+  says so, and a program in a terminal tells neither limits nor cost.
+  Agents that are not installed, and free ones with nothing to do, are named
+  in one line under the cards, with why.
+- **The daily budget** is one line under the cards: how much, whether a new
+  task asks first once it is spent, and what is left today. "Cost by task"
+  and "Rules given to the agents" open under it; the choice is kept in the
+  browser.
 
 ## Where it stands
 
@@ -1771,9 +1992,23 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   and entered at the shell's prompt is marked with a bar and a faint band,
   so a session reads as commands and what each printed; lines typed into a
   program that runs in the shell are not marked, and Windows, where the
-  editor cannot tell the two apart, has no marks. Cmd/Ctrl+K searches tasks, files, conversations, commands
-  and the text of the code; with code selected it attaches that code to your
-  next message.
+  editor cannot tell the two apart, has no marks. Cmd/Ctrl+K searches tasks, files, conversations, commits,
+  the open issues of every project's tracker, commands and the text of the
+  code; with code selected it attaches that code to your next message. What
+  it finds is grouped by kind, each group with how many it holds ("Show 7
+  more in Commands" lists the rest), and the field says how many were found
+  in how many projects. Tab and Shift+Tab go through the filters. The picked
+  result is shown larger beside the list: a file at the lines around what was
+  found, with who changed it and has not reviewed it yet; a commit with the
+  files it changed; a task with what its agent said last and its files that
+  wait for review; a thing said, whole; an issue with what it says, its
+  labels and "Open in GitHub". Enter opens it ("Open in Code", "Show in
+  Changes", "Show in Issues", which opens the issue at the right of Issues),
+  Cmd/Ctrl+Enter goes to the task it belongs to, and "Copy path" or "Copy
+  id" copy it. Looking at a file there credits nobody with its lines, as
+  opening it would. Issues are listed when the search opens and are good for
+  two minutes, or taken from the Issues screen when it read them later; a
+  window narrower than 900 px shows the list alone.
   Shift+Cmd+F (Ctrl+Shift+F on Windows and Linux) is find in the whole
   project, as in other editors. Pressed anywhere in a task (in the code, in
   a terminal, in the message box, in another view) it shows the search
@@ -1838,8 +2073,20 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   browser the address does that by itself.
 - **M4, git.** The Changes view, in three parts along the path of a change,
   picked at the head of its column, each with how much it holds. "Not
-  committed": what differs from the last commit, ticks on files and on single
-  changes, the commit, "add to the last commit". "Committed": a card that
+  committed": first a card of the commit ("3 files are not committed" with
+  what they add and take away, the message, which the agent can be asked to
+  write, what happens after the commit, each choice saying where it leads,
+  such as "goes into PR #128", the button and "add to the last commit"); then
+  the files grouped by who changed them, as the marks of who wrote each line
+  say: the task's agent, the agent and you, "You, by hand", and "Not marked"
+  for files no mark covers. Each file has its tick for the commit, its name
+  with its folder under it, its counts, how many changes it has and Revert,
+  which shows on the row under the pointer, in focus or on show; single
+  changes are ticked in the diff. The files show as a list or as a tree of
+  folders under each group, where a folder folds, says how many of its files
+  changed and ticks or unticks everything under it (the choice is kept).
+  Under them: "No other task changes these lines", or a card for each place
+  another open task changes too. "Committed": a card that
   says how many commits wait for a push and where they go ("It is not on
   origin yet. A push adds it to PR #128."), with "Push", "Push, then open PR
   #128" (or "Push and open a pull request" before there is one) and where
@@ -1988,23 +2235,43 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   and who has the issue, and put in the tracker's order, by the last change,
   by name, by key or by state. Agents: who is doing what, cost by agent and by task,
   limits, a daily budget, handing a task to another agent. Automations: clean
-  up after a merge, run checks, start a task every day at a time. Health: what
-  each project is missing, read from its files. Settings: the agents and their
+  up after a merge, run checks, start a task every day or every weekday at a
+  time or on a new issue with a label; the rules are listed on the left (built
+  in, then yours, each with its switch) and the one that is open is on the
+  right as three steps, When, Only if and Do, read back as one sentence at the
+  foot, with Run now for one that goes by the clock, when it runs next, and
+  what it did: each run of the last week (and the ten before) with how it went
+  and the tasks it started. Health: what each project is missing, read from
+  its files, as a table with a row for each thing the editor looks for and a
+  column for each project (see "Health" below). Settings: the agents and their
   commands, an agent of your own, the one a new task starts with, keeping the
-  computer awake while an agent works. Notifications for a question, the end
-  of a turn, failed checks and a request that became ready to merge, told once
-  and only while no window of the editor is in front.
+  computer awake while an agent works. Notifications for a question, the end of a turn, failed checks and a
+  request that became ready to merge, told once and only while no window of
+  the editor is in front.
 - **M9, the desktop app.** The core and the interface in one app (Tauri 2) for
   macOS, Windows and Linux: a folder dialog for "Another folder", links that
   open in the system's browser, a window that remembers its size and place, a
   menu, one running copy at a time. Not signed, no auto-update.
 
-A conversation begun in Claude Code can be gone on with here: "Bring in from
-Claude Code" at the head of the home screen lists the conversations
-Claude Code had in a project's folder (read from its own files under
-`~/.claude`, which are never changed) and makes a task of one, with its words
-and tool calls, in the folder it worked in. The task sleeps; the next message
-wakes Claude with the session it had.
+A conversation begun in Claude Code, Codex or Gemini CLI can be gone on with
+here: "Bring in a conversation" at the head of the home screen opens a dialog
+of the conversations those agents keep on this computer, read from their own
+files (`~/.claude/projects`, `~/.codex/sessions`, `~/.gemini/tmp`), which are
+never changed. On the left they are grouped by the project whose folder they
+worked in, each with its agent's mark, when, and its branch, or "Already the
+task …" for one that is a task here; a search finds them by their first words,
+branch or folder. Folders that are no project yet are listed apart under
+"Other folders", with "Add as a project". On the right is the one picked: its
+agent and model, when, turns, tool calls and branch; "What it changed", the
+files it changed that are still not committed in its folder, with their
+lines; and "Where it stopped", its last two turns with its edits and commands
+and how they ended ("Show all N turns" for the rest). The foot says what
+bringing it in does: "Go on with it here" makes a sleeping task of it, with its
+words and tool calls, in the folder it worked in, and the next message wakes
+the same agent with its own session (the adapters of all three load an
+earlier session). When its folder is gone, or its agent is not set up here,
+the foot says that the agent starts anew with the conversation as its context.
+An agent whose files cannot be read says so in one line.
 
 The editor is dark, as it was designed, and has a light theme: Settings, "The
 editor", Theme: Dark, Light, or "As the computer", which follows the system and
