@@ -32,9 +32,16 @@ export const TEA_PAGE = `<!doctype html>
 </html>
 `;
 
-/** One load of the page, as a browser would report it. Times in milliseconds. */
-export function load(largest: number, options: { shift?: number; blocks?: number; png?: boolean } = {}) {
-  const { shift = 0, blocks = 0, png = true } = options;
+/**
+ * One load of the page, as a browser would report it. Times in milliseconds. `asks` is a request
+ * more, made after the picture: one the base does not make, when only the task's loads have it.
+ * `modules` adds as many small scripts, as a page a dev server serves asks for.
+ */
+export function load(
+  largest: number,
+  options: { shift?: number; blocks?: number; png?: boolean; asks?: string; modules?: number } = {},
+) {
+  const { shift = 0, blocks = 0, png = true, asks, modules = 0 } = options;
   return {
     status: 200,
     now: largest + 3000,
@@ -64,9 +71,40 @@ export function load(largest: number, options: { shift?: number; blocks?: number
         : [],
     tasks: blocks > 0 ? [{ start: largest + 100, duration: blocks }] : [],
     pictures: [{ url: '/hero.png', selector: '#hero', room: !png, top: 90, width: 480, height: 300 }],
+    // When each went and came back, as the page's own clock told it.
     requests: [
-      { url: '/tea', kind: 'document', mime: 'text/html', bytes: 1244, status: 200 },
-      { url: '/hero.png', kind: 'picture', mime: png ? 'image/png' : 'image/webp', bytes: 812_000, status: 200 },
+      { url: '/tea', kind: 'document', mime: 'text/html', bytes: 1244, status: 200, start: 0, end: 600 },
+      {
+        url: '/hero.png',
+        kind: 'picture',
+        mime: png ? 'image/png' : 'image/webp',
+        bytes: 812_000,
+        status: 200,
+        start: 700,
+        end: largest - 50,
+      },
+      ...(asks
+        ? [
+            {
+              url: asks,
+              kind: 'other',
+              mime: 'application/json',
+              bytes: 300,
+              status: 200,
+              start: 900,
+              end: largest + 400,
+            },
+          ]
+        : []),
+      ...Array.from({ length: modules }, (_, at) => ({
+        url: `/src/part${at + 1}.ts`,
+        kind: 'script',
+        mime: 'text/javascript',
+        bytes: 900,
+        status: 200,
+        start: 610 + at * 5,
+        end: 640 + at * 5,
+      })),
     ],
   };
 }

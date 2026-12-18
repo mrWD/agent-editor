@@ -42,8 +42,9 @@ async function startSonar(): Promise<{ url: string; server: Server }> {
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, server };
 }
 
-const card = (app: App) => app.page.getByRole('region', { name: 'SonarQube' });
-const missing = (app: App) => app.page.getByRole('region', { name: 'What is missing' });
+/** The row of SonarQube in Health's table: connecting it, and in each project's place what it found. */
+const card = (app: App) =>
+  app.page.getByRole('table', { name: 'What the editor looks for' }).getByRole('row', { name: /^SonarQube/ });
 
 test.describe('What SonarQube found', () => {
   test.use({ freshCore: true });
@@ -65,6 +66,10 @@ test.describe('What SonarQube found', () => {
     await app.page.goto(`${app.core.url}/#/health`);
 
     // A token it does not take is said to be one. The right one connects, and is nowhere on the page.
+    await expect(card(app)).toContainText('Not connected. It would add what SonarQube finds in each project here.');
+    await card(app).getByRole('button', { name: 'Connect SonarQube' }).click();
+    // The press opens the address and the token in the row, the keyboard in the first of them.
+    await expect(card(app).getByLabel('Address of SonarQube')).toBeFocused();
     await card(app).getByLabel('Address of SonarQube').fill(sonar.url);
     await card(app).getByLabel('SonarQube token').fill('squ_bad');
     await card(app).getByRole('button', { name: 'Connect SonarQube' }).click();
@@ -76,19 +81,22 @@ test.describe('What SonarQube found', () => {
     // Which project of SonarQube the project is, is read from its own files.
     await expect(card(app)).toContainText('acme:shop');
     await expect(card(app)).toContainText('from its sonar-project.properties');
-    await expect(missing(app)).not.toContainText('SonarQube');
+    await expect(card(app)).toContainText('Not read yet');
+    await expect(card(app).getByRole('button', { name: /^Fix: / })).toHaveCount(0);
 
-    // "Check now" asks it, and what it found stands among the findings.
+    // "Check now" asks it, and what it found stands in the project's place, in the part about code quality.
     await app.page.getByRole('button', { name: 'Check now' }).click();
-    const found = missing(app).locator('.finding', { hasText: 'SonarQube has 7 open findings' });
-    await expect(found).toContainText('Quality');
+    const fix = app.page.getByRole('button', { name: `Fix: SonarQube has 7 open findings, in ${shop.name}` });
+    const found = card(app).getByRole('cell').filter({ has: fix });
+    await expect(app.page.getByRole('rowgroup').filter({ has: fix })).toContainText('Code quality');
+    await expect(found).toContainText('SonarQube has 7 open findings');
     await expect(found).toContainText(
       'src/middleware/rateLimit.ts:3: The limit can be undefined here. (typescript:S2259, critical) And 6 more.',
     );
     await expect(card(app)).toContainText(/Last read today, \d\d:\d\d\./);
 
     // Fix starts a task that is told the rule, the file and the line.
-    await found.getByRole('button', { name: 'Fix' }).click();
+    await fix.click();
     await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
     const said = app.conversation.locator('.bubble').first();
     await expect(said).toContainText('SonarQube reports these open findings for its project acme:shop');
@@ -104,6 +112,6 @@ test.describe('What SonarQube found', () => {
     await expect(card(app)).toContainText('given here');
     await card(app).getByRole('button', { name: 'Forget the token' }).click();
     await expect(card(app).getByRole('button', { name: 'Connect SonarQube' })).toBeVisible();
-    await expect(missing(app)).not.toContainText('SonarQube');
+    await expect(app.page.getByRole('button', { name: /^Fix: SonarQube/ })).toHaveCount(0);
   });
 });

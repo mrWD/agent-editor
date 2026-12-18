@@ -465,7 +465,7 @@ test.describe('Map: pictures of what a task changed', () => {
     expect((await last.boundingBox())!.y).toBeGreaterThan((await frameBox()).y + (await frameBox()).height);
 
     // Dragging the empty part of the picture moves it.
-    let box = await frameBox();
+    const box = await frameBox();
     await page.mouse.move(box.x + box.width - 30, box.y + box.height - 20);
     await page.mouse.down();
     await page.mouse.move(box.x + box.width - 30, box.y + 20, { steps: 5 });
@@ -484,18 +484,19 @@ test.describe('Map: pictures of what a task changed', () => {
     await expect(button(calls, 'stepSix()')).toHaveAttribute('aria-pressed', 'false');
 
     // The keyboard reaches every box: one that is out of sight is brought into view when it gets the focus.
-    box = await frameBox();
+    // The frame is measured where it stands at each look: the browser may scroll the column around it
+    // to show what got the focus, and then the frame itself has moved.
+    const inFrame = async (box: Locator, whole: boolean) => {
+      const frameAt = await frameBox();
+      const at = (await box.boundingBox())!;
+      const seen = whole ? at.height : Math.min(at.height, 40);
+      return at.y >= frameAt.y - 1 && at.y + seen <= frameAt.y + frameAt.height + 1;
+    };
     await last.focus();
     await expect(last).toBeFocused();
-    await expect.poll(async () => (await last.boundingBox())!.y + 40).toBeLessThanOrEqual(box.y + box.height);
+    await expect.poll(() => inFrame(last, false)).toBe(true);
     await button(calls, 'wide()').focus();
-    // The picture is brought to the box after the focus moves: wait for it to stand still in view.
-    const top = () =>
-      button(calls, 'wide()')
-        .boundingBox()
-        .then((at) => at!);
-    await expect.poll(async () => (await top()).y).toBeGreaterThanOrEqual(box.y);
-    await expect.poll(async () => (await top()).y + (await top()).height).toBeLessThanOrEqual(box.y + box.height);
+    await expect.poll(() => inFrame(button(calls, 'wide()'), true)).toBe(true);
 
     // A plain press picks the box, and the panel opens the line of the call.
     await button(calls, 'stepTwo()').focus();

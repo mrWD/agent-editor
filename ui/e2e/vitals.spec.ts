@@ -52,18 +52,26 @@ test.describe('The speed of a page in the Preview', () => {
     await expect(speed.against).toContainText(
       'No base is known to compare with, so the numbers stand against the thresholds Google publishes.',
     );
-    // Each number is said in words, with its short name, the spread of the loads and the rating as a word.
+    // Each number is said in words on its tile: its short name, the rating as a word, the value, what
+    // it means and the spread of the loads.
     await expect(speed.number('LCP')).toHaveText(
-      'LCPThe largest thing on the first screen was drawn after 1.9 s (1.9 s over 5 loads)Good',
+      ['LCP', 'Good', '1.9 s', 'until the largest thing on the first screen was drawn', '1.9 s over 5 loads'].join(''),
     );
     await expect(speed.number('CLS')).toHaveText(
-      'CLSWhat moved by itself while the page loaded comes to 0.07 (0.07 over 5 loads)Good',
+      ['CLS', 'Good', '0.07', 'of what moved by itself while the page loaded', '0.07 over 5 loads'].join(''),
     );
     await expect(speed.number('TBT')).toHaveText(
-      'TBTScripts kept the page from answering for 450 ms (430–470 ms over 5 loads)Needs work',
+      ['TBT', 'Needs work', '450 ms', 'for which scripts kept the page from answering', '430–470 ms over 5 loads'].join(
+        '',
+      ),
     );
-    await expect(speed.number('FCP')).toContainText('The first text or picture was drawn after 1.7 s');
-    await expect(speed.number('TTFB')).toContainText('The first byte of the page came after 570 ms');
+    await expect(speed.number('FCP')).toContainText('1.7 suntil the first text or picture was drawn');
+    await expect(speed.number('TTFB')).toContainText('570 msuntil the first byte of the page came');
+    // The whole sentence is the tile's title, as the agent gets it.
+    await expect(speed.number('LCP')).toHaveAttribute(
+      'title',
+      'The largest thing on the first screen was drawn after 1.9 s',
+    );
     await expect(speed.number('TBT').getByText('Needs work')).toHaveAttribute(
       'title',
       'Lighthouse calls up to 200 ms good and more than 600 ms poor.',
@@ -135,12 +143,14 @@ test.describe('The speed of a page in the Preview', () => {
     await speed.run('How /tea loads on a desktop');
     await expect(speed.measured).toContainText('3 loads in the browser.');
     // Loads that lie too far apart say so, instead of a middle that could be trusted.
-    await expect(speed.number('LCP')).toContainText('was drawn after 400 ms');
+    await expect(speed.number('LCP')).toContainText('400 msuntil the largest thing on the first screen was drawn');
     await expect(speed.number('LCP')).toContainText(
       'The loads disagree, 380 ms–5.2 s over 3 loads: too far apart to trust the middle one. Close what else keeps this computer busy, or load more times.',
     );
     // Nothing moved in these loads, and nothing is made of that.
-    await expect(speed.number('CLS')).toContainText('comes to 0 (0 over 3 loads)Good');
+    await expect(speed.number('CLS')).toHaveText(
+      ['CLS', 'Good', '0', 'of what moved by itself while the page loaded', '0 over 3 loads'].join(''),
+    );
     await expect(speed.section('What moved by itself')).toHaveCount(0);
 
     // Each kind of frame carries the numbers of its own profile.
@@ -242,9 +252,9 @@ test.describe('The speed of a page in the Preview', () => {
 
     // Shown on the page: the largest thing and what moved are outlined in every frame, each named in words.
     await expect(speed.outline('Phone 320', 'largest')).toHaveCount(0);
-    const show = speed.panel.getByRole('button', { name: 'Show on the page' });
-    await show.click();
-    await expect(show).toHaveAttribute('aria-pressed', 'true');
+    const show = speed.panel.getByRole('checkbox', { name: 'Show on the page' });
+    await show.check();
+    await expect(show).toBeChecked();
     for (const frame of ['Phone 320', 'Tablet 768']) {
       await expect(speed.outline(frame, 'largest')).toBeVisible();
       await expect(speed.outline(frame, 'moved')).toHaveCount(1);
@@ -263,7 +273,7 @@ test.describe('The speed of a page in the Preview', () => {
     // A page that is loaded anew is told again what to outline.
     await preview.reloadButton.click();
     await expect(speed.outline('Phone 320', 'largest')).toBeVisible();
-    await show.click();
+    await show.uncheck();
     await expect(speed.outline('Phone 320', 'largest')).toHaveCount(0);
 
     // From the largest thing to the line it was written on.
@@ -421,6 +431,152 @@ test.describe('The speed of a page in the Preview', () => {
     const seo = preview.view.getByRole('group', { name: 'Tools' }).getByRole('button', { name: /^SEO/ });
     await expect(seo.locator('.count')).toHaveText(/^\d+$/);
     expect(core.calls('browser')).toEqual([]);
+  });
+
+  test('CWV-19 the number to look at first stands at the top in a sentence, over a tile for each number', async ({
+    app,
+    core,
+    project,
+  }) => {
+    setLoads(core, { task: SLOW, base: FAST });
+    const shop = await site();
+    const base = await site();
+    const { speed, taskId } = await openSpeed(app, (await project()).dir, `${shop.address}/tea`);
+    await core.request('seo.set', { taskId, base: base.address });
+    await speed.button.click();
+    await speed.button.click();
+    await speed.run('How /tea loads on a phone');
+
+    // The head says how the numbers were made and when; Measure is now Measure again.
+    await expect(speed.panel.getByText(/^5 loads in the browser, in turns with the base · \d\d:\d\d$/)).toBeVisible();
+    await expect(speed.measure).toHaveText('Measure again');
+    // The number that most wants looking at, in a sentence: it needs work and the base had none of it.
+    const finding = speed.panel.getByRole('heading', { level: 3 }).first();
+    await expect(finding).toHaveText('Scripts keep the page from answering for 450 ms');
+    await expect(speed.panel.locator('.speed-finding')).toHaveAttribute('data-tone', 'needs');
+    await expect(speed.panel.locator('.speed-finding p')).toHaveText(
+      'Needs work: Lighthouse calls up to 200 ms good and more than 600 ms poor. TBT 450 ms, the base 0 ms: slower, where the base had none. The longest stretch was 500 ms, at 2.0 s.',
+    );
+    // Every tile stands against the base, with the allowance.
+    await expect(speed.number('LCP')).toContainText('1.9 s');
+    await expect(speed.number('LCP').locator('.speed-against')).toHaveText(
+      'the base 1.6 s: slower by 19%, more than the 10% allowed',
+    );
+    await expect(speed.number('TBT')).toHaveAttribute('data-rating', 'needs');
+
+    // A page that moves a lot: the moment it moved, and how many things went how far.
+    const moving = [load(1900, { shift: 0.3 }), load(1880, { shift: 0.3 }), load(1930, { shift: 0.3 })];
+    setLoads(core, { task: moving, base: FAST });
+    await speed.loads.selectOption('3');
+    await speed.run('How /tea loads on a phone');
+    await expect(finding).toHaveText('At 2.3 s 2 things moved 110 pixels down');
+    await expect(speed.panel.locator('.speed-finding')).toHaveAttribute('data-tone', 'bad');
+    await expect(speed.number('CLS').getByText('Poor')).toBeVisible();
+
+    // A page as good as the base: said so, and there is nothing to ask the agent to fix.
+    setLoads(core, { task: FAST, base: FAST });
+    await speed.run('How /tea loads on a phone');
+    await expect(finding).toHaveText('Every number is good, and none is worse than the base allows');
+    await expect(speed.panel.locator('.speed-finding')).toHaveAttribute('data-tone', 'good');
+    await expect(speed.panel.getByRole('button', { name: /^Ask .* to fix$/ })).toHaveCount(0);
+    await expect(speed.panel.getByRole('button', { name: 'Show it to the agent' })).toBeVisible();
+  });
+
+  test('CWV-20 the middle load lies on a line of time, with what the task asks for new and the base beside it', async ({
+    app,
+    core,
+    project,
+  }) => {
+    // The task asks for one thing more than the base, among fourteen small scripts both ask for.
+    const task = [1900, 1880, 1930].map((lcp) =>
+      load(lcp, { shift: 0.07, blocks: 500, asks: '/policy.json', modules: 14 }),
+    );
+    const theirs = [1600, 1580, 1640].map((lcp) => load(lcp, { png: false, modules: 14 }));
+    setLoads(core, { task, base: theirs });
+    const shop = await site();
+    const base = await site();
+    const { speed, taskId } = await openSpeed(app, (await project()).dir, `${shop.address}/tea`);
+    await core.request('seo.set', { taskId, base: base.address });
+    await speed.button.click();
+    await speed.button.click();
+    await speed.loads.selectOption('3');
+    await speed.run('How /tea loads on a phone');
+
+    // The load in the middle by LCP, from 0 to the end of its long task.
+    const line = speed.panel.getByRole('region', { name: 'The middle load, 0 to 2.5 s' });
+    await expect(line).toContainText('One real load of the 3: the one in the middle by LCP');
+    await expect(line.getByRole('list', { name: 'Moments of the middle load' }).getByRole('listitem')).toHaveText([
+      'FCP 1.7 s',
+      'LCP 1.9 s',
+      'Shift 0.07 · 2.3 s',
+    ]);
+    // Twelve of the seventeen requests: the page, what is new, then the longest, in the order they went.
+    const rows = line.getByRole('list', { name: 'Requests of the middle load' }).getByRole('listitem');
+    await expect(rows).toHaveCount(12);
+    await expect(rows.first()).toContainText('/tea');
+    await expect(rows.first()).toContainText('from 0 ms, 600 ms');
+    await expect(rows.nth(1)).toContainText('/src/part1.ts');
+    await expect(rows.last()).toContainText('/policy.json');
+    await expect(rows.last()).toContainText('from 900 ms, 1.4 s · new with this task');
+    await expect(rows.filter({ hasText: 'new with this task' })).toHaveCount(1);
+    // Each bar lies where its request went on the line: the picture from 700 to 1850 of 2500 ms.
+    const picture = rows.filter({ hasText: '/hero.png' });
+    const track = (await picture.locator('.speed-line-track').boundingBox())!;
+    const bar = (await picture.locator('.speed-line-bar').boundingBox())!;
+    expect(Math.abs((bar.x - track.x) / track.width - 700 / 2500)).toBeLessThan(0.01);
+    expect(Math.abs(bar.width / track.width - 1150 / 2500)).toBeLessThan(0.01);
+    // What held the page up, and the base's own moments, loaded in turns.
+    await expect(line).toContainText('Scripts held the page · TBT 450 ms');
+    await expect(line.getByRole('img', { name: '1 stretch: 500 ms at 2.0 s' })).toBeVisible();
+    await expect(line.getByRole('img', { name: 'The base: LCP at 1.6 s, nothing moved' })).toBeVisible();
+
+    // All of them, and back.
+    await expect(line).toContainText(
+      '12 of 17 requests: the page itself, those new with this task, those that failed, and the longest.',
+    );
+    await line.getByRole('button', { name: 'Show all 17' }).click();
+    await expect(rows).toHaveCount(17);
+    await expect(line).toContainText('All 17 requests.');
+    await line.getByRole('button', { name: 'Show fewer' }).click();
+    await expect(rows).toHaveCount(12);
+
+    // Without a base nothing is new, and there is no row of the base.
+    await core.request('seo.set', { taskId, base: '' });
+    await speed.button.click();
+    await speed.button.click();
+    await speed.run('How /tea loads on a phone');
+    await expect(speed.against).toContainText('No base is known to compare with');
+    await expect(rows.filter({ hasText: 'new with this task' })).toHaveCount(0);
+    await expect(line.getByRole('img', { name: /^The base:/ })).toHaveCount(0);
+  });
+
+  test('CWV-21 the agent is asked to fix what is worse than the base allows, with everything that was measured', async ({
+    app,
+    core,
+    project,
+  }) => {
+    setLoads(core, { task: SLOW, base: FAST });
+    const shop = await site();
+    const base = await site();
+    const { speed, taskId } = await openSpeed(app, (await project()).dir, `${shop.address}/tea`);
+    await core.request('seo.set', { taskId, base: base.address });
+    await speed.run('How /tea loads on a phone');
+    await expect(speed.section('The largest thing on the first screen')).toContainText(`${APP_FILE}, line 9`);
+
+    // The task's agent by name, beside the numbers.
+    await speed.panel.getByRole('button', { name: 'Ask Practice agent to fix' }).click();
+    await expect(app.messages.last()).toContainText(
+      "/tea loads worse on a phone than it does on the base: LCP 1.9 s, CLS 0.07, TBT 450 ms, FCP 1.7 s. Find out why and fix it, so that no number is worse than the base's by more than 10%.",
+    );
+    await expect(app.messages.last()).toContainText(
+      'Keep the page looking and working as it does. Everything below was measured, not guessed.',
+    );
+    await expect(app.messages.last()).toContainText(`Selector: #hero. Where: ${APP_FILE}, line 9.`);
+    await expect(app.messages.last()).toContainText('- /hero.png, 793 KB, new with this task');
+    await expect(speed.panel.getByRole('status').filter({ hasText: 'Asked.' })).toHaveText(
+      'Asked. The answer comes in the conversation.',
+    );
+    await expect(speed.panel.getByRole('button', { name: 'Asked Practice agent' })).toBeVisible();
   });
 
   // Both themes are read: the same markup in other colours is another answer to "can this be read?".

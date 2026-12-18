@@ -168,25 +168,62 @@ export class Preview {
     return this.view.getByRole('textbox', { name: 'Address of the running app' });
   }
 
-  /** The widths a page is shown at. They open under their button in the bar: see `openWidths`. */
+  /** The Devices bar: what is on the screen, in the order it stands, and Add devices, Sets, Order, Mirror. */
+  get bar(): Locator {
+    return this.view.getByRole('group', { name: 'Devices', exact: true });
+  }
+
+  /** The browser widths on the screen, as the bar names them, in the order they stand. */
+  get widthChips(): Locator {
+    return this.bar.getByRole('group', { name: 'Browser widths' }).getByRole('button');
+  }
+
+  /** The picker of widths and devices that Add devices opens. */
+  get picker(): Locator {
+    return this.view.getByRole('dialog', { name: 'Add devices' });
+  }
+
+  /** Opens Add devices, unless it is open. */
+  async openPicker() {
+    if (!(await this.picker.isVisible())) await this.bar.getByRole('button', { name: 'Add devices' }).click();
+    await expect(this.picker).toBeVisible();
+  }
+
+  /** The widths a page can be shown at, ticked when on the screen. They are in Add devices: see `openWidths`. */
   get widths(): Locator {
-    return this.view.getByRole('group', { name: 'Widths' });
+    return this.picker.getByRole('group', { name: 'Widths' });
   }
 
-  /** The button the widths open under. It says the widths on show. */
-  get widthsButton(): Locator {
-    return this.view.getByRole('button', { name: /^Widths / });
-  }
-
-  /** Opens the widths under their button, unless they are open. */
+  /** Opens the widths: Add devices. */
   async openWidths() {
-    if ((await this.widthsButton.getAttribute('aria-expanded')) !== 'true') await this.widthsButton.click();
-    await expect(this.widths).toBeVisible();
+    await this.openPicker();
   }
 
-  /** A width in the row of widths. */
+  /** A width in Add devices, one of the presets or of the user's own: a box ticked when it is on the screen. */
   chip(width: number): Locator {
-    return this.widths.getByRole('button', { name: String(width), exact: true });
+    return this.picker.getByRole('checkbox', { name: new RegExp(`^${width} `) });
+  }
+
+  /** A device in Add devices, by the start of its name: a box ticked when it is on the screen. */
+  pick(name: string): Locator {
+    return this.picker.getByRole('checkbox', { name: new RegExp(`^${name.replace(/[()]/g, '\\$&')} `) });
+  }
+
+  /** Puts devices on the screen from Add devices, and closes it. */
+  async addDevices(...names: string[]) {
+    await this.openPicker();
+    for (const name of names) await this.pick(name).check();
+    await this.picker.getByRole('button', { name: 'Done' }).click();
+    await expect(this.picker).toHaveCount(0);
+  }
+
+  /** The "⋯" of a frame, and what it opens: the frame's own buttons. */
+  async menuOf(name: string): Promise<Locator> {
+    const menu = this.view.getByRole('dialog', { name, exact: true });
+    if (!(await menu.isVisible()))
+      await this.view.getByRole('button', { name: `More for ${name}`, exact: true }).click();
+    await expect(menu).toBeVisible();
+    return menu;
   }
 
   /** The frame of one width: its heading, its theme buttons and the device. */
@@ -224,34 +261,13 @@ export class Preview {
     return this.app.conversation.getByRole('list', { name: 'Pictures that go with your message' });
   }
 
-  /**
-   * One of "Web", "iOS simulator" and "Android emulator": where the app is shown, under "App".
-   * Each is turned on and off by itself, and what is on stands side by side.
-   */
-  kind(name: 'Web' | 'iOS simulator' | 'Android emulator'): Locator {
-    return this.view.getByRole('group', { name: 'Where the app is shown' }).getByRole('button', { name });
+  /** A list of devices in Add devices: "iOS 27.0", "Android emulators", "Plugged in by USB". */
+  devices(list: string): Locator {
+    return this.picker.getByRole('list', { name: list, exact: true });
   }
 
-  /** Shows the app in one place only: turns that one on and the others off. */
-  async only(name: 'Web' | 'iOS simulator' | 'Android emulator') {
-    if ((await this.kind(name).getAttribute('aria-pressed')) !== 'true') await this.kind(name).click();
-    for (const other of ['Web', 'iOS simulator', 'Android emulator'] as const) {
-      if (other !== name && (await this.kind(other).getAttribute('aria-pressed')) === 'true') {
-        await this.kind(other).click();
-      }
-    }
-    await expect(
-      this.view.getByRole('group', { name: 'Where the app is shown' }).locator('[aria-pressed="true"]'),
-    ).toHaveText([name]);
-  }
-
-  /** The list of simulators or emulators a device tab offers. */
-  devices(kind: 'iOS simulators' | 'Android emulators'): Locator {
-    return this.view.getByRole('list', { name: kind });
-  }
-
-  /** The device a device tab shows: its name, the picture of its screen and what is said about it. */
-  device(name: string, kind: 'simulator' | 'emulator'): Locator {
+  /** The frame of a device on the screen: its name, how it stands and the picture of its screen. */
+  device(name: string, kind: 'simulator' | 'emulator' | 'device'): Locator {
     return this.view.getByRole('region', { name: `${name}, ${kind}`, exact: true });
   }
 
@@ -263,6 +279,11 @@ export class Preview {
     await this.tool(name).click();
     await expect(this.tool(name)).toHaveAttribute('aria-pressed', 'true');
     for (const frame of frames) await expect(this.drawn(frame, 'catch')).toBeVisible();
+  }
+
+  /** How the frames are fitted to the stage, in the line under them. */
+  fit(name: 'All on screen' | 'One row, scroll sideways' | 'One at a time'): Locator {
+    return this.view.getByRole('group', { name: 'Fit' }).getByRole('button', { name });
   }
 
   themeForAll(name: 'Light' | 'Dark'): Locator {

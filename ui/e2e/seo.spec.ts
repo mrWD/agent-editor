@@ -2,7 +2,17 @@ import AxeBuilder from '@axe-core/playwright';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { APP_FILE, expect, test } from './support/fixtures';
-import { BUILT_PAGE, FILE_PAGE, mended, openSeo, startSite, WHOLE_PAGE, type Site } from './support/seoPages';
+import {
+  BARE_PAGE,
+  BUILT_PAGE,
+  FILE_PAGE,
+  mended,
+  openSeo,
+  startSite,
+  TEA_FILES,
+  WHOLE_PAGE,
+  type Site,
+} from './support/seoPages';
 
 /**
  * The SEO check of the page a task's Preview shows. Every test serves its own site, and closes it.
@@ -74,17 +84,20 @@ test.describe('The SEO of a page in the Preview', () => {
 
     // The tag itself was marked by the build: its own file and line.
     const title = seo.finding('The title is 8 characters long');
-    await expect(title).toContainText(`${APP_FILE}, line 5`);
-    await expect(title).not.toContainText('around it');
+    await expect(title.getByRole('button', { name: `Open ${APP_FILE}:5` })).toBeVisible();
+    await expect(title).not.toContainText('Around it');
     // What is missing has no tag: the place is that of the head it would be written in, and is said to be near.
     const description = seo.finding('The page has no description');
-    await expect(description).toContainText(`around it:${APP_FILE}, line 3`);
-    // Nothing marked this heading, and nothing around it: no place is made up.
+    await expect(description).toContainText(`Around it:Open ${APP_FILE}:3`);
+    // Nothing marked this heading, nothing around it, and its words are in no file: no place is made up.
     const heading = seo.finding('The headings skip a level');
-    await expect(heading).toContainText('No file is known');
-    await expect(heading.getByRole('button', { name: 'Open in code' })).toHaveCount(0);
+    await expect(heading).toContainText("No file is known: “Cups” is in none of the task's files.");
+    await expect(heading.getByRole('button', { name: /^Open / })).toHaveCount(0);
 
-    await seo.finding('A picture has no description').getByRole('button', { name: 'Open in code' }).click();
+    await seo
+      .finding('A picture has no description')
+      .getByRole('button', { name: 'Open src/limits/config.ts:1' })
+      .click();
     await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
     await expect(app.tab('config.ts')).toHaveAttribute('aria-selected', 'true');
     await expect(app.page.getByText(/^Line 1, column \d+$/)).toBeVisible();
@@ -92,7 +105,7 @@ test.describe('The SEO of a page in the Preview', () => {
     // Back in the Preview the list is as it was left, and the next finding opens its own place.
     await app.showView('Preview');
     await expect(seo.headline).toHaveText('5 things to fix on /tea: 1 error, 4 warnings');
-    await title.getByRole('button', { name: 'Open in code' }).click();
+    await title.getByRole('button', { name: `Open ${APP_FILE}:5` }).click();
     await expect(app.tab('app.ts')).toHaveAttribute('aria-selected', 'true');
     await expect(app.page.getByText(/^Line 5, column \d+$/)).toBeVisible();
   });
@@ -122,12 +135,12 @@ test.describe('The SEO of a page in the Preview', () => {
     await expect(seo.read).toContainText('The server sends the file site/about.html as this page.');
     // No framework left a trace in this page: the lines are those of the file itself.
     const language = seo.finding('The page does not say what language it is in');
-    await expect(language).toContainText('site/about.html, line 2');
+    await expect(language.getByRole('button', { name: 'Open site/about.html:2' })).toBeVisible();
     // A tag written over three lines is found where it begins.
     const picture = seo.finding('A picture has no description');
-    await expect(picture).toContainText('site/about.html, line 16');
+    await expect(picture.getByRole('button', { name: 'Open site/about.html:16' })).toBeVisible();
 
-    await picture.getByRole('button', { name: 'Open in code' }).click();
+    await picture.getByRole('button', { name: 'Open site/about.html:16' }).click();
     await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
     await expect(app.tab('about.html')).toHaveAttribute('aria-selected', 'true');
     await expect(app.page.getByText(/^Line 16, column \d+$/)).toBeVisible();
@@ -431,6 +444,99 @@ test.describe('The SEO of a page in the Preview', () => {
     // A page that is not there is said to be so, and judged as what the server sent for it.
     await preview.show(`${shop.address}/gone`);
     await expect(seo.read).toContainText('the server answered 404, which is not a page (text/plain).');
+  });
+
+  test('SEO-19 a finding the page left no trace of is found in the task’s files by its text, and opened from there', async ({
+    app,
+    project,
+  }) => {
+    // The page arrives whole, and nothing in it says where its tags were written.
+    const shop = await site((at) => (at === '/tea' ? BARE_PAGE : null));
+    const { seo, taskId } = await openSeo(app, (await project()).dir, `${shop.address}/tea`, 'Picked in May');
+    const folder = await app.folderOf(taskId);
+    for (const [file, text] of Object.entries(TEA_FILES)) {
+      mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
+      writeFileSync(path.join(folder, file), text);
+    }
+    await seo.button.click();
+    await seo.panel.getByRole('button', { name: 'Check again' }).click();
+
+    // The title is written once, beside the word "title": that line is where it is. A test that says it too is no page.
+    const title = seo.finding('The title is 8 characters long');
+    await expect(title.getByRole('button', { name: 'Open src/pages/Tea.tsx:5' })).toBeVisible();
+    // The picture is in two files: both are named, and none is picked.
+    const picture = seo.finding('A picture has no description');
+    await expect(picture).toContainText('“/leaf.png” is in 2 places:');
+    await expect(picture.getByRole('button', { name: /^Open / })).toHaveText([
+      'Open src/pages/Gallery.tsx:1',
+      'Open src/pages/Tea.tsx:12',
+    ]);
+    // What is missing goes in the head, which one file writes.
+    await expect(seo.finding('The page has no description')).toContainText('Around it:Open index.html:3');
+    // Words that stand in no file: said, and nothing to open.
+    const heading = seo.finding('The headings skip a level');
+    await expect(heading).toContainText("No file is known: “Cups” is in none of the task's files.");
+    await expect(heading.getByRole('button', { name: /^Open / })).toHaveCount(0);
+
+    await picture.getByRole('button', { name: 'Open src/pages/Tea.tsx:12' }).click();
+    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await expect(app.tab('Tea.tsx')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByText(/^Line 12, column 17$/)).toBeVisible();
+
+    // The agent is told the same: where each is, and nothing that is not known.
+    await app.showView('Preview');
+    await seo.panel.getByRole('button', { name: 'Show it to the agent' }).click();
+    const shown = app.conversation.getByRole('region', { name: 'From the preview: SEO of /tea: 5 findings' });
+    await expect(shown).toContainText('Tag: <title>. Where: src/pages/Tea.tsx, line 5.');
+    await expect(shown).toContainText(
+      'Where: “/leaf.png” is in src/pages/Gallery.tsx, line 1; src/pages/Tea.tsx, line 12.',
+    );
+    await expect(shown).toContainText('Where: near index.html, line 3.');
+  });
+
+  test('SEO-20 the page as a search result shows it, where it stands, and the agent asked to fix one finding or all', async ({
+    app,
+    project,
+  }) => {
+    const shop = await site((at) => (at === '/tea' ? WHOLE_PAGE : null));
+    const { seo } = await openSeo(app, (await project()).dir, `${shop.address}/tea`, 'Picked in May');
+    await seo.button.click();
+
+    // Numbered as they are listed; the search result marks the title and the missing description with theirs.
+    await expect(seo.list('Findings').locator('.seo-mark')).toHaveText(['1', '2', '3', '4', '5']);
+    const result = seo.panel.getByRole('figure', { name: 'How a search result shows it' });
+    await expect(result).toContainText(`${shop.address} › tea`);
+    await expect(result).toContainText('Tea shopfinding 1');
+    await expect(result).toContainText('No description: a search engine shows a piece of the page it picks.finding 2');
+
+    // Where it stands: the count, and the gravest of them with its number.
+    const stands = seo.panel.getByRole('region', { name: 'Where SEO stands' });
+    await expect(stands.getByRole('heading', { level: 2 })).toHaveText('5 things to fix on /tea: 1 error, 4 warnings');
+    await expect(stands).toContainText('finding 5 The page has no meta name="viewport"');
+    // What was looked at and is fine, one press away.
+    await seo.panel.getByText('Looked at and fine').click();
+    await expect(seo.panel.locator('details.seo-fine')).toContainText(
+      'Answers 200 · no redirects · canonical address · what robots are told · one main heading · language · tags for shared links',
+    );
+
+    // One finding goes to the agent with its tag and its file, and a fix is asked for.
+    await seo.finding('A picture has no description').getByRole('button', { name: 'Ask agent to fix' }).click();
+    await expect(app.messages.last()).toContainText('The page /tea of the app has this finding for search robots');
+    await expect(app.messages.last()).toContainText(
+      'A picture has no description (alt): /leaf.png. A robot cannot see it, and neither can a screen reader.',
+    );
+    await expect(app.messages.last()).toContainText('Where: src/limits/config.ts, line 1.');
+    await expect(app.messages.last()).toContainText('Fix it in the code.');
+    await expect(stands).toContainText('One finding went to the agent. See the conversation.');
+    // While the agent works it is not asked again.
+    await expect(stands.getByRole('button', { name: 'Ask agent to fix all 5' })).toBeDisabled();
+    await expect(app.question).toBeVisible();
+    await app.answer('Do not edit');
+    await app.turnEnds();
+    await expect(stands.getByRole('button', { name: 'Ask agent to fix all 5' })).toBeEnabled();
+    await stands.getByRole('button', { name: 'Ask agent to fix all 5' }).click();
+    await expect(app.messages.last()).toContainText('The page /tea of the app has these 5 findings for search robots');
+    await expect(app.messages.last()).toContainText('- [error] The page has no meta name="viewport"');
   });
 
   // Both themes are read: the same markup in other colours is another answer to "can this be read?".

@@ -313,7 +313,14 @@ export class App {
 
   /** Puts the caret at the end of the line that holds `lineText` and types. */
   async typeAtEndOf(lineText: string, text: string) {
-    await this.editor.getByText(lineText).first().click();
+    const line = this.editor.getByText(lineText).first();
+    // The editor draws only the lines in sight: a line further down is scrolled to first. How much
+    // is in sight depends on what else is open around the editor, such as the panel under it.
+    for (let tries = 0; tries < 40 && (await line.count()) === 0; tries++) {
+      await this.editor.evaluate((content) => content.closest('.cm-scroller')?.scrollBy(0, 200));
+      await this.page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))));
+    }
+    await line.click();
     await this.page.keyboard.press('End');
     await this.page.keyboard.type(text);
   }

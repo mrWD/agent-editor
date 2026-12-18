@@ -148,6 +148,16 @@ async function startService(ofTask: boolean): Promise<Service> {
       if (url.pathname === '/health') return say(200, { up: true });
       if (url.pathname === '/report') return say(200, { rows: [{ day: 'Mon', sum: ofTask ? 41 : 40 }] });
       if (url.pathname === '/now') return say(200, { made: calls++, zone: 'UTC' });
+      // The task's branch made this one fast: the base takes its time.
+      if (url.pathname === '/slow') return void setTimeout(() => say(200, { done: true }), ofTask ? 0 : 60);
+      if (url.pathname === '/timed') {
+        // What the service says of its own time, the way a framework's middleware writes it.
+        response.writeHead(200, {
+          'content-type': 'application/json',
+          'server-timing': 'db;dur=12.5;desc="Database", app;dur=3.1',
+        });
+        return response.end('{"timed":true}');
+      }
       if (url.pathname === '/profiled') {
         // The sampler's looks go out at once; the answer takes as long as the looks say it did.
         const body = JSON.stringify(looksAround(Date.now(), ofTask));
@@ -463,9 +473,9 @@ test.describe('The API of a task', () => {
     await expect(view.getByRole('button', { name: '2 breaking, 1 safe' })).toHaveAttribute('aria-pressed', 'true');
     await expect(contract.getByRole('heading', { level: 2 })).toHaveText(`2 breaking, 1 safe against ${base.address}`);
     await expect(contract.getByRole('listitem')).toHaveText([
-      'POST /ordersThe body now needs count',
-      'POST /ordersThe 201 answer no longer has total',
-      'GET /giftsIt is new',
+      /^POST \/ordersThe body now needs count/,
+      /^POST \/ordersThe 201 answer no longer has total/,
+      /^GET \/giftsIt is new/,
     ]);
 
     // Once there is something to compare with, the list holds only what the task touched, each marked.
@@ -491,8 +501,8 @@ test.describe('The API of a task', () => {
     const request = view.getByRole('region', { name: 'Request' });
     await expect(request.getByRole('heading')).toContainText('POST/orders');
     await expect(request.getByRole('list', { name: 'What the task changed here' }).getByRole('listitem')).toHaveText([
-      'Breaks clientsThe body now needs count',
-      'Breaks clientsThe 201 answer no longer has total',
+      /^Breaks clientsThe body now needs count/,
+      /^Breaks clientsThe 201 answer no longer has total/,
     ]);
   });
 
@@ -755,7 +765,7 @@ test.describe('The API of a task', () => {
     // Where the answers part is named by its path, with what each side has there.
     await expect(
       went.getByRole('list', { name: 'Where the answers to GET /report differ' }).getByRole('listitem'),
-    ).toHaveText(['rows[0].sum40 in the base, 41 in the task']);
+    ).toHaveText(['rows[0].sum40 in the base, 41 in the taskLeave it out']);
     // A number that is another with every call is not held against the task, and is said so.
     await expect(row('/now').locator('td').nth(3)).toHaveText('the samebut for what changes by itself');
     await expect(went).toContainText(
@@ -899,6 +909,11 @@ test.describe('The API of a task', () => {
     await expect(cells.nth(0)).toContainText('27 queries, 34 ms in the database');
     await expect(cells.nth(1)).toContainText('14 queries, 21 ms in the database');
     await expect(cells.nth(2)).toContainText('27 → 14 queries');
+    // API-40: where the time of the slowest went, as the task's service measured it in the last round.
+    const slowest = went.getByRole('region', { name: 'Where the time went in the slowest' });
+    await expect(slowest).toContainText('GET /traced');
+    await expect(slowest.getByRole('listitem').filter({ hasText: 'Database' })).toContainText('21 ms');
+    await expect(slowest.getByRole('listitem').filter({ hasText: 'Database' })).toContainText('14 queries');
 
     await went.getByRole('button', { name: 'Show it to the agent' }).click();
     const card = app.conversation.getByRole('region', { name: /From the preview: "Traced" against the base/ });
@@ -954,6 +969,177 @@ test.describe('The API of a task', () => {
     await expect(output).toContainText('answers differ (rows[0].sum: 40 in the base, 41 in the task)');
     await expect(output).toContainText('FAILED: 1 answer differs from the base: GET /report');
   });
+  test('API-38 the contract says what changed field by field and why it matters, is compared again on a press, and goes to the agent', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    shop.write('docs/openapi.json', JSON.stringify(description(false)));
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'Describe the API']);
+    const view = await openApi(app, shop.dir);
+    await view.getByRole('button', { name: 'No change in the contract' }).click();
+    const contract = view.getByRole('region', { name: 'What the task changes in the contract' });
+    await expect(contract).toContainText('Compared just now');
+    await expect(contract.getByRole('button', { name: 'Show the contract to the agent' })).toHaveCount(0);
+
+    // The task rewrites the file; a press compares again, without leaving the view.
+    const folder = await app.folderOf(app.taskId());
+    writeIn(folder, 'docs/openapi.json', JSON.stringify(description(true)));
+    await contract.getByRole('button', { name: 'Compare again' }).click();
+    await expect(contract.getByRole('heading', { level: 2 })).toHaveText('2 breaking, 1 safe against main');
+    // Each change says what changed in the field, and why that matters to a client written against the base.
+    await expect(contract.getByRole('listitem')).toHaveText([
+      'POST /ordersThe body now needs countbody · count: — → requiredA client written against the base does not send it, so its requests no longer meet the contract.',
+      'POST /ordersThe 201 answer no longer has total201 · total: number → —A client that reads it finds nothing there now.',
+      'GET /giftsIt is newOnly more is offered: a client written against the base works as before.',
+    ]);
+    await expect(contract.locator('.api-delta')).toHaveText(['body · count: — → required', '201 · total: number → —']);
+    // What the task left as it was is named too.
+    await expect(contract).toContainText('2 as in main: GET /health, GET /orders/{id}');
+
+    // The whole contract goes to the agent with the next message.
+    await contract.getByRole('button', { name: 'Show the contract to the agent' }).click();
+    await expect(contract).toContainText('It goes along with your next message.');
+    const card = app.conversation.getByRole('region', {
+      name: 'From the preview: The contract against main: 2 breaking, 1 safe',
+    });
+    await expect(card).toContainText('- POST /orders: The body now needs count (body · count: — → required)');
+    await expect(card).toContainText('A client that reads it finds nothing there now.');
+
+    // An operation's own changes go from its request, each with its field-level change.
+    await contract.getByRole('button', { name: 'POST /orders' }).first().click();
+    const request = view.getByRole('region', { name: 'Request' });
+    await expect(request.locator('.api-delta')).toHaveText(['body · count: — → required', '201 · total: number → —']);
+    await request.getByRole('button', { name: 'Show these changes to the agent' }).click();
+    await expect(request).toContainText('It goes along with your next message.');
+    const own = app.conversation.getByRole('region', {
+      name: 'From the preview: What the task changed in POST /orders',
+    });
+    await expect(own).toContainText('- The 201 answer no longer has total (201 · total: number → —)');
+    await expect(own).not.toContainText('gifts');
+  });
+
+  test('API-39 a request sent many times says its p50 and p95, and sent to the base too it says what the base took and where the answers part', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    const request = view.getByRole('region', { name: 'Request' });
+    const answer = request.getByRole('region', { name: 'Answer' });
+    const speed = answer.getByRole('region', { name: 'Speed' });
+
+    // With no base there is no button for it; sent many times, the answer has its p50 and p95.
+    await anyRequest(view, '/slow');
+    await request.getByLabel('How many times to send').selectOption({ label: '5 times' });
+    await request.getByRole('button', { name: 'Send 5 times' }).click();
+    await expect(speed).toContainText(/p50 [\d.]+ ms · p95 [\d.]+ ms over 5/);
+    await expect(speed.getByRole('button', { name: 'Send to the base too' })).toHaveCount(0);
+
+    await view.getByRole('button', { name: 'Set up' }).click();
+    const setup = view.getByRole('form', { name: 'How the API is read' });
+    await setup.getByLabel('A service that runs the base branch').fill(base.address);
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await expect(setup).toHaveCount(0);
+    await expect(speed).toContainText(`Sends the same request 5 times to ${base.address}, where the base runs`);
+    base.asked.length = 0;
+    await speed.getByRole('button', { name: 'Send to the base too' }).click();
+    await expect(speed).toContainText(/was \d+ ms on the base \(p50 of 5\)/);
+    await expect(speed.locator('.api-run-change')).toContainText('faster');
+    await expect(speed).toContainText('The answer is the same as the base’s.');
+    expect(base.asked.filter((one) => one === 'GET /slow')).toHaveLength(5);
+
+    // An answer that differs from the base's is said field by field.
+    await anyRequest(view, '/report');
+    await request.getByLabel('How many times to send').selectOption({ label: 'once' });
+    await request.getByRole('button', { name: 'Send', exact: true }).click();
+    await speed.getByRole('button', { name: 'Send to the base too' }).click();
+    await expect(
+      speed.getByRole('list', { name: 'Where the answer differs from the base’s' }).getByRole('listitem'),
+    ).toHaveText(['rows[0].sum40 in the base, 41 in the task']);
+    await expect(speed).toContainText('Each was sent once here');
+    await expect(speed.getByRole('button', { name: 'Send to the base again' })).toBeVisible();
+
+    // A request that changes data says so before it goes to the base.
+    await view.getByRole('navigation', { name: 'What the API offers' }).getByRole('button', { name: 'All 4' }).click();
+    await view.getByRole('navigation', { name: 'What the API offers' }).getByRole('button', { name: /POST/ }).click();
+    await request.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(speed).toContainText('It changes data: the base’s data changes too.');
+  });
+
+  test('API-40 a run of a set is said in short, a field that differs is left out with a press, and the set’s check in "Done when" is shown and run', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    await view.getByRole('button', { name: 'Set up' }).click();
+    const setup = view.getByRole('form', { name: 'How the API is read' });
+    await setup.getByLabel('A service that runs the base branch').fill(base.address);
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await expect(setup).toHaveCount(0);
+    await anyRequest(view, '/health');
+    await addToSet(view, 'Shop');
+    await anyRequest(view, '/report');
+    await addToSet(view, 'Shop');
+    await anyRequest(view, '/slow');
+    await addToSet(view, 'Shop');
+    await view.getByRole('region', { name: 'Request' }).getByRole('button', { name: 'Open the set' }).click();
+    const sets = view.getByRole('region', { name: 'Sets of requests' });
+
+    await sets.getByLabel('Rounds').selectOption({ label: '3 rounds' });
+    await sets.getByRole('button', { name: 'Compare with the base' }).click();
+    const went = sets.getByRole('region', { name: 'How the set went' });
+    const tile = (label: string) =>
+      went.locator('.api-tile').filter({ has: app.page.getByRole('term').filter({ hasText: label }) });
+    await expect(tile('Answered')).toHaveText(/Answered3 of 32xx in every round/);
+    await expect(tile('Slowest p95')).toContainText('GET /slow');
+    await expect(tile('Against the base')).toContainText(/\d faster/);
+    await expect(tile('Answers')).toHaveText('Answers1 differsrows[0].sum in GET /report');
+
+    // The field that differs is left out with a press, from the next run on.
+    const differ = went.getByRole('list', { name: 'Where the answers to GET /report differ' });
+    await differ.getByRole('button', { name: 'Leave rows[].sum out of the comparison' }).click();
+    await expect(sets.getByLabel('Fields left out of the comparison')).toHaveValue('rows[].sum');
+    await expect(differ).toContainText('left out from the next run');
+    await sets.getByRole('button', { name: 'Compare with the base' }).click();
+    await expect(tile('Answers')).toHaveText('Answersall the same3 of 3');
+
+    // Kept as a check of "Done when", the set says so, and runs it on a press.
+    await expect(sets.getByRole('region', { name: 'In “Done when”' })).toHaveCount(0);
+    await sets.getByText('Keep it true: a check in “Done when”').click();
+    await sets.getByRole('button', { name: 'Add to “Done when”' }).click();
+    const kept = sets.getByRole('region', { name: 'In “Done when”' });
+    await expect(kept).toContainText('requests "Shop": answers as the base');
+    await expect(kept).toContainText('It has not run yet.');
+    await kept.getByRole('button', { name: 'Run the check now' }).click();
+    await expect(kept).toContainText('It passed in the last run.', { timeout: 20_000 });
+  });
+
+  test('API-41 a service that says its own time in Server-Timing has it shown under the answer as it said it', async ({
+    app,
+    project,
+  }) => {
+    const view = await openApi(app, (await project()).dir);
+    await view.getByLabel('Address of the service').fill(task.address);
+    await view.getByLabel('Address of the service').press('Enter');
+    const request = view.getByRole('region', { name: 'Request' });
+    const answer = request.getByRole('region', { name: 'Answer' });
+    await anyRequest(view, '/health');
+    await request.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(answer.locator('.tag').first()).toHaveText('200 OK');
+    await expect(answer.getByRole('region', { name: 'Where the time went, as the service said' })).toHaveCount(0);
+
+    await anyRequest(view, '/timed');
+    await request.getByRole('button', { name: 'Send', exact: true }).click();
+    const said = answer.getByRole('region', { name: 'Where the time went, as the service said' });
+    await expect(said).toContainText('as the service said in its Server-Timing header');
+    await expect(said.getByRole('listitem')).toHaveText(['Databasedb13 ms', 'app3.1 ms']);
+  });
+
   test('the profile of a request is set against the same request at the base: which functions became cheaper, which dearer, which are gone', async ({
     app,
     project,
@@ -1298,9 +1484,9 @@ test.describe('The API of a task', () => {
       await view.getByRole('button', { name: '2 breaking, 1 safe' }).click();
       const contract = view.getByRole('region', { name: 'What the task changes in the contract' });
       await expect(contract.getByRole('listitem')).toHaveText([
-        'input NewOrderIt now needs count',
-        'type Ordertotal is gone',
-        'query giftsIt is new',
+        /^input NewOrderIt now needs count/,
+        /^type Ordertotal is gone/,
+        /^query giftsIt is new/,
       ]);
       // What gives or takes a type that changed is marked, and says which type it was.
       const scope = list.getByRole('group', { name: 'Which operations to list' });
@@ -1316,8 +1502,8 @@ test.describe('The API of a task', () => {
       await expect(request.getByRole('heading')).toHaveText('querygifts');
       await list.getByRole('button', { name: /placeOrder/ }).click();
       await expect(request.getByRole('list', { name: 'What the task changed here' }).getByRole('listitem')).toHaveText([
-        'Breaks clientsinput NewOrderIt now needs count',
-        'Breaks clientstype Ordertotal is gone',
+        /^Breaks clientsinput NewOrderIt now needs count/,
+        /^Breaks clientstype Ordertotal is gone/,
       ]);
     } finally {
       await Promise.all([shop, before].map((one) => new Promise((resolve) => one.server.close(resolve))));
@@ -1426,10 +1612,10 @@ test.describe('The API of a task', () => {
       await view.getByRole('button', { name: '1 breaking, 1 to check, 2 safe' }).click();
       const contract = view.getByRole('region', { name: 'What the task changes in the contract' });
       await expect(contract.getByRole('listitem')).toHaveText([
-        'message shop.Ordertotal is gone',
-        'enum shop.StateIt can now be SENT',
-        'shop.Orders/CancelOrderIt is new',
-        'message shop.NewOrdercount is new',
+        /^message shop.Ordertotal is gone/,
+        /^enum shop.StateIt can now be SENT/,
+        /^shop.Orders\/CancelOrderIt is new/,
+        /^message shop.NewOrdercount is new/,
       ]);
       // What takes or gives a message that changed is marked, and says which message it was.
       const scope = list.getByRole('group', { name: 'Which operations to list' });
@@ -1446,9 +1632,9 @@ test.describe('The API of a task', () => {
       await expect(request.getByRole('heading')).toHaveText('unaryshop.Orders/CancelOrder');
       await list.getByRole('button', { name: /PlaceOrder/ }).click();
       await expect(request.getByRole('list', { name: 'What the task changed here' }).getByRole('listitem')).toHaveText([
-        'Breaks clientsmessage shop.Ordertotal is gone',
-        'Worth a lookenum shop.StateIt can now be SENT',
-        'Safemessage shop.NewOrdercount is new',
+        /^Breaks clientsmessage shop.Ordertotal is gone/,
+        /^Worth a lookenum shop.StateIt can now be SENT/,
+        /^Safemessage shop.NewOrdercount is new/,
       ]);
     } finally {
       for (const one of [shop, before]) one.child.kill();
