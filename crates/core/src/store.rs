@@ -809,6 +809,15 @@ impl Store {
         Ok(conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0)).optional()?)
     }
 
+    /// Every kept value whose key matches a pattern of SQL's `LIKE` (`%` for any run of
+    /// characters), with its key, in the order of the keys.
+    pub fn settings_like(&self, pattern: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut statement = conn.prepare("SELECT key, value FROM settings WHERE key LIKE ?1 ORDER BY key")?;
+        let rows = statement.query_map([pattern], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Keeps a value; `None` forgets it.
     pub fn set_setting(&self, key: &str, value: Option<&str>) -> Result<()> {
         let conn = self.conn.lock().unwrap();

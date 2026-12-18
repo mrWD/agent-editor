@@ -27,6 +27,9 @@
 //!   when the block's name has the word "test" in it and the edit was made, the answer also ends with a line
 //!   "PROVED BY: …", naming the test that shows the block works;
 //! - a prompt that starts with "Explain" is a question, even when it has the word "changed" in it;
+//! - if the prompt says "use up your limit": the answer says the limit is hit, and the note on the
+//!   context carries the note Claude's agent leaves about its limits, refused for the next hour;
+//!   "come close to your limit" gives the note of a window 84% used, with a warning;
 //! - `session/cancel` stops the turn with the stop reason `cancelled`;
 //! - every turn ends with a note on how much of the context is used. It costs nothing.
 //!
@@ -888,7 +891,29 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
         }
     });
 
-    let mut answer = if !pictures.is_empty() || !given.is_empty() {
+    // A prompt that asks the agent to use up its limit, or to come close to it, gets the note
+    // Claude's agent leaves about its limits: refused for the next hour, or most of this week's
+    // Opus limit used. The moment it resets is in seconds, as Claude gives it.
+    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let used_up = asked.contains("use up your limit");
+    let limit = if used_up {
+        Some(
+            json!({ "status": "rejected", "rateLimitType": "five_hour", "utilization": 1.0, "resetsAt": seconds + 3600 }),
+        )
+    } else if asked.contains("come close to your limit") {
+        Some(json!({
+            "status": "allowed_warning",
+            "rateLimitType": "seven_day_opus",
+            "utilization": 0.84,
+            "resetsAt": seconds + 3 * 86_400
+        }))
+    } else {
+        None
+    };
+
+    let mut answer = if used_up {
+        "You have hit your limit. It resets in an hour. Nothing was changed.".to_string()
+    } else if !pictures.is_empty() || !given.is_empty() {
         let mut said = Vec::new();
         if !pictures.is_empty() {
             let what =
@@ -975,15 +1000,16 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
             (s.used, s.cost)
         })
     };
-    agent.update(
-        &session,
-        json!({
-            "sessionUpdate": "usage_update",
-            "used": used,
-            "size": 200_000,
-            "cost": { "amount": cost, "currency": "USD" }
-        }),
-    );
+    let mut usage = json!({
+        "sessionUpdate": "usage_update",
+        "used": used,
+        "size": 200_000,
+        "cost": { "amount": cost, "currency": "USD" }
+    });
+    if let Some(limit) = limit {
+        usage["_meta"] = json!({ "_claude/rateLimit": limit });
+    }
+    agent.update(&session, usage);
 
     agent.respond(id, json!({ "stopReason": "end_turn" }));
 }

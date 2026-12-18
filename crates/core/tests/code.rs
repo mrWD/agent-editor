@@ -206,6 +206,34 @@ async fn search_finds_files_text_and_things_said() {
     assert_eq!(yours["hits"][0]["who"], "you");
 }
 
+#[tokio::test]
+async fn a_look_at_a_file_for_the_search_credits_nobody_with_its_lines() {
+    let sandbox = Sandbox::new("peek");
+    let state = AppState::new(sandbox.manager());
+    let manager = &state.manager;
+    let project = manager.add_project(&git_project(&sandbox).to_string_lossy(), None).unwrap();
+    let id = quiet_task(&state, &project.id, "What does the limiter do?").await;
+    let cwd = manager.cwd(&id).unwrap().to_string_lossy().into_owned();
+
+    // A line written outside the editor. The preview of the search sees it, and nobody is credited with it.
+    let mine = format!("// mine\n{}", read(&cwd, DEMO));
+    std::fs::write(Path::new(&cwd).join(DEMO), &mine).unwrap();
+    let peeked = dispatch(&state, "files.peek", &json!({ "taskId": id, "path": DEMO })).await.unwrap();
+    assert_eq!(peeked["file"]["text"], mine.as_str());
+    assert_eq!(peeked["file"]["path"], DEMO);
+    assert!(peeked.get("review").is_none());
+    let listed = dispatch(&state, "review.list", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!(listed["files"], json!([]));
+
+    // Opening the file is another matter: then the line is the user's.
+    let opened = dispatch(&state, "files.read", &json!({ "taskId": id, "path": DEMO })).await.unwrap();
+    assert_eq!(opened["review"]["runs"], json!([{ "from": 1, "to": 1, "who": "you" }]));
+
+    // What cannot be shown says why, as opening it would.
+    let missing = dispatch(&state, "files.peek", &json!({ "taskId": id, "path": "no/such.ts" })).await.unwrap_err();
+    assert!(missing.to_string().contains("no/such.ts"), "{missing}");
+}
+
 /// Starts a task that asks for nothing and waits until its first turn is over.
 async fn quiet_task(state: &AppState, project_id: &str, text: &str) -> String {
     let mut events = state.manager.subscribe();

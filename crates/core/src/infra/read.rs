@@ -591,7 +591,7 @@ fn documents(text: &str) -> Vec<Value> {
         .collect()
 }
 
-fn first_document(text: &str) -> Value {
+pub(crate) fn first_document(text: &str) -> Value {
     documents(text).into_iter().next().unwrap_or(Value::Null)
 }
 
@@ -1455,7 +1455,7 @@ fn jobs_steps(before: &BTreeMap<String, Value>, after: &BTreeMap<String, Value>,
 }
 
 /// The top-level words of a GitLab pipeline that are not jobs.
-const GITLAB_WORDS: [&str; 13] = [
+pub(crate) const GITLAB_WORDS: [&str; 13] = [
     "stages",
     "variables",
     "include",

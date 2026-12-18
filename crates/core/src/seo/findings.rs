@@ -15,6 +15,7 @@
 
 use super::dom::Dom;
 use super::fetch::{Asked, Asker, Whose};
+use super::lookup::Sought;
 use super::page::{At, Directives, Facts, Said};
 use serde::Serialize;
 use serde_json::Value;
@@ -66,8 +67,12 @@ pub struct Finding {
     /// The element the finding is about, or, when something is missing, the one it would be written in.
     #[serde(skip)]
     pub at: Option<At>,
-    /// Where it was written, once that was looked for (see `source`).
+    /// Where it was written, once that was looked for (see `source`, and `lookup` for the third way).
     pub place: Option<Place>,
+    /// Where the text it is about stands in the task's files, when it was looked for there: the
+    /// place when it stands on one line, and every line it stands on when it stands on several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sought: Option<Sought>,
     /// "new" or "before", once the page was compared with the base.
     pub against: Option<&'static str>,
     /// Whether `at` is where the missing thing would be written, not the thing.
@@ -85,6 +90,7 @@ impl Finding {
             element: None,
             at: None,
             place: None,
+            sought: None,
             against: None,
             near: false,
         }
@@ -99,7 +105,7 @@ impl Finding {
     }
 
     /// The finding is about this element.
-    fn on(mut self, at: &At) -> Finding {
+    pub(super) fn on(mut self, at: &At) -> Finding {
         self.element = Some(at.written.clone());
         self.at = Some(at.clone());
         self

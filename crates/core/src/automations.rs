@@ -3,14 +3,15 @@
 //! An automation is "when this happens, do that", for all projects or some:
 //! - when a request is merged: clean up after the task;
 //! - when a request is opened: run the task's checks;
-//! - every day at a time: start a task with an agent and a text;
+//! - every day, or every weekday, at a time: start a task with an agent and a text;
 //! - when a new issue has a label: start a task from that issue.
 //!
 //! Two are built in and can only be turned on and off; the rest are the
 //! user's. Every run that starts an agent shows up as a normal task, so
-//! nothing an automation does is hidden. An automation never does what the
-//! user could not do by hand, and the one that deletes things holds back
-//! when there is work that would be lost.
+//! nothing an automation does is hidden, and each run is written down with
+//! what came of it. An automation never does what the user could not do by
+//! hand, and the one that deletes things holds back when there is work that
+//! would be lost.
 
 use crate::gitops;
 use crate::tasks::{Manager, now_ms};
@@ -31,6 +32,8 @@ pub enum When {
     RequestOpened,
     /// Every day at this time of the user's clock, as "HH:MM".
     Daily { at: String },
+    /// Monday to Friday at this time of the user's clock, as "HH:MM".
+    Weekdays { at: String },
     /// A new open issue of a project carries this label.
     IssueLabeled { label: String },
 }
@@ -49,6 +52,57 @@ pub enum Then {
         agent_id: String,
         text: String,
     },
+}
+
+/// What came of one run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    /// It did what it is for.
+    Done,
+    /// It waited on purpose: files were not committed, or the processor was too busy.
+    HeldBack,
+    /// Some or all of it could not be done; the note says what.
+    Failed,
+}
+
+/// One run of an automation, as it is written down.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    pub at: u64,
+    pub outcome: Outcome,
+    /// What came of it, in words.
+    pub note: String,
+    /// The tasks it started or acted on.
+    #[serde(default)]
+    pub tasks: Vec<String>,
+    /// True when the user ran it with "Run now", not its time or an event.
+    #[serde(default)]
+    pub by_hand: bool,
+}
+
+impl Run {
+    fn new(outcome: Outcome, note: impl Into<String>, tasks: Vec<String>) -> Self {
+        Run { at: 0, outcome, note: note.into(), tasks, by_hand: false }
+    }
+}
+
+/// How long every run is kept for, and how many of the newest are kept of any age, at most.
+const RUNS_WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+const RUNS_KEPT_OLDER: usize = 10;
+pub const RUNS_KEPT_MAX: usize = 200;
+
+/// Keeps what the list of runs (newest first) can still tell: every run of the last seven days and
+/// the ten newest of any age, never more than 200.
+fn keep_runs(runs: &mut Vec<Run>, now: u64) {
+    let week_ago = now.saturating_sub(RUNS_WEEK_MS);
+    let mut index = 0;
+    runs.retain(|run| {
+        index += 1;
+        index <= RUNS_KEPT_OLDER || run.at >= week_ago
+    });
+    runs.truncate(RUNS_KEPT_MAX);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,6 +132,9 @@ pub struct Automation {
     /// For "new issue with a label": the issues it has already seen, so each starts one task.
     #[serde(default)]
     pub seen: Vec<String>,
+    /// What it did, newest first: every run of the last seven days, and the ten newest of any age.
+    #[serde(default)]
+    pub runs: Vec<Run>,
 }
 
 const KEY: &str = "automations";
@@ -101,6 +158,7 @@ fn built_in() -> Vec<Automation> {
         runs_that_day: 0,
         ran_on_day: None,
         seen: vec![],
+        runs: vec![],
     };
     vec![
         make("clean-up", "Archive the task and delete its working copy and branch", When::Merged, Then::CleanUp),
@@ -113,6 +171,35 @@ fn minutes_of(at: &str) -> Option<i64> {
     let (hours, minutes) = at.split_once(':')?;
     let (hours, minutes) = (hours.trim().parse::<i64>().ok()?, minutes.trim().parse::<i64>().ok()?);
     ((0..24).contains(&hours) && (0..60).contains(&minutes)).then_some(hours * 60 + minutes)
+}
+
+/// Whether a day, counted in days since 1970, is Monday to Friday. The 1st of January 1970 was a Thursday.
+fn is_weekday(day: i64) -> bool {
+    (day + 3).rem_euclid(7) < 5
+}
+
+/// When an automation that goes by the clock runs next, in milliseconds since 1970: at its time on
+/// the next day it runs on, or `now` when its time has passed today and it has not run yet (the
+/// next look starts it). `None` for one that is off and for one that waits for something to happen.
+pub fn next_run(one: &Automation, utc_offset_minutes: i64, now: u64) -> Option<u64> {
+    let (at, weekdays) = match &one.when {
+        When::Daily { at } => (at, false),
+        When::Weekdays { at } => (at, true),
+        _ => return None,
+    };
+    let due = minutes_of(at).filter(|_| one.on)?;
+    let local = (now / 60_000) as i64 + utc_offset_minutes;
+    let (minute, today) = (local.rem_euclid(24 * 60), local.div_euclid(24 * 60));
+    for day in today..today + 8 {
+        if (weekdays && !is_weekday(day)) || one.ran_on_day == Some(day) {
+            continue;
+        }
+        if day == today && minute >= due {
+            return Some(now);
+        }
+        return u64::try_from((day * 24 * 60 + due - utc_offset_minutes) * 60_000).ok();
+    }
+    None
 }
 
 impl Manager {
@@ -169,7 +256,7 @@ impl Manager {
             bail!("Give the automation a name");
         }
         match &when {
-            When::Daily { at } if minutes_of(at).is_none() => {
+            When::Daily { at } | When::Weekdays { at } if minutes_of(at).is_none() => {
                 bail!("Give the time as hours and minutes, such as 03:00")
             }
             When::IssueLabeled { label } if label.trim().is_empty() => bail!("Give the label to look for"),
@@ -184,7 +271,7 @@ impl Manager {
             }
         }
         match (&when, &then) {
-            (When::Daily { .. } | When::IssueLabeled { .. }, Then::StartTask { .. }) => {}
+            (When::Daily { .. } | When::Weekdays { .. } | When::IssueLabeled { .. }, Then::StartTask { .. }) => {}
             (When::Merged, Then::CleanUp) | (When::RequestOpened | When::Merged, Then::RunChecks { .. }) => {}
             _ => bail!("These two do not go together: nothing here tells which task is meant"),
         }
@@ -218,6 +305,7 @@ impl Manager {
                     runs_that_day: 0,
                     ran_on_day: None,
                     seen,
+                    runs: vec![],
                 });
                 id
             }
@@ -245,16 +333,34 @@ impl Manager {
         self.store().set_setting(CLOCK_KEY, Some(&utc_offset_minutes.to_string()))
     }
 
+    /// The user's clock, as minutes ahead of UTC; 0 until the interface has told it.
+    fn utc_offset(&self) -> i64 {
+        self.store().setting(CLOCK_KEY).ok().flatten().and_then(|text| text.parse::<i64>().ok()).unwrap_or(0)
+    }
+
     /// The minute of the user's day and the user's day number, for a moment.
     fn clock(&self, at_ms: u64) -> (i64, i64) {
-        let offset =
-            self.store().setting(CLOCK_KEY).ok().flatten().and_then(|text| text.parse::<i64>().ok()).unwrap_or(0);
-        let local_minutes = (at_ms / 60_000) as i64 + offset;
+        let local_minutes = (at_ms / 60_000) as i64 + self.utc_offset();
         (local_minutes.rem_euclid(24 * 60), local_minutes.div_euclid(24 * 60))
     }
 
+    /// Every automation as the interface shows it: with `nextRun`, when one that goes by the clock
+    /// runs next (see [`next_run`]).
+    pub fn automations_listed(&self, now: u64) -> Vec<serde_json::Value> {
+        let offset = self.utc_offset();
+        self.automations()
+            .into_iter()
+            .map(|one| {
+                let next = next_run(&one, offset, now);
+                let mut value = serde_json::to_value(&one).unwrap_or_default();
+                value["nextRun"] = json!(next);
+                value
+            })
+            .collect()
+    }
+
     /// Writes down that an automation ran, with what came of it.
-    fn note_run(&self, id: &str, note: &str, change: impl FnOnce(&mut Automation)) {
+    fn note_run(&self, id: &str, mut run: Run, change: impl FnOnce(&mut Automation)) {
         let mut all = self.automations();
         let now = now_ms();
         let (_, today) = self.clock(now);
@@ -262,7 +368,10 @@ impl Manager {
             let same_day = one.last_run.is_some_and(|at| self.clock(at).1 == today);
             one.runs_that_day = if same_day { one.runs_that_day + 1 } else { 1 };
             one.last_run = Some(now);
-            one.last_note = Some(note.to_string());
+            one.last_note = Some(run.note.clone());
+            run.at = now;
+            one.runs.insert(0, run);
+            keep_runs(&mut one.runs, now);
             change(one);
         }
         if let Err(error) = self.save_automations(&all) {
@@ -292,11 +401,12 @@ impl Manager {
                     let dirty = gitops::changes(root).map(|files| files.len()).unwrap_or(0);
                     if dirty > 0 {
                         let note = format!("Held back for “{}”: {dirty} files are not committed", task.title);
-                        self.note_run(&one.id, &note, |_| {});
+                        self.note_run(&one.id, Run::new(Outcome::HeldBack, note, vec![task_id.into()]), |_| {});
                         self.emit(task_id, json!({ "type": "tracker", "text": format!("Not cleaned up by itself: {dirty} files are not committed"), "failed": true }));
                         continue;
                     }
-                    self.note_run(&one.id, &format!("Cleaned up “{}”", task.title), |_| {});
+                    let note = format!("Cleaned up “{}”", task.title);
+                    self.note_run(&one.id, Run::new(Outcome::Done, note, vec![task_id.into()]), |_| {});
                     clean.push(task_id.to_string());
                 }
                 Then::RunChecks { which } => {
@@ -304,14 +414,16 @@ impl Manager {
                     // Over the user's limit on the processor nothing new is started: the checks wait for the load to fall.
                     if self.load_defers_checks(task_id, only, &one.name) {
                         let note = format!("The checks of “{}” wait for the processor to be less busy", task.title);
-                        self.note_run(&one.id, &note, |_| {});
+                        self.note_run(&one.id, Run::new(Outcome::HeldBack, note, vec![task_id.into()]), |_| {});
                         continue;
                     }
-                    let note = match self.checks_run(task_id, only) {
-                        Ok(()) => format!("Started the checks of “{}”", task.title),
-                        Err(error) => format!("Could not start the checks of “{}”: {error:#}", task.title),
+                    let (outcome, note) = match self.checks_run(task_id, only) {
+                        Ok(()) => (Outcome::Done, format!("Started the checks of “{}”", task.title)),
+                        Err(error) => {
+                            (Outcome::Failed, format!("Could not start the checks of “{}”: {error:#}", task.title))
+                        }
                     };
-                    self.note_run(&one.id, &note, |_| {});
+                    self.note_run(&one.id, Run::new(outcome, note, vec![task_id.into()]), |_| {});
                 }
                 Then::StartTask { .. } => {}
             }
@@ -337,32 +449,21 @@ impl Manager {
                 .filter(|project| Self::is_for(&one, &project.id))
                 .collect();
             match &one.when {
-                When::Daily { at } => {
+                When::Daily { at } | When::Weekdays { at } => {
                     let Some(due) = minutes_of(at) else { continue };
                     // Once a day, at or after its time: a core that was off at 03:00 runs it when it is next on that day.
                     if minute < due || one.ran_on_day == Some(day) {
+                        continue;
+                    }
+                    if matches!(one.when, When::Weekdays { .. }) && !is_weekday(day) {
                         continue;
                     }
                     // Over the user's limit on the processor it waits: it is due at the next look as well.
                     if self.load_holds_new(&one.name) {
                         continue;
                     }
-                    let mut started = Vec::new();
-                    for project in &projects {
-                        match self.create(&project.id, agent_id, text).await {
-                            Ok(task) => {
-                                self.started_by_itself(&task.row.id);
-                                started.push(format!("“{}” in {}", task.row.title, project.name))
-                            }
-                            Err(error) => started.push(format!("could not start in {}: {error:#}", project.name)),
-                        }
-                    }
-                    let note = if started.is_empty() {
-                        "No project to run in".to_string()
-                    } else {
-                        format!("Started {}", started.join(", "))
-                    };
-                    self.note_run(&one.id, &note, |one| one.ran_on_day = Some(day));
+                    let run = self.start_by_clock(agent_id, text, &projects, false).await;
+                    self.note_run(&one.id, run, |one| one.ran_on_day = Some(day));
                 }
                 When::IssueLabeled { label } => {
                     // Not looked at while nothing new is started: an issue that is new now is new at the next look.
@@ -374,7 +475,7 @@ impl Manager {
                     let mut seen: HashSet<String> = one.seen.iter().cloned().collect();
                     // "*" marks an automation that has not looked yet: what is open now is not news.
                     let first_look = seen.remove("*");
-                    let mut started = Vec::new();
+                    let (mut started, mut tasks, mut failed) = (Vec::new(), Vec::new(), false);
                     for project in &projects {
                         let manager = self.clone();
                         let id = project.id.clone();
@@ -395,16 +496,20 @@ impl Manager {
                                     // What the automation is for goes after what the issue says.
                                     let _ = self.prompt_when_idle(&task.row.id, text.clone());
                                     started.push(format!("{} in {}", issue.key, project.name));
+                                    tasks.push(task.row.id.clone());
                                 }
-                                Err(error) => started.push(format!("could not start {}: {error:#}", issue.key)),
+                                Err(error) => {
+                                    failed = true;
+                                    started.push(format!("could not start {}: {error:#}", issue.key))
+                                }
                             }
                         }
                     }
                     let seen: Vec<String> = seen.into_iter().collect();
                     if !started.is_empty() {
-                        self.note_run(&one.id, &format!("Started a task for {}", started.join(", ")), |one| {
-                            one.seen = seen
-                        });
+                        let outcome = if failed { Outcome::Failed } else { Outcome::Done };
+                        let note = format!("Started a task for {}", started.join(", "));
+                        self.note_run(&one.id, Run::new(outcome, note, tasks), |one| one.seen = seen);
                     } else if first_look || seen.len() != one.seen.len() {
                         let mut all = self.automations();
                         if let Some(kept) = all.iter_mut().find(|kept| kept.id == one.id) {
@@ -419,6 +524,60 @@ impl Manager {
         if looked {
             let _ = self.store().set_setting(ISSUES_KEY, Some(&now.to_string()));
         }
+    }
+
+    /// Starts the task of an automation that goes by the clock, in each project it is for, and says
+    /// what came of it. One the user ran by hand starts tasks of the user's; one that ran by its time
+    /// starts tasks that are held back first when the computer is too busy.
+    async fn start_by_clock(
+        self: &Arc<Self>,
+        agent_id: &str,
+        text: &str,
+        projects: &[crate::store::Project],
+        by_hand: bool,
+    ) -> Run {
+        let (mut started, mut tasks, mut failed) = (Vec::new(), Vec::new(), false);
+        for project in projects {
+            match self.create(&project.id, agent_id, text).await {
+                Ok(task) => {
+                    if !by_hand {
+                        self.started_by_itself(&task.row.id);
+                    }
+                    started.push(format!("“{}” in {}", task.row.title, project.name));
+                    tasks.push(task.row.id.clone());
+                }
+                Err(error) => {
+                    failed = true;
+                    started.push(format!("could not start in {}: {error:#}", project.name))
+                }
+            }
+        }
+        let mut run = if started.is_empty() {
+            Run::new(Outcome::Failed, "No project to run in", tasks)
+        } else {
+            let outcome = if failed { Outcome::Failed } else { Outcome::Done };
+            Run::new(outcome, format!("Started {}", started.join(", ")), tasks)
+        };
+        run.by_hand = by_hand;
+        run
+    }
+
+    /// Runs an automation that goes by the clock now, because the user asked: its task starts at
+    /// once in each project it is for, also when it is off. Its own time stays as it is: one that is
+    /// due later today still runs then.
+    pub async fn automation_run_now(self: &Arc<Self>, id: &str) -> Result<()> {
+        let Some(one) = self.automations().into_iter().find(|one| one.id == id) else { bail!("No such automation") };
+        let (When::Daily { .. } | When::Weekdays { .. }, Then::StartTask { agent_id, text }) = (&one.when, &one.then)
+        else {
+            bail!(
+                "Only an automation that starts a task by the clock can be run now: the others wait for something to happen"
+            )
+        };
+        let projects: Vec<_> =
+            self.store().projects()?.into_iter().filter(|project| Self::is_for(&one, &project.id)).collect();
+        let run = self.start_by_clock(agent_id, text, &projects, true).await;
+        self.note_run(&one.id, run, |_| {});
+        Ok(())
     }
 
     /// Finds the requests that were merged on the host, not from here, and lets
@@ -491,5 +650,82 @@ mod tests {
             json!({ "kind": "startTask", "agentId": "claude", "text": "Update the dependencies" })
         );
         assert_eq!(serde_json::to_value(When::IssueLabeled { label: "bug".into() }).unwrap()["kind"], "issueLabeled");
+        assert_eq!(
+            serde_json::to_value(When::Weekdays { at: "09:00".into() }).unwrap(),
+            json!({ "kind": "weekdays", "at": "09:00" })
+        );
+        let run = Run { at: 5, outcome: Outcome::HeldBack, note: "n".into(), tasks: vec!["t".into()], by_hand: true };
+        assert_eq!(
+            serde_json::to_value(&run).unwrap(),
+            json!({ "at": 5, "outcome": "heldBack", "note": "n", "tasks": ["t"], "byHand": true })
+        );
+        // What was written down before runs were kept still reads.
+        let old: Automation = serde_json::from_value(json!({
+            "id": "own-1", "name": "n", "on": true, "when": { "kind": "merged" }, "then": { "kind": "cleanUp" }
+        }))
+        .unwrap();
+        assert!(old.runs.is_empty());
+    }
+
+    const MINUTE: u64 = 60 * 1000;
+    const DAY: u64 = 24 * 60 * MINUTE;
+    /// Midnight UTC of the 18th of December 2026, a Friday: day 20805 since 1970.
+    const FRIDAY: u64 = 20_805 * DAY;
+
+    fn clocked(when: When, on: bool, ran_on_day: Option<i64>) -> Automation {
+        let mut one = built_in().remove(0);
+        (one.when, one.on, one.ran_on_day, one.built_in) = (when, on, ran_on_day, false);
+        one
+    }
+
+    #[test]
+    fn monday_to_friday_are_counted_from_a_thursday() {
+        let days: Vec<bool> = (0..7).map(is_weekday).collect();
+        // 1970 began on a Thursday: Thursday, Friday, then the weekend, then Monday to Wednesday.
+        assert_eq!(days, [true, true, false, false, true, true, true]);
+        assert!(is_weekday(20_805), "18.12.2026 is a Friday");
+        assert!(!is_weekday(20_806) && !is_weekday(20_807));
+        assert!(is_weekday(-3), "29.12.1969 was a Monday");
+    }
+
+    #[test]
+    fn the_next_run_is_its_time_on_the_next_day_it_runs_on() {
+        let daily = |ran| clocked(When::Daily { at: "03:00".into() }, true, ran);
+        let today = (FRIDAY / DAY) as i64;
+        // Before its time: today at its time. After it, not run yet: now, the next look starts it.
+        assert_eq!(next_run(&daily(None), 0, FRIDAY + 120 * MINUTE), Some(FRIDAY + 180 * MINUTE));
+        assert_eq!(next_run(&daily(None), 0, FRIDAY + 300 * MINUTE), Some(FRIDAY + 300 * MINUTE));
+        // Run today: tomorrow, a Saturday, at its time.
+        assert_eq!(next_run(&daily(Some(today)), 0, FRIDAY + 300 * MINUTE), Some(FRIDAY + DAY + 180 * MINUTE));
+        // On a clock two hours ahead of UTC, 03:00 is 01:00 UTC.
+        assert_eq!(next_run(&daily(None), 120, FRIDAY), Some(FRIDAY + 60 * MINUTE));
+
+        let weekdays = |ran| clocked(When::Weekdays { at: "09:30".into() }, true, ran);
+        // Friday, run: Monday. Saturday and Sunday: Monday.
+        assert_eq!(next_run(&weekdays(Some(today)), 0, FRIDAY + 600 * MINUTE), Some(FRIDAY + 3 * DAY + 570 * MINUTE));
+        assert_eq!(next_run(&weekdays(None), 0, FRIDAY + DAY + 600 * MINUTE), Some(FRIDAY + 3 * DAY + 570 * MINUTE));
+        assert_eq!(next_run(&weekdays(None), 0, FRIDAY + 2 * DAY), Some(FRIDAY + 3 * DAY + 570 * MINUTE));
+
+        // Off, or waiting for something to happen: no time.
+        assert_eq!(next_run(&clocked(When::Daily { at: "03:00".into() }, false, None), 0, FRIDAY), None);
+        assert_eq!(next_run(&clocked(When::Merged, true, None), 0, FRIDAY), None);
+        assert_eq!(next_run(&clocked(When::IssueLabeled { label: "bug".into() }, true, None), 0, FRIDAY), None);
+    }
+
+    #[test]
+    fn the_runs_of_the_last_week_are_kept_and_ten_older_ones() {
+        let run = |at| Run { at, ..Run::new(Outcome::Done, "", vec![]) };
+        let now = FRIDAY;
+        // Five of this week, then twenty-five older ones, newest first.
+        let mut runs: Vec<Run> =
+            (0..5).map(|n| run(now - n * DAY)).chain((0..25).map(|n| run(now - 8 * DAY - n * DAY))).collect();
+        keep_runs(&mut runs, now);
+        assert_eq!(runs.len(), 10);
+        assert_eq!(runs[9].at, now - 12 * DAY);
+        // A busy week is kept whole, up to two hundred runs.
+        let mut busy: Vec<Run> = (0..250).map(|n| run(now - n * MINUTE)).collect();
+        keep_runs(&mut busy, now);
+        assert_eq!(busy.len(), RUNS_KEPT_MAX);
+        assert_eq!(busy[0].at, now);
     }
 }

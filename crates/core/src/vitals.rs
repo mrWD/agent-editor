@@ -47,7 +47,7 @@ use chrome::{Chrome, Failed};
 use numbers::{Element, Metric, Shift, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -96,6 +96,21 @@ pub struct Request {
     pub bytes: u64,
     pub status: u16,
     pub failed: bool,
+    /// When it was asked for, and when the last of its answer came, by the page's own clock (see
+    /// [`Loaded::time_requests`]). `None` when the page did not name it: a request of a frame
+    /// inside the page, or one that was sent on to another address.
+    pub start: Option<f64>,
+    pub end: Option<f64>,
+}
+
+/// When the page says one of its requests went and came back: in milliseconds since the page
+/// was asked for, the clock all the other times of a load are counted by.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Timing {
+    pub url: String,
+    pub start: f64,
+    pub end: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize, Serialize)]
@@ -168,6 +183,9 @@ pub struct Loaded {
     /// The addresses of what the browser waited for before it drew anything.
     pub blocking: Vec<String>,
     pub requests: Vec<Request>,
+    /// When the page's requests went and came back, as the page noted them. Given to the
+    /// requests by [`Loaded::time_requests`].
+    pub timings: Vec<Timing>,
 }
 
 impl Loaded {
@@ -179,6 +197,25 @@ impl Loaded {
             Metric::Lcp => self.largest.as_ref().map(|largest| largest.time),
             Metric::Cls => Some(numbers::layout_shift(&self.shifts)),
             Metric::Tbt => self.first_paint.map(|first| numbers::blocking_time(&self.tasks, first, self.now)),
+        }
+    }
+
+    /// Gives each request the times the page noted for it. The browser tells what was asked for
+    /// and what came back, the page when: the two are put together by the address, each time
+    /// given once, in the order both were made. The page names an address up to 600 characters,
+    /// and without what follows a "#".
+    pub fn time_requests(&mut self) {
+        let key = |url: &str| url.split('#').next().unwrap_or(url).chars().take(600).collect::<String>();
+        let mut noted: HashMap<String, std::collections::VecDeque<Timing>> = HashMap::new();
+        for timing in std::mem::take(&mut self.timings) {
+            noted.entry(key(&timing.url)).or_default().push_back(timing);
+        }
+        for request in &mut self.requests {
+            if let Some(timing) = noted.get_mut(&key(&request.url)).and_then(|times| times.pop_front()) {
+                let start = timing.start.max(0.0);
+                // A request that failed may have no end the page could name: it ends where it began.
+                (request.start, request.end) = (Some(start), Some(timing.end.max(start)));
+            }
         }
     }
 }
@@ -282,6 +319,75 @@ fn weight(loaded: &Loaded) -> Value {
 
 /// How many of the longest tasks of a load are listed.
 const MOST_TASKS: usize = 5;
+/// How many requests the line of a load names, the earliest first. The rest are counted.
+const MOST_ON_LINE: usize = 300;
+
+/// One load on a line of time, by the page's own clock: what it asked for and when, when it was
+/// first drawn and when its largest thing was, when it moved and by how much, and when scripts
+/// held it up, with the two numbers of this load those make. With the loads of the base, each
+/// request is new with the task (no load of the base asked for it) or as before; the task and
+/// the base serve at different addresses, so a request of their own service is known by its
+/// path. `requests` leaves them out, for a load whose requests are not shown.
+fn timeline(load: &Loaded, base: &[Loaded], requests: bool) -> Value {
+    let origin = causes::origin_of(load);
+    let theirs: HashSet<String> = base
+        .iter()
+        .flat_map(|other| {
+            let origin = causes::origin_of(other);
+            other.requests.iter().map(move |request| causes::plain(&causes::shown(&request.url, &origin)).to_string())
+        })
+        .collect();
+    let mut timed: Vec<&Request> = load.requests.iter().filter(|request| requests && request.start.is_some()).collect();
+    timed.sort_by(|a, b| a.start.unwrap_or_default().total_cmp(&b.start.unwrap_or_default()));
+    let shifts: Vec<&Shift> = load.shifts.iter().filter(|shift| !shift.input).collect();
+    let largest = load.largest.as_ref().map(|largest| largest.time);
+    // The line reaches as far as the last thing on it.
+    let end = timed
+        .iter()
+        .filter_map(|request| request.end)
+        .chain(load.first_paint)
+        .chain(largest)
+        .chain(shifts.iter().map(|shift| shift.time))
+        .chain(load.tasks.iter().map(|task| task.start + task.duration))
+        .fold(0.0, f64::max);
+    let untimed = if requests { load.requests.len() - timed.len() } else { 0 };
+    let more = timed.len().saturating_sub(MOST_ON_LINE);
+    timed.truncate(MOST_ON_LINE);
+    let listed: Vec<Value> = timed
+        .iter()
+        .map(|request| {
+            let name = causes::shown(&request.url, &origin);
+            let against =
+                (!base.is_empty()).then(|| if theirs.contains(causes::plain(&name)) { "before" } else { "new" });
+            json!({
+                "name": name, "kind": request.kind, "bytes": request.bytes, "status": request.status,
+                "failed": request.failed, "against": against,
+                "start": request.start.unwrap_or_default().round(), "end": request.end.unwrap_or_default().round(),
+            })
+        })
+        .collect();
+    let moved: Vec<Value> = shifts
+        .iter()
+        .map(|shift| json!({ "time": shift.time.round(), "value": Metric::Cls.rounded(shift.value) }))
+        .collect();
+    let held: Vec<Value> = load
+        .tasks
+        .iter()
+        .map(|task| json!({ "start": task.start.round(), "duration": task.duration.round() }))
+        .collect();
+    json!({
+        "firstPaint": load.first_paint.map(f64::round),
+        "largest": largest.map(f64::round),
+        "end": end.round(),
+        "requests": listed,
+        "untimed": untimed,
+        "more": more,
+        "shifts": moved,
+        "tasks": held,
+        "blocking": load.number(Metric::Tbt).map(|value| Metric::Tbt.rounded(value)),
+        "shift": load.number(Metric::Cls).map(|value| Metric::Cls.rounded(value)),
+    })
+}
 
 /// The middle load of several by one number: the load the details are taken from.
 fn middle(loads: &[Loaded], metric: Metric) -> Option<&Loaded> {
@@ -380,6 +486,9 @@ pub fn summary(task: &[Loaded], base: &[Loaded], percent: f64) -> Value {
         "notes": notes,
         "baseWeight": base_middle.map_or(Value::Null, weight),
         "baseLargest": largest_of(base),
+        // The line of time is of the load the weight and the causes are told of: the middle one by its largest paint.
+        "timeline": by_largest.map_or(Value::Null, |load| timeline(load, base, true)),
+        "baseTimeline": base_middle.map_or(Value::Null, |load| timeline(load, &[], false)),
     })
 }
 
@@ -752,6 +861,7 @@ async fn measure_at(
     if let Some(fields) = result.as_object_mut() {
         base_state["weight"] = fields.remove("baseWeight").unwrap_or_default();
         base_state["largest"] = fields.remove("baseLargest").unwrap_or_default();
+        base_state["timeline"] = fields.remove("baseTimeline").unwrap_or_default();
     }
     for (name, value) in [
         ("path", json!(ask.path)),
@@ -962,6 +1072,8 @@ mod tests {
                     bytes: 1244,
                     status: 200,
                     failed: false,
+                    start: Some(0.0),
+                    end: Some(600.0),
                 },
                 Request {
                     url: "http://localhost:5173/hero.png".into(),
@@ -970,10 +1082,119 @@ mod tests {
                     bytes: 812_000,
                     status: 200,
                     failed: false,
+                    start: Some(700.0),
+                    end: Some(largest - 50.0),
                 },
             ],
             ..Loaded::default()
         }
+    }
+
+    #[test]
+    fn the_browser_tells_what_was_asked_for_and_the_page_when() {
+        let request = |url: &str| Request { url: url.into(), ..Request::default() };
+        let timing = |url: &str, start: f64, end: f64| Timing { url: url.into(), start, end };
+        let mut loaded = Loaded {
+            requests: vec![
+                request("http://localhost:5173/tea#top"),
+                request("http://localhost:5173/app.js"),
+                request("http://localhost:5173/me"),
+                request("http://localhost:5173/me"),
+                // Sent on to another address: the page names the one it asked for, so this one has no times.
+                request("http://localhost:5173/new-place.png"),
+                request("http://localhost:5173/gone.css"),
+            ],
+            timings: vec![
+                timing("http://localhost:5173/tea", 0.0, 600.4),
+                timing("http://localhost:5173/me", 900.0, 1300.0),
+                timing("http://localhost:5173/app.js", 610.0, 1270.0),
+                timing("http://localhost:5173/me", 1500.0, 1700.0),
+                timing("http://localhost:5173/old-place.png", 700.0, 900.0),
+                // A request that failed: the page names no end for it.
+                timing("http://localhost:5173/gone.css", 620.0, 0.0),
+            ],
+            ..Loaded::default()
+        };
+        loaded.time_requests();
+        let times: Vec<(Option<f64>, Option<f64>)> =
+            loaded.requests.iter().map(|request| (request.start, request.end)).collect();
+        assert_eq!(
+            times,
+            [
+                (Some(0.0), Some(600.4)),
+                (Some(610.0), Some(1270.0)),
+                // The same address twice: each time once, in the order both were made.
+                (Some(900.0), Some(1300.0)),
+                (Some(1500.0), Some(1700.0)),
+                (None, None),
+                (Some(620.0), Some(620.0)),
+            ]
+        );
+        assert!(loaded.timings.is_empty(), "what the page noted is given away");
+    }
+
+    #[test]
+    fn the_middle_load_is_laid_on_a_line_of_time_with_what_the_task_asked_for_new() {
+        let mut task = [load(1900.0, 0.07, 500.0), load(1700.0, 0.07, 480.0), load(2400.0, 0.0, 520.0)];
+        // The middle load by its largest paint asks for one more thing, which no load of the base asks for.
+        task[0].requests.push(Request {
+            url: "http://localhost:5173/policy.json".into(),
+            kind: Kind::Other,
+            bytes: 300,
+            status: 200,
+            start: Some(1650.0),
+            end: Some(2170.4),
+            ..Request::default()
+        });
+        // One the page did not time is counted, not drawn.
+        task[0].requests.push(Request { url: "http://localhost:5173/frame.html".into(), ..Request::default() });
+        let mut base = [load(1600.0, 0.0, 0.0), load(1580.0, 0.0, 0.0), load(1640.0, 0.0, 0.0)];
+        // The base serves elsewhere: its page and picture are the same ones by their paths.
+        for one in &mut base {
+            one.url = one.url.replace("5173", "5174");
+            for request in &mut one.requests {
+                request.url = request.url.replace("5173", "5174");
+            }
+        }
+        let found = summary(&task, &base, USUAL_PERCENT);
+        let line = &found["timeline"];
+        let named: Vec<(&str, &str, f64, f64)> = line["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| {
+                (
+                    one["name"].as_str().unwrap(),
+                    one["against"].as_str().unwrap(),
+                    one["start"].as_f64().unwrap(),
+                    one["end"].as_f64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("/tea", "before", 0.0, 600.0),
+                ("/hero.png", "before", 700.0, 1850.0),
+                ("/policy.json", "new", 1650.0, 2170.0)
+            ]
+        );
+        assert_eq!(line["requests"][2]["kind"], "other");
+        assert_eq!((line["untimed"].as_u64(), line["more"].as_u64()), (Some(1), Some(0)));
+        // The numbers of this one load, and its moments: drawn, largest, moved, held up.
+        assert_eq!((line["firstPaint"].as_f64(), line["largest"].as_f64()), (Some(1700.0), Some(1900.0)));
+        assert_eq!(line["shifts"], json!([{ "time": 2300.0, "value": 0.07 }]));
+        assert_eq!(line["tasks"], json!([{ "start": 2000.0, "duration": 500.0 }]));
+        assert_eq!((line["blocking"].as_f64(), line["shift"].as_f64()), (Some(450.0), Some(0.07)));
+        // It reaches to the last thing on it: the end of the long task.
+        assert_eq!(line["end"], 2500.0);
+
+        // The base's middle load gives its moments, not its requests.
+        let theirs = &found["baseTimeline"];
+        assert_eq!((theirs["largest"].as_f64(), theirs["requests"].as_array().map(Vec::len)), (Some(1600.0), Some(0)));
+        assert_eq!(theirs["shifts"], json!([]));
+        // Without a base no request is new or old.
+        assert_eq!(summary(&task, &[], USUAL_PERCENT)["timeline"]["requests"][0]["against"], Value::Null);
     }
 
     #[test]

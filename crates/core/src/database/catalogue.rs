@@ -131,9 +131,9 @@ pub fn sizes(ask: &dyn Fn(&str) -> Result<Rows>) -> Result<std::collections::Has
     Ok(ask(TABLES)?.rows.iter().map(|row| (cell(row, 0), number(row.get(1)))).collect())
 }
 
-/// Asks the catalogue its questions through `ask` and says what the answers show.
-pub fn read(ask: &dyn Fn(&str) -> Result<Rows>) -> Result<Catalogue> {
-    let tables: Vec<TableSize> = ask(TABLES)?
+/// The tables, the largest first, with how large each is and how it was read.
+pub fn tables(ask: &dyn Fn(&str) -> Result<Rows>) -> Result<Vec<TableSize>> {
+    Ok(ask(TABLES)?
         .rows
         .iter()
         .map(|row| TableSize {
@@ -144,7 +144,12 @@ pub fn read(ask: &dyn Fn(&str) -> Result<Rows>) -> Result<Catalogue> {
             read_whole: number(row.get(4)),
             read_by_index: number(row.get(5)),
         })
-        .collect();
+        .collect())
+}
+
+/// Asks the catalogue its questions through `ask` and says what the answers show.
+pub fn read(ask: &dyn Fn(&str) -> Result<Rows>) -> Result<Catalogue> {
+    let tables = tables(ask)?;
     let rows_of = |table: &str| tables.iter().find(|one| one.name == table).map_or(0, |one| one.rows);
     let mut findings = Vec::new();
 

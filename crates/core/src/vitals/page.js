@@ -19,6 +19,8 @@
   var largest = null;
   var shifts = [];
   var tasks = [];
+  /** When each request of the page went and when the last of its answer came, by the page's own clock. */
+  var timings = [];
   var MOST = 400;
 
   function watch(type, take) {
@@ -48,6 +50,10 @@
   });
   watch('longtask', function (entry) {
     if (tasks.length < MOST) tasks.push({ start: entry.startTime, duration: entry.duration });
+  });
+  // Watched rather than read at the end: the page's own list of them stops at 250 by default.
+  watch('resource', function (entry) {
+    if (timings.length < MOST) timings.push({ url: short(entry.name), start: entry.startTime, end: entry.responseEnd });
   });
 
   // ---------- describing an element ----------
@@ -277,6 +283,8 @@
         };
       }),
       tasks: tasks,
+      // The page itself first: it was asked for at 0, and its answer was in at the end of the response.
+      timings: (navigation ? [{ url: short(navigation.name), start: 0, end: navigation.responseEnd }] : []).concat(timings),
       pictures: pictures(),
       fonts: declared.faces,
       unreadable: declared.unreadable,

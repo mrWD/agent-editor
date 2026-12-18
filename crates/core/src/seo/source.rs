@@ -189,6 +189,7 @@ mod tests {
             element: None,
             at: Some(at.clone()),
             place: None,
+            sought: None,
             against: None,
             near,
         }

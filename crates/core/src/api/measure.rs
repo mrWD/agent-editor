@@ -45,6 +45,7 @@
 
 use super::answers::{self, Difference};
 use super::sets::{self, Request};
+use super::timing;
 use super::{Failed, Got, HEARD_LATELY, base_address, call, millis, sender, text, traces, with_kept};
 use crate::preview::Target;
 use crate::tasks::Manager;
@@ -266,6 +267,8 @@ impl Side {
             "status": self.statuses.first(),
             "statuses": self.statuses,
             "times": self.times,
+            // The middle time and the 95th percentile of the counted rounds.
+            "timing": timing::of(&self.times),
             "size": self.size,
             "problem": self.problem,
             "split": self.split
@@ -351,6 +354,63 @@ fn compare(base: &Side, task: &Side, ignore: &[String]) -> Compared {
     found.truncate(MOST_GIVEN);
     out.differences = found;
     out
+}
+
+/// One answer as the view was given it: its status, its body, and whether the body was cut short.
+fn answered(params: &Value, name: &str) -> Result<(Side, bool)> {
+    let one = params.get(name).ok_or_else(|| anyhow!("Missing parameter: {name}"))?;
+    let status = one.get("status").and_then(Value::as_u64).and_then(|status| u16::try_from(status).ok());
+    let status = status.ok_or_else(|| anyhow!("The {name} answer has no status"))?;
+    let body = one.get("body").and_then(Value::as_str).unwrap_or_default();
+    let cut = one.get("cut").and_then(Value::as_bool).unwrap_or(false);
+    let side = Side {
+        statuses: vec![status],
+        size: body.len(),
+        first: (!cut).then(|| body.as_bytes().to_vec()),
+        answered: true,
+        ..Side::default()
+    };
+    Ok((side, cut))
+}
+
+/// Compares two answers to one request, the base's and the task's, the way a run compares the
+/// answers of a set. Each was sent once here, so what changes from call to call by itself is not
+/// told apart from what the task changed: a set sent in rounds does that.
+pub(crate) fn differ(params: &Value) -> Result<Value> {
+    let ((base, base_cut), (task, task_cut)) = (answered(params, "base")?, answered(params, "task")?);
+    // What was read of an answer that was cut says nothing about the rest of it.
+    if base_cut || task_cut {
+        let which = if base_cut && task_cut {
+            "Both answers were"
+        } else if base_cut {
+            "The base's answer was"
+        } else {
+            "The task's answer was"
+        };
+        return Ok(json!({
+            "answers": "unknown",
+            "differences": [],
+            "more": 0,
+            "ignored": 0,
+            "note": format!("{which} cut short where the view stops reading, and the two were not compared.")
+        }));
+    }
+    let ignore: Vec<String> = params
+        .get("ignore")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let compared = compare(&base, &task, &ignore);
+    Ok(json!({
+        "answers": compared.answers,
+        "differences": compared.differences,
+        "more": compared.more,
+        "ignored": compared.ignored,
+        "note": compared.note
+    }))
 }
 
 /// Sends the requests of a set in rounds and says how they went.
@@ -723,6 +783,46 @@ mod tests {
         let found = compare(&base, &other, &[]);
         assert_eq!((found.answers, found.differences[0].path.as_str()), ("differs", "total"));
         assert_eq!(found.unsteady, ["items[].seen"]);
+    }
+
+    #[test]
+    fn two_answers_sent_by_hand_are_compared_as_a_run_compares_them() {
+        let one = |status: u16, body: &str, cut: bool| json!({ "status": status, "body": body, "cut": cut });
+        let said = differ(&json!({
+            "base": one(200, r#"{"id": 7, "total": 149.9, "made": "09:00"}"#, false),
+            "task": one(200, r#"{"made": "09:01", "total": "149.90", "id": 7.0}"#, false),
+            "ignore": ["made"]
+        }))
+        .unwrap();
+        assert_eq!(said["answers"], "differs");
+        assert_eq!(said["differences"], json!([{ "path": "total", "base": "149.9", "task": "\"149.90\"" }]));
+        assert_eq!(said["ignored"], 1);
+
+        let same = differ(&json!({ "base": one(200, "{}", false), "task": one(200, "{ }", false) })).unwrap();
+        assert_eq!(same["answers"], "same");
+        // Another status is a difference whatever the bodies say.
+        let refused = differ(&json!({ "base": one(404, "{}", false), "task": one(201, "{}", false) })).unwrap();
+        assert_eq!(refused["differences"][0], json!({ "path": "status", "base": "404", "task": "201" }));
+        // An answer that was cut short is not compared, and that is said.
+        let cut = differ(&json!({ "base": one(200, "{\"a\":", true), "task": one(200, "{}", false) })).unwrap();
+        assert_eq!(cut["answers"], "unknown");
+        assert_eq!(
+            cut["note"],
+            "The base's answer was cut short where the view stops reading, and the two were not compared."
+        );
+        assert!(differ(&json!({ "base": one(200, "{}", false) })).is_err(), "both answers are needed");
+    }
+
+    #[test]
+    fn a_side_of_a_run_gives_the_middle_time_and_the_95th_percentile() {
+        let mut one = side(200, "{}");
+        again(&mut one, "{}");
+        let shown = one.shown();
+        assert_eq!(shown["timing"]["count"], 2);
+        assert_eq!(shown["timing"]["p50"], 3.5);
+        let p95 = shown["timing"]["p95"].as_f64().unwrap();
+        assert!((3.9..=4.0).contains(&p95), "{p95}");
+        assert!(Side::default().shown()["timing"].is_null(), "no time, no numbers");
     }
 
     #[test]

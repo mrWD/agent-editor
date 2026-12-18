@@ -236,12 +236,79 @@ async fn a_page_that_is_a_file_of_the_task_has_its_findings_on_the_lines_of_that
         assert_eq!(place("description.missing"), at(3, true), "what is missing would be written in the head");
     }
 
-    // A server that puts something of its own into the page did not send the file, so no line is claimed.
+    // A server that puts something of its own into the page did not send the file, so no line is
+    // claimed by it. What the findings are about is then looked for in the files by its text.
     let port = site(move |_, _| html(page.replace("</body>", "<script src=\"/reload.js\"></script></body>"))).await;
     show(&state, &task_id, port).await;
     let result = asked(&state, "seo.check", json!({ "taskId": task_id, "path": "/about.html" })).await.unwrap();
     assert_eq!(result["file"], Value::Null);
-    assert_eq!(finding(&result, "title.short")["place"], Value::Null);
+    let title = finding(&result, "title.short");
+    assert_eq!(title["place"], json!({ "file": "public/about.html", "line": 4, "column": 8, "nearby": false }));
+    assert_eq!(title["sought"]["what"], "text");
+    // A picture is found by its address; the tag that is written over two lines, where its address is.
+    assert_eq!(finding(&result, "img.alt")["place"]["line"], 11);
+}
+
+#[tokio::test]
+async fn a_page_with_no_trace_of_where_it_was_written_has_its_findings_found_in_the_files_by_their_text() {
+    let sandbox = Sandbox::new("seo-text");
+    let (state, task_id, folder) = core_with_task(&sandbox).await;
+    let write = |path: &str, text: &str| {
+        let file = folder.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    // An app of one HTML file and components, as Vite makes one: the head in index.html, the rest
+    // written by React. The page the server sends is built, so no file of the task is the page.
+    write(
+        "index.html",
+        "<!doctype html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"utf-8\">\n  </head>\n  <body><div id=\"root\"></div></body>\n</html>\n",
+    );
+    write(
+        "src/Tea.tsx",
+        "export const Tea = () => {\n  useEffect(() => { document.title = 'Tea shop'; }, []);\n  return (\n    <main>\n      <h1>Green tea</h1>\n      <h3>Cups</h3>\n      <img src=\"/leaf.png\" />\n    </main>\n  );\n};\n",
+    );
+    write("src/Gallery.tsx", "export const Gallery = () => <img src=\"/leaf.png\" alt=\"\" />;\n");
+    write("src/Tea.test.tsx", "expect(document.title).toBe('Tea shop');\n");
+    let page = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Tea shop</title>\n<meta name=\"viewport\" content=\"width=device-width\">\n<link rel=\"canonical\" href=\"/tea\">\n<meta property=\"og:title\" content=\"Tea\">\n<meta property=\"og:description\" content=\"Tea.\">\n<meta property=\"og:image\" content=\"/tea.png\">\n</head>\n<body>\n<h1>Green tea</h1>\n<h3>Cups</h3>\n<img src=\"/leaf.png\">\n</body>\n</html>\n";
+    show(&state, &task_id, tea_site(page).await).await;
+    // As it stands, with no place of any element given: the page script knew none.
+    let shown = json!({ "html": page, "places": [] });
+    let result =
+        asked(&state, "seo.check", json!({ "taskId": task_id, "path": "/tea", "shown": shown })).await.unwrap();
+
+    assert_eq!(kinds(&result["findings"]), ["title.short", "description.missing", "headings.jump", "img.alt"]);
+    // Found once, beside the word that says it is the title: that line is the place. The test is no page.
+    let title = finding(&result, "title.short");
+    assert_eq!(title["place"], json!({ "file": "src/Tea.tsx", "line": 2, "column": 39, "nearby": false }));
+    assert_eq!(
+        title["sought"],
+        json!({ "text": "Tea shop", "what": "text", "places": [title["place"]], "more": 0, "sure": true, "cut": false })
+    );
+    assert_eq!(finding(&result, "headings.jump")["place"]["line"], 6);
+    // What is missing goes in the head, which index.html writes.
+    let description = finding(&result, "description.missing");
+    assert_eq!(description["place"], json!({ "file": "index.html", "line": 3, "column": 3, "nearby": true }));
+    assert_eq!(description["sought"]["what"], "head");
+    // The picture is in two files: both are named, and neither is the place.
+    let picture = finding(&result, "img.alt");
+    assert_eq!(picture["place"], Value::Null);
+    let named: Vec<(String, u64)> = picture["sought"]["places"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|place| (place["file"].as_str().unwrap().to_string(), place["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(named, [("src/Gallery.tsx".to_string(), 1), ("src/Tea.tsx".to_string(), 7)]);
+
+    // The page's own word stands first: an element whose place it gave is not looked for.
+    let marked = page.replace("<img src=\"/leaf.png\">", "<img src=\"/leaf.png\" data-ae-at=\"0\">");
+    let shown = json!({ "html": marked, "places": [{ "file": "src/Tea.tsx", "line": 7, "column": 7 }] });
+    let result =
+        asked(&state, "seo.check", json!({ "taskId": task_id, "path": "/tea", "shown": shown })).await.unwrap();
+    let picture = finding(&result, "img.alt");
+    assert_eq!(picture["place"], json!({ "file": "src/Tea.tsx", "line": 7, "column": 7, "nearby": false }));
+    assert!(picture.get("sought").is_none(), "nothing was looked for");
 }
 
 #[tokio::test]

@@ -715,6 +715,13 @@ fn lane_of(method: &str, params: &Value) -> String {
     if method == "search.find" {
         return format!("{method}:{task}");
     }
+    // Each device a task shows has a lane of its own: a simulator that takes minutes to start, or
+    // seconds for a picture, keeps neither the pictures of the others nor the list of devices waiting.
+    if kind == "devices"
+        && let Some(slot) = params.get("slot").and_then(Value::as_str)
+    {
+        return format!("devices:{task}:{slot}");
+    }
     format!("{kind}:{task}")
 }
 
@@ -853,7 +860,7 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         | "sentry.signin"
         | "sentry.signin.cancel" => crate::sentry::command(manager, method, params).await,
         "tools.list" | "tools.save" | "tools.remove" => crate::toolservers::command(manager, method, params).await,
-        "import.claude.list" | "import.claude.take" => crate::imports::command(manager, method, params).await,
+        "import.list" | "import.show" | "import.take" => crate::imports::command(manager, method, params).await,
         "onboarding.get" | "onboarding.set" | "onboarding.project" => {
             crate::onboarding::command(manager, method, params).await
         }
@@ -1112,6 +1119,14 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             })
             .await??;
             Ok(json!({ "file": file, "review": review }))
+        }
+        // A look at a file, for the preview beside the search over everything: its text and nothing
+        // more. Unlike `files.read` it credits nobody with what changed on disk: looking is not opening.
+        "files.peek" => {
+            let root = manager.cwd(text_param(params, "taskId")?)?;
+            let path = text_param(params, "path")?.to_string();
+            let file = tokio::task::spawn_blocking(move || crate::files::read_text(&root, &path)).await??;
+            Ok(json!({ "file": file }))
         }
         "files.write" => {
             let task_id = text_param(params, "taskId")?.to_string();
@@ -1554,6 +1569,10 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             manager.health_ignore(params.get("id").and_then(Value::as_str))?;
             Ok(json!({}))
         }
+        "health.showAgain" => {
+            manager.health_show_again(text_param(params, "id")?)?;
+            Ok(json!({}))
+        }
         "health.turnCheck" => {
             let on = params.get("on").and_then(Value::as_bool).unwrap_or(true);
             manager.project_check_turn(text_param(params, "projectId")?, text_param(params, "id")?, on)?;
@@ -1569,7 +1588,7 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             let lines: Vec<String> = set.lines().iter().map(crate::sitelines::Line::written).collect();
             Ok(json!({ "set": set, "lines": lines }))
         }
-        "automations.list" => Ok(json!({ "automations": manager.automations() })),
+        "automations.list" => Ok(json!({ "automations": manager.automations_listed(crate::tasks::now_ms()) })),
         "automations.turn" => {
             let on = params.get("on").and_then(Value::as_bool).unwrap_or(true);
             manager.automation_turn(text_param(params, "id")?, on)?;
@@ -1596,6 +1615,10 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         }
         "automations.remove" => {
             manager.automation_remove(text_param(params, "id")?)?;
+            Ok(json!({}))
+        }
+        "automations.runNow" => {
+            manager.automation_run_now(text_param(params, "id")?).await?;
             Ok(json!({}))
         }
         "automations.clock" => {
@@ -1777,7 +1800,7 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             crate::metrics::command(state, method, params).await
         }
         "api.get" | "api.set" | "api.send" | "api.keepSet" | "api.dropSet" | "api.run" | "api.stop" | "api.trace"
-        | "api.profile" | "api.describe" | "api.described" | "api.describeStop" => {
+        | "api.profile" | "api.describe" | "api.described" | "api.describeStop" | "api.differ" => {
             crate::api::command(state, method, params).await
         }
         "jobs.get" | "jobs.set" | "jobs.run" | "jobs.state" | "jobs.runs" | "jobs.stop" => {
@@ -1798,7 +1821,7 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         "aisearch.get" | "aisearch.set" | "aisearch.frame" | "aisearch.check" | "aisearch.draft"
         | "aisearch.question" => crate::seo::aisearch::command(state, method, params).await,
         "db.get" | "db.set" | "db.schema" | "db.query" | "db.try" | "db.catalogue" | "db.explain"
-        | "db.keepSnapshot" | "db.restore" => crate::database::command(state, method, params).await,
+        | "db.keepSnapshot" | "db.restore" | "db.migration" => crate::database::command(state, method, params).await,
         "package.has" | "package.get" | "package.run" | "package.state" | "package.stop" => {
             crate::package::command(state, method, params).await
         }
@@ -1806,8 +1829,9 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         "vitals.get" | "vitals.set" | "vitals.run" | "vitals.stop" => {
             crate::vitals::command(state, method, params).await
         }
-        "devices.list" | "devices.open" | "devices.builds" | "devices.install" | "devices.screen" | "devices.input"
-        | "devices.scheme" | "devices.front" | "devices.close" => {
+        "devices.list" | "devices.open" | "devices.start" | "devices.builds" | "devices.install" | "devices.screen"
+        | "devices.input" | "devices.scheme" | "devices.rotate" | "devices.fold" | "devices.front"
+        | "devices.close" | "devices.layout" | "devices.arrange" | "devices.saveSet" | "devices.dropSet" => {
             crate::devices::command(&state.previews, manager, method, params).await
         }
         "perf.has" | "perf.get" | "perf.set" | "perf.run" | "perf.state" | "perf.stop" | "perf.output" => {
@@ -1969,5 +1993,18 @@ mod tests {
         // The list of a task's chats and adding one name no chat: they share the task's lane for chats.
         assert_eq!(lane_of("chats.list", &json!({ "taskId": "t1" })), "chats:t1");
         assert_eq!(lane_of("chats.add", &json!({ "taskId": "t1" })), "chats:t1");
+    }
+
+    #[test]
+    fn each_device_a_task_shows_has_a_lane_of_its_own() {
+        // A simulator that takes minutes to start keeps the pictures of another device from nobody.
+        let phone = lane_of("devices.open", &json!({ "taskId": "t1", "slot": "ios:AAAA" }));
+        let pad = lane_of("devices.screen", &json!({ "taskId": "t1", "slot": "ios:BBBB" }));
+        assert_ne!(phone, pad);
+        // What is asked of one device keeps its order.
+        assert_eq!(lane_of("devices.screen", &json!({ "taskId": "t1", "slot": "ios:AAAA" })), phone);
+        // The list of devices and how the frames stand name no device: they share the task's lane.
+        assert_eq!(lane_of("devices.list", &json!({ "taskId": "t1" })), "devices:t1");
+        assert_eq!(lane_of("devices.arrange", &json!({ "taskId": "t1" })), "devices:t1");
     }
 }

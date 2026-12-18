@@ -16,6 +16,11 @@
 //! [`builds`]): the core installs it on the device and starts it, and the rest
 //! is the same picture of the same screen.
 //!
+//! The Preview shows several devices at once. The interface names a slot for
+//! each device it shows, and what the core did to a device is kept per task and
+//! slot: two simulators and an emulator of one task are three sessions, each
+//! opened, pictured, touched and let go by itself.
+//!
 //! Nothing here runs between two questions of the interface: no loop of the
 //! core takes pictures. What a device tab did to a device is undone when the
 //! tab is left, the window goes away, the task is archived or the core stops:
@@ -24,6 +29,7 @@
 //! down. An app that was installed stays installed: taking it off again would
 //! take what it kept on the device with it, and that may not be the core's.
 
+mod arrange;
 mod builds;
 
 use crate::preview::{Previews, Target, split_address};
@@ -62,6 +68,11 @@ const NEEDS_ADB: &str =
 const NO_EMULATOR: &str = "No Android emulator is running: start one from the Device Manager of Android Studio.";
 const NO_AVD: &str = "Android has no emulator yet: make one in the Device Manager of Android Studio.";
 const NEEDS_IDB: &str = "Tapping a simulator from here needs idb on this Mac (brew install facebook/fb/idb-companion, then pipx install fb-idb). Until then, tap and type in the Simulator's own window.";
+const ROTATE_NEEDS_IDB: &str = "Turning a simulator from here needs idb on this Mac (brew install facebook/fb/idb-companion, then pipx install fb-idb). Until then, use Device, Rotate in the Simulator's own window.";
+const FOLD_NEEDS_IDB: &str = "Folding a simulator from here needs idb on this Mac (brew install facebook/fb/idb-companion, then pipx install fb-idb). Until then, fold it in Device Hub.";
+const NO_BROWSER: &str = "has no browser: it shows its own screen, or an app built for it.";
+/// The longest name of a slot the interface may give: it is the key of one device it shows.
+const MAX_SLOT: usize = 200;
 const NO_PICTURE_YET: &str = "Wait for the first picture of its screen.";
 /// An emulator that is off has no serial yet. It is listed under the name the Device Manager gave it, behind this word.
 const AVD: &str = "avd:";
@@ -97,6 +108,9 @@ enum Show {
     Address(Target, String),
     /// An app that was built for the device: where its `.app` or `.apk` is.
     Build(PathBuf),
+    /// Nothing: the device is started when it is off, and its own screen is shown as it is. A watch
+    /// has no browser to open an address in.
+    Screen,
 }
 
 impl Show {
@@ -104,7 +118,7 @@ impl Show {
     fn port(&self) -> u16 {
         match self {
             Show::Address(target, _) => target.port,
-            Show::Build(_) => 0,
+            Show::Build(_) | Show::Screen => 0,
         }
     }
 
@@ -113,6 +127,7 @@ impl Show {
         match self {
             Show::Address(target, path) => format!("{}{}", target.authority(), if path == "/" { "" } else { path }),
             Show::Build(build) => build.file_name().unwrap_or(build.as_os_str()).to_string_lossy().into_owned(),
+            Show::Screen => "its own screen".into(),
         }
     }
 }
@@ -122,19 +137,37 @@ impl Show {
 pub struct Device {
     /// What the system's tool calls it: the simulator's UDID, the emulator's serial.
     pub id: String,
+    /// What the device is known by from one start to the next, and what `devices.open` takes: the
+    /// simulator's UDID, `avd:<name>` for an emulator (its serial changes with each start), the
+    /// serial of a phone on a cable.
+    pub key: String,
     pub name: String,
-    /// "iOS 27.0", "Android 15".
+    /// "iOS 27.0", "watchOS 12.0", "Android 15".
     pub system: String,
     /// "running", "off", or "starting" for one that is neither yet.
     pub state: &'static str,
+    /// "iPhone", "iPad", "Apple Watch", "Apple TV", "Apple Vision", or "Android".
+    pub family: &'static str,
+    /// Whether it has a browser an address can be opened in. A watch and a TV have none.
+    pub browser: bool,
+    /// A phone or a tablet on a cable, not an emulator. It is never started or shut down from here.
+    pub usb: bool,
+    /// What stands in the way, when something does: "Allow USB debugging on the phone".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// What Xcode calls the kind of simulator: `com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro`.
+    #[serde(skip)]
+    pub device_type: Option<String>,
 }
 
-/// What the device tab of one task shows.
+/// One device a task shows, in one slot of its Preview.
 #[derive(Debug, Clone)]
 struct Session {
     kind: Kind,
     id: String,
     name: String,
+    /// What Xcode calls the kind of simulator, for how many pixels make a point of its screen.
+    device_type: Option<String>,
     /// The port of the app on this computer. 0 when the app is one that was installed on the device.
     port: u16,
     /// The window of the interface that asked. 0 when nobody said.
@@ -145,12 +178,23 @@ struct Session {
     size: Option<(u32, u32)>,
     /// How many pixels of that picture make one point of a simulator's screen, once asked.
     scale: Option<f64>,
+    /// How many pixels make one of Android's points (dp): asked once, `Some(None)` when it would not say.
+    density: Option<Option<f64>>,
 }
 
-/// Every device a device tab shows, and what the core did to them.
+/// Where a session is kept: the task, and the slot the interface named for the device.
+type SlotKey = (String, String);
+
+fn slot_key(task_id: &str, slot: &str) -> SlotKey {
+    (task_id.to_string(), slot.to_string())
+}
+
+/// Every device the Previews show, and what the core did to them.
 pub struct Devices {
     tools: Tools,
-    sessions: Mutex<HashMap<String, Session>>,
+    sessions: Mutex<HashMap<SlotKey, Session>>,
+    /// How many pixels make a point on each kind of simulator, once read from Xcode. `None` when it does not say.
+    type_scales: Mutex<HashMap<String, Option<f64>>>,
     /// The simulators and emulators the core started itself. Only these are ever shut down by it.
     started: Mutex<HashSet<String>>,
     /// The windows of the interface that are connected right now.
@@ -185,17 +229,31 @@ impl Drop for Window {
     }
 }
 
-/// Reads what `xcrun simctl list devices available -j` prints: the simulators that can run iOS.
+/// The systems of Apple's simulators: how the runtime's name begins, what the system is called, and
+/// which family of device runs it. Only iOS has a browser an address can be opened in.
+const APPLE_SYSTEMS: [(&str, &str, &str); 4] = [
+    ("iOS-", "iOS", "iPhone"),
+    ("watchOS-", "watchOS", "Apple Watch"),
+    ("tvOS-", "tvOS", "Apple TV"),
+    ("xrOS-", "visionOS", "Apple Vision"),
+];
+
+/// Reads what `xcrun simctl list devices available -j` prints: the simulators of every system Xcode has.
 fn parse_simulators(text: &str) -> Result<Vec<Device>> {
     let listed: Value = serde_json::from_str(text).map_err(|_| anyhow!("its list of simulators could not be read"))?;
     let by_system =
         listed.get("devices").and_then(Value::as_object).ok_or_else(|| anyhow!("its answer lists no devices"))?;
     let mut devices = Vec::new();
     for (runtime, list) in by_system {
-        // "com.apple.CoreSimulator.SimRuntime.iOS-27-0" is iOS 27.0. Watches and TVs have no browser to open an address in.
+        // "com.apple.CoreSimulator.SimRuntime.iOS-27-0" is iOS 27.0.
         let short = runtime.rsplit('.').next().unwrap_or(runtime);
-        let Some(version) = short.strip_prefix("iOS-") else { continue };
-        let system = format!("iOS {}", version.replace('-', "."));
+        let Some((version, system, family)) = APPLE_SYSTEMS
+            .iter()
+            .find_map(|(start, system, family)| short.strip_prefix(start).map(|version| (version, *system, *family)))
+        else {
+            continue;
+        };
+        let system_name = format!("{system} {}", version.replace('-', "."));
         for device in list.as_array().into_iter().flatten() {
             let text = |key: &str| device.get(key).and_then(Value::as_str);
             let (Some(id), Some(name)) = (text("udid"), text("name")) else { continue };
@@ -207,7 +265,25 @@ fn parse_simulators(text: &str) -> Result<Vec<Device>> {
                 Some("Shutdown") => "off",
                 _ => "starting",
             };
-            devices.push(Device { id: id.into(), name: name.into(), system: system.clone(), state });
+            let device_type = text("deviceTypeIdentifier").map(str::to_string);
+            // An iPad runs iOS too: its kind says what it is.
+            let family = match device_type.as_deref() {
+                Some(kind) if system == "iOS" && kind.contains("iPad") => "iPad",
+                _ if system == "iOS" && name.starts_with("iPad") => "iPad",
+                _ => family,
+            };
+            devices.push(Device {
+                id: id.into(),
+                key: id.into(),
+                name: name.into(),
+                system: system_name.clone(),
+                state,
+                family,
+                browser: system == "iOS",
+                usb: false,
+                note: None,
+                device_type,
+            });
         }
     }
     // What runs already comes first, then the newest system, then by name.
@@ -218,17 +294,58 @@ fn parse_simulators(text: &str) -> Result<Vec<Device>> {
     Ok(devices)
 }
 
-/// Reads what `adb devices -l` prints: each emulator's serial, its state and the model it says it is.
-/// A phone on a cable is left out: this tab is about emulators, and a phone is not the core's to open pages on.
-fn parse_emulators(text: &str) -> Vec<(String, String, Option<String>)> {
+/// One line of what `adb devices -l` prints: the serial, the state, the model the device says it is,
+/// and whether it is on a cable rather than an emulator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Attached {
+    serial: String,
+    state: String,
+    model: Option<String>,
+    usb: bool,
+}
+
+/// Reads what `adb devices -l` prints: each emulator and each phone on a cable.
+fn parse_attached(text: &str) -> Vec<Attached> {
     text.lines()
         .filter_map(|line| {
             let mut parts = line.split_whitespace();
             let (serial, state) = (parts.next()?, parts.next()?);
+            // "List of devices attached", "* daemon started successfully": not devices.
+            if matches!(serial, "List" | "*") || !is_avd_name(&serial.replace(':', "_")) {
+                return None;
+            }
             let model = parts.find_map(|part| part.strip_prefix("model:")).map(|model| model.replace('_', " "));
-            serial.starts_with("emulator-").then(|| (serial.to_string(), state.to_string(), model))
+            let usb = !serial.starts_with("emulator-");
+            Some(Attached { serial: serial.to_string(), state: state.to_string(), model, usb })
         })
         .collect()
+}
+
+/// The emulators of what `adb devices -l` prints: the serial, the state and the model.
+fn parse_emulators(text: &str) -> Vec<(String, String, Option<String>)> {
+    parse_attached(text).into_iter().filter(|one| !one.usb).map(|one| (one.serial, one.state, one.model)).collect()
+}
+
+/// Reads what `adb shell wm density` prints: the density Android draws at, the one the user set over it first.
+/// Pixels per point are that over 160.
+fn parse_density(text: &str) -> Option<f64> {
+    let read = |label: &str| {
+        text.lines()
+            .find_map(|line| line.trim().strip_prefix(label))
+            .and_then(|rest| rest.trim().parse::<f64>().ok())
+            .filter(|density| *density >= 60.0 && *density <= 1000.0)
+    };
+    read("Override density:").or_else(|| read("Physical density:")).map(|density| density / 160.0)
+}
+
+/// What a press of Rotate turns a simulator to, as `idb rotation` names it: a quarter turn on from where it stands.
+fn next_rotation(now: &str) -> &'static str {
+    match now {
+        "PORTRAIT" => "LANDSCAPE_LEFT",
+        "LANDSCAPE_LEFT" => "PORTRAIT_UPSIDE_DOWN",
+        "PORTRAIT_UPSIDE_DOWN" => "LANDSCAPE_RIGHT",
+        _ => "PORTRAIT",
+    }
 }
 
 /// Whether text can be the name of an emulator in the Device Manager: letters, digits, dots, dashes and underscores.
@@ -346,6 +463,7 @@ impl Devices {
         Self {
             tools,
             sessions: Mutex::default(),
+            type_scales: Mutex::default(),
             started: Mutex::default(),
             windows: Mutex::default(),
             // 0 is "nobody said which window".
@@ -550,33 +668,49 @@ impl Devices {
                 let mut devices = Vec::new();
                 // The names the Device Manager gave the ones that run, to tell them from the ones that are off.
                 let mut running = Vec::new();
-                for (serial, state, model) in parse_emulators(&ran.text()) {
+                let android = |id: String, key: String, name: String, system: String, state, usb, note| Device {
+                    id,
+                    key,
+                    name,
+                    system,
+                    state,
+                    family: "Android",
+                    browser: true,
+                    usb,
+                    note,
+                    device_type: None,
+                };
+                for Attached { serial, state, model, usb } in parse_attached(&ran.text()) {
                     if state != "device" {
                         let name = model.unwrap_or_else(|| serial.clone());
-                        devices.push(Device { id: serial, name, system: "Android".into(), state: "starting" });
+                        // A phone that was plugged in and not yet allowed to be asked anything.
+                        let note = (usb && state == "unauthorized")
+                            .then(|| "Allow USB debugging on the phone, then look again.".to_string());
+                        let key = serial.clone();
+                        devices.push(android(serial, key, name, "Android".into(), "starting", usb, note));
                         continue;
                     }
                     // The name the user gave it in the Device Manager, and the Android it runs.
-                    let given = Self::said(self.ask_adb(&serial, ["emu", "avd", "name"], QUICK).await)
-                        .filter(|name| name != "OK");
+                    let given = match usb {
+                        true => None,
+                        false => Self::said(self.ask_adb(&serial, ["emu", "avd", "name"], QUICK).await)
+                            .filter(|name| name != "OK" && is_avd_name(name)),
+                    };
                     running.extend(given.clone());
+                    let key = given.as_ref().map_or_else(|| serial.clone(), |name| format!("{AVD}{name}"));
                     let name = given.map(|name| name.replace('_', " ")).or(model).unwrap_or_else(|| serial.clone());
                     let release = Self::said(
                         self.ask_adb(&serial, ["shell", "getprop", "ro.build.version.release"], QUICK).await,
                     );
                     let system = release.map_or("Android".into(), |release| format!("Android {release}"));
-                    devices.push(Device { id: serial, name, system, state: "running" });
+                    devices.push(android(serial, key, name, system, "running", usb, None));
                 }
                 // The ones that are off: they can be started from here.
                 for name in self.avds().await {
                     if !running.contains(&name) {
                         let id = format!("{AVD}{name}");
-                        devices.push(Device {
-                            id,
-                            name: name.replace('_', " "),
-                            system: "Android".into(),
-                            state: "off",
-                        });
+                        let shown = name.replace('_', " ");
+                        devices.push(android(id.clone(), id, shown, "Android".into(), "off", false, None));
                     }
                 }
                 devices
@@ -585,16 +719,20 @@ impl Devices {
         if devices.is_empty() {
             bail!(match kind {
                 Kind::Ios => NO_SIMULATOR,
-                Kind::Android if self.emulator().is_some() => NO_AVD,
-                Kind::Android => NO_EMULATOR,
+                Kind::Android => self.no_emulator(),
             });
         }
         Ok(devices)
     }
 
+    /// What is missing for an emulator: one in the Device Manager, or the program that starts one.
+    fn no_emulator(&self) -> &'static str {
+        if self.emulator().is_some() { NO_AVD } else { NO_EMULATOR }
+    }
+
     /// Opens an address on a device, or installs a built app on it and starts that, and makes it the
-    /// device this task's tab shows.
-    async fn open(&self, task_id: &str, window: u64, kind: Kind, id: &str, show: Show) -> Result<Value> {
+    /// device this task shows in that slot.
+    async fn open(&self, task_id: &str, slot: &str, window: u64, kind: Kind, id: &str, show: Show) -> Result<Value> {
         // An emulator that is off is asked for by its name in the Device Manager. One of that name that
         // runs by now is that emulator (the tab asks again on Reload); otherwise it is started below.
         let mut id = id.to_string();
@@ -612,21 +750,21 @@ impl Devices {
                 None => to_start = Some((name, true)),
             }
         }
-        let before = self.sessions.lock().unwrap().get(task_id).cloned();
+        let before = self.sessions.lock().unwrap().get(&slot_key(task_id, slot)).cloned();
         if let Some(before) = &before {
             if before.kind != kind || before.id != id {
-                // Another device was on show: that is over first.
-                self.close(task_id).await;
+                // Another device was on show in this slot: that is over first.
+                self.close_slot(task_id, slot).await;
             } else if before.port != show.port() {
                 // The same device for an app on another port, or for one that needs no port: the device
                 // stays on, as it is; only the way to the old port is taken back.
-                self.sessions.lock().unwrap().remove(task_id);
+                self.sessions.lock().unwrap().remove(&slot_key(task_id, slot));
                 self.take_back_port(before).await;
             }
         }
         // What this call starts is shut down again when the call fails: no tab shows it then.
         let mut mine = None;
-        let opened = self.open_on(task_id, window, kind, id, to_start, &show, before, &mut mine).await;
+        let opened = self.open_on((task_id, slot), window, kind, id, to_start, &show, before, &mut mine).await;
         if opened.is_err()
             && let Some(id) = mine
         {
@@ -640,7 +778,7 @@ impl Devices {
     #[allow(clippy::too_many_arguments)]
     async fn open_on(
         &self,
-        task_id: &str,
+        (task_id, slot): (&str, &str),
         window: u64,
         kind: Kind,
         mut id: String,
@@ -659,11 +797,16 @@ impl Devices {
         }
         let id = id.as_str();
         let listed = self.list(kind).await?;
-        let device = listed
-            .into_iter()
-            .find(|device| device.id == id)
-            .ok_or_else(|| anyhow!("That device is not there any more. Look again for the ones that are."))?;
+        // Only phones on a cable and no emulator: what is missing for one is said, as with none at all.
+        let no_emulator = kind == Kind::Android && listed.iter().all(|device| device.usb);
+        let device = listed.into_iter().find(|device| device.id == id).ok_or_else(|| match no_emulator {
+            true => anyhow!(self.no_emulator()),
+            false => anyhow!("That device is not there any more. Look again for the ones that are."),
+        })?;
         let name = device.name.clone();
+        if !device.browser && matches!(show, Show::Address(..)) {
+            bail!("{name} {NO_BROWSER}");
+        }
         let shown = show.shown();
         // What is known of the device from the last time this tab showed it. A way to the port is
         // the core's own only for the very port it was made for.
@@ -672,11 +815,13 @@ impl Devices {
             kind,
             id: id.to_string(),
             name: name.clone(),
+            device_type: device.device_type.clone(),
             port: show.port(),
             window,
             reversed: same.is_some_and(|before| before.reversed && before.port == show.port()),
             size: same.and_then(|before| before.size),
             scale: same.and_then(|before| before.scale),
+            density: same.and_then(|before| before.density),
         };
 
         match kind {
@@ -708,6 +853,7 @@ impl Devices {
             }
             (Kind::Ios, Show::Build(build)) => self.build_on_simulator(id, build).await.map(Some),
             (Kind::Android, Show::Build(build)) => self.build_on_emulator(id, build).await.map(Some),
+            (_, Show::Screen) => Ok(None),
         };
         let app = match put {
             Ok(app) => app,
@@ -725,10 +871,11 @@ impl Devices {
             self.let_go(session).await;
             bail!("The window that asked for {name} is gone");
         }
-        self.sessions.lock().unwrap().insert(task_id.to_string(), session);
+        self.sessions.lock().unwrap().insert(slot_key(task_id, slot), session);
         let mut opened = json!({
             "kind": kind, "id": id, "name": name, "address": shown, "startedHere": started_here,
-            "touch": touch, "touchNeeds": touch_needs
+            "touch": touch, "touchNeeds": touch_needs, "system": device.system, "family": device.family,
+            "usb": device.usb, "browser": device.browser, "rotate": self.rotates(kind, device.usb),
         });
         if let Some(app) = app {
             opened["app"] = app;
@@ -867,9 +1014,8 @@ impl Devices {
     /// A picture of the screen of the device this task shows. `have` is the mark of the picture the
     /// interface has: when the screen still looks the same, only that is said and no picture is sent again.
     /// `data_dir` is where the core keeps its own files: a simulator's picture passes through one.
-    async fn screen(&self, task_id: &str, have: Option<&str>, data_dir: &Path) -> Result<Value> {
-        let session = self.sessions.lock().unwrap().get(task_id).cloned();
-        let session = session.ok_or_else(|| anyhow!("No device is on show for this task. Pick one again."))?;
+    async fn screen(&self, (task_id, slot): (&str, &str), have: Option<&str>, data_dir: &Path) -> Result<Value> {
+        let session = self.session(task_id, slot)?;
         let (ran, picture) = match session.kind {
             Kind::Ios => {
                 // `simctl` says that "-" for the file means its output. The one of Xcode 27.2 writes a file
@@ -893,25 +1039,89 @@ impl Devices {
             bail!("{} gave no picture of its screen: {said}. Is it still running?", session.name);
         };
         // A touch is told as a part of the screen: it lands by the size of the picture that was seen.
-        if let Some(kept) = self.sessions.lock().unwrap().get_mut(task_id)
-            && kept.id == session.id
-        {
-            kept.size = Some(size);
-        }
+        self.keep(task_id, slot, &session.id, |kept| kept.size = Some(size));
+        // How large the screen is in its own points, so that it can be drawn beside a page at the same scale.
+        let per_point = self.per_point(task_id, slot, &session).await;
+        let points = per_point.map(|per| {
+            let side = |pixels: u32| (f64::from(pixels) / per).round();
+            [side(size.0), side(size.1)]
+        });
         let mut hasher = std::hash::DefaultHasher::new();
         picture.hash(&mut hasher);
         let mark = format!("{:016x}", hasher.finish());
         if have == Some(mark.as_str()) {
-            return Ok(json!({ "at": now_ms(), "mark": mark, "same": true }));
+            return Ok(json!({ "at": now_ms(), "mark": mark, "same": true, "points": points }));
         }
         let png = base64::engine::general_purpose::STANDARD.encode(&picture);
-        Ok(json!({ "at": now_ms(), "mark": mark, "png": png }))
+        Ok(json!({ "at": now_ms(), "mark": mark, "png": png, "points": points }))
+    }
+
+    /// The session of a slot, or the sentence that says there is none.
+    fn session(&self, task_id: &str, slot: &str) -> Result<Session> {
+        let session = self.sessions.lock().unwrap().get(&slot_key(task_id, slot)).cloned();
+        session.ok_or_else(|| anyhow!("No device is on show for this task. Pick one again."))
+    }
+
+    /// Changes what is kept of a session, while it still shows the same device.
+    fn keep(&self, task_id: &str, slot: &str, id: &str, change: impl FnOnce(&mut Session)) {
+        if let Some(kept) = self.sessions.lock().unwrap().get_mut(&slot_key(task_id, slot))
+            && kept.id == id
+        {
+            change(kept);
+        }
+    }
+
+    /// How many pixels of a device's picture make one of its points, when that can be known: for a
+    /// simulator what `idb` said or what Xcode says of its kind, for Android the density it draws at.
+    async fn per_point(&self, task_id: &str, slot: &str, session: &Session) -> Option<f64> {
+        match session.kind {
+            Kind::Ios => match session.scale {
+                Some(known) => Some(known),
+                None => self.type_scale(session.device_type.as_deref()?).await,
+            },
+            Kind::Android => {
+                if let Some(known) = session.density {
+                    return known;
+                }
+                let said = self.ask_adb(&session.id, ["shell", "wm", "density"], QUICK).await;
+                let density = said.ok().filter(Ran::ok).and_then(|ran| parse_density(&ran.text()));
+                self.keep(task_id, slot, &session.id, |kept| kept.density = Some(density));
+                density
+            }
+        }
+    }
+
+    /// How many pixels make a point on a kind of simulator: Xcode's profile of the kind says it. Read once.
+    async fn type_scale(&self, device_type: &str) -> Option<f64> {
+        if let Some(known) = self.type_scales.lock().unwrap().get(device_type) {
+            return *known;
+        }
+        let listed = self.ask_xcrun(words(["simctl", "list", "devicetypes", "-j"]), QUICK).await.ok().filter(Ran::ok);
+        let bundle = listed.and_then(|ran| bundle_of(&ran.text(), device_type));
+        let scale = match bundle {
+            Some(bundle) => {
+                let mut ask = words([
+                    "plutil",
+                    "-extract",
+                    "capabilities.ArtworkTraits.ArtworkDeviceScaleFactor",
+                    "raw",
+                    "-o",
+                    "-",
+                ]);
+                ask.push(bundle.join("Contents/Resources/capabilities.plist").into_os_string());
+                Self::said(self.ask_xcrun(ask, QUICK).await)
+                    .and_then(|said| said.parse::<f64>().ok())
+                    .filter(|scale| (1.0..=4.0).contains(scale))
+            }
+            None => None,
+        };
+        self.type_scales.lock().unwrap().insert(device_type.to_string(), scale);
+        scale
     }
 
     /// Brings the window of the device forward, where one can tap and type.
-    async fn front(&self, task_id: &str) -> Result<()> {
-        let session = self.sessions.lock().unwrap().get(task_id).cloned();
-        let session = session.ok_or_else(|| anyhow!("No device is on show for this task. Pick one again."))?;
+    async fn front(&self, (task_id, slot): (&str, &str)) -> Result<()> {
+        let session = self.session(task_id, slot)?;
         if session.kind != Kind::Ios {
             bail!("The emulator's window cannot be brought forward from here. Look for it among your windows.");
         }
@@ -924,14 +1134,13 @@ impl Devices {
     }
 
     /// Passes a touch on to the device a task shows: a tap or a swipe on its picture, typed text, a button.
-    async fn input(&self, task_id: &str, touch: Touch) -> Result<()> {
-        let session = self.sessions.lock().unwrap().get(task_id).cloned();
-        let session = session.ok_or_else(|| anyhow!("No device is on show for this task. Pick one again."))?;
+    async fn input(&self, (task_id, slot): (&str, &str), touch: Touch) -> Result<()> {
+        let session = self.session(task_id, slot)?;
         let name = session.name.clone();
         // What the core itself will not pass on is said as it is; what the device refused, in its words.
         let ran = match session.kind {
             Kind::Android => self.touch_emulator(&session, &touch).await?,
-            Kind::Ios => self.touch_simulator(task_id, &session, &touch).await?,
+            Kind::Ios => self.touch_simulator((task_id, slot), &session, &touch).await?,
         };
         if let Some(said) = failure(&Ok(ran)) {
             bail!("{name} did not take that. It said: {said}");
@@ -975,7 +1184,7 @@ impl Devices {
     }
 
     /// How many pixels of a simulator's picture make one point of its screen. `idb` counts in points.
-    async fn points_of(&self, task_id: &str, session: &Session, size: (u32, u32)) -> f64 {
+    async fn points_of(&self, (task_id, slot): (&str, &str), session: &Session, size: (u32, u32)) -> f64 {
         if let Some(known) = session.scale {
             return known;
         }
@@ -996,15 +1205,11 @@ impl Devices {
             return if session.name.contains("iPad") { 2.0 } else { 3.0 };
         };
         let scale = f64::from(size.0.max(size.1)) / points;
-        if let Some(kept) = self.sessions.lock().unwrap().get_mut(task_id)
-            && kept.id == session.id
-        {
-            kept.scale = Some(scale);
-        }
+        self.keep(task_id, slot, &session.id, |kept| kept.scale = Some(scale));
         scale
     }
 
-    async fn touch_simulator(&self, task_id: &str, session: &Session, touch: &Touch) -> Result<Ran> {
+    async fn touch_simulator(&self, at: (&str, &str), session: &Session, touch: &Touch) -> Result<Ran> {
         if self.idb().is_none() {
             bail!(NEEDS_IDB);
         }
@@ -1012,13 +1217,13 @@ impl Devices {
         let size = || session.size.ok_or_else(|| anyhow!(NO_PICTURE_YET));
         match touch {
             Touch::Tap { x, y } => {
-                let scale = self.points_of(task_id, session, size()?).await;
+                let scale = self.points_of(at, session, size()?).await;
                 let (x, y) = place(size()?, *x, *y);
                 let at = [x, y].map(|pixel| (f64::from(pixel) / scale).round().to_string());
                 self.ask_idb(id, ["ui", "tap"], &at).await
             }
             Touch::Swipe { x, y, x2, y2 } => {
-                let scale = self.points_of(task_id, session, size()?).await;
+                let scale = self.points_of(at, session, size()?).await;
                 let ((x, y), (x2, y2)) = (place(size()?, *x, *y), place(size()?, *x2, *y2));
                 let mut rest = [x, y, x2, y2].map(|pixel| (f64::from(pixel) / scale).round().to_string()).to_vec();
                 rest.extend(["--duration".to_string(), "0.25".to_string()]);
@@ -1035,9 +1240,8 @@ impl Devices {
     }
 
     /// Makes the device a task shows light or dark, the way its own settings would.
-    async fn scheme(&self, task_id: &str, dark: bool) -> Result<()> {
-        let session = self.sessions.lock().unwrap().get(task_id).cloned();
-        let session = session.ok_or_else(|| anyhow!("No device is on show for this task. Pick one again."))?;
+    async fn scheme(&self, (task_id, slot): (&str, &str), dark: bool) -> Result<()> {
+        let session = self.session(task_id, slot)?;
         let ran = match session.kind {
             Kind::Ios => {
                 let look = if dark { "dark" } else { "light" };
@@ -1052,6 +1256,80 @@ impl Devices {
             bail!("{} did not change how it looks. It said: {said}", session.name);
         }
         Ok(())
+    }
+
+    /// Whether a device of this kind can be turned from here: an emulator by its own console, a simulator by `idb`.
+    fn rotates(&self, kind: Kind, usb: bool) -> bool {
+        match kind {
+            Kind::Android => !usb,
+            Kind::Ios => self.idb().is_some(),
+        }
+    }
+
+    /// Turns the device a quarter, as its own Rotate button would. Gives what `idb` says it stands at now, for a simulator.
+    async fn rotate(&self, (task_id, slot): (&str, &str)) -> Result<Value> {
+        let session = self.session(task_id, slot)?;
+        let name = session.name.clone();
+        match session.kind {
+            Kind::Android => {
+                if !session.id.starts_with("emulator-") {
+                    bail!("{name} is a device on a cable: turn the device itself.");
+                }
+                let ran = self.ask_adb(&session.id, ["emu", "rotate"], QUICK).await;
+                if let Some(said) = failure(&ran) {
+                    bail!("{name} did not turn. adb said: {said}");
+                }
+                Ok(json!({}))
+            }
+            Kind::Ios => {
+                if self.idb().is_none() {
+                    bail!(ROTATE_NEEDS_IDB);
+                }
+                let asked = self.ask_idb(&session.id, ["rotation"], &["--json".to_string()]).await;
+                let now = asked
+                    .ok()
+                    .filter(Ran::ok)
+                    .and_then(|ran| serde_json::from_str::<Value>(&ran.text()).ok())
+                    .and_then(|said| said.get("orientation").and_then(Value::as_str).map(str::to_string))
+                    .unwrap_or_default();
+                let next = next_rotation(&now);
+                let ran = self.ask_idb(&session.id, ["rotation"], &[next.to_string()]).await;
+                if let Some(said) = failure(&ran) {
+                    bail!("{name} did not turn. idb said: {said}");
+                }
+                Ok(json!({ "orientation": next }))
+            }
+        }
+    }
+
+    /// How far a simulator that folds is open, in degrees from 0 (closed) to 180 (flat), and with `to` sets it.
+    /// Only a simulator whose system can fold answers: idb says so for one that cannot.
+    async fn fold(&self, (task_id, slot): (&str, &str), to: Option<u32>) -> Result<Value> {
+        let session = self.session(task_id, slot)?;
+        let name = session.name.clone();
+        if session.kind != Kind::Ios {
+            bail!("{name} cannot be folded from here.");
+        }
+        if self.idb().is_none() {
+            bail!(FOLD_NEEDS_IDB);
+        }
+        if let Some(angle) = to {
+            if angle > 180 {
+                bail!("A fold goes from 0, closed, to 180, open flat.");
+            }
+            let ran = self.ask_idb(&session.id, ["hinge"], &[angle.to_string()]).await;
+            if let Some(said) = failure(&ran) {
+                bail!("{name} did not fold. idb said: {said}");
+            }
+        }
+        let ran = self.ask_idb(&session.id, ["hinge"], &["--json".to_string()]).await;
+        if let Some(said) = failure(&ran) {
+            bail!("{name} does not fold: {said}");
+        }
+        let said = ran.ok().and_then(|ran| serde_json::from_str::<Value>(&ran.text()).ok());
+        let angle = said.and_then(|said| said.get("angle").and_then(Value::as_f64)).filter(|angle| angle.is_finite());
+        let angle = angle.ok_or_else(|| anyhow!("{name} did not say how far it is open."))?;
+        Ok(json!({ "angle": angle.round() }))
     }
 
     /// Shuts down a device the core started itself, once no task shows it any more. Says whether it did.
@@ -1105,30 +1383,41 @@ impl Devices {
         }
     }
 
-    /// Lets go of the device a task shows. Called when its tab is left and when the task is finished.
-    pub async fn close(&self, task_id: &str) {
-        let session = self.sessions.lock().unwrap().remove(task_id);
+    /// Lets go of the device a task shows in one slot. Called when it is taken off the screen.
+    async fn close_slot(&self, task_id: &str, slot: &str) {
+        let session = self.sessions.lock().unwrap().remove(&slot_key(task_id, slot));
         if let Some(session) = session {
             self.let_go(session).await;
         }
     }
 
+    /// Lets go of every device a task shows. Called when its Preview is left and when the task is finished.
+    pub async fn close(&self, task_id: &str) {
+        let slots: Vec<String> = {
+            let sessions = self.sessions.lock().unwrap();
+            sessions.keys().filter(|(task, _)| task == task_id).map(|(_, slot)| slot.clone()).collect()
+        };
+        for slot in slots {
+            self.close_slot(task_id, &slot).await;
+        }
+    }
+
     /// Lets go of every device a window showed. Called when the window is gone.
     async fn close_window(&self, window: u64) {
-        let tasks: Vec<String> = {
+        let slots: Vec<SlotKey> = {
             let sessions = self.sessions.lock().unwrap();
-            sessions.iter().filter(|(_, session)| session.window == window).map(|(task, _)| task.clone()).collect()
+            sessions.iter().filter(|(_, session)| session.window == window).map(|(key, _)| key.clone()).collect()
         };
-        for task_id in tasks {
-            self.close(&task_id).await;
+        for (task_id, slot) in slots {
+            self.close_slot(&task_id, &slot).await;
         }
     }
 
     /// Lets go of every device. Called when the core shuts down.
     pub async fn close_all(&self) {
-        let tasks: Vec<String> = self.sessions.lock().unwrap().keys().cloned().collect();
-        for task_id in tasks {
-            self.close(&task_id).await;
+        let slots: Vec<SlotKey> = self.sessions.lock().unwrap().keys().cloned().collect();
+        for (task_id, slot) in slots {
+            self.close_slot(&task_id, &slot).await;
         }
         // Whatever the core started and no tab came to show (an open that failed half way) goes too.
         let left: Vec<String> = self.started.lock().unwrap().iter().cloned().collect();
@@ -1137,6 +1426,14 @@ impl Devices {
             self.shut_down_ours(kind, &id, &id).await;
         }
     }
+}
+
+/// Where Xcode keeps the profile of a kind of simulator, as `xcrun simctl list devicetypes -j` says.
+fn bundle_of(listed: &str, device_type: &str) -> Option<PathBuf> {
+    let listed: Value = serde_json::from_str(listed).ok()?;
+    let types = listed.get("devicetypes")?.as_array()?;
+    let found = types.iter().find(|one| one.get("identifier").and_then(Value::as_str) == Some(device_type))?;
+    found.get("bundlePath").and_then(Value::as_str).filter(|path| !path.is_empty()).map(PathBuf::from)
 }
 
 /// Why adb did not install a file, when it said so: "Failure [INSTALL_FAILED_…: …]".
@@ -1156,75 +1453,136 @@ fn failure(ran: &Result<Ran>) -> Option<String> {
     }
 }
 
-/// The commands of the device tabs. `kind` is "ios" or "android".
+/// The key the arrangement of a project's frames is kept under.
+fn arrangement_key(project_id: &str) -> String {
+    format!("project.{project_id}.devices.arrangement")
+}
+
+/// The commands of the devices of the Preview. `kind` is "ios" or "android".
 ///
-/// - `devices.list { taskId, kind }` gives `{ kind, needs, devices: [{ id, name, system, state }] }`.
-///   `needs` is one sentence that says what is missing when there is nothing to list; `state` is
-///   "running", "off" or "starting".
-/// - `devices.open { taskId, kind, id, address }` starts the device when it is off, opens the address
-///   on it and gives `{ kind, id, name, address, startedHere }`. Asked again, it opens the address again.
+/// Every command about one device takes `slot`, the name the interface gives the device it shows
+/// there (its key); a task shows one device in each slot, and several at once. Without a slot the
+/// commands work on the one slot "" (an interface that shows one device at a time).
+///
+/// - `devices.list { taskId, kind }` gives `{ kind, needs, devices: [{ id, key, name, system, state,
+///   family, browser, usb, note? }] }`. `needs` is one sentence that says what is missing when there is
+///   nothing to list (for Android: no emulator, whatever is on a cable); `state` is "running", "off" or
+///   "starting". For iOS every system Xcode has is
+///   listed: a watch or a TV has no browser (`browser: false`). For Android the emulators, those that
+///   are off as `avd:<its name>`, and the devices on a cable (`usb: true`).
+/// - `devices.open { taskId, slot, kind, id, address }` starts the device when it is off, opens the
+///   address on it and gives `{ kind, id, name, address, startedHere, touch, touchNeeds, system,
+///   family, usb, browser, rotate }`. Asked again, it opens the address again.
+/// - `devices.start { taskId, slot, kind, id }` starts the device when it is off and shows its own
+///   screen, without opening anything on it: for a watch, which has no browser. It gives what
+///   `devices.open` gives.
 /// - `devices.builds { taskId, kind }` gives `{ kind, builds: [{ path, name, where, builtAt }] }`: the apps
 ///   the task has built for a device of that kind, the newest first. Nothing is built for it.
-/// - `devices.install { taskId, kind, id, path }` starts the device when it is off, installs the build
-///   at `path` (one that was listed, or a path a person typed) and starts the app. It gives what
+/// - `devices.install { taskId, slot, kind, id, path }` starts the device when it is off, installs the
+///   build at `path` (one that was listed, or a path a person typed) and starts the app. It gives what
 ///   `devices.open` gives, with `address` the name of the build and
 ///   `app: { name, id, started, note }`: `id` is what the app calls itself, and `note` says what is
 ///   left to do by hand when it could not be started from here. Asked again, it installs again.
-/// - `devices.screen { taskId, have? }` gives `{ at, mark, png }`, a PNG in base64, or
-///   `{ at, mark, same: true }` when the screen is the picture marked `have`.
-///   An emulator that is off is listed with the id `avd:<its name>`; started, its id is what adb calls it.
+/// - `devices.screen { taskId, slot, have? }` gives `{ at, mark, png, points }`, a PNG in base64, or
+///   `{ at, mark, same: true, points }` when the screen is the picture marked `have`. `points` is the
+///   size of the screen in the device's own points, `[width, height]`, or null when that is not known.
 ///   `touch` says whether its picture can be tapped from here, and `touchNeeds` what is missing when not.
-/// - `devices.input { taskId, what, … }` passes a touch on: `tap { x, y }`, `swipe { x, y, x2, y2 }` (places
-///   are parts of the screen from 0 to 1), `text { text }`, `key { key }` with "home", "back", "recent",
-///   "enter" or "delete".
-/// - `devices.scheme { taskId, scheme }` makes the device "light" or "dark".
-/// - `devices.front { taskId }` brings the Simulator window forward. `devices.close { taskId }` lets the device go.
+/// - `devices.input { taskId, slot, what, … }` passes a touch on: `tap { x, y }`, `swipe { x, y, x2, y2 }`
+///   (places are parts of the screen from 0 to 1), `text { text }`, `key { key }` with "home", "back",
+///   "recent", "enter" or "delete".
+/// - `devices.scheme { taskId, slot, scheme }` makes the device "light" or "dark".
+/// - `devices.rotate { taskId, slot }` turns the device a quarter: an emulator by its console, a
+///   simulator by `idb`. `devices.fold { taskId, slot, angle? }` gives `{ angle }`, how far a simulator
+///   that folds is open (0 closed, 180 flat), and sets it first when `angle` is given; through `idb`.
+/// - `devices.front { taskId, slot }` brings the Simulator window forward. `devices.close { taskId, slot? }`
+///   lets the device of that slot go, or every device of the task without a slot.
+/// - `devices.layout { taskId }` gives how the frames of the task's project stand: `{ order, pinned,
+///   hidden, byKind, sets: [{ name, items: [{ key, name }] }] }`. `devices.arrange { taskId, order?,
+///   pinned?, hidden?, byKind? }` changes it, `devices.saveSet { taskId, name, items }` saves a set
+///   (one of the same name is replaced) and `devices.dropSet { taskId, name }` removes one; each gives
+///   the arrangement as it stands then.
 pub async fn command(previews: &Previews, manager: &Manager, method: &str, params: &Value) -> Result<Value> {
     let text =
         |name: &str| params.get(name).and_then(Value::as_str).ok_or_else(|| anyhow!("Missing parameter: {name}"));
     let task_id = text("taskId")?;
-    manager.task(task_id)?;
+    let task = manager.task(task_id)?;
     let devices = &previews.devices;
+    let slot = params.get("slot").and_then(Value::as_str).unwrap_or_default();
+    if slot.len() > MAX_SLOT {
+        bail!("That slot name is too long");
+    }
+    let at = (task_id, slot);
+    // The door tells which window asks, so the device can be let go when that window is gone.
+    let window = params.get("window").and_then(Value::as_u64).unwrap_or(0);
+    let arrangement = || {
+        let stored = manager.store().setting(&arrangement_key(&task.row.project_id)).ok().flatten();
+        arrange::Arrangement::read(stored.as_deref())
+    };
+    let keep = |arranged: arrange::Arrangement| -> Result<Value> {
+        let text = serde_json::to_string(&arranged)?;
+        manager.store().set_setting(&arrangement_key(&task.row.project_id), Some(&text))?;
+        Ok(json!(arranged))
+    };
     match method {
         "devices.list" => {
             let kind = Kind::read(params)?;
             Ok(match devices.list(kind).await {
+                // Phones on a cable and no emulator: what is needed for one is still said.
+                Ok(listed) if kind == Kind::Android && listed.iter().all(|device| device.usb) => {
+                    json!({ "kind": kind, "needs": devices.no_emulator(), "devices": listed })
+                }
                 Ok(listed) => json!({ "kind": kind, "needs": null, "devices": listed }),
                 // Nothing to list is not a failure of the command: the tab says what is needed.
                 Err(needs) => json!({ "kind": kind, "needs": format!("{needs:#}"), "devices": [] }),
             })
         }
         "devices.open" => {
-            // The door tells which window asks, so the device can be let go when that window is gone.
-            let window = params.get("window").and_then(Value::as_u64).unwrap_or(0);
             let (target, path) = split_address(text("address")?)?;
-            devices.open(task_id, window, Kind::read(params)?, text("id")?, Show::Address(target, path)).await
+            devices.open(task_id, slot, window, Kind::read(params)?, text("id")?, Show::Address(target, path)).await
         }
+        "devices.start" => devices.open(task_id, slot, window, Kind::read(params)?, text("id")?, Show::Screen).await,
         "devices.builds" => {
             let kind = Kind::read(params)?;
             let found = devices.builds(kind, manager.cwd(task_id)?).await?;
             Ok(json!({ "kind": kind, "builds": found }))
         }
         "devices.install" => {
-            let window = params.get("window").and_then(Value::as_u64).unwrap_or(0);
             let kind = Kind::read(params)?;
             let build = builds::named(kind, &manager.cwd(task_id)?, text("path")?)?;
-            devices.open(task_id, window, kind, text("id")?, Show::Build(build)).await
+            devices.open(task_id, slot, window, kind, text("id")?, Show::Build(build)).await
         }
-        "devices.screen" => {
-            devices.screen(task_id, params.get("have").and_then(Value::as_str), manager.data_dir()).await
-        }
-        "devices.input" => devices.input(task_id, Touch::read(params)?).await.map(|()| json!({})),
+        "devices.screen" => devices.screen(at, params.get("have").and_then(Value::as_str), manager.data_dir()).await,
+        "devices.input" => devices.input(at, Touch::read(params)?).await.map(|()| json!({})),
         "devices.scheme" => match text("scheme")? {
-            "light" => devices.scheme(task_id, false).await.map(|()| json!({})),
-            "dark" => devices.scheme(task_id, true).await.map(|()| json!({})),
+            "light" => devices.scheme(at, false).await.map(|()| json!({})),
+            "dark" => devices.scheme(at, true).await.map(|()| json!({})),
             _ => bail!("Missing parameter: scheme (light or dark)"),
         },
-        "devices.front" => devices.front(task_id).await.map(|()| json!({})),
+        "devices.rotate" => devices.rotate(at).await,
+        "devices.fold" => {
+            let angle = match params.get("angle") {
+                None | Some(Value::Null) => None,
+                Some(given) => Some(
+                    given
+                        .as_u64()
+                        .and_then(|angle| u32::try_from(angle).ok())
+                        .ok_or_else(|| anyhow!("angle is a number of degrees from 0 to 180"))?,
+                ),
+            };
+            devices.fold(at, angle).await
+        }
+        "devices.front" => devices.front(at).await.map(|()| json!({})),
         "devices.close" => {
-            devices.close(task_id).await;
+            match params.get("slot").and_then(Value::as_str) {
+                Some(slot) => devices.close_slot(task_id, slot).await,
+                None => devices.close(task_id).await,
+            }
             Ok(json!({}))
         }
+        "devices.layout" => Ok(json!(arrangement())),
+        "devices.arrange" => keep(arrangement().arranged(params)?),
+        "devices.saveSet" => keep(arrangement().with_set(text("name")?, &arrange::read_items(params.get("items"))?)?),
+        "devices.dropSet" => keep(arrangement().without_set(text("name")?)),
         other => bail!("Unknown method: {other}"),
     }
 }
@@ -1250,16 +1608,30 @@ mod tests {
             ]
         } }"#;
         let devices = parse_simulators(listed).unwrap();
-        let told: Vec<_> =
-            devices.iter().map(|d| (d.id.as_str(), d.name.as_str(), d.system.as_str(), d.state)).collect();
+        let told: Vec<_> = devices
+            .iter()
+            .map(|d| (d.id.as_str(), d.name.as_str(), d.system.as_str(), d.state, d.family, d.browser))
+            .collect();
         assert_eq!(
             told,
             vec![
-                ("CCCC", "iPad Air", "iOS 27.0", "running"),
-                ("DDDD", "iPhone 17", "iOS 27.0", "starting"),
-                ("BBBB", "iPhone 17 Pro", "iOS 27.0", "off"),
-                ("AAAA", "iPhone 16", "iOS 18.6", "off"),
+                ("CCCC", "iPad Air", "iOS 27.0", "running", "iPad", true),
+                // A watch is listed too, as what it is: it has no browser to open an address in.
+                ("FFFF", "Apple Watch", "watchOS 12.0", "running", "Apple Watch", false),
+                ("DDDD", "iPhone 17", "iOS 27.0", "starting", "iPhone", true),
+                ("BBBB", "iPhone 17 Pro", "iOS 27.0", "off", "iPhone", true),
+                ("AAAA", "iPhone 16", "iOS 18.6", "off", "iPhone", true),
             ]
+        );
+        // A simulator is known by its UDID from one start to the next.
+        assert!(devices.iter().all(|d| d.key == d.id && !d.usb));
+        let typed = r#"{ "devices": { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
+            { "udid": "PPPP", "name": "Big screen", "state": "Shutdown",
+              "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5" } ] } }"#;
+        let pad = &parse_simulators(typed).unwrap()[0];
+        assert_eq!(
+            (pad.family, pad.device_type.as_deref()),
+            ("iPad", Some("com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5"))
         );
         // This is what Xcode prints when it has a system and no simulator for it.
         let none = r#"{ "devices" : { "com.apple.CoreSimulator.SimRuntime.iOS-27-0" : [ ] } }"#;
@@ -1283,6 +1655,140 @@ mod tests {
             "a phone on a cable is not an emulator"
         );
         assert!(parse_emulators("List of devices attached\n\n").is_empty());
+    }
+
+    #[test]
+    fn a_phone_on_a_cable_is_listed_as_one() {
+        let listed = "List of devices attached\n\
+            emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 transport_id:1\n\
+            1eaed69e               device usb:1-1 product:1920N_RU model:vivo_1920 device:1920 transport_id:2\n\
+            R58M41XYZ              unauthorized usb:1-2 transport_id:3\n\
+            192.168.1.5:5555       device product:x model:Pixel_8 transport_id:4\n\n";
+        let told: Vec<_> =
+            parse_attached(listed).into_iter().map(|one| (one.serial, one.state, one.model, one.usb)).collect();
+        assert_eq!(
+            told,
+            vec![
+                ("emulator-5554".into(), "device".into(), Some("sdk gphone64 arm64".into()), false),
+                ("1eaed69e".into(), "device".into(), Some("vivo 1920".into()), true),
+                ("R58M41XYZ".into(), "unauthorized".into(), None, true),
+                ("192.168.1.5:5555".into(), "device".into(), Some("Pixel 8".into()), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn how_many_pixels_make_a_point_is_read_from_what_android_and_xcode_say() {
+        assert_eq!(parse_density("Physical density: 420\n"), Some(420.0 / 160.0));
+        assert_eq!(
+            parse_density("Physical density: 420\nOverride density: 480\n"),
+            Some(3.0),
+            "what the user set wins"
+        );
+        assert_eq!(parse_density("Physical density: lots\n"), None);
+        assert_eq!(parse_density(""), None);
+        let types = r#"{ "devicetypes": [
+            { "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+              "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone 17 Pro.simdevicetype" } ] }"#;
+        assert_eq!(
+            bundle_of(types, "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"),
+            Some(PathBuf::from("/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone 17 Pro.simdevicetype"))
+        );
+        assert_eq!(bundle_of(types, "com.apple.CoreSimulator.SimDeviceType.iPad"), None);
+        assert_eq!(bundle_of("nonsense", "x"), None);
+    }
+
+    #[test]
+    fn rotate_turns_a_quarter_each_time_and_comes_round() {
+        let mut now = "PORTRAIT";
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            now = next_rotation(now);
+            seen.push(now);
+        }
+        assert_eq!(seen, ["LANDSCAPE_LEFT", "PORTRAIT_UPSIDE_DOWN", "LANDSCAPE_RIGHT", "PORTRAIT"]);
+        assert_eq!(next_rotation("FACE_UP"), "PORTRAIT", "a way it lies is not a way it stands");
+    }
+
+    /// A session as `open` keeps one, for the tests of slots.
+    fn session(kind: Kind, id: &str, window: u64) -> Session {
+        Session {
+            kind,
+            id: id.into(),
+            name: id.into(),
+            device_type: None,
+            port: 3000,
+            window,
+            reversed: false,
+            size: None,
+            scale: None,
+            density: None,
+        }
+    }
+
+    /// Devices whose tools are not there: shutting one down is asked and fails at once, as with a tool that is gone.
+    fn without_tools() -> Devices {
+        let missing = PathBuf::from("/nonexistent/ae-test/tool");
+        Devices::new(Tools { xcrun: Some(missing.clone()), adb: Some(missing), ..Tools::default() })
+    }
+
+    #[tokio::test]
+    async fn a_task_shows_several_devices_at_once_and_lets_each_go_by_itself() {
+        let devices = without_tools();
+        {
+            let mut sessions = devices.sessions.lock().unwrap();
+            sessions.insert(slot_key("t1", "ios:AAAA"), session(Kind::Ios, "AAAA", 1));
+            sessions.insert(slot_key("t1", "ios:BBBB"), session(Kind::Ios, "BBBB", 1));
+            sessions.insert(slot_key("t1", "android:avd:Pixel_9"), session(Kind::Android, "emulator-5554", 1));
+        }
+        devices.started.lock().unwrap().extend(["AAAA".to_string(), "BBBB".to_string()]);
+        // Each slot is its own: its session is found by it, and another slot's is not taken for it.
+        assert_eq!(devices.session("t1", "ios:BBBB").unwrap().id, "BBBB");
+        assert!(devices.session("t1", "ios:CCCC").is_err());
+        assert!(devices.session("t2", "ios:AAAA").is_err(), "and a task sees only its own");
+
+        // Taking one off the screen lets that one go and shuts it down, as the core started it; the others stay.
+        devices.close_slot("t1", "ios:AAAA").await;
+        assert!(devices.session("t1", "ios:AAAA").is_err());
+        assert!(devices.session("t1", "ios:BBBB").is_ok());
+        assert!(!devices.started.lock().unwrap().contains("AAAA"));
+        assert!(devices.started.lock().unwrap().contains("BBBB"));
+
+        // Leaving the Preview lets every device of the task go.
+        devices.close("t1").await;
+        assert!(devices.sessions.lock().unwrap().is_empty());
+        assert!(devices.started.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_device_two_slots_show_stays_on_until_both_let_it_go() {
+        let devices = without_tools();
+        {
+            let mut sessions = devices.sessions.lock().unwrap();
+            sessions.insert(slot_key("t1", "ios:AAAA"), session(Kind::Ios, "AAAA", 1));
+            sessions.insert(slot_key("t2", "ios:AAAA"), session(Kind::Ios, "AAAA", 2));
+            sessions.insert(slot_key("t2", "ios:RRRR"), session(Kind::Ios, "RRRR", 2));
+        }
+        devices.started.lock().unwrap().insert("AAAA".into());
+        devices.close_slot("t1", "ios:AAAA").await;
+        assert!(devices.started.lock().unwrap().contains("AAAA"), "another task still shows it");
+        // The window of the other task goes away: what it showed is let go, and the device the core started goes off.
+        devices.close_window(2).await;
+        assert!(devices.sessions.lock().unwrap().is_empty());
+        assert!(devices.started.lock().unwrap().is_empty());
+        // One that was running already was never the core's: nothing marks it as started.
+        assert!(!devices.started.lock().unwrap().contains("RRRR"));
+    }
+
+    #[tokio::test]
+    async fn what_is_known_of_a_device_is_kept_only_while_its_slot_shows_it() {
+        let devices = without_tools();
+        devices.sessions.lock().unwrap().insert(slot_key("t1", "s"), session(Kind::Android, "emulator-5554", 1));
+        devices.keep("t1", "s", "emulator-5554", |kept| kept.size = Some((1080, 2400)));
+        assert_eq!(devices.session("t1", "s").unwrap().size, Some((1080, 2400)));
+        // The slot shows another device by now: what was learnt of the first is not put on it.
+        devices.keep("t1", "s", "emulator-5556", |kept| kept.size = Some((1, 1)));
+        assert_eq!(devices.session("t1", "s").unwrap().size, Some((1080, 2400)));
     }
 
     #[test]

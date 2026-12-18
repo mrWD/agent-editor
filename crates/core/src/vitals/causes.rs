@@ -48,7 +48,7 @@ impl Item {
 }
 
 /// An address as it is shown: the page's own service is left out, another site's stays whole.
-fn shown(url: &str, origin: &str) -> String {
+pub(super) fn shown(url: &str, origin: &str) -> String {
     match url.strip_prefix(origin) {
         Some(rest) if rest.starts_with('/') => rest.to_string(),
         _ => url.to_string(),
@@ -56,7 +56,7 @@ fn shown(url: &str, origin: &str) -> String {
 }
 
 /// The address of a request as text to compare with: without what follows a "#".
-fn plain(url: &str) -> &str {
+pub(super) fn plain(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
 }
 
@@ -82,7 +82,7 @@ fn cause(kind: &'static str, text: String, mut items: Vec<Item>) -> Cause {
 }
 
 /// The origin of the page that was loaded: `http://localhost:5173`.
-fn origin_of(loaded: &Loaded) -> String {
+pub(super) fn origin_of(loaded: &Loaded) -> String {
     let after = loaded.url.find("://").map_or(0, |at| at + 3);
     let end = loaded.url[after..].find('/').map_or(loaded.url.len(), |at| after + at);
     loaded.url[..end].to_string()
@@ -278,6 +278,7 @@ mod tests {
             bytes,
             status: 200,
             failed: false,
+            ..Request::default()
         }
     }
 

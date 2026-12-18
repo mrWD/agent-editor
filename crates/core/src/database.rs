@@ -38,7 +38,7 @@ use crate::runner::{self, Place, Runner};
 use crate::server::AppState;
 use crate::tasks::Manager;
 use anyhow::{Context, Result, anyhow, bail};
-use migrations::{Step, Tool};
+use migrations::{Back, Step, Tool};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -67,6 +67,8 @@ const MOST_ROWS: usize = 500;
 const MOST_SCHEMA_ROWS: usize = 60_000;
 /// A migration longer than this is not read.
 const MAX_MIGRATION: u64 = 400 * 1024;
+/// How many migrations of a project are listed at most.
+const MOST_LISTED: usize = 3000;
 /// How much of what a client printed is read.
 const MOST_OUTPUT: usize = 8 * 1024 * 1024;
 /// How long one query may take, and how long one run of the migrations.
@@ -783,11 +785,137 @@ pub fn schema_changes(before: &[Table], after: &[Table]) -> Vec<String> {
 #[serde(rename_all = "camelCase")]
 struct Migration {
     path: String,
-    /// "added", "modified" or "deleted", against where the task's branch started.
+    /// What it is called: its file, or its folder, without the ending.
+    name: String,
+    /// "added", "modified" or "deleted", against where the task's branch started; "unchanged" for
+    /// one the task left alone.
     change: &'static str,
     steps: Vec<Step>,
     /// Whether it says how to take itself back. `None` when its text does not tell.
     way_back: Option<bool>,
+    /// What its way back does, where it is written. `None` when it writes none, or it is not read.
+    back: Option<Back>,
+}
+
+/// The text of a file of the project, or nothing when it is not there or too long to read.
+fn short_text(file: &Path) -> String {
+    match std::fs::metadata(file).is_ok_and(|meta| meta.len() <= MAX_MIGRATION) {
+        true => std::fs::read_to_string(file).unwrap_or_default(),
+        false => String::new(),
+    }
+}
+
+/// The file a migration's way back is written in, for the tools that keep it in a file of its own.
+fn back_file(tool: &Tool, path: &str) -> Option<String> {
+    match tool.kind {
+        "migrate" => path.strip_suffix(".up.sql").map(|stem| format!("{stem}.down.sql")),
+        "diesel" => path.strip_suffix("/up.sql").map(|folder| format!("{folder}/down.sql")),
+        _ => None,
+    }
+}
+
+/// One migration, read from its file: its steps, and its way back.
+fn read_migration(root: &Path, tool: &Tool, path: &str, change: &'static str) -> Migration {
+    let name = migrations::short_name(path);
+    if change == "deleted" {
+        return Migration { path: path.to_string(), name, change, steps: Vec::new(), way_back: None, back: None };
+    }
+    let text = short_text(&root.join(path));
+    let (back, way_back) = match back_file(tool, path) {
+        Some(down) => {
+            let there = root.join(&down).is_file();
+            let written = short_text(&root.join(&down));
+            let back = there.then(|| Back { steps: migrations::read_sql(&written), path: Some(down), line: Some(1) });
+            (back, Some(there && !written.trim().is_empty()))
+        }
+        None => (migrations::read_back(path, &text), migrations::has_way_back(path, &text)),
+    };
+    Migration { steps: migrations::read(path, &text), way_back, back, path: path.to_string(), name, change }
+}
+
+/// One migration of the project, as it is listed beside the tables.
+#[derive(Debug, Clone, Serialize)]
+struct Listed {
+    path: String,
+    name: String,
+    /// How the task changed it: "added", "modified" or "deleted"; `None` for one it left alone.
+    change: Option<&'static str>,
+    /// The one it runs after, by its path, when that is known: Alembic names it in the file, the
+    /// tools that run their migrations in the order of their names run it after the one before.
+    after: Option<String>,
+}
+
+/// Alembic's migrations in the order it runs them: each after the revisions it names as the ones
+/// it comes after. Among those ready at once, and for what names no revision, the order of names.
+fn alembic_order(root: &Path, paths: &[String]) -> Vec<(String, Option<String>)> {
+    let read: Vec<(Option<String>, Vec<String>)> =
+        paths.iter().map(|path| migrations::alembic_revisions(&short_text(&root.join(path)))).collect();
+    let by_revision: std::collections::HashMap<&str, usize> =
+        read.iter().enumerate().filter_map(|(at, (own, _))| own.as_deref().map(|own| (own, at))).collect();
+    let mut done = vec![false; paths.len()];
+    let mut order: Vec<usize> = Vec::with_capacity(paths.len());
+    while let Some(next) = (0..paths.len()).find(|&at| {
+        !done[at] && read[at].1.iter().all(|before| by_revision.get(before.as_str()).is_none_or(|&other| done[other]))
+    }) {
+        done[next] = true;
+        order.push(next);
+    }
+    // Revisions that wait on each other in a circle are listed by name after the rest.
+    order.extend((0..paths.len()).filter(|at| !done[*at]));
+    order
+        .into_iter()
+        .map(|at| {
+            let after =
+                read[at].1.first().and_then(|before| by_revision.get(before.as_str())).map(|&j| paths[j].clone());
+            (paths[at].clone(), after)
+        })
+        .collect()
+}
+
+/// Every migration of the project in the task's folder, in the order the tool runs them, with the
+/// ones the task changed marked. Those it removed are listed where their names put them.
+fn listed(root: &Path, tool: &Tool, own: &[Migration]) -> Vec<Listed> {
+    let mut args = vec!["ls-files", "--cached", "--others", "--exclude-standard", "-z"];
+    if !tool.folder.is_empty() {
+        args.extend(["--", tool.folder.as_str()]);
+    }
+    let mut paths: Vec<String> = gitops::git(root, &args)
+        .unwrap_or_default()
+        .split('\0')
+        .filter(|path| !path.is_empty() && tool.owns(path) && root.join(path).is_file())
+        .map(str::to_string)
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths.truncate(MOST_LISTED);
+    let gone: Vec<String> = own.iter().filter(|one| one.change == "deleted").map(|one| one.path.clone()).collect();
+    let ordered: Vec<(String, Option<String>)> = match tool.kind {
+        "alembic" => {
+            let mut ordered = alembic_order(root, &paths);
+            ordered.extend(gone.into_iter().map(|path| (path, None)));
+            ordered
+        }
+        kind => {
+            paths.extend(gone);
+            paths.sort();
+            // Django runs a migration after the ones it names; one app's are not after another's.
+            let by_name = kind != "django";
+            paths
+                .iter()
+                .enumerate()
+                .map(|(at, path)| (path.clone(), (by_name && at > 0).then(|| paths[at - 1].clone())))
+                .collect()
+        }
+    };
+    ordered
+        .into_iter()
+        .map(|(path, after)| Listed {
+            name: migrations::short_name(&path),
+            change: own.iter().find(|one| one.path == path).map(|one| one.change),
+            after,
+            path,
+        })
+        .collect()
 }
 
 fn up_key(project_id: &str) -> String {
@@ -805,6 +933,8 @@ struct Plan {
     down: String,
     migrations: Vec<Migration>,
     note: Option<String>,
+    /// The branch the task's branch started from, when it is known.
+    base: Option<String>,
 }
 
 fn plan(manager: &Manager, place: &Place, project_id: &str) -> Result<Plan> {
@@ -815,11 +945,8 @@ fn plan(manager: &Manager, place: &Place, project_id: &str) -> Result<Plan> {
     let tool = migrations::detect(root);
     let mut found: Vec<Migration> = Vec::new();
     let mut note = None;
-    let start = task
-        .branch
-        .as_ref()
-        .and_then(|_| gitops::resolve_base(root, task.base_branch.as_deref()))
-        .and_then(|base| gitops::fork_point(root, &base));
+    let base = task.branch.as_ref().and_then(|_| gitops::resolve_base(root, task.base_branch.as_deref()));
+    let start = base.as_ref().and_then(|base| gitops::fork_point(root, base));
     match (&tool, &start) {
         (None, _) => {}
         (Some(_), None) => {
@@ -827,15 +954,7 @@ fn plan(manager: &Manager, place: &Place, project_id: &str) -> Result<Plan> {
         }
         (Some(tool), Some(start)) => {
             for (path, change) in gitops::changed_since(root, start)?.into_iter().filter(|(path, _)| tool.owns(path)) {
-                let short = std::fs::metadata(root.join(&path)).is_ok_and(|meta| meta.len() <= MAX_MIGRATION);
-                let text =
-                    if short { std::fs::read_to_string(root.join(&path)).unwrap_or_default() } else { String::new() };
-                found.push(Migration {
-                    steps: if change == "deleted" { Vec::new() } else { migrations::read(&path, &text) },
-                    way_back: if change == "deleted" { None } else { migrations::has_way_back(&path, &text) },
-                    path,
-                    change,
-                });
+                found.push(read_migration(root, tool, &path, change));
             }
         }
     }
@@ -873,6 +992,7 @@ fn plan(manager: &Manager, place: &Place, project_id: &str) -> Result<Plan> {
         }),
         tool,
         migrations: found,
+        base: start.and(base),
     })
 }
 
@@ -1058,11 +1178,14 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
             let plan = plan(manager, &place, &project_id)?;
             let kept = |key: String| manager.store().setting(&key).ok().flatten().unwrap_or_default();
             let at = kept(snapshot::key(&project_id));
+            let listed = plan.tool.as_ref().map(|tool| listed(&place.root, tool, &plan.migrations)).unwrap_or_default();
             Ok(json!({
                 "tool": plan.tool,
                 "up": plan.up,
                 "down": plan.down,
                 "migrations": plan.migrations,
+                "listed": listed,
+                "base": plan.base,
                 "note": plan.note,
                 "databases": databases_of(runner, &place).iter().map(Db::shown).collect::<Vec<_>>(),
                 "snapshot": (!at.is_empty()).then(|| snapshot::kept(Path::new(&at))),
@@ -1104,7 +1227,25 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
             }
             Ok(json!({}))
         }
-        "db.schema" => Ok(json!({ "tables": schema(runner, &place, &one(text(params, "database")?)?)? })),
+        "db.schema" => {
+            let db = one(text(params, "database")?)?;
+            let tables = schema(runner, &place, &db)?;
+            // How large each table is, as PostgreSQL's catalogue has it. The tables are worth as much without.
+            let sizes = (db.engine == Engine::Postgres)
+                .then(|| catalogue::tables(&|sql| ask(runner, &place, &db, sql, false, MOST_SCHEMA_ROWS)).ok())
+                .flatten();
+            Ok(json!({ "tables": tables, "sizes": sizes }))
+        }
+        "db.migration" => {
+            let path = text(params, "path")?;
+            let tool = migrations::detect(&place.root)
+                .ok_or_else(|| anyhow!("No migration tool was found in this project"))?;
+            if !tool.owns(path) {
+                bail!("{path} is not a migration of {}", tool.name);
+            }
+            crate::files::resolve(&place.root, path)?;
+            Ok(json!(read_migration(&place.root, &tool, path, "unchanged")))
+        }
         "db.query" => {
             let write = params.get("write").and_then(Value::as_bool).unwrap_or(false);
             let started = Instant::now();
@@ -1188,7 +1329,8 @@ fn handle(manager: &Manager, runner: &Runner, method: &str, params: &Value) -> R
 /// - `db.get { taskId }` gives the migration tool, the task's migrations read step by step, and its databases.
 /// - `db.set { taskId, up?, down?, snapshot? }` keeps the project's own commands for running the
 ///   migrations, and where its snapshot of data is.
-/// - `db.schema { taskId, database }` gives the tables.
+/// - `db.schema { taskId, database }` gives the tables, and for PostgreSQL how large each is.
+/// - `db.migration { taskId, path }` reads one migration of the project, the task's own or not.
 /// - `db.query { taskId, database, sql, write? }` gives rows.
 /// - `db.try { taskId, database? }` runs the migrations, takes them back and runs them again.
 /// - `db.keepSnapshot { taskId, database }` writes what a database holds into the project's snapshot.
@@ -1291,6 +1433,39 @@ mod tests {
                 .map(|name| Index { name: (*name).into(), on: String::new(), unique: false })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn alembic_migrations_are_put_in_the_order_of_the_revisions_they_name() {
+        let dir = std::env::temp_dir().join(format!("ae-alembic-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("versions")).unwrap();
+        // Names that sort the other way round from the order they run in, and a branch merged again.
+        let files = [
+            ("versions/a1_start.py", "revision = 'a1'\ndown_revision = None\n"),
+            ("versions/b9_orders.py", "revision: str = 'b9'\ndown_revision: Union[str, None] = 'a1'\n"),
+            ("versions/a7_refunds.py", "revision = 'a7'\ndown_revision = 'b9'\n"),
+            ("versions/a5_customers.py", "revision = 'a5'\ndown_revision = 'b9'\n"),
+            ("versions/a0_merge.py", "revision = 'a0'\ndown_revision = ('a7', 'a5')\n"),
+        ];
+        for (path, text) in files {
+            std::fs::write(dir.join(path), text).unwrap();
+        }
+        let mut paths: Vec<String> = files.iter().map(|(path, _)| path.to_string()).collect();
+        paths.sort();
+        let order: Vec<(String, Option<String>)> = alembic_order(&dir, &paths);
+        let short = |path: &str| path.trim_start_matches("versions/").to_string();
+        assert_eq!(
+            order.iter().map(|(path, after)| (short(path), after.as_deref().map(short))).collect::<Vec<_>>(),
+            [
+                ("a1_start.py".to_string(), None),
+                ("b9_orders.py".to_string(), Some("a1_start.py".to_string())),
+                ("a5_customers.py".to_string(), Some("b9_orders.py".to_string())),
+                ("a7_refunds.py".to_string(), Some("b9_orders.py".to_string())),
+                ("a0_merge.py".to_string(), Some("a7_refunds.py".to_string())),
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

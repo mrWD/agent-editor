@@ -275,8 +275,10 @@ async fn a_simulator_is_listed_started_shown_and_shut_down_again_when_its_tab_is
     assert_eq!(
         listed,
         json!({ "kind": "ios", "needs": null, "devices": [
-            { "id": RUNNING, "name": "iPad Air", "system": "iOS 27.0", "state": "running" },
-            { "id": OFF, "name": "iPhone 17 Pro", "system": "iOS 27.0", "state": "off" },
+            { "id": RUNNING, "key": RUNNING, "name": "iPad Air", "system": "iOS 27.0", "state": "running",
+              "family": "iPad", "browser": true, "usb": false },
+            { "id": OFF, "key": OFF, "name": "iPhone 17 Pro", "system": "iOS 27.0", "state": "off",
+              "family": "iPhone", "browser": true, "usb": false },
         ] })
     );
     assert_eq!(asked(&tools, "xcrun"), vec!["simctl list devices available -j"]);
@@ -285,7 +287,8 @@ async fn a_simulator_is_listed_started_shown_and_shut_down_again_when_its_tab_is
     let opened = open(&state, &task_id, "ios", OFF, "localhost:3000/login?next=/cart&tab=2").await.unwrap();
     assert_eq!(
         opened,
-        json!({ "kind": "ios", "id": OFF, "name": "iPhone 17 Pro", "address": "localhost:3000/login?next=/cart&tab=2", "startedHere": true, "touch": true, "touchNeeds": null })
+        json!({ "kind": "ios", "id": OFF, "name": "iPhone 17 Pro", "address": "localhost:3000/login?next=/cart&tab=2", "startedHere": true, "touch": true, "touchNeeds": null,
+                "system": "iOS 27.0", "family": "iPhone", "usb": false, "browser": true, "rotate": true })
     );
     assert_eq!(note(&tools, &format!("{OFF}.state")), "Booted");
     assert_eq!(note(&tools, &format!("{OFF}.url")), "http://localhost:3000/login?next=/cart&tab=2");
@@ -437,12 +440,16 @@ async fn an_emulator_is_listed_given_a_way_to_the_app_shown_and_left_as_it_was()
     let sandbox = Sandbox::new("devices-android");
     let (state, task_id, tools) = core_with_devices(&sandbox).await;
 
-    // The emulator under the name it was given; the phone on a cable is not one.
+    // The emulator under the name it was given, known by that name from one start to the next; the
+    // phone on a cable is listed as one.
     let listed = dispatch(&state, "devices.list", &json!({ "taskId": task_id, "kind": "android" })).await.unwrap();
     assert_eq!(
         listed,
         json!({ "kind": "android", "needs": null, "devices": [
-            { "id": EMULATOR, "name": "Pixel 9 API 35", "system": "Android 15", "state": "running" },
+            { "id": EMULATOR, "key": "avd:Pixel_9_API_35", "name": "Pixel 9 API 35", "system": "Android 15",
+              "state": "running", "family": "Android", "browser": true, "usb": false },
+            { "id": "1eaed69e", "key": "1eaed69e", "name": "A phone", "system": "Android 15",
+              "state": "running", "family": "Android", "browser": true, "usb": true },
         ] })
     );
 
@@ -451,7 +458,8 @@ async fn an_emulator_is_listed_given_a_way_to_the_app_shown_and_left_as_it_was()
     let opened = open(&state, &task_id, "android", EMULATOR, "http://localhost:3000/login?a=1&b=2;c").await.unwrap();
     assert_eq!(
         opened,
-        json!({ "kind": "android", "id": EMULATOR, "name": "Pixel 9 API 35", "address": "localhost:3000/login?a=1&b=2;c", "startedHere": false, "touch": true, "touchNeeds": null })
+        json!({ "kind": "android", "id": EMULATOR, "name": "Pixel 9 API 35", "address": "localhost:3000/login?a=1&b=2;c", "startedHere": false, "touch": true, "touchNeeds": null,
+                "system": "Android 15", "family": "Android", "usb": false, "browser": true, "rotate": true })
     );
     let calls = asked(&tools, "adb");
     assert!(calls.contains(&format!("-s {EMULATOR} reverse tcp:3000 tcp:3000")), "{calls:?}");
@@ -500,7 +508,9 @@ async fn what_is_missing_is_said_in_one_sentence_and_no_screen_is_made_up() {
         let params = json!({ "taskId": task_id, "kind": kind });
         async move {
             let listed = dispatch(&state, "devices.list", &params).await.unwrap();
-            assert_eq!(listed["devices"], json!([]));
+            // A phone on a cable is listed, and is no emulator: what is needed for one is still said.
+            let devices = listed["devices"].as_array().unwrap();
+            assert!(devices.iter().all(|device| device["usb"] == json!(true)), "{devices:?}");
             listed["needs"].as_str().unwrap().to_string()
         }
     };
@@ -626,8 +636,12 @@ async fn an_emulator_that_is_off_is_started_from_here_and_shut_down_again_when_i
     assert_eq!(
         listed["devices"],
         json!([
-            { "id": EMULATOR, "name": "Pixel 9 API 35", "system": "Android 15", "state": "running" },
-            { "id": off, "name": "Tablet API 34", "system": "Android", "state": "off" },
+            { "id": EMULATOR, "key": "avd:Pixel_9_API_35", "name": "Pixel 9 API 35", "system": "Android 15",
+              "state": "running", "family": "Android", "browser": true, "usb": false },
+            { "id": "1eaed69e", "key": "1eaed69e", "name": "A phone", "system": "Android 15",
+              "state": "running", "family": "Android", "browser": true, "usb": true },
+            { "id": off, "key": off, "name": "Tablet API 34", "system": "Android", "state": "off",
+              "family": "Android", "browser": true, "usb": false },
         ])
     );
     assert_eq!(asked(&tools, "emulator"), vec!["-list-avds"], "looking starts nothing");
@@ -637,7 +651,8 @@ async fn an_emulator_that_is_off_is_started_from_here_and_shut_down_again_when_i
     let opened = open(&state, &task_id, "android", off, "localhost:3000").await.unwrap();
     assert_eq!(
         opened,
-        json!({ "kind": "android", "id": STARTED, "name": "Tablet API 34", "address": "localhost:3000", "startedHere": true, "touch": true, "touchNeeds": null })
+        json!({ "kind": "android", "id": STARTED, "name": "Tablet API 34", "address": "localhost:3000", "startedHere": true, "touch": true, "touchNeeds": null,
+                "system": "Android 15", "family": "Android", "usb": false, "browser": true, "rotate": true })
     );
     assert!(asked(&tools, "emulator").contains(&"-avd Tablet_API_34".to_string()));
     let calls = asked(&tools, "adb");
@@ -851,7 +866,8 @@ async fn an_app_built_for_the_simulator_is_found_installed_started_and_left_inst
         shown,
         json!({
             "kind": "ios", "id": OFF, "name": "iPhone 17 Pro", "address": "Shop.app", "startedHere": true,
-            "touch": true, "touchNeeds": null,
+            "touch": true, "touchNeeds": null, "system": "iOS 27.0", "family": "iPhone", "usb": false,
+            "browser": true, "rotate": true,
             "app": { "name": "Shop.app", "id": "com.example.shop", "started": true, "note": null }
         })
     );
@@ -999,7 +1015,8 @@ async fn an_apk_is_found_installed_on_an_emulator_and_started_without_a_way_to_a
         shown,
         json!({
             "kind": "android", "id": EMULATOR, "name": "Pixel 9 API 35", "address": "app-debug.apk",
-            "startedHere": false, "touch": true, "touchNeeds": null,
+            "startedHere": false, "touch": true, "touchNeeds": null, "system": "Android 15",
+            "family": "Android", "usb": false, "browser": true, "rotate": true,
             "app": { "name": "app-debug.apk", "id": "com.example.shop.debug", "started": true, "note": null }
         })
     );

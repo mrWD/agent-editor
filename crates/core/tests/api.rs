@@ -245,9 +245,13 @@ async fn the_contract_is_compared_with_a_service_that_runs_the_base() {
     assert_eq!(
         found["contract"]["changes"],
         json!([
-            { "operation": "POST /orders", "level": "breaking", "text": "The body now needs `count`" },
-            { "operation": "POST /orders", "level": "breaking", "text": "The 201 answer no longer has `total`" },
-            { "operation": "GET /gifts", "level": "safe", "text": "It is new" }
+            { "operation": "POST /orders", "level": "breaking", "text": "The body now needs `count`",
+              "delta": "body · count: — → required",
+              "why": "A client written against the base does not send it, so its requests no longer meet the contract." },
+            { "operation": "POST /orders", "level": "breaking", "text": "The 201 answer no longer has `total`",
+              "delta": "201 · total: number → —", "why": "A client that reads it finds nothing there now." },
+            { "operation": "GET /gifts", "level": "safe", "text": "It is new",
+              "why": "Only more is offered: a client written against the base works as before." }
         ])
     );
 
@@ -1559,9 +1563,13 @@ async fn the_contract_is_compared_with_what_a_command_prints_in_a_copy_of_the_ba
     assert_eq!(
         found["contract"]["changes"],
         json!([
-            { "operation": "POST /orders", "level": "breaking", "text": "The body now needs `count`" },
-            { "operation": "POST /orders", "level": "breaking", "text": "The 201 answer no longer has `total`" },
-            { "operation": "GET /gifts", "level": "safe", "text": "It is new" }
+            { "operation": "POST /orders", "level": "breaking", "text": "The body now needs `count`",
+              "delta": "body · count: — → required",
+              "why": "A client written against the base does not send it, so its requests no longer meet the contract." },
+            { "operation": "POST /orders", "level": "breaking", "text": "The 201 answer no longer has `total`",
+              "delta": "201 · total: number → —", "why": "A client that reads it finds nothing there now." },
+            { "operation": "GET /gifts", "level": "safe", "text": "It is new",
+              "why": "Only more is offered: a client written against the base works as before." }
         ])
     );
     assert_eq!(ids(&found), ["GET /gifts", "POST /orders", "GET /health"]);

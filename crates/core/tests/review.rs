@@ -256,7 +256,7 @@ async fn lines_that_two_open_tasks_both_change_are_found() {
 
 #[tokio::test]
 async fn a_request_merged_on_the_host_is_cleaned_up_only_when_asked_and_safe() {
-    use ae_core::automations::{Then, When};
+    use ae_core::automations::{Outcome, Then, When};
     let sandbox = Sandbox::new("merged-elsewhere");
     let (state, tools, id) = with_request(&sandbox, GREEN).await;
     let manager = &state.manager;
@@ -275,6 +275,8 @@ async fn a_request_merged_on_the_host_is_cleaned_up_only_when_asked_and_safe() {
     assert!(manager.merged_elsewhere().is_empty());
     let held = manager.automations().remove(0);
     assert!(held.last_note.unwrap().contains("1 files are not committed"));
+    // The run is written down as held back, with the task it was about.
+    assert_eq!((held.runs[0].outcome, held.runs[0].tasks.clone()), (Outcome::HeldBack, vec![id.clone()]));
     let told = manager.history(&id).unwrap().into_iter().rev().find(|e| is(e, "tracker")).unwrap();
     assert_eq!(told["text"], "Not cleaned up by itself: 1 files are not committed");
     // One merge is handled once: it does not nag on every look.
@@ -300,6 +302,8 @@ async fn a_request_merged_on_the_host_is_cleaned_up_only_when_asked_and_safe() {
     assert_eq!(manager.on_request_event(&id, true), vec![id.clone()]);
     let done = manager.automations().remove(0);
     assert!(done.last_note.unwrap().starts_with("Cleaned up “"));
-    // It ran three times today: held back twice, then done.
+    // It ran three times today: held back twice, then done. Each run is kept, newest first.
     assert_eq!(done.runs_that_day, 3);
+    let outcomes: Vec<Outcome> = done.runs.iter().map(|run| run.outcome).collect();
+    assert_eq!(outcomes, [Outcome::Done, Outcome::HeldBack, Outcome::HeldBack]);
 }
