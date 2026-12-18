@@ -48,7 +48,7 @@ test.describe('The merge request of a task', () => {
     await app.addProject(shop.dir);
     await app.page.goto(`${app.core.url}/#/issues`);
     const section = app.page.locator('section', { has: app.page.getByRole('heading', { level: 2, name: shop.name }) });
-    await section.getByRole('button', { name: 'Start in editor' }).click();
+    await section.getByRole('button', { name: 'Start', exact: true }).click();
     await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
     await app.turnEnds();
     const task = await app.core.task(app.taskId());
@@ -149,7 +149,7 @@ test.describe('The merge request of a task', () => {
     expect(left.map((entry) => entry.id)).not.toContain(task.id);
   });
 
-  test('M-08 E-06 a request with failed checks, running checks or a conflict cannot be merged; Home sorts them', async ({
+  test('M-08 E-06 E-12 a request with failed checks, running checks or a conflict cannot be merged; Home sorts them', async ({
     app,
     project,
   }) => {
@@ -160,7 +160,7 @@ test.describe('The merge request of a task', () => {
 
     const failed = unique('Describe the failed checks');
     shop.setPullTemplate(pullTemplate({ checks: 'failed' }));
-    await taskWithAChange(app, shop, failed);
+    const failedTask = await taskWithAChange(app, shop, failed);
     await openRequest(app, 'Checks will fail');
     await expect(gate(app, 'Checks')).toContainText('0 passed, 1 failed');
     await expect(merge).toBeDisabled();
@@ -193,6 +193,15 @@ test.describe('The merge request of a task', () => {
     await expect(app.stageRow('Your turn', conflict)).toBeVisible();
     await expect(app.rail.getByRole('link', { name: `${failed}: checks failed` })).toBeVisible();
     await expect(app.rail.getByRole('link', { name: `${running}: checks 1 of 2` })).toBeVisible();
+
+    // E-12: the card of the failed checks asks the agent to fix them, saying what failed as far as the pipeline says.
+    await expect(app.stageRow('Checks failed', failed)).toContainText('0 of 1 check passed');
+    await app.stageRow('Checks failed', failed).getByRole('button', { name: 'Ask agent to fix' }).click();
+    await expect(app.stageRow('Checks failed', failed)).toHaveCount(0);
+    await app.openTask(failedTask.id);
+    await expect(app.messages.last()).toContainText('pull request');
+    await expect(app.messages.last()).toContainText('failed on GitHub');
+    await expect(app.messages.last()).toContainText('fix it, commit and push');
   });
 });
 
@@ -218,9 +227,7 @@ test.describe('Finishing merge requests from Home', () => {
       'Request 128 is open and nothing stands in its way.',
     );
     await expect(ready.getByRole('button', { name: 'Merge and finish', exact: true })).toBeVisible();
-    await expect(app.page.getByRole('heading', { level: 1 })).toHaveText(
-      'Nothing needs you, one thing is ready to merge',
-    );
+    await expect(app.columnCount('Needs you')).toHaveText('Needs you 0');
     await expect(app.rail.getByRole('link', { name: `${first}: ready` })).toBeVisible();
 
     const secondTask = await taskWithAChange(app, shop, second);
@@ -230,9 +237,8 @@ test.describe('Finishing merge requests from Home', () => {
     await openRequest(app, 'Third change');
     await app.goHome();
     await expect(ready.getByRole('heading')).toHaveText('Ready to merge 3');
-    await expect(app.page.getByRole('heading', { level: 1 })).toHaveText(
-      'Nothing needs you, three things are ready to merge',
-    );
+    // Each card has its own "Merge and finish" too.
+    await expect(ready.getByRole('button', { name: 'Merge and finish', exact: true })).toHaveCount(3);
     // Meanwhile, on the host, the third request ran into a conflict. Home does not know yet.
     shop.changePull(thirdTask.branch!, (pull) => pull.replace('MERGEABLE', 'CONFLICTING'));
 
@@ -245,6 +251,11 @@ test.describe('Finishing merge requests from Home', () => {
     await expect(main.getByRole('link', { name: first })).toHaveCount(0);
     await expect(main.getByRole('link', { name: second })).toHaveCount(0);
     await expect(main.getByRole('link', { name: third })).toBeVisible();
+    // The two that were merged and finished are done today.
+    await expect(app.stage('Done today').getByRole('article', { name: first })).toContainText('Merged at');
+    await expect(app.stage('Done today').getByRole('article', { name: second })).toContainText(
+      'Pull request 129 was merged, and the task archived.',
+    );
 
     const calls = app.core.calls('gh');
     expect(calls).toContain(`pr merge 128 -R ${shop.slug} --squash --delete-branch`);
@@ -258,7 +269,7 @@ test.describe('Finishing merge requests from Home', () => {
     await expect(problem).toBeHidden();
   });
 
-  test('E-07 "Merged, not cleaned up": "Clean up" removes the working copy and the branch and archives the task', async ({
+  test('E-07 "Done today": "Clean up" removes the working copy and the branch and archives the task, which is then done', async ({
     app,
     project,
   }) => {
@@ -279,12 +290,19 @@ test.describe('Finishing merge requests from Home', () => {
     await expect(app.activities.filter({ hasText: 'merged' })).toContainText('pull request 128');
 
     await app.goHome();
-    const merged = app.stage('Merged, not cleaned up');
-    await expect(app.stageRow('Merged, not cleaned up', title)).toContainText('Request 128 is merged.');
+    const merged = app.stage('Done today');
+    await expect(app.stageRow('Merged', title)).toContainText('Request 128 is merged.');
+    await expect(merged).toContainText('Merged, and not cleaned up yet');
     await expect(app.rail.getByRole('link', { name: `${title}: merged` })).toBeVisible();
     await merged.getByRole('button', { name: 'Clean up', exact: true }).click();
 
-    await expect(app.page.getByRole('heading', { level: 1 })).toHaveText('No tasks yet');
+    // Cleaned up, it is finished: "Done today" says when it was merged, and it opens no more.
+    await expect(app.page.locator('.home-count')).toHaveText('None open');
+    const finished = merged.getByRole('article', { name: title });
+    await expect(finished.locator('.home-status')).toHaveText(/^Merged at \d\d:\d\d$/);
+    await expect(finished).toContainText('Pull request 128 was merged, and the task archived.');
+    await expect(finished.getByRole('link')).toHaveCount(0);
+    await expect(app.columnCount('Done today')).toHaveText('Done today 1');
     expect(existsSync(task.cwd)).toBe(false);
     expect(shop.git(['branch', '--list', 'task/*'])).toBe('');
     expect(await app.core.request<unknown[]>('tasks.list')).toEqual([]);

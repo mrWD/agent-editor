@@ -16,6 +16,9 @@ import { APP_FILE } from './project';
  * would know; `?hot=1` makes it open the connection a dev server's page keeps;
  * `?asks=1` makes it ask its own service for three things as it loads, the way a
  * screen does: two readings with `fetch` and one writing with `XMLHttpRequest`.
+ * `?fails=1` makes it send two that fail: a writing with `fetch` the service
+ * refuses with 422 and its reasons, and a reading with `XMLHttpRequest` of
+ * something that is not there.
  */
 export const pageOf = (served: number) => `<!doctype html>
 <html lang="en">
@@ -88,6 +91,12 @@ export const pageOf = (served: number) => `<!doctype html>
     placing.setRequestHeader('Content-Type', 'application/json');
     placing.send('{"sku":"tea"}');
   }
+  if (query.get('fails')) {
+    fetch('/api/limits', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{"perMinute":"five"}' });
+    var missing = new XMLHttpRequest();
+    missing.open('GET', '/api/missing');
+    missing.send();
+  }
 </script>
 </body>
 </html>`;
@@ -107,6 +116,16 @@ export async function startPage(): Promise<TestApp> {
     // The icon a browser asks for, and the socket a "hot" page opens: neither is the page.
     if (path === '/favicon.ico' || path === '/hmr') {
       response.writeHead(404).end();
+      return;
+    }
+    if (path === '/api/limits') {
+      // A writing the service refuses, with its reasons.
+      response.writeHead(422, { 'content-type': 'application/json' });
+      response.end('{"errors":{"perMinute":["is not a number"]}}');
+      return;
+    }
+    if (path === '/api/missing') {
+      response.writeHead(404, { 'content-type': 'text/plain' }).end('Nothing is at /api/missing');
       return;
     }
     if (path.startsWith('/api/')) {
@@ -149,8 +168,20 @@ export class Preview {
     return this.view.getByRole('textbox', { name: 'Address of the running app' });
   }
 
+  /** The widths a page is shown at. They open under their button in the bar: see `openWidths`. */
   get widths(): Locator {
     return this.view.getByRole('group', { name: 'Widths' });
+  }
+
+  /** The button the widths open under. It says the widths on show. */
+  get widthsButton(): Locator {
+    return this.view.getByRole('button', { name: /^Widths / });
+  }
+
+  /** Opens the widths under their button, unless they are open. */
+  async openWidths() {
+    if ((await this.widthsButton.getAttribute('aria-expanded')) !== 'true') await this.widthsButton.click();
+    await expect(this.widths).toBeVisible();
   }
 
   /** A width in the row of widths. */
@@ -173,7 +204,8 @@ export class Preview {
     return this.pageIn(name).locator(`[data-ae-preview] #${part}`);
   }
 
-  tool(name: 'Pick an element' | 'Draw on the page' | 'Screenshot'): Locator {
+  /** A tool on the rail down the left. Requests, SEO and Speed open their panel under the frames. */
+  tool(name: 'Pick an element' | 'Draw on the page' | 'Screenshot' | 'Requests' | 'SEO' | 'Speed'): Locator {
     return this.view.getByRole('group', { name: 'Tools' }).getByRole('button', { name });
   }
 

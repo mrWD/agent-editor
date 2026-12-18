@@ -84,9 +84,7 @@ test.describe('What survives the core', () => {
 
     // On Home the task waits for the next word like any other; a stopped agent is not a stage of its own.
     await app.goHome();
-    await expect(app.page.getByRole('heading', { level: 1 })).toHaveText(
-      'Nothing needs you, one thing waits for your next word',
-    );
+    await expect(app.columnCount('Needs you')).toHaveText('Needs you 1');
     await expect(app.stageRow('Your turn', title)).toContainText(shop.name);
     await expect(app.rail.getByRole('link', { name: `${title}: your turn` })).toBeVisible();
 
@@ -130,9 +128,8 @@ test.describe('What survives the core', () => {
     await expect(app.conversation.getByRole('button', { name: 'Stop this turn' })).toHaveCount(0);
     expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
     await app.goHome();
-    await expect(app.page.getByRole('heading', { level: 1 })).toHaveText(
-      'Nothing needs you, one thing waits for your next word',
-    );
+    await expect(app.columnCount('Needs you')).toHaveText('Needs you 1');
+    await expect(app.stageRow('Your turn', title)).toBeVisible();
 
     // The task can go on.
     await app.stageRow('Your turn', title).getByRole('link', { name: title }).click();
@@ -183,7 +180,7 @@ test.describe('An agent that does not start', () => {
 
     await expect(app.page.getByRole('alert')).toContainText('Practice agent did not start');
     await expect(app.page).toHaveURL(/#\/$/);
-    await expect(app.page.getByRole('heading', { level: 1 })).toHaveText('No tasks yet');
+    await expect(app.page.locator('.home-count')).toHaveText('None yet');
     expect(await core.request<unknown[]>('tasks.list')).toEqual([]);
     // The working copy and the branch that were made for the task are gone again.
     const copies = readdirSync(path.join(core.dataDir, 'worktrees'), { recursive: true, withFileTypes: true }).filter(

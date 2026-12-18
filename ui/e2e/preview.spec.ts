@@ -92,7 +92,10 @@ test.describe('The Preview of a task', () => {
   }) => {
     const preview = await openPreview(app, (await project()).dir, shop.address);
 
-    // Phone and tablet to begin with; each page is laid out at exactly its width.
+    // Phone and tablet to begin with; each page is laid out at exactly its width. The widths open under their button.
+    await expect(preview.widthsButton).toHaveText('320 · 768');
+    await expect(preview.widths).toHaveCount(0);
+    await preview.openWidths();
     await expect(preview.chip(320)).toHaveAttribute('aria-pressed', 'true');
     await expect(preview.chip(768)).toHaveAttribute('aria-pressed', 'true');
     await expect(preview.chip(1024)).toHaveAttribute('aria-pressed', 'false');
@@ -118,7 +121,13 @@ test.describe('The Preview of a task', () => {
 
     // A width that is switched off leaves; the others stay as they were, without loading anew.
     const servedBefore = await preview.servedIn('Phone 320');
+    await preview.openWidths();
     await preview.chip(1600).click();
+    await expect(preview.widthsButton).toHaveText('320 · 768 · 1024');
+    // Escape closes the widths, and the button says what is on show.
+    await preview.page.keyboard.press('Escape');
+    await expect(preview.widths).toHaveCount(0);
+    await expect(preview.widthsButton).toBeFocused();
     await expect(preview.frame('Wide 1600')).toHaveCount(0);
     await expect(preview.pageIn('Phone 320').locator('#vw')).toHaveText('320');
     expect(await preview.servedIn('Phone 320')).toBe(servedBefore);
@@ -131,6 +140,7 @@ test.describe('The Preview of a task', () => {
     const preview = await openPreview(app, (await project()).dir, shop.address, '/login');
 
     const tabletServed = await preview.servedIn('Tablet 768');
+    await preview.openWidths();
     await preview.widths.getByRole('button', { name: 'Add width' }).click();
     const box = preview.widths.getByRole('textbox', { name: 'Your width in pixels' });
     await expect(box).toBeFocused();
@@ -156,6 +166,7 @@ test.describe('The Preview of a task', () => {
     // Coming back to the task: the same widths, theme and address, with nothing typed again.
     await app.page.reload();
     await expect(preview.addressBox).toHaveValue(`${shop.address}/login`);
+    await preview.openWidths();
     await expect(preview.chip(414)).toHaveAttribute('aria-pressed', 'true');
     await expect(preview.themeForAll('Dark')).toHaveAttribute('aria-pressed', 'true');
     await expect(preview.pageIn('Phone 414').locator('#vw')).toHaveText('414');
@@ -169,6 +180,7 @@ test.describe('The Preview of a task', () => {
     await expect(preview.chip(414)).toHaveCount(0);
     await app.page.reload();
     await expect(preview.pageIn('Phone 320').locator('#vw')).toHaveText('320');
+    await preview.openWidths();
     await expect(preview.chip(414)).toHaveCount(0);
   });
 
@@ -228,7 +240,11 @@ test.describe('The Preview of a task', () => {
     project,
   }) => {
     const preview = await openPreview(app, (await project()).dir, shop.address);
-    await expect(preview.view).toContainText('Pick an element or draw on the page to talk about it.');
+    // The tool says what it is for on the rail, and how it is used while it is taken up.
+    await expect(preview.tool('Pick an element')).toHaveAttribute(
+      'title',
+      'Pick an element of the page to talk about it',
+    );
     await preview.useTool('Pick an element');
     await expect(preview.view).toContainText('Click anything in the page. The pick is marked on every width.');
 
@@ -522,7 +538,8 @@ test.describe('The Preview of a task', () => {
     const asked = preview.view.getByRole('region', { name: 'What the page asked for' });
 
     // Noted from the moment the page loaded: three requests, on their way together.
-    await expect(asked.getByRole('heading')).toHaveText(/^3 requests in \d+ ms, up to [23] at once$/);
+    await expect(asked.getByRole('heading')).toHaveText('Requests');
+    await expect(asked.getByText(/^3 in \d+ ms, up to [23] at once$/)).toBeVisible();
     const rows = asked.getByRole('list', { name: 'The requests, in the order they were sent' }).getByRole('listitem');
     await expect(rows).toHaveText([
       /GET\s*\/api\/orders\?page=1\s*\d+ ms\s*200/,
@@ -565,6 +582,124 @@ test.describe('The Preview of a task', () => {
     await expect(went.getByRole('table').locator('tbody tr')).toHaveCount(2);
     await expect(went).toContainText(/The screen as a whole, up to [23] requests at once: [\d.]+ ms/);
     await expect(went).toContainText('One after another they take');
+  });
+
+  test('PV-49 the tools of the page stand down the left with what each knows in a number, and open their panel under the frames, one at a time', async ({
+    app,
+    project,
+  }) => {
+    const preview = await openPreview(app, (await project()).dir, shop.address, '/?asks=1&fails=1');
+    const tools = preview.view.getByRole('group', { name: 'Tools' });
+    await expect(tools.getByRole('button')).toHaveText(['Pick', 'Draw', /^Requests/, /^SEO/, /^Speed/, 'Screenshot']);
+    // The rail stands left of the frames, from the top of the stage down.
+    const rail = (await tools.boundingBox())!;
+    const stage = (await preview.view.locator('.preview-stage').boundingBox())!;
+    expect(rail.x + rail.width).toBeLessThanOrEqual(stage.x + 1);
+    expect(rail.height).toBeGreaterThan(stage.height);
+
+    // The page noted what it asked for from the moment it loaded: the button counts it before the list opens.
+    const requests = preview.tool('Requests');
+    await expect(requests).toHaveAccessibleName('Requests, 2 failed of 5');
+    await expect(requests.locator('.rail-count')).toHaveText('2');
+    await expect(requests).toHaveAttribute('aria-pressed', 'false');
+
+    // Each panel opens under the frames, and another takes its place.
+    await requests.click();
+    const asked = preview.view.getByRole('region', { name: 'What the page asked for' });
+    await expect(asked).toBeVisible();
+    await expect(requests).toHaveAttribute('aria-pressed', 'true');
+    const under = (await asked.boundingBox())!;
+    const frames = (await preview.view.locator('.preview-stage').boundingBox())!;
+    expect(under.y).toBeGreaterThanOrEqual(frames.y + frames.height - 1);
+    const seo = preview.tool('SEO');
+    await seo.click();
+    await expect(preview.view.getByRole('region', { name: 'SEO of the page' })).toBeVisible();
+    await expect(asked).toHaveCount(0);
+    await expect(requests).toHaveAttribute('aria-pressed', 'false');
+    await expect(seo).toHaveAttribute('aria-pressed', 'true');
+    await expect(seo).toHaveAccessibleName(/^SEO, \d+ to fix$/);
+    const speed = preview.tool('Speed');
+    await speed.click();
+    const measured = preview.view.getByRole('region', { name: 'Speed of the page' });
+    await expect(measured).toBeVisible();
+    await expect(preview.view.getByRole('region', { name: 'SEO of the page' })).toHaveCount(0);
+
+    // Each closes with its cross, as with its button.
+    await preview.view.getByRole('button', { name: 'Close Speed' }).click();
+    await expect(measured).toHaveCount(0);
+    await expect(speed).toHaveAttribute('aria-pressed', 'false');
+    await requests.click();
+    await preview.view.getByRole('button', { name: 'Close requests' }).click();
+    await expect(asked).toHaveCount(0);
+    await expect(requests).toHaveAttribute('aria-pressed', 'false');
+
+    // What is open stays open when the task is looked at again.
+    await seo.click();
+    await app.showView('Code');
+    await app.showView('Preview');
+    await expect(preview.view.getByRole('region', { name: 'SEO of the page' })).toBeVisible({ timeout: 20_000 });
+    await expect(preview.tool('SEO')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('PV-50 a request that failed says what came back, is copied as curl, and goes to the agent to be fixed', async ({
+    app,
+    project,
+  }) => {
+    // The page's own clipboard, so nothing here touches the clipboard of the machine.
+    await app.page.addInitScript(() => {
+      let held = '';
+      const own = {
+        writeText: (next: string) => {
+          held = next;
+          return Promise.resolve();
+        },
+        readText: () => Promise.resolve(held),
+      };
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, get: () => own });
+      (window as unknown as { copied: () => string }).copied = () => held;
+    });
+    const preview = await openPreview(app, (await project()).dir, shop.address, '/?asks=1&fails=1');
+    await preview.tool('Requests').click();
+    const asked = preview.view.getByRole('region', { name: 'What the page asked for' });
+    await expect(asked.getByText(/^5 in \d+ ms, up to \d at once$/)).toBeVisible();
+
+    // All of them, or only those that failed: each failed one says what it was answered.
+    const which = asked.getByRole('group', { name: 'Which requests are listed' });
+    await expect(which.getByRole('button')).toHaveText([/^All\s*5$/, /^Failed\s*2$/]);
+    await which.getByRole('button', { name: /^Failed/ }).click();
+    const rows = asked.getByRole('list', { name: 'The requests, in the order they were sent' }).getByRole('listitem');
+    await expect(rows).toHaveCount(2);
+    const put = rows.filter({ hasText: '/api/limits' });
+    const missing = rows.filter({ hasText: '/api/missing' });
+    await expect(put).toContainText(/PUT\s*\/api\/limits\s*\d+ ms\s*422/);
+    await expect(put.getByLabel('What PUT /api/limits was answered')).toHaveText(
+      '{"errors":{"perMinute":["is not a number"]}}',
+    );
+    // An answer read with XMLHttpRequest is kept the same way.
+    await expect(missing.getByLabel('What GET /api/missing was answered')).toHaveText('Nothing is at /api/missing');
+
+    // As curl, to where the app really runs, with what the page sent.
+    await put.getByRole('button', { name: 'Copy as curl' }).click();
+    await expect(put.getByRole('button', { name: 'Copied as curl' })).toBeVisible();
+    expect(await app.page.evaluate(() => (window as unknown as { copied: () => string }).copied())).toBe(
+      [
+        `curl -X PUT 'http://${shop.address}/api/limits' \\`,
+        `  -H 'Content-Type: application/json' \\`,
+        `  --data-raw '{"perMinute":"five"}'`,
+      ].join('\n'),
+    );
+
+    // To the agent: what was sent, what came back, and to fix it.
+    await put.getByRole('button', { name: 'Ask Practice agent to fix' }).click();
+    await expect(app.messages.last()).toContainText(`sent PUT http://${shop.address}/api/limits and was answered 422.`);
+    await expect(app.messages.last()).toContainText('{"perMinute":"five"}');
+    await expect(app.messages.last()).toContainText('{"errors":{"perMinute":["is not a number"]}}');
+    await expect(app.messages.last()).toContainText('Find out why it failed and fix it, then say what you changed.');
+
+    // All of them again: those that went well have nothing under them.
+    await which.getByRole('button', { name: /^All/ }).click();
+    await expect(rows).toHaveCount(5);
+    await expect(rows.filter({ hasText: '/api/buyers' }).getByRole('button')).toHaveCount(0);
   });
 });
 
@@ -735,6 +870,7 @@ test.describe('Screenshots of the page', () => {
     project,
   }) => {
     const preview = await openPreview(app, (await project()).dir, shop.address);
+    await preview.openWidths();
     for (const width of [1024, 1200, 1600]) await preview.chip(width).click();
     await preview.widths.getByRole('button', { name: 'Add width' }).click();
     await preview.widths.getByRole('textbox', { name: 'Your width in pixels' }).fill('414');
@@ -753,6 +889,7 @@ test.describe('Screenshots of the page', () => {
     );
 
     // A message that is full takes no more: the tool is off until a picture is left out.
+    await preview.openWidths();
     await preview.chip(1600).click();
     await expect(preview.tool('Screenshot')).toBeDisabled();
     await expect(preview.shotLine).toHaveText(

@@ -1,6 +1,22 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { AGENT_LINE, DEMO_FILE, DEMO_TEXT, expect, PLAIN_ANSWER, readIn, test, unique } from './support/fixtures';
+import {
+  AGENT_LINE,
+  DEMO_FILE,
+  DEMO_TEXT,
+  expect,
+  PLAIN_ANSWER,
+  pullTemplate,
+  readIn,
+  test,
+  unique,
+} from './support/fixtures';
+import { issueTask, withPull } from './support/issueTasks';
+
+const ISSUES = [
+  { number: 12, title: 'Login allows unlimited attempts', body: 'Five a minute is enough.' },
+  { number: 13, title: 'Orders need pagination' },
+];
 
 test.describe('Home on a core of its own', () => {
   test.use({ freshCore: true });
@@ -8,32 +24,36 @@ test.describe('Home on a core of its own', () => {
   test('A-01 the core serves the interface and Home opens', async ({ app }) => {
     await app.openHome();
     await expect(app.page).toHaveTitle(/Agent Editor/);
-    await expect(app.page.getByRole('heading', { level: 1, name: 'No tasks yet' })).toBeVisible();
-    await expect(app.page.getByText('The practice agent is free and calls no model.')).toBeVisible();
+    await expect(app.page.getByRole('heading', { level: 1, name: 'Tasks' })).toBeVisible();
+    await expect(app.page.getByText('No tasks yet.')).toContainText('The practice agent is free and calls no model.');
     await expect(app.rail.getByText('No projects yet')).toBeVisible();
     await expect(app.page.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
   });
 
-  test('E-01 the headline counts what waits for you', async ({ app, project }) => {
+  test('E-01 the head counts the tasks, and each column what is in it', async ({ app, project }) => {
     const shop = await project();
-    const headline = app.page.getByRole('heading', { level: 1 });
+    const count = app.page.locator('.home-count');
     await app.openHome();
-    await expect(headline).toHaveText('No tasks yet');
+    await expect(count).toHaveText('None yet');
 
     await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
     await app.goHome();
-    await expect(headline).toHaveText('Nothing needs you, one thing waits for your next word');
-    await expect(app.page.getByText('1 task in 1 project.')).toBeVisible();
+    // A turn that ended waits for the user's next word: it needs the user.
+    await expect(app.columnCount('Needs you')).toHaveText('Needs you 1');
+    await expect(app.columnCount('Working')).toHaveText('Working 0');
+    await expect(count).toHaveText(`1 in ${shop.name}`);
 
     await app.createTask({ text: unique('Change the limit'), project: shop.name, until: 'question' });
     await app.goHome();
-    await expect(headline).toHaveText('One thing needs you, one thing waits for your next word');
-    await expect(app.page.getByText('2 tasks in 1 project.')).toBeVisible();
+    await expect(app.columnCount('Needs you')).toHaveText('Needs you 2');
+    await expect(app.tasksAt('Asks you')).toHaveCount(1);
+    await expect(app.tasksAt('Your turn')).toHaveCount(1);
+    await expect(count).toHaveText(`2 in ${shop.name}`);
     // The same count sits next to "Home" on every screen.
     await expect(app.page.getByRole('link', { name: /^Home/ }).getByLabel('1 need you')).toHaveText('1');
   });
 
-  test('B-05 the project filter in the header shows the tasks of one project', async ({ app, project }) => {
+  test('B-05 the project filter at the head of Home shows the tasks of one project', async ({ app, project }) => {
     const first = await project({ name: 'shop' });
     const second = await project({ name: 'blog' });
     const firstTitle = unique('Describe the shop limiter');
@@ -52,7 +72,7 @@ test.describe('Home on a core of its own', () => {
     await filter.getByRole('button', { name: new RegExp(`^${first.name} 1$`) }).click();
     await expect(main.getByRole('link', { name: firstTitle })).toBeVisible();
     await expect(main.getByRole('link', { name: secondTitle })).toBeHidden();
-    await expect(app.page.getByText('1 task in 1 project.')).toBeVisible();
+    await expect(app.page.locator('.home-count')).toHaveText(`1 in ${first.name}`);
     // The project picked at the top is also the one a new task goes to.
     await expect(app.page.getByLabel('Project', { exact: true }).locator('option:checked')).toHaveText(first.name);
 
@@ -63,6 +83,161 @@ test.describe('Home on a core of its own', () => {
     await filter.getByRole('button', { name: /^All \d+$/ }).click();
     await expect(main.getByRole('link', { name: firstTitle })).toBeVisible();
     await expect(main.getByRole('link', { name: secondTitle })).toBeVisible();
+  });
+});
+
+test.describe('Home as a board and as a list, with the issue and the request at the right', () => {
+  test.use({ freshCore: true });
+
+  test('E-09 a board of four columns or a list of four groups, and the choice is kept', async ({ app, project }) => {
+    const shop = await project({ remote: 'github', issues: ISSUES });
+    const projectId = await app.addProject(shop.dir);
+    const ready = await issueTask(app, projectId, '#12');
+    withPull(shop, ready, 128, pullTemplate({ checks: 'passed' }));
+    await issueTask(app, projectId, '#13');
+    await app.openHome();
+
+    // The board first: Needs you, Working, Ready to merge, Merged, each with how many it holds.
+    const shownAs = app.page.getByRole('group', { name: 'Show the tasks as' });
+    await expect(shownAs.getByRole('button', { name: 'Board' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(app.page.locator('.home-col-title')).toHaveText([
+      'Needs you 1',
+      'Working 0',
+      'Ready to merge 1',
+      'Done today 0',
+    ]);
+    await expect(
+      app.stage('Ready to merge').getByRole('article', { name: 'Login allows unlimited attempts' }),
+    ).toContainText('Request 128 is open and nothing stands in its way.');
+    await expect(app.stageRow('Your turn', 'Orders need pagination')).toBeVisible();
+
+    // The list: the same tasks, a row each, under the same names. The empty groups are left out.
+    await shownAs.getByRole('button', { name: 'List' }).click();
+    await expect(shownAs.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(app.page.getByRole('main').getByRole('heading', { level: 2 })).toHaveText([
+      'Needs you 1',
+      'Ready to merge 1',
+    ]);
+    await expect(app.homeTasks).toHaveCount(2);
+    await expect(
+      app.page.getByRole('main').getByRole('listitem').filter({ hasText: 'Orders need pagination' }),
+    ).toContainText('Your turn');
+    // Kept: a reload shows the list again, and so does coming back from a task.
+    await app.page.reload();
+    await expect(shownAs.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
+    await app.page.getByRole('main').getByRole('link', { name: 'Orders need pagination' }).click();
+    await expect(app.conversation).toBeVisible();
+    await app.goHome();
+    await expect(app.homeTasks.filter({ hasText: 'Orders need pagination' })).toHaveJSProperty('tagName', 'LI');
+    await shownAs.getByRole('button', { name: 'Board' }).click();
+    await expect(app.homeTasks.filter({ hasText: 'Orders need pagination' })).toHaveJSProperty('tagName', 'ARTICLE');
+  });
+
+  test('E-10 the buttons of a task open its issue and its request at the right, the issue first; pressed again, they close', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github', issues: ISSUES });
+    const projectId = await app.addProject(shop.dir);
+    const withRequest = await issueTask(app, projectId, '#12');
+    withPull(shop, withRequest, 128, pullTemplate({ checks: 'passed' }));
+    const without = await issueTask(app, projectId, '#13');
+    await app.openHome();
+
+    const first = app.homeTasks.filter({ hasText: 'Login allows unlimited attempts' });
+    const second = app.homeTasks.filter({ hasText: 'Orders need pagination' });
+    const issueOf = (card: typeof first, key: string) =>
+      card.getByRole('button', { name: `Open issue ${key} at the right` });
+    const requestOf = first.getByRole('button', { name: 'Open pull request #128 at the right' });
+    const issuePanel = app.page.getByRole('complementary', { name: /^Details of issue / });
+    const requestPanel = app.page.getByRole('complementary', { name: /^Details of request / });
+    // A task has a button for each of its issue and its request it has: no request, no button for one.
+    await expect(issueOf(first, '#12')).toHaveText('#12');
+    await expect(requestOf).toHaveText('PR #128');
+    await expect(second.getByRole('button', { name: /^Open pull request/ })).toHaveCount(0);
+    await expect(issueOf(second, '#13')).toHaveAttribute('aria-pressed', 'false');
+
+    // The request first, then the issue: both are open, and the issue stands before the request.
+    await requestOf.click();
+    await expect(requestPanel.getByRole('heading', { level: 2 })).toHaveText('TITLE');
+    await issueOf(first, '#12').click();
+    await expect(issuePanel.getByRole('heading', { level: 2 })).toHaveText('Login allows unlimited attempts');
+    await expect(issueOf(first, '#12')).toHaveAttribute('aria-pressed', 'true');
+    await expect(requestOf).toHaveAttribute('aria-pressed', 'true');
+    expect((await issuePanel.boundingBox())!.x).toBeLessThan((await requestPanel.boundingBox())!.x);
+    // The panel of the issue leads to its task.
+    await expect(issuePanel.getByRole('link', { name: 'Open task' })).toHaveAttribute(
+      'href',
+      `#/task/${withRequest.id}/code`,
+    );
+
+    // Another task's issue takes the place of the open one; the request stays.
+    await issueOf(second, '#13').click();
+    await expect(issuePanel.getByRole('heading', { level: 2 })).toHaveText('Orders need pagination');
+    await expect(issueOf(second, '#13')).toHaveAttribute('aria-pressed', 'true');
+    await expect(app.page.getByRole('button', { name: 'Open issue #12 at the right' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    await expect(requestPanel).toBeVisible();
+
+    // Pressed again, a button closes its own preview and leaves the other; Escape closes the newest, × the other.
+    await requestOf.click();
+    await expect(requestPanel).toHaveCount(0);
+    await expect(requestOf).toHaveAttribute('aria-pressed', 'false');
+    await expect(issuePanel).toBeVisible();
+    await app.page.keyboard.press('Escape');
+    await expect(issuePanel).toHaveCount(0);
+    await requestOf.click();
+    await requestPanel.getByRole('button', { name: 'Close the request' }).click();
+    await expect(requestPanel).toHaveCount(0);
+
+    // With both open the board makes room: the columns with least in them fold to a rail, and a rail opens
+    // again, folding another. Closed, every column is back.
+    await issueOf(first, '#12').click();
+    await requestOf.click();
+    await expect(app.page.getByRole('button', { name: 'Unfold Working: 0 tasks' })).toBeVisible();
+    await app.page.getByRole('button', { name: 'Unfold Done today: 0 tasks' }).click();
+    await expect(app.columnCount('Done today')).toHaveText('Done today 0');
+    await expect(app.page.getByRole('button', { name: 'Unfold Ready to merge: 1 task' })).toBeVisible();
+    await app.page.keyboard.press('Escape');
+    await app.page.keyboard.press('Escape');
+    await expect(app.page.locator('.home-col-title')).toHaveCount(4);
+
+    // The same buttons are on the rows of the list. The name of a task still opens the task.
+    await app.page.getByRole('group', { name: 'Show the tasks as' }).getByRole('button', { name: 'List' }).click();
+    const row = app.homeTasks.filter({ hasText: 'Login allows unlimited attempts' });
+    await row.getByRole('button', { name: 'Open issue #12 at the right' }).click();
+    await row.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
+    await expect(issuePanel).toBeVisible();
+    await expect(requestPanel).toBeVisible();
+    expect((await issuePanel.boundingBox())!.x).toBeLessThan((await requestPanel.boundingBox())!.x);
+    await row.getByRole('link', { name: 'Login allows unlimited attempts' }).click();
+    await expect(app.page).toHaveURL(new RegExp(`#/task/${withRequest.id}/code$`));
+    expect(without.id).not.toBe(withRequest.id);
+  });
+
+  test('E-11 in a narrow window only the newest preview stays open', async ({ app, project }) => {
+    const shop = await project({ remote: 'github', issues: ISSUES });
+    const projectId = await app.addProject(shop.dir);
+    const task = await issueTask(app, projectId, '#12');
+    withPull(shop, task, 128, pullTemplate({ checks: 'passed' }));
+    await app.page.setViewportSize({ width: 1100, height: 800 });
+    await app.openHome();
+    const card = app.homeTasks.filter({ hasText: 'Login allows unlimited attempts' });
+    await card.getByRole('button', { name: 'Open issue #12 at the right' }).click();
+    await card.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
+    await expect(app.page.getByRole('complementary', { name: /^Details of request / })).toBeVisible();
+    await expect(app.page.getByRole('complementary', { name: /^Details of issue / })).toHaveCount(0);
+    await expect(card.getByRole('button', { name: 'Open issue #12 at the right' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    // Wide enough again, both stay.
+    await app.page.setViewportSize({ width: 1440, height: 900 });
+    await card.getByRole('button', { name: 'Open issue #12 at the right' }).click();
+    await expect(app.page.getByRole('complementary', { name: /^Details of issue / })).toBeVisible();
+    await expect(app.page.getByRole('complementary', { name: /^Details of request / })).toBeVisible();
   });
 });
 
@@ -156,12 +331,13 @@ test.describe('Home', () => {
     await expect(card(allowed).getByRole('link', { name: 'Open' })).toBeVisible();
 
     await card(allowed).getByRole('button', { name: 'Allow this edit' }).click();
-    await expect(card(allowed)).toBeHidden();
+    // Answered, it asks no more: the card stays, and says it is the user's turn once the agent is done.
+    await expect(app.tasksAt('Asks you').filter({ hasText: allowed })).toHaveCount(0);
     await expect(app.stageRow('Your turn', allowed)).toContainText('Done. The limit now comes from config');
     expect(readIn(await app.folderOf(allowedId), DEMO_FILE)).toContain(AGENT_LINE);
 
     await card(refused).getByRole('button', { name: 'Do not edit' }).click();
-    await expect(card(refused)).toBeHidden();
+    await expect(app.tasksAt('Asks you').filter({ hasText: refused })).toHaveCount(0);
     await expect(app.stageRow('Your turn', refused)).toContainText('I left the file as it was');
     expect(readIn(await app.folderOf(refusedId), DEMO_FILE)).toBe(DEMO_TEXT);
 
@@ -184,7 +360,7 @@ test.describe('Home', () => {
     const row = app.stageRow('Your turn', title);
     await expect(row).toContainText(shop.name);
     await expect(row).toContainText('just now: The limiter allows five attempts a minute');
-    await expect(row.getByRole('link', { name: 'Code' })).toHaveAttribute('href', `#/task/${taskId}/code`);
+    await expect(row.getByRole('link', { name: 'Reply' })).toHaveAttribute('href', `#/task/${taskId}/code`);
     await expect(app.rail.getByRole('link', { name: `${title}: your turn` })).toBeVisible();
 
     await row.getByRole('button', { name: 'Archive' }).click();

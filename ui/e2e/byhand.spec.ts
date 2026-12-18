@@ -145,10 +145,10 @@ test.describe('Working by hand, with no agent', () => {
 
     // All three stand under "By hand" on Home; archiving them leaves the user's folders where they are.
     await app.goHome();
-    await expect(app.stage('By hand').locator('.stage-row')).toHaveCount(3);
+    await expect(app.tasksAt('By hand')).toHaveCount(3);
     await expect(app.stageRow('By hand', title)).toContainText('On feat/by-hand');
     await app.stageRow('By hand', 'By hand on feat/extra').getByRole('button', { name: 'Archive' }).click();
-    await expect(app.stage('By hand').locator('.stage-row')).toHaveCount(2);
+    await expect(app.tasksAt('By hand')).toHaveCount(2);
     expect(existsSync(path.join(extra, 'README.md'))).toBe(true);
   });
 });

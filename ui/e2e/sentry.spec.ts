@@ -152,6 +152,12 @@ test.describe('Errors from Sentry', () => {
     const shop = await project();
     await app.addProject(shop.dir);
     await app.page.goto(`${app.core.url}/#/issues`);
+    // Its card opens from the sources at the left, where Sentry says it is not connected.
+    await expect(card(app)).toHaveCount(0);
+    await expect(app.page.getByRole('complementary', { name: 'Sources and filters' })).toContainText(
+      'Not connected. Its errors become tasks, stack trace and all. Sentry is only read.',
+    );
+    await app.page.getByRole('button', { name: 'Show how to connect Sentry' }).click();
 
     // The organization may be given as the address of any page of it: its name is read out of that.
     // A token Sentry does not take is said to be one, and nothing is connected.
@@ -202,24 +208,26 @@ test.describe('Errors from Sentry', () => {
 
     // On the list it has its task now, and "Without a task" leaves it out.
     await app.page.goto(`${app.core.url}/#/issues`);
-    await expect(row.getByRole('link', { name: 'Open in editor' })).toBeVisible();
+    await expect(row.getByRole('link', { name: 'Open task' })).toBeVisible();
     await expect(row.getByRole('button', { name: 'Start a task for SHOP-1A' })).toHaveCount(0);
     await app.page.getByRole('button', { name: 'Without a task' }).click();
     await expect(errors).toContainText('Every unresolved error has a task.');
 
-    // Forgetting the token takes the lists away; the form is back.
+    // Forgetting the token takes the lists away; the form is back. Connected, the card opens from "Settings".
+    await app.page.getByRole('button', { name: 'Sentry settings' }).click();
     await card(app).getByRole('button', { name: 'Forget the token' }).click();
     await expect(card(app).getByRole('button', { name: 'Connect Sentry' })).toBeVisible();
     await expect(errors).toHaveCount(0);
   });
 
-  test('SE-05 SE-06 SE-07 the card of Sentry heads the screen and says the steps, a token alone finds the organization, and a sign-in through the browser needs nothing typed', async ({
+  test('SE-05 SE-06 SE-07 the card of Sentry opens from the sources over the lists and says the steps, a token alone finds the organization, and a sign-in through the browser needs nothing typed', async ({
     app,
     project,
   }) => {
     const shop = await project();
     await app.addProject(shop.dir);
     await app.page.goto(`${app.core.url}/#/issues`);
+    await app.page.getByRole('button', { name: 'Show how to connect Sentry' }).click();
 
     // Not connected, the card says what Sentry is for here and what to do, a step at a time. It
     // stands above the lists of issues, not under them.

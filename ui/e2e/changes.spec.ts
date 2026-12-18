@@ -330,10 +330,10 @@ test.describe('Changes: the branch and its remote', () => {
     // The new commit waits on its own part, which says one is not pushed, and pushes it.
     await expect(app.changesTab('Committed')).toHaveText('Committed1');
     await app.showChanges('Committed');
-    await expect(app.git.getByText('1 not pushed')).toBeVisible();
+    await expect(app.git.getByRole('heading', { name: '1 commit waits for a push' })).toBeVisible();
     await expect(revert).toBeVisible();
     await app.git.getByRole('button', { name: 'Push', exact: true }).click();
-    await expect(app.git.getByText('1 not pushed')).toBeHidden();
+    await expect(app.git.getByRole('heading', { name: '1 commit waits for a push' })).toBeHidden();
     await expect(app.changesTab('Committed')).toHaveText('Committed');
     await expect(app.changesTab('Pushed')).toHaveAttribute('aria-pressed', 'true');
     expect(shop.git(['log', '--format=%s', '-1', task.branch!], shop.bare!)).toBe('Revert "Allow six attempts"');
@@ -350,7 +350,8 @@ test.describe('Changes: the branch and its remote', () => {
     await expect(app.git.getByText('this project has no remote')).toBeVisible();
     await expect(app.git.getByRole('radio', { name: 'Stop there' })).toBeChecked();
     await app.commit('Allow six attempts');
-    await expect(app.git.getByText('1 not pushed')).toBeVisible();
+    await expect(app.git.getByRole('heading', { name: '1 commit waits for a push' })).toBeVisible();
+    await expect(app.git).toContainText('There is no remote to push it to.');
     await expect(app.git.getByRole('button', { name: 'Push', exact: true })).toHaveCount(0);
   });
 

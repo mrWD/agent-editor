@@ -65,16 +65,38 @@ export class App {
 
   // ----- Home -----
 
-  /** The part of Home under one title, such as "Your turn". */
+  /**
+   * A column of Home's board, or a group of its list, by its name: "Needs you", "Working", "Ready to
+   * merge", "Merged". Elsewhere: the part of a screen under that heading.
+   */
   stage(title: string): Locator {
     return this.page.locator('section', {
       has: this.page.getByRole('heading', { name: new RegExp(`^${escaped(title)}( \\d+)?$`) }),
     });
   }
 
-  /** The row of one task in a stage of Home. */
+  /** Every task on Home: its card on the board, or its row in the list. */
+  get homeTasks(): Locator {
+    return this.page.locator('.home-task');
+  }
+
+  /** The tasks on Home whose status says this, such as "Your turn", "Checks failed" or "By hand". */
+  tasksAt(status: string): Locator {
+    return this.homeTasks.filter({
+      has: this.page.locator('.home-status', { hasText: new RegExp(`^${escaped(status)}$`) }),
+    });
+  }
+
+  /** The card (or row) of one task on Home, by what its status says or by the column it stands in. */
   stageRow(title: string, taskTitle: string): Locator {
-    return this.stage(title).locator('.stage-row', { hasText: taskTitle });
+    return this.tasksAt(title)
+      .filter({ hasText: taskTitle })
+      .or(this.stage(title).locator('.home-task', { hasText: taskTitle }));
+  }
+
+  /** How many tasks a column of Home's board counts, as its heading says. */
+  columnCount(title: string): Locator {
+    return this.page.getByRole('heading', { level: 2, name: new RegExp(`^${escaped(title)} \\d+$`) });
   }
 
   /**

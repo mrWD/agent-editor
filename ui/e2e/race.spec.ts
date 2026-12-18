@@ -183,7 +183,7 @@ test.describe('A race: one task, several agents', () => {
     const { title, first } = await finishedRace(app, shop.dir);
     await app.goHome();
 
-    const rows = app.stage('Your turn').locator('.stage-row', { hasText: title });
+    const rows = app.tasksAt('Your turn').filter({ hasText: title });
     await expect(rows).toHaveCount(2);
     await expect(rows.filter({ hasText: `Race · ${AGENT}` }).first()).toBeVisible();
     await expect(rows.filter({ hasText: `Race · ${SECOND}` })).toHaveCount(1);
@@ -230,7 +230,7 @@ test.describe('A race: one task, several agents', () => {
     expect(taskBranches(shop)).toEqual([first.branch]);
 
     await app.goHome();
-    const rows = app.page.locator('.stage-row', { hasText: title });
+    const rows = app.homeTasks.filter({ hasText: title });
     await expect(rows).toHaveCount(1);
     await expect(rows.locator('.race-tag')).toHaveCount(0);
     // A link to the comparison that is no more shows the task's changes instead.
@@ -300,7 +300,7 @@ test.describe('A race: one task, several agents', () => {
 
     await app.page.waitForURL(/#\/$/);
     await expect(app.page.getByRole('textbox', { name: 'New task' })).toBeVisible();
-    await expect(app.page.locator('.stage-row', { hasText: title })).toHaveCount(0);
+    await expect(app.homeTasks.filter({ hasText: title })).toHaveCount(0);
     expect(await entrants(core, title)).toHaveLength(0);
     expect(existsSync(first.cwd) || existsSync(second.cwd)).toBe(false);
     expect(taskBranches(shop)).toEqual([]);
@@ -329,7 +329,7 @@ test.describe('A race: one task, several agents', () => {
     // "Talking to" of the new race offers its own two entrants only.
     await expect(talkingTo(app).getByRole('button')).toHaveCount(2);
     await app.goHome();
-    await expect(app.page.locator('.stage-row', { hasText: title })).toHaveCount(4);
+    await expect(app.homeTasks.filter({ hasText: title })).toHaveCount(4);
   });
 
   test('RC-08 a folder without git cannot hold a race, and the form says why', async ({ app, core, project }) => {

@@ -773,11 +773,11 @@ test.describe('The menus of Changes, the Plan and the lists of tasks', () => {
 
     await app.goHome();
     const row = app.stageRow('Your turn', title);
-    await rightClick(row.locator('.where-stopped'));
+    await rightClick(row.locator('.home-where'));
     await expect(menu(app)).toHaveAccessibleName(title);
     await item(app, 'Copy the title').click();
     expect(await copied(app)).toBe(title);
-    await rightClick(row.locator('.where-stopped'));
+    await rightClick(row.locator('.home-where'));
     await expect(item(app, 'Archive')).toHaveClass(/danger/);
     await item(app, 'Archive').click();
     await expect(row).toHaveCount(0);
@@ -808,7 +808,7 @@ test.describe('The menus of Changes, the Plan and the lists of tasks', () => {
 
     // A file of the Map opens in the editor.
     await app.showView('Map');
-    const tree = app.page.getByRole('region', { name: 'Tree', exact: true });
+    const tree = app.page.getByRole('tabpanel', { name: 'Modules' });
     await rightClick(tree.getByRole('button', { name: /^rateLimit\.ts/ }));
     expect(await shape(app)).toBe('Open the file | Copy the path Copy the path from the project');
     await item(app, 'Copy the path from the project').click();
