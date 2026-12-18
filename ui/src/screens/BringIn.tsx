@@ -11,13 +11,12 @@ const said = (error: unknown) => (error instanceof Error ? error.message : Strin
 
 /**
  * Brings a conversation of Claude Code into the editor as a task: the words
- * and tool calls of the conversation, in the folder it worked in. A button on
- * the home screen that opens into a list of the conversations Claude Code had
- * in a project's folder, newest first. One that is a task already is opened,
- * not brought in twice.
+ * and tool calls of the conversation, in the folder it worked in. The card a
+ * button at the head of Home opens: a list of the conversations Claude Code
+ * had in a project's folder, newest first. One that is a task already is
+ * opened, not brought in twice.
  */
-export function BringIn(): JSX.Element {
-  const [open, setOpen] = createSignal(false);
+export function BringIn(props: { onClose: () => void }): JSX.Element {
   const [projectId, setProjectId] = createSignal('');
   const [found, setFound] = createSignal<ClaudeSession[] | null>(null);
   const [typed, setTyped] = createSignal('');
@@ -37,7 +36,7 @@ export function BringIn(): JSX.Element {
   let asked = 0;
   createEffect(() => {
     const id = projectId();
-    if (!open() || !id) return;
+    if (!id) return;
     const mine = ++asked;
     setFound(null);
     setProblem(null);
@@ -64,7 +63,7 @@ export function BringIn(): JSX.Element {
     setProblem(null);
     try {
       const id = await bringIn(projectId(), session.id);
-      setOpen(false);
+      props.onClose();
       go(taskHref(id));
     } catch (error) {
       setProblem(said(error));
@@ -74,110 +73,98 @@ export function BringIn(): JSX.Element {
   };
 
   return (
-    <Show
-      when={open()}
-      fallback={
-        <p class="soft setup-offer">
-          <button type="button" class="btn small ghost" onClick={() => setOpen(true)}>
-            Bring in a conversation from Claude Code
-          </button>{' '}
-          Go on here with what you began in Claude Code: its words, its tool calls, its folder.
-        </p>
-      }
-    >
-      <section class="card setup bring-in" aria-label="Bring in a conversation from Claude Code">
-        <h2>Bring in a conversation from Claude Code</h2>
-        <Show
-          when={state.projects.length > 0}
-          fallback={
-            <p>
-              Conversations are found by the folder they worked in. Add that folder as a project first, then come back
-              here.
-            </p>
-          }
-        >
+    <section class="card setup bring-in" aria-label="Bring in a conversation from Claude Code">
+      <h2>Bring in a conversation from Claude Code</h2>
+      <Show
+        when={state.projects.length > 0}
+        fallback={
           <p>
-            These are the conversations Claude Code had in the project's folder and in folders inside it. One becomes a
-            task that sleeps: your next message there wakes Claude with what was said. Claude Code's own files are only
-            read.
+            Conversations are found by the folder they worked in. Add that folder as a project first, then come back
+            here.
           </p>
-          <div class="setup-row">
-            <select
-              class="select-button"
-              aria-label="Project whose conversations to list"
-              value={projectId()}
-              onChange={(event) => setProjectId(event.currentTarget.value)}
-            >
-              <For each={state.projects}>{(one) => <option value={one.id}>{one.name}</option>}</For>
-            </select>
-            <input
-              class="field where"
-              type="search"
-              aria-label="Find a conversation"
-              placeholder="Find by its first words or its branch"
-              value={typed()}
-              onInput={(event) => setTyped(event.currentTarget.value)}
-            />
-          </div>
-          <Show when={found()} fallback={<p class="fine">Reading the conversations</p>}>
-            <Show
-              when={shown().length > 0}
-              fallback={
-                <p class="fine">
-                  {(found() ?? []).length === 0
-                    ? `Claude Code has no conversation in ${project()?.path ?? 'this folder'}.`
-                    : 'No conversation has those words.'}
-                </p>
-              }
-            >
-              <ul class="bring-list" aria-label="Conversations of Claude Code">
-                <For each={listed()}>
-                  {(session) => (
-                    <li>
-                      <div class="bring-what">
-                        <span class="bring-title">{session.title}</span>
-                        <span class="fine">
-                          {ago(session.lastAt)}
-                          {session.branch ? ` · ${session.branch}` : ''}
-                          {' · '}
-                          {session.folderThere
-                            ? placeOf(session, project()?.path ?? '')
-                            : 'its folder is gone, so the task gets a working copy of its own'}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        class="btn small"
-                        disabled={busy() !== null}
-                        aria-label={`${session.taskId ? 'Open the task of' : 'Bring in'}: ${session.title}`}
-                        onClick={() => void take(session)}
-                      >
-                        {busy() === session.id ? 'Bringing in' : session.taskId ? 'Open its task' : 'Bring in'}
-                      </button>
-                    </li>
-                  )}
-                </For>
-              </ul>
-              <Show when={!all() && shown().length > AT_FIRST}>
-                <button type="button" class="btn small ghost" onClick={() => setAll(true)}>
-                  Show {shown().length - AT_FIRST} more
-                </button>
-              </Show>
+        }
+      >
+        <p>
+          These are the conversations Claude Code had in the project's folder and in folders inside it. One becomes a
+          task that sleeps: your next message there wakes Claude with what was said. Claude Code's own files are only
+          read.
+        </p>
+        <div class="setup-row">
+          <select
+            class="select-button"
+            aria-label="Project whose conversations to list"
+            value={projectId()}
+            onChange={(event) => setProjectId(event.currentTarget.value)}
+          >
+            <For each={state.projects}>{(one) => <option value={one.id}>{one.name}</option>}</For>
+          </select>
+          <input
+            class="field where"
+            type="search"
+            aria-label="Find a conversation"
+            placeholder="Find by its first words or its branch"
+            value={typed()}
+            onInput={(event) => setTyped(event.currentTarget.value)}
+          />
+        </div>
+        <Show when={found()} fallback={<p class="fine">Reading the conversations</p>}>
+          <Show
+            when={shown().length > 0}
+            fallback={
+              <p class="fine">
+                {(found() ?? []).length === 0
+                  ? `Claude Code has no conversation in ${project()?.path ?? 'this folder'}.`
+                  : 'No conversation has those words.'}
+              </p>
+            }
+          >
+            <ul class="bring-list" aria-label="Conversations of Claude Code">
+              <For each={listed()}>
+                {(session) => (
+                  <li>
+                    <div class="bring-what">
+                      <span class="bring-title">{session.title}</span>
+                      <span class="fine">
+                        {ago(session.lastAt)}
+                        {session.branch ? ` · ${session.branch}` : ''}
+                        {' · '}
+                        {session.folderThere
+                          ? placeOf(session, project()?.path ?? '')
+                          : 'its folder is gone, so the task gets a working copy of its own'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      class="btn small"
+                      disabled={busy() !== null}
+                      aria-label={`${session.taskId ? 'Open the task of' : 'Bring in'}: ${session.title}`}
+                      onClick={() => void take(session)}
+                    >
+                      {busy() === session.id ? 'Bringing in' : session.taskId ? 'Open its task' : 'Bring in'}
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <Show when={!all() && shown().length > AT_FIRST}>
+              <button type="button" class="btn small ghost" onClick={() => setAll(true)}>
+                Show {shown().length - AT_FIRST} more
+              </button>
             </Show>
           </Show>
         </Show>
-        <Show when={problem()}>
-          <p class="form-error" role="alert">
-            {problem()}
-          </p>
-        </Show>
-        <div class="setup-row">
-          <span class="grow" />
-          <button type="button" class="btn tall ghost" onClick={() => setOpen(false)}>
-            Not now
-          </button>
-        </div>
-      </section>
-    </Show>
+      </Show>
+      <Show when={problem()}>
+        <p class="form-error" role="alert">
+          {problem()}
+        </p>
+      </Show>
+      <div class="setup-row">
+        <span class="grow" />
+        <button type="button" class="btn tall ghost" onClick={() => props.onClose()}>
+          Not now
+        </button>
+      </div>
+    </section>
   );
 }

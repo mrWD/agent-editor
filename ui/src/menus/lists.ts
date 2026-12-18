@@ -153,7 +153,7 @@ export type IssueRow = {
   url: string;
   /** Presses "read it here". */
   read: () => void;
-  /** The row's "Start in editor", when the issue has no task yet. */
+  /** The row's "Start", when the issue has no task yet. */
   start: { disabled: boolean; press: () => void } | null;
 };
 
@@ -182,18 +182,25 @@ export function issueItems(issue: IssueRow, copy: Copy = copyText): MenuItem[] {
   return items;
 }
 
-/** The issue whose row was clicked, read off the row. `null` when the click was on no issue. */
+/**
+ * The issue whose row was clicked, read off the row. `null` when the click was on no issue. A row
+ * of a tracker's issue says its key and address itself; a row of Sentry's has them in its link.
+ */
 export function issueRowAt(target: EventTarget | null): IssueRow | null {
-  const row = target instanceof Element ? target.closest('.issue-row') : null;
-  const key = row?.querySelector<HTMLAnchorElement>('a.issue-key');
+  const row = target instanceof Element ? target.closest<HTMLElement>('.issue-row') : null;
+  const link = row?.querySelector<HTMLAnchorElement>('a.issue-key');
   const open = row?.querySelector<HTMLButtonElement>('button.issue-open');
-  if (!row || !key || !open) return null;
-  // The one button of the row that is neither quiet nor a link starts the task.
-  const start = row.querySelector<HTMLButtonElement>(':scope > button.btn.small:not(.ghost)');
+  const key = row?.dataset.key ?? link?.textContent?.trim();
+  const url = row?.dataset.url ?? link?.href;
+  if (!row || !open || !key || url === undefined) return null;
+  // The row's own "Start"; in a row of Sentry's, the one button that is neither quiet nor a link.
+  const start =
+    row.querySelector<HTMLButtonElement>('button.issue-start') ??
+    row.querySelector<HTMLButtonElement>(':scope > button.btn.small:not(.ghost)');
   return {
-    key: (key.textContent ?? '').trim(),
+    key,
     title: (open.textContent ?? '').trim(),
-    url: key.href,
+    url,
     read: () => open.click(),
     start: start ? { disabled: start.disabled, press: () => start.click() } : null,
   };

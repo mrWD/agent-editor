@@ -15,6 +15,7 @@ import {
   readSpeedFound,
   readSpeedKnown,
   spanWords,
+  speedBadge,
   speedBaseLine,
   speedForAgent,
   speedHeadline,
@@ -341,6 +342,12 @@ describe('the speed of a page', () => {
       'tbt',
     ]);
     expect(speedMarks(null)).toEqual([]);
+    // The button counts those that are not good, and says when one is poor.
+    expect(speedBadge(read())).toEqual({ count: 1, of: 3, poor: false });
+    expect(
+      speedBadge(read((raw) => ((raw.metrics as Record<string, { rating: string }>).lcp.rating = 'poor'))),
+    ).toEqual({ count: 2, of: 3, poor: true });
+    expect(speedBadge(null)).toBeNull();
     // A phone's width shows what was measured as a phone, anything wider as a desktop.
     expect([320, 767, 768, 1600].map(profileForWidth)).toEqual(['mobile', 'mobile', 'desktop', 'desktop']);
     expect(marksNote(read())).toMatch(

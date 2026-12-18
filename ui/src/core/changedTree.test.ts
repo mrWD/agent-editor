@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { changedTree, foldersOf, type ChangedNode } from './changedTree';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { changedTree, filesUnder, foldersOf, keepChangedAs, keptChangedAs, type ChangedNode } from './changedTree';
 
 /** A tree as lines of text, each level two spaces in, a folder with "/" after its name. */
 function drawn(tree: ChangedNode<{ path: string }>[], depth = 0): string[] {
@@ -70,5 +70,37 @@ describe('changedTree', () => {
     ]);
     expect(foldersOf(changedTree(files('a.py', 'b.py')))).toEqual([]);
     expect(changedTree([])).toEqual([]);
+  });
+
+  it('counts the files under each folder, those of the folders in it too', () => {
+    const tree = changedTree(files('src/a/b/c.ts', 'src/a/d.ts', 'src/e.ts', 'top.md'));
+    expect(tree.map((node) => [node.path, filesUnder(node)])).toEqual([
+      ['src', 3],
+      ['top.md', 1],
+    ]);
+    const src = tree[0]!;
+    expect(src.kind === 'folder' && src.children.map((node) => [node.path, filesUnder(node)])).toEqual([
+      ['src/a', 2],
+      ['src/e.ts', 1],
+    ]);
+  });
+});
+
+describe('the kept choice of list or tree', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('is a list until a tree is chosen, and each list keeps its own', () => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => kept.get(key) ?? null,
+      setItem: (key: string, value: string) => kept.set(key, value),
+      removeItem: (key: string) => kept.delete(key),
+    });
+    expect(keptChangedAs()).toBe('list');
+    keepChangedAs('tree', 'ae.committed.as');
+    expect(keptChangedAs('ae.committed.as')).toBe('tree');
+    expect(keptChangedAs()).toBe('list');
+    keepChangedAs('list', 'ae.committed.as');
+    expect(localStorage.getItem('ae.committed.as')).toBeNull();
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  fixChecksPrompt,
   gateOf,
   listed,
   noteAbout,
@@ -286,6 +287,36 @@ describe('the jobs of a request that wait for a person', () => {
     });
     expect(startedWords({ started: ['production'], refused: [] }, 'GitHub').words).toBe(
       'Approved production on GitHub',
+    );
+  });
+});
+
+describe('what the agent is told when the checks of its request failed', () => {
+  it('names the jobs that failed, with their stage and their page', () => {
+    expect(
+      fixChecksPrompt(
+        [{ name: 'e2e_gate', stage: 'test', url: 'https://gitlab.example.com/j/1' }],
+        'merge request',
+        'GitLab',
+      ),
+    ).toBe(
+      "A job of the merge request's pipeline failed on GitLab:\n\n- `e2e_gate` (test): https://gitlab.example.com/j/1\n\nRead their logs, find out why, fix it, commit and push. Say in a sentence what was wrong and what you changed.",
+    );
+    const two = fixChecksPrompt(
+      [
+        { name: 'lint', stage: '', url: '' },
+        { name: 'unit', stage: '', url: 'https://github.com/x/y/runs/2' },
+      ],
+      'pull request',
+      'GitHub',
+    );
+    expect(two).toContain("2 jobs of the pull request's pipeline failed on GitHub:");
+    expect(two).toContain('- `lint`\n- `unit`: https://github.com/x/y/runs/2');
+  });
+
+  it('says only that they failed when the pipeline is not known', () => {
+    expect(fixChecksPrompt([], 'pull request', 'GitHub')).toBe(
+      'The checks of the pull request failed on GitHub. Find out which failed and why, fix it, commit and push. Say in a sentence what was wrong and what you changed.',
     );
   });
 });

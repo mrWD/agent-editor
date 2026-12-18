@@ -328,6 +328,25 @@ export function fixPrompt(comments: ReviewComment[], word: string): string {
   return `Reviewers left ${comments.length} comments on the ${word}.\n\n${comments.map((comment, index) => `${index + 1}. ${one(comment)}`).join('\n\n')}\n\nMake the changes they ask for, and say in a sentence for each what you changed.`;
 }
 
+/**
+ * What the agent is told when the checks of its request failed: the jobs that failed, by name and
+ * with their pages, as the pipeline says. Without the pipeline only that the checks failed.
+ */
+export function fixChecksPrompt(failed: { name: string; stage: string; url: string }[], word: string, host: string) {
+  const ask =
+    'Read their logs, find out why, fix it, commit and push. Say in a sentence what was wrong and what you changed.';
+  if (failed.length === 0) {
+    return `The checks of the ${word} failed on ${host}. Find out which failed and why, fix it, commit and push. Say in a sentence what was wrong and what you changed.`;
+  }
+  const one = (job: { name: string; stage: string; url: string }) =>
+    `- \`${job.name}\`${job.stage ? ` (${job.stage})` : ''}${job.url ? `: ${job.url}` : ''}`;
+  const head =
+    failed.length === 1
+      ? `A job of the ${word}'s pipeline failed on ${host}:`
+      : `${failed.length} jobs of the ${word}'s pipeline failed on ${host}:`;
+  return `${head}\n\n${failed.map(one).join('\n')}\n\n${ask}`;
+}
+
 /** The jobs of a request's pipeline that wait for a person, as its line of checks tells of them. */
 export type Waiting = {
   count: number;

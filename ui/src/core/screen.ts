@@ -17,9 +17,13 @@ export type PageRequest = {
   status: number | null;
   headers: [string, string][];
   body: string;
+  /** What a request that failed was answered, as text: the start of it. Empty for one that went well. */
+  answer: string;
 };
 
 const MOST = 300;
+/** How much of the answer to a failed request is kept: the page keeps as much, and no more is read. */
+export const MOST_ANSWER = 4096;
 const text = (value: unknown, most: number) => (typeof value === 'string' ? value.slice(0, most) : '');
 const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null);
 
@@ -45,9 +49,36 @@ export function readRequests(given: unknown): PageRequest[] {
       status: count(raw.status),
       headers,
       body: text(raw.body, 64 * 1024),
+      answer: text(raw.answer, MOST_ANSWER),
     });
   }
   return read.sort((a, b) => a.start - b.start);
+}
+
+const sameRequest = (a: PageRequest, b: PageRequest) =>
+  a.method === b.method &&
+  a.url === b.url &&
+  a.start === b.start &&
+  a.took === b.took &&
+  a.status === b.status &&
+  a.body === b.body &&
+  a.answer === b.answer &&
+  a.headers.length === b.headers.length &&
+  a.headers.every(([name, value], at) => b.headers[at]?.[0] === name && b.headers[at]?.[1] === value);
+
+/**
+ * The list a page said now, with each request that is as it was given back as the same thing:
+ * what is drawn of it, and a button pressed in it, stays. The list itself when nothing changed.
+ */
+export function keepSame(before: PageRequest[], now: PageRequest[]): PageRequest[] {
+  let changed = before.length !== now.length;
+  const merged = now.map((one, at) => {
+    const old = before[at];
+    if (old && sameRequest(old, one)) return old;
+    changed = true;
+    return one;
+  });
+  return changed ? merged : before;
 }
 
 const originOf = (url: string) => /^https?:\/\/[^/]+/.exec(url)?.[0] ?? '';
@@ -92,14 +123,41 @@ export function wholeSpan(list: PageRequest[]): { from: number; to: number } {
   return { from, to: Math.max(from, ...list.map((one) => one.start + (one.took ?? 0))) };
 }
 
-/** "23 requests in 1.8 s, up to 6 at once": a screen as a whole. */
-export function screenWords(list: PageRequest[]): string {
-  if (list.length === 0) return 'The page has asked for nothing yet';
+/** Whether a request failed: it got no answer, or an answer that says it did not go. */
+export const isFailed = (one: PageRequest) => one.status === 0 || (one.status ?? 0) >= 400;
+
+/** "in 1.8 s, up to 6 at once": how long the requests of a screen took, from the first sent to the last answered. */
+function spanWords(list: PageRequest[]): string {
   const { from, to } = wholeSpan(list);
   const waiting = list.filter((one) => one.took === null).length;
-  const many = `${list.length} ${list.length === 1 ? 'request' : 'requests'}`;
   const at = mostAtOnce(list);
-  return `${many} in ${msWords(to - from)}${at > 1 ? `, up to ${at} at once` : ''}${waiting > 0 ? `, ${waiting} still on ${waiting === 1 ? 'its' : 'their'} way` : ''}`;
+  return `in ${msWords(to - from)}${at > 1 ? `, up to ${at} at once` : ''}${waiting > 0 ? `, ${waiting} still on ${waiting === 1 ? 'its' : 'their'} way` : ''}`;
+}
+
+/** "23 in 1.8 s, up to 6 at once": a screen as a whole, under a heading that says what is counted. */
+export function screenSum(list: PageRequest[]): string {
+  return list.length === 0 ? 'The page has asked for nothing yet' : `${list.length} ${spanWords(list)}`;
+}
+
+/** "23 requests in 1.8 s, up to 6 at once": a screen as a whole, said by itself. */
+export function screenWords(list: PageRequest[]): string {
+  if (list.length === 0) return screenSum(list);
+  return `${list.length} ${list.length === 1 ? 'request' : 'requests'} ${spanWords(list)}`;
+}
+
+/**
+ * How many of the first requests a long list folds away: those that went well before the last
+ * `room`. One that failed or is still on its way is never folded, nor anything after it.
+ */
+export function foldedEarlier(list: PageRequest[], room: number): number {
+  let folded = 0;
+  while (folded < list.length - room) {
+    const one = list[folded]!;
+    if (one.took === null || isFailed(one)) break;
+    folded += 1;
+  }
+  // Folding one or two saves nothing: the line that says so takes their room.
+  return folded >= 3 ? folded : 0;
 }
 
 /** Where a request stands on the line of the whole screen, in percent: for a bar of a waterfall. */
@@ -114,6 +172,35 @@ export function barOf(one: PageRequest, span: { from: number; to: number }): { l
 
 /** What a request is called in a list: its path, without the address of its service. */
 export const requestPath = (one: PageRequest) => pathOf(one.url);
+
+/** Where a request really went: through the relay is to the app itself, at the address it runs at. */
+export function requestUrl(one: PageRequest, relay: string | null, app: string | null): string {
+  return realOrigin(originOf(one.url), relay, app) + pathOf(one.url);
+}
+
+/** A word for a shell, in single quotes: a quote inside is closed, escaped and opened again. */
+const quoted = (word: string) => `'${word.replace(/'/g, `'\\''`)}'`;
+
+/** The request as a curl command, to send it again from a terminal the way the page sent it. */
+export function curlOf(one: PageRequest, relay: string | null, app: string | null): string {
+  const parts = [`curl${one.method === 'GET' ? '' : ` -X ${one.method}`} ${quoted(requestUrl(one, relay, app))}`];
+  for (const [name, value] of one.headers) parts.push(`-H ${quoted(`${name}: ${value}`)}`);
+  if (one.body !== '') parts.push(`--data-raw ${quoted(one.body)}`);
+  return parts.join(' \\\n  ');
+}
+
+/** What an agent is asked when a request of the page failed: what was sent, what came back, and to fix it. */
+export function fixRequestPrompt(one: PageRequest, page: string, url: string): string {
+  const what = one.status === 0 ? 'got no answer' : `was answered ${one.status}`;
+  const lines = [`The page ${page} of the app sent ${one.method} ${url} and ${what}.`];
+  if (one.body !== '') lines.push('', 'It was sent with this body:', '', one.body);
+  if (one.answer !== '') {
+    const cut = one.answer.length >= MOST_ANSWER ? ' (the start of it)' : '';
+    lines.push('', `The answer was${cut}:`, '', one.answer);
+  }
+  lines.push('', 'Find out why it failed and fix it, then say what you changed.');
+  return lines.join('\n');
+}
 
 /**
  * The requests of one service as a set to send again: the same request once, in the order the

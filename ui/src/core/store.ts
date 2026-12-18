@@ -1358,6 +1358,25 @@ export function archiveTask(taskId: string) {
   return core.request('tasks.archive', { taskId });
 }
 
+/** A task that was finished: archived after the editor merged its request. It is gone from the lists; Home still says it was done. */
+export type Finished = {
+  id: string;
+  projectId: string;
+  title: string;
+  agentId: string;
+  issue?: TaskIssue | null;
+  archivedAt: number;
+  /** When its request was merged from the editor. */
+  mergedAt: number;
+  /** What was merged, as the conversation says it: "pull request 128", "merge request 48". */
+  request: string;
+};
+
+/** The tasks finished at `since` or later, the latest first. */
+export async function finishedSince(since: number): Promise<Finished[]> {
+  return (await core.request<{ tasks: Finished[] }>('tasks.finished', { since })).tasks;
+}
+
 /** Where a task that is opened by hand works. */
 export type Place =
   | { place: 'folder' }
@@ -1501,7 +1520,16 @@ export type GitFile = {
   conflict?: boolean;
 };
 
-export type GitCommit = { hash: string; short: string; subject: string; author: string; at: number; pushed: boolean };
+export type GitCommit = {
+  hash: string;
+  short: string;
+  subject: string;
+  author: string;
+  at: number;
+  pushed: boolean;
+  /** How many files it changed (a merge: against the branch it was merged into). */
+  files?: number;
+};
 
 export type GitState = {
   branch: string | null;
@@ -2011,11 +2039,42 @@ export function runLogs(taskId: string, service: string) {
 /** What a map is centred on: a changed file (`symbol` is null) or one changed definition in it. */
 export type MapCenter = { path: string; symbol: string | null; label: string; line: number };
 
-/** Something a file defines. `kind` is a plain word: "function", "const", "class", "route" and so on. */
-export type MapDef = { name: string; kind: string; line: number; changed: boolean };
+/** A line of a file. */
+export type MapPlace = { path: string; line: number };
 
-/** A file of the tree. `language` is null for a kind of file the map does not read: it has no details. */
-export type MapFile = { path: string; changed: boolean; language: string | null; defs: MapDef[]; tests: number };
+/**
+ * Something a file defines. `kind` is a plain word: "function", "const", "class", "route" and so on.
+ * `yours`: the user wrote lines of it that are not committed. `failing`: tests that fail inside
+ * it, by place in `CodeMap.failing`.
+ */
+export type MapDef = {
+  name: string;
+  kind: string;
+  line: number;
+  end: number;
+  changed: boolean;
+  yours: boolean;
+  failing: number[];
+};
+
+/**
+ * A file of the tree. `language` is null for a kind of file the map does not read: it has no details.
+ * `added` and `removed` are the lines git counts (null when it does not). `failing`: tests of it, or
+ * whose runner names a line of it; `covering`: failing tests of a file of tests that imports it.
+ */
+export type MapFile = {
+  path: string;
+  changed: boolean;
+  language: string | null;
+  defs: MapDef[];
+  tests: number;
+  new: boolean;
+  added: number | null;
+  removed: number | null;
+  yours: boolean;
+  failing: number[];
+  covering: number[];
+};
 
 /** One box of a picture. `layer` counts steps from the centre; before it is negative. */
 export type MapNode = {
@@ -2028,9 +2087,36 @@ export type MapNode = {
   changed: boolean;
   layer: number;
   title: string;
+  /** For something a file defines: its kind, as a plain word. */
+  defKind: string | null;
+  new: boolean;
+  added: number | null;
+  removed: number | null;
+  yours: boolean;
+  failing: number[];
+  covering: number[];
+  /** Dependencies: what the file that imports takes from the other, by name. */
+  names: string[];
+  /** The line of the import, or of the call, that ties it to the box it stands beside. */
+  via: MapPlace | null;
+  /** Calls: the lines around the call, as the file has them now. */
+  code: { line: number; text: string }[];
 };
 
 export type MapGraph = { nodes: MapNode[]; edges: { from: string; to: string }[]; hidden: number };
+
+/** A test that failed in one of the task's checks, at its place in its file of tests. */
+export type MapFailing = {
+  test: string;
+  message: string;
+  path: string;
+  line: number;
+  check: string;
+  checkTitle: string;
+};
+
+/** A package from outside the project that changed files import: what they take, who, and the first import. */
+export type MapPackage = { name: string; names: string[]; users: string[]; via: MapPlace };
 
 export type CodeMap = {
   center: MapCenter | null;
@@ -2039,11 +2125,37 @@ export type CodeMap = {
   deps: MapGraph;
   calls: MapGraph;
   notes: string[];
+  failing: MapFailing[];
+  packages: MapPackage[];
+  /** Whether git can tell what is committed. */
+  commits: boolean;
 };
 
 /** Reads the map of a task. The core works it out from the files; no agent is asked. */
 export function getMap(taskId: string, center?: { path: string; symbol: string | null } | null) {
   return core.request<CodeMap>('map.get', { taskId, center: center ?? undefined });
+}
+
+/**
+ * What the map knows of the place a step of a flow names: its file here (`here`), or in another
+ * open project (`project`); the definition its line is in; whether the task changed it; tests that
+ * fail there; whether the file was written after the flow was drawn (`since`).
+ */
+export type MapStepFacts = {
+  path: string;
+  here: boolean;
+  project: string | null;
+  def: MapDef | null;
+  changed: boolean;
+  new: boolean;
+  yours: boolean;
+  since: boolean;
+  failing: number[];
+};
+
+/** Reads what the map knows of the places the steps of a flow name. `since`: when the flow was drawn. */
+export function getMapSteps(taskId: string, steps: MapPlace[], since: number) {
+  return core.request<{ steps: MapStepFacts[]; failing: MapFailing[] }>('map.steps', { taskId, steps, since });
 }
 
 // ----- the search over everything: commits, and every other task -----

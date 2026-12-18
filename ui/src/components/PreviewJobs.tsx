@@ -1,37 +1,58 @@
 import { sizeOf } from '../core/sizes';
 import { Grip } from './Grip';
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { go, taskHref } from '../app/router';
+import { copyText } from '../core/clipboard';
 import { core } from '../core/client';
 import {
   argsHint,
   argsProblem,
+  brokerOf,
+  byKind,
   HERE_WORDS,
   isQueued,
+  kindsWord,
   kindWord,
   matchingJobs,
+  needsArgs,
+  printedLines,
+  queueTrouble,
+  rowWords,
   runForAgent,
   runWords,
   takesNamed,
+  takesWords,
+  tookWords,
+  useWords,
   workerOf,
   workerWords,
   type Job,
   type JobRun,
+  type JobRuns,
   type JobsState,
+  type JobUse,
 } from '../core/jobs';
 import { createKept } from '../core/kept';
 import { addShown } from '../core/previewState';
-import type { RunService } from '../core/store';
+import { runStart, type RunService } from '../core/store';
+import { openInEditor } from '../core/work';
 import { SETTLE } from './PreviewApi';
 
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 type Draft = { args: string; kwargs: string };
 
+/** "14:05:02": a moment of today, on the clock. */
+const clock = (at: number) =>
+  new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+
 /**
  * The Preview of the work a project does away from any request: its queued
- * tasks and its commands. One is started by hand with the arguments it takes,
- * and what it prints is shown as it comes. `services` is what the task runs,
- * to say whether a worker is there to take a queued job.
+ * tasks and its commands, in a list by kind, each with a button that runs it
+ * again as it ran last. One on show is started with the arguments it takes,
+ * through its queue or here, past it, and what it prints is shown as it comes.
+ * `services` is what the task runs, to say whether a worker and a broker are
+ * there to take a queued job, and to start them.
  */
 export function JobsView(props: { taskId: string; services: RunService[] }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- made anew for each task
@@ -39,19 +60,27 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
   const [found, setFound] = createKept<JobsState | null>(`task:${taskId}:jobs.state`, null);
   const [picked, setPicked] = createKept<string>(`task:${taskId}:jobs.picked`, '');
   const [drafts, setDrafts] = createKept<Record<string, Draft>>(`task:${taskId}:jobs.drafts`, {});
-  /** The last run of each job that was looked at, and the command it was started with. */
+  /** The last run of each job, and the command it was started with. */
   const [runs, setRuns] = createKept<Record<string, JobRun>>(`task:${taskId}:jobs.runs`, {});
   const [commands, setCommands] = createKept<Record<string, string>>(`task:${taskId}:jobs.commands`, {});
   /** The jobs whose last run was made here, past their queue. */
   const [ranHere, setRanHere] = createKept<Record<string, boolean>>(`task:${taskId}:jobs.here`, {});
+  /** The arguments each job was last started with, and which way: what the button of its row runs again. */
+  const [used, setUsed] = createKept<Record<string, JobUse>>(`task:${taskId}:jobs.used`, {});
   /** The line of the kind on show for a run past the queue, as it is being typed. */
   const [hereLine, setHereLine] = createSignal('');
   const [filter, setFilter] = createSignal('');
   const [problem, setProblem] = createSignal<string | null>(null);
-  const [busy, setBusy] = createSignal(false);
+  /** The job being started, while the core is asked to. */
+  const [busy, setBusy] = createSignal<string | null>(null);
   const [setting, setSetting] = createSignal(false);
   const [line, setLine] = createSignal('');
   const [handed, setHanded] = createSignal<string | null>(null);
+  /** The job whose row asked for its arguments: its form says so until something is run. */
+  const [wanting, setWanting] = createSignal<string | null>(null);
+  const [copied, setCopied] = createSignal(false);
+  const [starting, setStarting] = createSignal(false);
+  let argsField: HTMLInputElement | undefined;
 
   // One reading at a time; one asked for meanwhile follows it.
   let reading = false;
@@ -78,8 +107,10 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
 
   const jobs = () => found()?.jobs ?? [];
   const byId = createMemo(() => new Map(jobs().map((job) => [job.id, job])));
-  /** The rows of the list, by name: a row stays the same row when the list is read again. */
-  const shownIds = createMemo(() => matchingJobs(jobs(), filter()).map((job) => job.id));
+  /** The parts of the list, each with its rows by name: a row stays the same row when the list is read again. */
+  const parts = createMemo(() =>
+    byKind(matchingJobs(jobs(), filter())).map((part) => ({ kind: part.kind, ids: part.jobs.map((one) => one.id) })),
+  );
   /** The job on show: the one picked, else the first, so the view never opens on nothing. */
   const job = (): Job | null => byId().get(picked()) ?? jobs()[0] ?? null;
   // The first job is picked for good once it is shown: the list is put in another order when the
@@ -97,16 +128,18 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
   };
   const run = (): JobRun | null => (job() ? (runs()[job()!.id] ?? null) : null);
   const worker = () => workerOf(props.services);
+  const broker = () => brokerOf(props.services);
+  const hasQueue = () => jobs().some((one) => isQueued(one.kind));
 
-  /** Asks how a job stands, and keeps asking while it runs and is the one on show. */
-  let watching: ReturnType<typeof setTimeout> | undefined;
+  /** Asks how a job stands, and keeps asking while it runs. One timer for each job. */
+  const watching = new Map<string, ReturnType<typeof setTimeout>>();
   /**
    * The runs the user stopped, each as it stood at that moment. Of a run that was stopped the core
    * keeps nothing, and it may take a moment to die: what it had printed stays on show from here.
    */
   const stopping = new Map<string, JobRun>();
   const watch = async (id: string) => {
-    clearTimeout(watching);
+    clearTimeout(watching.get(id));
     try {
       let now = await core.request<JobRun>('jobs.state', { taskId, id });
       const stopped = stopping.get(id);
@@ -117,8 +150,39 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
         if (now.exit === null) now = { ...stopped, running: false, termId: null, exit: null, stopped: true };
       }
       const whole = now;
-      setRuns((before) => ({ ...before, [id]: whole }));
-      if (now.running && job()?.id === id) watching = setTimeout(() => void watch(id), stopped ? 200 : 700);
+      // A job that never ran has nothing to keep; one that was stopped keeps what it had printed.
+      if (whole.running || whole.exit !== null || whole.stopped) setRuns((before) => ({ ...before, [id]: whole }));
+      if (now.running)
+        watching.set(
+          id,
+          setTimeout(() => void watch(id), stopped ? 200 : 700),
+        );
+    } catch {
+      // The task may be gone; the next look says so.
+    }
+  };
+
+  /** How every job stands, asked once: what ran before this view was opened, and what still runs. */
+  const lookAtAll = async () => {
+    try {
+      const all = await core.request<JobRuns>('jobs.runs', { taskId });
+      setRuns((before) => {
+        // A run the user stopped is known here alone; the rest is as the core says.
+        const kept = Object.fromEntries(Object.entries(before).filter(([, one]) => one.stopped));
+        const told = Object.fromEntries(
+          Object.entries(all.runs).map(([id, one]) => {
+            const { command: _, ...rest } = one;
+            return [id, rest as JobRun];
+          }),
+        );
+        return { ...kept, ...told };
+      });
+      setCommands((before) => {
+        const next = { ...before };
+        for (const [id, one] of Object.entries(all.runs)) if (one.command) next[id] = one.command;
+        return next;
+      });
+      for (const [id, one] of Object.entries(all.runs)) if (one.running) void watch(id);
     } catch {
       // The task may be gone; the next look says so.
     }
@@ -126,6 +190,7 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
 
   onMount(() => {
     void load();
+    void lookAtAll();
     let soon: ReturnType<typeof setTimeout> | undefined;
     const stop = core.onEvent((event) => {
       if (event.event === 'link.open') void load();
@@ -139,7 +204,7 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
     onCleanup(() => {
       stop();
       clearTimeout(soon);
-      clearTimeout(watching);
+      for (const timer of watching.values()) clearTimeout(timer);
     });
   });
   // Another job on show: how its last run stands is asked.
@@ -149,6 +214,7 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
       (id) => {
         setHanded(null);
         setSetting(false);
+        setCopied(false);
         if (id) void watch(id);
       },
     ),
@@ -156,35 +222,70 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
 
   const refusal = () => (job() ? argsProblem(job()!.kind, draft().args, draft().kwargs) : null);
 
-  const start = async (here = false) => {
-    const one = job();
-    if (!one || busy() || refusal()) return;
-    setBusy(true);
+  /** Starts a job with these arguments, through its queue or here, and shows its run. */
+  const start = async (one: Job, given: Draft, here: boolean) => {
+    if (busy() || argsProblem(one.kind, given.args, given.kwargs)) return;
+    setBusy(one.id);
     setProblem(null);
     setHanded(null);
+    setWanting(null);
     stopping.delete(one.id);
     try {
-      const started = await core.request<{ command: string }>('jobs.run', { taskId, id: one.id, ...draft(), here });
+      const started = await core.request<{ command: string }>('jobs.run', { taskId, id: one.id, ...given, here });
       setCommands((before) => ({ ...before, [one.id]: started.command }));
       setRanHere((before) => ({ ...before, [one.id]: here }));
+      setUsed((before) => ({ ...before, [one.id]: { ...given, here } }));
       await watch(one.id);
     } catch (error) {
       setProblem(said(error));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
-
-  const stop = async () => {
+  /** The job on show, with what its form holds. */
+  const startShown = (here = false) => {
     const one = job();
-    if (!one) return;
-    const before = run();
+    if (one && !refusal()) void start(one, draft(), here);
+  };
+  /**
+   * The button of a row: the job is shown and run again as it ran last. One that takes something it
+   * was never given is not run blind: its form is shown, for what it takes.
+   */
+  const runRow = (one: Job) => {
+    setPicked(one.id);
+    const last = used()[one.id];
+    if (!last && needsArgs(one)) {
+      setWanting(one.id);
+      setTimeout(() => argsField?.focus(), 0);
+      return;
+    }
+    void start(one, last ?? { args: '', kwargs: '' }, last?.here ?? false);
+  };
+
+  const stop = async (one: Job) => {
+    const before = runs()[one.id];
     if (before) stopping.set(one.id, before);
     try {
       await core.request('jobs.stop', { taskId, id: one.id });
       await watch(one.id);
     } catch (error) {
       setProblem(said(error));
+    }
+  };
+
+  /** Starts what the queue needs and is not running, in Run. */
+  const startQueue = async () => {
+    const stopped = [worker(), broker()].filter(
+      (service): service is RunService => service !== null && service.state !== 'running',
+    );
+    setStarting(true);
+    setProblem(null);
+    try {
+      for (const service of stopped) await runStart(taskId, service.name);
+    } catch (error) {
+      setProblem(said(error));
+    } finally {
+      setStarting(false);
     }
   };
 
@@ -209,27 +310,256 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
     }
   };
 
+  const openJob = (one: Job) => {
+    go(taskHref(taskId, 'code'));
+    setTimeout(() => openInEditor(taskId, one.file, one.line), 0);
+  };
+
   const Row = (row: { id: string }) => {
     const one = () => byId().get(row.id);
     return (
       <Show when={one()}>
-        {(shown) => (
-          <li>
+        {(shown) => {
+          const ran = () => runs()[row.id] ?? null;
+          const words = () => rowWords(ran());
+          return (
+            <li class="jobs-row" aria-current={job()?.id === row.id ? 'true' : undefined}>
+              <button
+                type="button"
+                class="jobs-pick"
+                aria-current={job()?.id === row.id ? 'true' : undefined}
+                onClick={() => setPicked(row.id)}
+              >
+                <span class="jobs-name">
+                  <span class="mono">
+                    <Breakable text={shown().name} />
+                  </span>
+                  <Show when={shown().changed}>
+                    <span class="tag accent">changed</span>
+                  </Show>
+                </span>
+                <span class="jobs-sub">
+                  <Show when={takesWords(shown())}>
+                    {(takes) => <span class="mono jobs-takes-short">{takes()}</span>}
+                  </Show>
+                  <span class="jobs-state">
+                    <span class="jobs-dot" data-tone={words().tone} aria-hidden="true" />
+                    {words().text}
+                  </span>
+                </span>
+              </button>
+              <Show
+                when={ran()?.running}
+                fallback={
+                  <button
+                    type="button"
+                    class="btn tiny jobs-go"
+                    aria-label={`${busy() === row.id ? 'Starting' : 'Run'} ${shown().name}`}
+                    title={useWords(shown(), used()[row.id] ?? null)}
+                    disabled={busy() !== null}
+                    onClick={() => runRow(shown())}
+                  >
+                    {busy() === row.id ? 'Starting' : 'Run'}
+                  </button>
+                }
+              >
+                <button
+                  type="button"
+                  class="btn tiny jobs-go"
+                  aria-label={`Stop ${shown().name}`}
+                  onClick={() => void stop(shown())}
+                >
+                  Stop
+                </button>
+              </Show>
+            </li>
+          );
+        }}
+      </Show>
+    );
+  };
+
+  /** The services a job sent to the queue needs: its worker and its broker, as far as the task runs them. */
+  const Queue = () => {
+    const needed = () => [worker(), broker()].filter((service): service is RunService => service !== null);
+    const stopped = () => needed().filter((service) => service.state !== 'running');
+    return (
+      <section class="jobs-queue" aria-label="The queue">
+        <h3 class="jobs-kicker">The queue</h3>
+        <Show
+          when={needed().length > 0}
+          fallback={
+            <p class="fine">
+              Nothing this task runs looks like a worker or a broker. Run here, past the queue, needs neither.
+            </p>
+          }
+        >
+          <ul class="jobs-services">
+            <For each={needed()}>
+              {(service) => (
+                <li>
+                  <span class="jobs-dot" data-tone={service.state === 'running' ? 'good' : 'bad'} aria-hidden="true" />
+                  <span class="mono">{service.name}</span>
+                  <span class="fine" data-tone={service.state === 'running' ? undefined : 'bad'}>
+                    {service.state === 'running' ? 'running' : 'not running'}
+                  </span>
+                </li>
+              )}
+            </For>
+          </ul>
+          <p class="fine">
+            {worker() && broker()
+              ? 'A job sent to the queue needs both.'
+              : worker()
+                ? 'A job sent to the queue waits for the worker.'
+                : 'A job sent to the queue needs a worker too, and none is among what this task runs.'}
+          </p>
+          <Show when={stopped().length > 0}>
             <button
               type="button"
-              class="api-row"
-              aria-current={job()?.id === row.id ? 'true' : undefined}
-              onClick={() => setPicked(row.id)}
+              class="btn tiny"
+              disabled={starting()}
+              title="Starts them in Run, the way the Run tab does"
+              onClick={() => void startQueue()}
             >
-              <span class="api-path mono">{shown().name}</span>
-              <span class="fine">{kindWord[shown().kind]}</span>
-              <Show when={shown().changed}>
-                <span class="tag accent">changed</span>
-              </Show>
+              {starting()
+                ? 'Starting'
+                : `Start ${stopped()
+                    .map((service) => service.name)
+                    .join(' and ')}`}
             </button>
-          </li>
-        )}
-      </Show>
+          </Show>
+        </Show>
+      </section>
+    );
+  };
+
+  /** What the job printed, line by line, the warnings and the errors marked. */
+  const Printed = (shown: { output: string }) => {
+    const read = createMemo(() => printedLines(shown.output));
+    return (
+      <pre class="api-body mono jobs-printed" tabindex="0" aria-label="What the job printed">
+        <For each={read().lines}>
+          {(one, at) => (
+            <span class="jobs-line" data-mark={one.mark ?? undefined}>
+              {one.text}
+              {at() < read().lines.length - 1 ? '\n' : ''}
+            </span>
+          )}
+        </For>
+      </pre>
+    );
+  };
+
+  /** The console of the job on show: how its last run went, the line it was started with, what it printed. */
+  const Console = (shown: { job: Job; run: JobRun }) => {
+    const read = createMemo(() => printedLines(shown.run.output ?? ''));
+    const lines = () => (shown.run.output ? read().lines.length : 0);
+    const times = () => {
+      const at = shown.run.startedAt;
+      if (typeof at !== 'number') return '';
+      if (shown.run.running) return `started ${clock(at)}`;
+      const took = shown.run.tookMs;
+      return typeof took === 'number' ? `${clock(at)} to ${clock(at + took)}` : `started ${clock(at)}`;
+    };
+    return (
+      <section class="api-answer jobs-run" aria-label="The run">
+        <div class="api-answer-head jobs-run-head">
+          <span
+            class="jobs-mark"
+            data-tone={runWords(shown.run)?.tone ?? 'plain'}
+            data-running={shown.run.running ? 'true' : undefined}
+            aria-hidden="true"
+          />
+          <Show when={runWords(shown.run)}>
+            {(words) => (
+              <span class="tag" data-tone={words().tone === 'bad' ? 'failed' : words().tone}>
+                {words().text}
+              </span>
+            )}
+          </Show>
+          <Show when={!shown.run.running && !shown.run.stopped && typeof shown.run.tookMs === 'number'}>
+            <span class="jobs-took">in {tookWords(shown.run.tookMs!)}</span>
+          </Show>
+          <Show when={read().warnings > 0}>
+            <span class="jobs-count" data-mark="warn">
+              {read().warnings} {read().warnings === 1 ? 'warning' : 'warnings'}
+            </span>
+          </Show>
+          <Show when={read().errors > 0}>
+            <span class="jobs-count" data-mark="bad">
+              {read().errors} {read().errors === 1 ? 'error' : 'errors'}
+            </span>
+          </Show>
+          <Show when={ranHere()[shown.job.id]}>
+            <span class="tag">run here, past the queue</span>
+          </Show>
+          <span class="grow" />
+          <Show when={handed()}>
+            <span class="fine">It goes along with your next message.</span>
+          </Show>
+          <button
+            type="button"
+            class="btn small primary"
+            onClick={() => {
+              const made = runForAgent(
+                shown.job,
+                commands()[shown.job.id] ?? shown.job.name,
+                shown.run,
+                ranHere()[shown.job.id] === true,
+              );
+              addShown(taskId, made.title, made.text);
+              setHanded(made.title);
+            }}
+          >
+            Show it to the agent
+          </button>
+        </div>
+        <Show when={commands()[shown.job.id]}>
+          <p class="mono api-url jobs-command" title={commands()[shown.job.id]}>
+            $ {commands()[shown.job.id]}
+          </p>
+        </Show>
+        <Show
+          when={shown.run.output}
+          fallback={<p class="soft jobs-nothing">It has printed nothing{shown.run.running ? ' yet' : ''}.</p>}
+        >
+          {(output) => <Printed output={output()} />}
+        </Show>
+        <div class="jobs-run-foot fine">
+          <Show when={!shown.run.running && shown.run.exit !== null}>
+            <span class="mono jobs-fact">exit {shown.run.exit}</span>
+          </Show>
+          <Show when={times()}>
+            <span class="jobs-fact">{times()}</span>
+          </Show>
+          <Show when={lines() > 0}>
+            <span class="jobs-fact">
+              {lines()} {lines() === 1 ? 'line' : 'lines'}
+              {shown.run.running ? ' so far' : ''}
+            </span>
+          </Show>
+          <span class="grow" />
+          <Show when={copied()}>
+            <span role="status">Copied</span>
+          </Show>
+          <Show when={shown.run.output}>
+            <button
+              type="button"
+              class="btn tiny ghost"
+              title="Copies what it printed"
+              onClick={() => {
+                void copyText(shown.run.output ?? '').then(
+                  () => setCopied(true),
+                  (error: unknown) => setProblem(said(error)),
+                );
+              }}
+            >
+              Copy
+            </button>
+          </Show>
+        </div>
+      </section>
     );
   };
 
@@ -257,7 +587,11 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
           }
         >
           <div class="api-split">
-            <nav class="api-list" aria-label="The jobs of the project" style={{ flex: `0 0 ${sizeOf('list')}px` }}>
+            <nav
+              class="api-list jobs-list"
+              aria-label="The jobs of the project"
+              style={{ flex: `0 0 ${sizeOf('list')}px` }}
+            >
               <Show when={jobs().length > 6}>
                 <label class="sr-only" for={`jobs-filter-${taskId}`}>
                   Find a job
@@ -271,91 +605,38 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
                   onInput={(event) => setFilter(event.currentTarget.value)}
                 />
               </Show>
-              <ul>
-                <For each={shownIds()}>{(id) => <Row id={id} />}</For>
-              </ul>
+              <div class="jobs-parts">
+                <For each={parts()}>
+                  {(part) => (
+                    <>
+                      <h2 class="jobs-kicker">
+                        {kindsWord[part.kind]} <span class="count">{part.ids.length}</span>
+                      </h2>
+                      <ul aria-label={kindsWord[part.kind]}>
+                        <For each={part.ids}>{(id) => <Row id={id} />}</For>
+                      </ul>
+                    </>
+                  )}
+                </For>
+              </div>
+              <Show when={hasQueue()}>
+                <Queue />
+              </Show>
             </nav>
             <Grip name="list" edge="right" label="Drag to make the list of jobs wider or narrower" />
             <Show when={job()}>
               {(one) => (
-                <section class="api-one" aria-label="Job">
-                  <h2 class="api-title">
-                    <span class="mono">{one().name}</span>
-                    <span class="fine">{kindWord[one().kind]}</span>
-                    <Show when={one().changed}>
-                      <span class="tag accent">changed by this task</span>
-                    </Show>
-                  </h2>
-                  <p class="soft mono jobs-where">
-                    {one().file}:{one().line}
-                  </p>
-                  <Show when={one().takes.length > 0}>
-                    <p class="jobs-takes">
-                      <span class="fine">Takes</span>
-                      <For each={one().takes}>{(name) => <code class="mono api-name">{name}</code>}</For>
-                    </p>
-                  </Show>
-
-                  <label class="api-label" for={`jobs-args-${taskId}`}>
-                    {isQueued(one().kind) ? 'Arguments, a JSON list' : 'The rest of the command line'}
-                  </label>
-                  <input
-                    id={`jobs-args-${taskId}`}
-                    class="field mono"
-                    spellcheck={false}
-                    placeholder={argsHint(one())}
-                    value={draft().args}
-                    onInput={(event) => change({ args: event.currentTarget.value })}
-                    onKeyDown={(event) => event.key === 'Enter' && void start()}
-                  />
-                  <Show when={takesNamed(one().kind)}>
-                    <label class="api-label" for={`jobs-kwargs-${taskId}`}>
-                      Named arguments, a JSON object
-                    </label>
-                    <input
-                      id={`jobs-kwargs-${taskId}`}
-                      class="field mono"
-                      spellcheck={false}
-                      placeholder="{}"
-                      value={draft().kwargs}
-                      onInput={(event) => change({ kwargs: event.currentTarget.value })}
-                      onKeyDown={(event) => event.key === 'Enter' && void start()}
-                    />
-                  </Show>
-
-                  <div class="api-send">
-                    <Show
-                      when={run()?.running}
-                      fallback={
-                        <button
-                          type="button"
-                          class="btn"
-                          disabled={busy() || refusal() !== null}
-                          onClick={() => void start()}
-                        >
-                          {busy() ? 'Starting' : 'Run'}
-                        </button>
-                      }
-                    >
-                      <button type="button" class="btn" onClick={() => void stop()}>
-                        Stop
-                      </button>
-                    </Show>
-                    <Show when={isQueued(one().kind) && !run()?.running}>
-                      <button
-                        type="button"
-                        class="btn ghost"
-                        title="Calls the job itself in this terminal: no worker, no queue"
-                        disabled={busy() || refusal() !== null}
-                        onClick={() => void start(true)}
-                      >
-                        Run here, past the queue
-                      </button>
-                    </Show>
-                    <Show when={refusal()}>
-                      <span class="fine">{refusal()}.</span>
-                    </Show>
-                    <span class="grow" />
+                <section class="api-one jobs-one" aria-label="Job">
+                  <div class="jobs-head">
+                    <h2 class="api-title">
+                      <span class="mono">
+                        <Breakable text={one().name} />
+                      </span>
+                      <span class="tag">{kindWord[one().kind]}</span>
+                      <Show when={one().changed}>
+                        <span class="tag accent">changed by this task</span>
+                      </Show>
+                    </h2>
                     <button
                       type="button"
                       class="btn small ghost"
@@ -364,7 +645,28 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
                     >
                       How it is started
                     </button>
+                    <button
+                      type="button"
+                      class="btn small ghost"
+                      title={`Opens ${one().file} at line ${one().line} in the code`}
+                      onClick={() => openJob(one())}
+                    >
+                      Open in the editor
+                    </button>
                   </div>
+                  <p class="soft jobs-where">
+                    <span class="mono">
+                      {one().file}:{one().line}
+                    </span>
+                    <Show when={one().takes.length > 0}>
+                      <span aria-hidden="true">·</span>
+                      <span class="jobs-takes">
+                        <span class="fine">Takes</span>
+                        <For each={one().takes}>{(name) => <code class="mono api-name">{name}</code>}</For>
+                      </span>
+                    </Show>
+                  </p>
+
                   <Show when={setting()}>
                     <form
                       class="jobs-setup"
@@ -416,58 +718,118 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
                       </span>
                     </form>
                   </Show>
-                  <Show when={isQueued(one().kind)}>
-                    <p class="fine">
-                      {workerWords(worker())} {HERE_WORDS}
+
+                  <div class="jobs-fields">
+                    <div class="jobs-field">
+                      <label class="api-label" for={`jobs-args-${taskId}`}>
+                        {isQueued(one().kind) ? 'Arguments, a JSON list' : 'The rest of the command line'}
+                      </label>
+                      <input
+                        ref={argsField}
+                        id={`jobs-args-${taskId}`}
+                        class="field mono"
+                        spellcheck={false}
+                        placeholder={argsHint(one())}
+                        value={draft().args}
+                        onInput={(event) => change({ args: event.currentTarget.value })}
+                        onKeyDown={(event) => event.key === 'Enter' && startShown()}
+                      />
+                    </div>
+                    <Show when={takesNamed(one().kind)}>
+                      <div class="jobs-field jobs-named">
+                        <label class="api-label" for={`jobs-kwargs-${taskId}`}>
+                          Named arguments, a JSON object
+                        </label>
+                        <input
+                          id={`jobs-kwargs-${taskId}`}
+                          class="field mono"
+                          spellcheck={false}
+                          placeholder="{}"
+                          value={draft().kwargs}
+                          onInput={(event) => change({ kwargs: event.currentTarget.value })}
+                          onKeyDown={(event) => event.key === 'Enter' && startShown()}
+                        />
+                      </div>
+                    </Show>
+                  </div>
+                  <Show when={wanting() === one().id}>
+                    <p class="fine jobs-wanting" role="status">
+                      It takes {argsHint(one())}: fill them in, then run it.
                     </p>
+                  </Show>
+                  <Show when={refusal()}>
+                    <p class="fine">{refusal()}.</p>
+                  </Show>
+
+                  <Show
+                    when={!run()?.running}
+                    fallback={
+                      <div class="api-send">
+                        <button type="button" class="btn" onClick={() => void stop(one())}>
+                          Stop
+                        </button>
+                        <span class="fine">It is running{ranHere()[one().id] ? ' here, past the queue' : ''}.</span>
+                      </div>
+                    }
+                  >
+                    <Show
+                      when={isQueued(one().kind)}
+                      fallback={
+                        <div class="api-send">
+                          <button
+                            type="button"
+                            class="btn"
+                            disabled={busy() !== null || refusal() !== null}
+                            onClick={() => startShown()}
+                          >
+                            {busy() === one().id ? 'Starting' : 'Run'}
+                          </button>
+                          <span class="fine">It runs in a terminal of this task, in its folder.</span>
+                        </div>
+                      }
+                    >
+                      <div class="jobs-ways">
+                        <div class="jobs-way">
+                          <button
+                            type="button"
+                            class="btn"
+                            title="Sends it to the queue, for a worker of the project to do"
+                            disabled={busy() !== null || refusal() !== null}
+                            onClick={() => startShown()}
+                          >
+                            <PlayIcon />
+                            {busy() === one().id ? 'Starting' : 'Run through the queue'}
+                          </button>
+                          <p class="fine">
+                            <Show when={queueTrouble(broker())}>
+                              {(trouble) => (
+                                <>
+                                  <span class="jobs-dot" data-tone="bad" aria-hidden="true" /> {trouble()}{' '}
+                                </>
+                              )}
+                            </Show>
+                            {workerWords(worker())}
+                          </p>
+                        </div>
+                        <div class="jobs-way">
+                          <button
+                            type="button"
+                            class="btn"
+                            title="Calls the job itself in this terminal: no worker, no queue"
+                            disabled={busy() !== null || refusal() !== null}
+                            onClick={() => startShown(true)}
+                          >
+                            <PlayIcon />
+                            Run here, past the queue
+                          </button>
+                          <p class="fine">{HERE_WORDS}</p>
+                        </div>
+                      </div>
+                    </Show>
                   </Show>
 
                   <Show when={run() && (run()!.running || run()!.exit !== null || run()!.stopped)}>
-                    <section class="api-answer" aria-label="The run">
-                      <div class="api-answer-head">
-                        <Show when={runWords(run())}>
-                          {(words) => (
-                            <span class="tag" data-tone={words().tone === 'bad' ? 'failed' : words().tone}>
-                              {words().text}
-                            </span>
-                          )}
-                        </Show>
-                        <Show when={ranHere()[one().id]}>
-                          <span class="tag">run here, past the queue</span>
-                        </Show>
-                        <span class="grow" />
-                        <Show when={handed()}>
-                          <span class="fine">It goes along with your next message.</span>
-                        </Show>
-                        <button
-                          type="button"
-                          class="btn small"
-                          onClick={() => {
-                            const made = runForAgent(
-                              one(),
-                              commands()[one().id] ?? one().name,
-                              run()!,
-                              ranHere()[one().id] === true,
-                            );
-                            addShown(taskId, made.title, made.text);
-                            setHanded(made.title);
-                          }}
-                        >
-                          Show it to the agent
-                        </button>
-                      </div>
-                      <Show when={commands()[one().id]}>
-                        <p class="mono api-url">$ {commands()[one().id]}</p>
-                      </Show>
-                      <Show
-                        when={run()!.output}
-                        fallback={<p class="soft">It has printed nothing{run()!.running ? ' yet' : ''}.</p>}
-                      >
-                        <pre class="api-body mono" tabindex="0" aria-label="What the job printed">
-                          {run()!.output}
-                        </pre>
-                      </Show>
-                    </section>
+                    <Console job={one()} run={run()!} />
                   </Show>
                 </section>
               )}
@@ -476,5 +838,27 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
         </Show>
       </Show>
     </div>
+  );
+}
+
+/** A name that may break after its dots and colons, where a reader would break it, and nowhere else. */
+function Breakable(props: { text: string }): JSX.Element {
+  return (
+    <For each={props.text.split(/(?<=[.:])/)}>
+      {(part, at) => (
+        <>
+          {at() > 0 ? <wbr /> : null}
+          {part}
+        </>
+      )}
+    </For>
+  );
+}
+
+function PlayIcon(): JSX.Element {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M5 3.5v9l7-4.5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+    </svg>
   );
 }

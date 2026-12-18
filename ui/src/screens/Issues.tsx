@@ -1,7 +1,19 @@
 import { ChoiceSelects, createChoices } from '../components/AgentChoices';
-import { createDetails, DetailDock, IssuePanel, RequestPanel } from '../components/DetailPanel';
+import type { Opened } from '../components/DetailPanel';
+import {
+  createPreviews,
+  HostMark,
+  IssueButton,
+  PreviewDock,
+  RequestButton,
+  requestOpenedId,
+  requestWords,
+  type IssueHost,
+  type Previews,
+} from '../components/Previews';
+import { ShownAsSwitch } from '../components/ShownAs';
 import { createSentry, SentryConnect, SentryIssues } from '../components/SentryIssues';
-import { requestName, type Detail } from '../core/details';
+import type { Detail } from '../core/details';
 import { refreshRequests, requests, requestsLoaded } from '../core/requests';
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { createKept, remember } from '../core/kept';
@@ -11,6 +23,7 @@ import { ago, Chip, StageGlyph } from '../components/bits';
 import { core } from '../core/client';
 import { stageOfTask } from '../core/requests';
 import { stageWord } from '../core/stages';
+import { shownAs } from '../core/views';
 import {
   countWords,
   CYCLE_FILTERS,
@@ -58,8 +71,11 @@ const LINEAR_KEYS = 'https://linear.app/settings/account/security';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** Which issues are shown. */
-type Filter = 'open' | 'free';
+/** Which issues are shown: every open one, the ones nobody works on, the ones whose task has a request. */
+type Filter = 'open' | 'free' | 'requested';
+
+/** How many issues the column "No task yet" of the board shows before "Show all". */
+const AT_FIRST = 12;
 
 /** The items of a list that read the same as before, kept as the very things they were. */
 function steady<T>(before: T[], now: T[]): T[] {
@@ -80,7 +96,7 @@ function IssueFoot(props: { taskId: string | null; busy: boolean; onStart: () =>
           disabled={props.busy}
           onClick={() => props.onStart()}
         >
-          Start in editor
+          Start a task
         </button>
       }
     >
@@ -90,9 +106,52 @@ function IssueFoot(props: { taskId: string | null; busy: boolean; onStart: () =>
           href={taskHref(taskId())}
           title="Open its task in the editor: the agent, the code, the changes and the preview"
         >
-          Open in editor
+          Open task
         </a>
       )}
+    </Show>
+  );
+}
+
+/** One issue as a list or a board has it: the issue, the project its task is (or would be) in, and where it lives. */
+type Entry = {
+  issue: Issue;
+  /** The project a task on it starts in, or is in. */
+  projectId: () => string;
+  /** `linear` for an issue of the user's own in Linear, which may start in any project. */
+  source?: 'linear';
+  host: IssueHost;
+  /** "Linear · APP", "shop": where it is from, for a line under its name. */
+  from: string;
+};
+
+/** The small mark of a source in the list of sources: the same marks the issues have. */
+function SourceMark(props: { kind: 'all' | IssueHost | 'none' | 'mine' }): JSX.Element {
+  return (
+    <Show
+      when={props.kind === 'all' || props.kind === 'none' || props.kind === 'mine'}
+      fallback={<HostMark host={props.kind as IssueHost} />}
+    >
+      <svg
+        width="13"
+        height="13"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linecap="round"
+        aria-hidden="true"
+        class="host-mark"
+      >
+        {props.kind === 'all' && <path d="M3 4h10M3 8h10M3 12h10" />}
+        {props.kind === 'none' && <path d="M3.5 2.5h9v11h-9z" stroke-dasharray="2 2" />}
+        {props.kind === 'mine' && (
+          <>
+            <circle cx="8" cy="5.5" r="2.5" />
+            <path d="M3 13.5c.8-2.4 2.7-3.5 5-3.5s4.2 1.1 5 3.5" />
+          </>
+        )}
+      </svg>
     </Show>
   );
 }
@@ -100,7 +159,9 @@ function IssueFoot(props: { taskId: string | null; busy: boolean; onStart: () =>
 /**
  * Issues of every project, from wherever each project keeps them: GitHub or
  * GitLab by the project's remote, or a Linear team. An issue becomes a task
- * with one press.
+ * with one press. Shown as a list, with the sources at the left, or as a
+ * board: no task yet, in work, has a request. The issue and the request of a
+ * task open at the right, side by side.
  */
 export function Issues(): JSX.Element {
   // What was read last time is shown at once; it is read again behind that.
@@ -129,17 +190,26 @@ export function Issues(): JSX.Element {
   const [key, setKey] = createSignal('');
   const [teamOf, setTeamOf] = createSignal<string | null>(null);
   const [team, setTeam] = createSignal('');
+  /** The card that connects a service, opened from the sources: Linear's or Sentry's. */
+  const [connecting, setConnecting] = createSignal<'linear' | 'sentry' | null>(null);
+  /** The board or the list, as the user chose last. */
+  const [as, setAs] = shownAs('issues');
+  /** The column "No task yet" shows all of its issues, not the first few. */
+  const [allFree, setAllFree] = createSignal(false);
 
-  /** The issue that is open at the side of the screen, whole. */
-  const details = createDetails();
-  const openIssue = (projectId: string, issue: Issue, source: 'linear' | undefined, foot: () => JSX.Element) =>
-    details.open({
+  /** The issue that is open at the right, whole, and the request of the task that works on it beside it. */
+  const previews: Previews = createPreviews();
+  const issueOpened = (entry: Entry, foot: () => JSX.Element): Opened => {
+    const { issue, source } = entry;
+    const projectId = entry.projectId();
+    return {
       id: `issue:${source ?? projectId}:${issue.key}`,
       title: issue.title,
       projectId,
       ask: () => core.request<Detail>('issues.detail', { projectId, key: issue.key, source }),
       foot,
-    });
+    };
+  };
 
   /**
    * The task that works on an issue, as the lists say now. A panel is opened from a row, and it stays
@@ -148,12 +218,11 @@ export function Issues(): JSX.Element {
    */
   const taskNow = (list: Issue[] | undefined, issue: Issue) =>
     (list?.find((one) => one.key === issue.key) ?? issue).taskId;
-  const taskOfMine = (issue: Issue) => taskNow(mine()?.issues, issue);
-  const taskIn = (projectId: string, issue: Issue) =>
-    taskNow(projects()?.find((one) => one.projectId === projectId)?.issues, issue);
+  const taskOf = (entry: Entry) =>
+    entry.source === 'linear'
+      ? taskNow(mine()?.issues, entry.issue)
+      : taskNow(projects()?.find((one) => one.projectId === entry.projectId())?.issues, entry.issue);
 
-  /** The request of a task that works on an issue, whole, in a panel of its own beside the issue's. */
-  const requestDetails = createDetails();
   const requestOf = (taskId: string | null) => (taskId ? requests[taskId]?.request : undefined);
   /**
    * For a task that has no request of its own: the open requests of its issue that are on another
@@ -182,66 +251,81 @@ export function Issues(): JSX.Element {
       lookingForOthers = false;
     }
   };
-  /** A request no task is on, whole, in the panel of requests. */
-  const openOther = (projectId: string, other: IssueRequest) =>
-    requestDetails.open({
-      id: `request:${projectId}:${other.number}`,
-      title: other.title,
-      projectId,
-      ask: () => core.request<Detail>('mr.detailOf', { projectId, number: other.number }),
-    });
   /** "PR" or "MR" for the repository of a project; "request" where that is not known. */
   const requestShort = (projectId: string) =>
     (projects() ?? []).find((project) => project.projectId === projectId)?.requestShort ?? 'request';
   /**
-   * What stands in the row of a task that has no request: the request its issue has on another
-   * branch, to read; else the way to open one, in the task's Changes.
+   * The request of an issue: the one of the task that works on it, or else the one its issue has on
+   * another branch, to read at the right; else, for a task with a branch, the way to open one, in
+   * the task's Changes.
    */
-  const NoRequestYet = (props: { task: Task }): JSX.Element => (
-    <Show when={props.task.info.branch && requestsLoaded()}>
+  const RequestOf = (props: { task: Task }): JSX.Element => {
+    const own = () => requestOf(props.task.info.id);
+    const other = () => (others()[props.task.info.id] ?? [])[0];
+    return (
       <Show
-        when={(others()[props.task.info.id] ?? [])[0]}
+        when={own()}
         fallback={
-          <a
-            class="btn small ghost"
-            href={taskHref(props.task.info.id, 'changes')}
-            title="Open the task's Changes where its branch is pushed and its request is opened"
-            onClick={() => {
-              remember(`task:${props.task.info.id}:request.create`, true);
-              setWork(props.task.info.id, { changes: 'request' });
-            }}
-          >
-            Create {requestShort(props.task.info.projectId)}
-          </a>
+          <Show when={props.task.info.branch && requestsLoaded()}>
+            <Show
+              when={other()}
+              fallback={
+                <a
+                  class="btn small ghost"
+                  href={taskHref(props.task.info.id, 'changes')}
+                  title="Open the task's Changes where its branch is pushed and its request is opened"
+                  onClick={() => {
+                    remember(`task:${props.task.info.id}:request.create`, true);
+                    setWork(props.task.info.id, { changes: 'request' });
+                  }}
+                >
+                  Create {requestShort(props.task.info.projectId)}
+                </a>
+              }
+            >
+              {(found) => (
+                <RequestButton
+                  previews={previews}
+                  id={`request:${props.task.info.projectId}:${found().number}`}
+                  request={found()}
+                  open={() => ({
+                    id: `request:${props.task.info.projectId}:${found().number}`,
+                    title: found().title,
+                    projectId: props.task.info.projectId,
+                    ask: () =>
+                      core.request<Detail>('mr.detailOf', {
+                        projectId: props.task.info.projectId,
+                        number: found().number,
+                      }),
+                  })}
+                />
+              )}
+            </Show>
+          </Show>
         }
       >
-        {(other) => (
-          <button
-            type="button"
-            class="btn small ghost"
-            title={`${other().title}. The issue's request, on another branch than the task: read it here. The task can go over to it from its Changes.`}
-            onClick={() => openOther(props.task.info.projectId, other())}
-          >
-            {other().name}
-          </button>
+        {(known) => (
+          <RequestButton
+            previews={previews}
+            id={requestOpenedId(props.task.info.id)}
+            request={known()}
+            open={() => ({
+              id: requestOpenedId(props.task.info.id),
+              title: known().title,
+              projectId: props.task.info.projectId,
+              taskId: props.task.info.id,
+              ask: () => core.request<Detail>('mr.detail', { taskId: props.task.info.id }),
+            })}
+          />
         )}
       </Show>
-    </Show>
-  );
+    );
+  };
 
   // Once the lists and the tasks' own requests are known, the issues' other requests are looked for.
   createEffect(() => {
     if (projects() !== null && mine() !== undefined && requestsLoaded()) void lookForOthers();
   });
-
-  const openRequest = (taskId: string, projectId: string) =>
-    requestDetails.open({
-      id: `request:${taskId}`,
-      title: requestOf(taskId)?.title ?? 'Request',
-      projectId,
-      taskId,
-      ask: () => core.request<Detail>('mr.detail', { taskId }),
-    });
 
   const agents = () => state.agents.filter((agent) => agent.available);
   const chosenAgent = () => agentId() || defaultAgentId();
@@ -351,8 +435,8 @@ export function Issues(): JSX.Element {
     });
 
   /**
-   * What "Start in editor" does: looks first whether the issue has a request open in this
-   * repository. With none, which is the usual case, the task starts at once on a branch of its own.
+   * What "Start" does: looks first whether the issue has a request open in this repository. With
+   * none, which is the usual case, the task starts at once on a branch of its own.
    */
   const start = async (projectId: string, issue: Issue, source?: 'linear') => {
     setProblem(null);
@@ -397,7 +481,7 @@ export function Issues(): JSX.Element {
       setTeamOf(null);
     });
 
-  /** What is known of Sentry: its card stands at the head of the screen, its errors are a list of their own. */
+  /** What is known of Sentry: its card opens from the sources, its errors are a list of their own. */
   const sentry = createSentry();
   const sentryOn = () => sentry.status()?.connected === true;
 
@@ -421,8 +505,14 @@ export function Issues(): JSX.Element {
     return (projects() ?? []).some((project) => project.projectId === section()) ? section() : 'all';
   };
   const shows = (id: string) => sectionNow() === 'all' || sectionNow() === id;
-  /** How many lists the screen has to pick among: one for each project, what is assigned in Linear, the errors of Sentry. */
-  const lists = () => (projects() ?? []).length + (mine() ? 1 : 0) + (sentryOn() ? 1 : 0);
+  /** What the list on show is called. */
+  const sectionName = () => {
+    const now = sectionNow();
+    if (now === 'all') return 'All open';
+    if (now === 'mine') return 'Assigned to you in Linear';
+    if (now === 'sentry') return 'Sentry errors';
+    return projectName(now);
+  };
   /** Every issue of the lists that are on show, for what the filters offer. */
   const listed = (): Issue[] => [
     ...(shows('mine') ? (mine()?.issues ?? []) : []),
@@ -449,13 +539,18 @@ export function Issues(): JSX.Element {
   const cycleNow = (): CycleFilter => (cycles().length > 0 ? cycleFilter() : 'all');
   /** True while a state or a cycle is picked: fewer issues are on show than there are. */
   const picking = () => stateNow() !== '' || cycleNow() !== 'all';
+  /** True when the issue's task has a request of its own. */
+  const requested = (issue: Issue) => Boolean(issue.taskId && requestOf(issue.taskId));
+  /** The filter as it applies: the board shows every open issue, by what is done with it. */
+  const filterNow = (): Filter => (as() === 'board' ? 'open' : filter());
 
   /** The issues of a list that are on show: the ones the filters leave and the search finds, in the order picked. */
   const shown = (list: Issue[]) => {
     const now = Date.now();
     const left = list.filter(
       (issue) =>
-        (filter() !== 'free' || !issue.taskId) &&
+        (filterNow() !== 'free' || !issue.taskId) &&
+        (filterNow() !== 'requested' || requested(issue)) &&
         (stateNow() === '' || issue.state === stateNow()) &&
         inCycle(issue.cycle, cycleNow(), now, cycles()),
     );
@@ -474,537 +569,1209 @@ export function Issues(): JSX.Element {
     if (list.length === 0) return none;
     if (searching()) return `Nothing here matches “${query().trim()}”.`;
     if (picking()) return 'Nothing here is in the state and the cycle picked above.';
-    return filter() === 'free' ? allTaken : none;
+    if (filterNow() === 'requested') return 'No issue here has a task with a request.';
+    return filterNow() === 'free' ? allTaken : none;
   };
   const used = (kind: 'github' | 'gitlab' | 'linear') => (projects() ?? []).some((project) => project.source === kind);
+  const hostOf = (project: ProjectIssues): IssueHost => (project.source === 'none' ? 'github' : project.source);
+  const sourceWords: Record<ProjectIssues['source'], string> = {
+    github: 'GitHub',
+    gitlab: 'GitLab',
+    linear: 'Linear',
+    none: 'No tracker',
+  };
 
-  return (
-    <div class="page-with-side">
+  /** Every issue as an entry: the user's own of Linear first, then each project's. */
+  const mineEntries = (issues: Issue[]): Entry[] =>
+    issues.map((issue) => ({
+      issue,
+      projectId: () => placeFor(issue.key),
+      source: 'linear',
+      host: 'linear',
+      from: `Linear · ${issue.key.split('-')[0]}`,
+    }));
+  const projectEntries = (project: ProjectIssues, issues: Issue[]): Entry[] =>
+    issues.map((issue) => ({
+      issue,
+      projectId: () => project.projectId,
+      host: hostOf(project),
+      from: projectName(project.projectId),
+    }));
+  /** How many issues there are, and how many have a task, over every list on show. */
+  const totals = createMemo(() => {
+    const all = listed();
+    return { all: all.length, held: all.filter((issue) => issue.taskId).length };
+  });
+  /** How many issues have a task that waits for the user. */
+  const waiting = createMemo(
+    () =>
+      listed().filter((issue) => {
+        const task = issue.taskId ? state.tasks[issue.taskId] : undefined;
+        return task && ['needs', 'turn'].includes(stageOfTask(task));
+      }).length,
+  );
+
+  /** The press that opens an issue at the right: its title in a row, its key button, the head of a card. */
+  const openFoot = (entry: Entry) => () => (
+    <IssueFoot
+      taskId={taskOf(entry)}
+      busy={starting() !== null || chosenAgent() === '' || entry.projectId() === ''}
+      onStart={() => void start(entry.projectId(), entry.issue, entry.source)}
+    />
+  );
+  const opened = (entry: Entry) => issueOpened(entry, openFoot(entry));
+
+  /** The button of an issue's key: it opens the issue at the right, and closes it again. */
+  const KeyButton = (props: { entry: Entry; long?: boolean }) => (
+    <IssueButton
+      previews={previews}
+      id={`issue:${props.entry.source ?? props.entry.projectId()}:${props.entry.issue.key}`}
+      open={() => opened(props.entry)}
+      issueKey={props.entry.issue.key}
+      host={props.entry.host}
+      long={props.long}
+    />
+  );
+
+  /** "Start" for an issue nobody works on: with the project it would start in, for one of the user's in Linear. */
+  const StartButton = (props: { entry: Entry; quiet?: boolean }) => (
+    <>
+      <Show when={props.entry.source === 'linear' && (projects() ?? []).length > 1}>
+        <select
+          class="issue-place"
+          aria-label={`Project for ${props.entry.issue.key}`}
+          value={placeFor(props.entry.issue.key)}
+          onChange={(event) => setPlaceOf({ ...placeOf(), [props.entry.issue.key]: event.currentTarget.value })}
+        >
+          <For each={projects() ?? []}>
+            {(project) => <option value={project.projectId}>{projectName(project.projectId)}</option>}
+          </For>
+        </select>
+      </Show>
+      <button
+        type="button"
+        class="btn small issue-start"
+        classList={{ ghost: props.quiet }}
+        title="Start a task on it and open it in the editor: the agent, the code, the changes and the preview"
+        disabled={starting() !== null || chosenAgent() === '' || props.entry.projectId() === ''}
+        onClick={() => void start(props.entry.projectId(), props.entry.issue, props.entry.source)}
+      >
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <path d="M2.5 1.5l6 3.5-6 3.5z" fill="currentColor" />
+        </svg>
+        {starting() === `${props.entry.projectId()}:${props.entry.issue.key}` ? 'Starting' : 'Start'}
+      </button>
+    </>
+  );
+
+  /** Where the task of an issue stands, in a word, with its agent. */
+  const TaskWord = (props: { task: Task }) => (
+    <span class="issue-task">
+      <Chip agentId={props.task.info.agentId} short={agentOf(props.task)?.short ?? '··'} flat />
+      <span class="issue-task-agent">{agentOf(props.task)?.name ?? props.task.info.agentId}</span>
+      <span aria-hidden="true">·</span>
+      <StageGlyph stage={stageOfTask(props.task)} />
+      <span class={`issue-task-stage stage-${stageOfTask(props.task)}`}>{stageWord(stageOfTask(props.task))}</span>
+    </span>
+  );
+
+  /** What is said under the task of an issue: its request and how it stands, or that it has none yet. */
+  const taskLine = (task: Task) => {
+    const known = requestOf(task.info.id);
+    if (!known) return task.info.branch ? 'No request yet' : 'No branch of its own';
+    const parts = [requestWords(known).short];
+    if (known.state !== 'open') parts.push(known.state);
+    else if (known.draft) parts.push('draft');
+    else if (known.checks.state === 'passed') parts.push('checks passed');
+    else if (known.checks.state === 'failed') parts.push(`${known.checks.failed} failed`);
+    else if (known.checks.state === 'pending') parts.push('checks running');
+    return parts.join(' · ');
+  };
+
+  /** One issue as a row of the list: its key, its name, who has it, its task, and what to do. */
+  const Row = (props: { entry: Entry; group?: string }) => {
+    const task = () => {
+      const id = taskOf(props.entry) ?? props.entry.issue.taskId;
+      return id ? state.tasks[id] : undefined;
+    };
+    return (
+      <div
+        class="issue-row issues-row"
+        classList={{ waits: Boolean(task() && ['needs', 'turn'].includes(stageOfTask(task()!))) }}
+        data-group={props.group}
+        data-key={props.entry.issue.key}
+        data-url={props.entry.issue.url}
+      >
+        <span class="issues-key">
+          <KeyButton entry={props.entry} />
+        </span>
+        <div class="issues-what">
+          <div class="issues-name-line">
+            <button
+              type="button"
+              class="name issue-open"
+              title={`${props.entry.issue.title}\nRead it here: the description, the comments and the pictures`}
+              onClick={() => previews.showIssue(opened(props.entry))}
+            >
+              {props.entry.issue.title}
+            </button>
+            <For each={props.entry.issue.labels.slice(0, 2)}>{(label) => <span class="tag">{label}</span>}</For>
+          </div>
+          <div class="issues-sub">
+            <span>{props.entry.from}</span>
+            <span aria-hidden="true">·</span>
+            <span class="issue-state">
+              {props.entry.issue.state}
+              <Show when={props.entry.issue.cycle}>{(cycle) => <> · {cycleWords(cycle(), Date.now())}</>}</Show>
+            </span>
+            <Show when={props.entry.issue.updatedAt > 0}>
+              <span aria-hidden="true">·</span>
+              <span>{ago(props.entry.issue.updatedAt)}</span>
+            </Show>
+          </div>
+        </div>
+        <span class="issues-who" classList={{ nobody: !props.entry.issue.assignee }}>
+          {props.entry.issue.assignee ?? 'No one'}
+        </span>
+        <Show
+          when={task()}
+          fallback={
+            <>
+              <span class="issues-task where-stopped">No task yet</span>
+              <span class="issues-do">
+                <StartButton entry={props.entry} quiet />
+              </span>
+            </>
+          }
+        >
+          {(held) => (
+            <>
+              <div class="issues-task">
+                <TaskWord task={held()} />
+                <span class="issues-sub">{taskLine(held())}</span>
+              </div>
+              <span class="issues-do">
+                <RequestOf task={held()} />
+                <a
+                  class="btn small"
+                  classList={{ primary: ['needs', 'turn'].includes(stageOfTask(held())) }}
+                  href={taskHref(held().info.id)}
+                  title="Open its task in the editor: the agent, the code, the changes and the preview"
+                >
+                  Open task
+                </a>
+              </span>
+            </>
+          )}
+        </Show>
+      </div>
+    );
+  };
+
+  /** The panel that says how to connect Linear, or which account is connected. */
+  const LinearCard = () => (
+    <Show when={services()}>
+      {(status) => (
+        <section class="issues-linear" aria-label="Linear">
+          <Show
+            when={!status().linear.hasKey}
+            fallback={
+              <>
+                <span class="grow soft">
+                  <Show
+                    when={account()}
+                    fallback={accountProblem() ?? 'Linear is connected with a key kept on this computer.'}
+                  >
+                    {(who) => (
+                      <>
+                        Connected to Linear
+                        {who().name ? ` as ${who().name}` : ''}
+                        {who().workspace ? ` in ${who().workspace}` : ''}. The key is kept on this computer.
+                        <Show when={status().linear.readOnly}>
+                          {' '}
+                          It may only read: issues are not moved when a task starts or merges. A key with write access
+                          changes that.
+                        </Show>
+                      </>
+                    )}
+                  </Show>
+                </span>
+                <button type="button" class="btn small ghost" onClick={() => act(() => setLinearKey(null))}>
+                  Forget the key
+                </button>
+              </>
+            }
+          >
+            <div class="issues-linear-how grow">
+              <strong>Connect Linear</strong> to see the issues assigned to you.{' '}
+              <span class="soft">Linear opens in your browser: press “New API key”, copy it and paste it here.</span>
+            </div>
+            <a class="btn small" href={LINEAR_KEYS} target="_blank" rel="noreferrer">
+              Open Linear
+            </a>
+            <label class="sr-only" for="linear-key">
+              Linear API key
+            </label>
+            <input
+              id="linear-key"
+              class="field"
+              type="password"
+              autocomplete="off"
+              placeholder="lin_api_…"
+              value={key()}
+              onInput={(event) => setKey(event.currentTarget.value)}
+              onKeyDown={(event) => event.key === 'Enter' && void saveKey()}
+            />
+            <button type="button" class="btn small" disabled={key().trim() === ''} onClick={() => void saveKey()}>
+              Connect
+            </button>
+          </Show>
+          <button
+            type="button"
+            class="btn small ghost"
+            aria-label="Done with the card of Linear"
+            onClick={() => setConnecting(null)}
+          >
+            Done
+          </button>
+        </section>
+      )}
+    </Show>
+  );
+
+  /** What stands over the lists: what went wrong, what is not signed in, the card of the service being connected. */
+  const Above = () => (
+    <>
+      <Show when={problem()}>
+        <p class="banner danger flush" role="alert">
+          <span class="grow">{problem()}</span>
+          <button type="button" class="btn tiny" onClick={() => setProblem(null)}>
+            Dismiss
+          </button>
+        </p>
+      </Show>
+      <Show when={services()}>
+        {(status) => (
+          <>
+            <Show when={used('github') && !status().github.signedIn}>
+              <p class="banner warn flush">{status().github.hint}</p>
+            </Show>
+            <Show when={used('gitlab') && !status().gitlab.signedIn}>
+              <p class="banner warn flush">{status().gitlab.hint}</p>
+            </Show>
+          </>
+        )}
+      </Show>
+      <Show when={connecting() === 'linear'}>
+        <LinearCard />
+      </Show>
+      {/* Sentry's card keeps what is happening with it (a sign-in on its way) while it is closed. */}
+      <div class="issues-sentry-card" hidden={connecting() !== 'sentry'}>
+        <SentryConnect sentry={sentry} onShow={() => setSection('sentry')} />
+        <button
+          type="button"
+          class="btn small ghost"
+          aria-label="Done with the card of Sentry"
+          onClick={() => setConnecting(null)}
+        >
+          Done
+        </button>
+      </div>
+    </>
+  );
+
+  /** "Synced just now", and the press that reads everything again. */
+  const SyncNow = () => (
+    <button
+      type="button"
+      class="btn small ghost"
+      disabled={syncing()}
+      onClick={() => {
+        // What was found of the issues' requests is looked for anew as well.
+        setOthers({});
+        void sync();
+      }}
+    >
+      {syncing() ? 'Syncing' : 'Sync now'}
+    </button>
+  );
+
+  /** The search, the order, and the agent a task starts with. */
+  const Search = () => (
+    <input
+      class="field issues-search"
+      type="search"
+      aria-label="Search the issues"
+      title="Finds by name, key, state, label and who has it; every word has to be there"
+      placeholder="Search by name, key or label"
+      spellcheck={false}
+      value={query()}
+      onInput={(event) => setQuery(event.currentTarget.value)}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || query() === '') return;
+        // Escape empties the search first; the panels at the side are closed by the next one.
+        event.preventDefault();
+        setQuery('');
+      }}
+    />
+  );
+  const StartWith = () => (
+    <Show when={agents().length > 0}>
+      <div class="issues-agent">
+        <label class="issues-agent">
+          Start with
+          <select value={chosenAgent()} onChange={(event) => setAgentId(event.currentTarget.value)}>
+            <For each={agents()}>{(agent) => <option value={agent.id}>{agent.name}</option>}</For>
+          </select>
+        </label>
+        <ChoiceSelects of={choices} what="the task" />
+      </div>
+    </Show>
+  );
+  const Pickers = () => (
+    <>
+      <Show when={states().length > 1}>
+        <label class="issues-agent">
+          State
+          <select value={stateNow()} onChange={(event) => setStateFilter(event.currentTarget.value)}>
+            <option value="">Every state</option>
+            <For each={states()}>
+              {(one) => (
+                <option value={one.state}>
+                  {one.state} ({one.count})
+                </option>
+              )}
+            </For>
+          </select>
+        </label>
+      </Show>
+      <Show when={cycles().length > 0}>
+        <label class="issues-agent" title="The cycle an issue of Linear is planned for">
+          Cycle
+          <select value={cycleNow()} onChange={(event) => setCycleFilter(event.currentTarget.value as CycleFilter)}>
+            <For each={CYCLE_FILTERS}>{([value, words]) => <option value={value}>{words}</option>}</For>
+          </select>
+        </label>
+      </Show>
+    </>
+  );
+
+  // ----- the list, with the sources at the left -----
+
+  /** The sources fold to a rail while a preview is open, unless the user unfolds them; they unfold with the last preview. */
+  const [unfolded, setUnfolded] = createSignal(false);
+  createEffect(() => {
+    if (!previews.any()) setUnfolded(false);
+  });
+  const sourcesFolded = () => previews.any() && !unfolded();
+
+  /** The sources there are: every open issue, each project, the user's own in Linear, the errors of Sentry. */
+  const sources = createMemo(() => {
+    const found: {
+      id: string;
+      name: string;
+      kind: 'all' | IssueHost | 'none' | 'mine';
+      from?: string;
+      count: number;
+    }[] = [
+      {
+        id: 'all',
+        name: 'All open',
+        kind: 'all',
+        count:
+          (projects() ?? []).reduce((sum, project) => sum + project.issues.length, 0) + (mine()?.issues.length ?? 0),
+      },
+    ];
+    for (const project of projects() ?? []) {
+      found.push({
+        id: project.projectId,
+        name: projectName(project.projectId),
+        kind: project.source === 'none' ? 'none' : project.source,
+        from: project.source === 'linear' ? `Linear ${project.linearTeam ?? ''}`.trim() : sourceWords[project.source],
+        count: project.issues.length,
+      });
+    }
+    if (mine())
+      found.push({ id: 'mine', name: 'Assigned to you', kind: 'mine', from: 'Linear', count: mine()!.issues.length });
+    if (sentryOn()) found.push({ id: 'sentry', name: 'Sentry errors', kind: 'sentry', count: sentry.count() });
+    return found;
+  });
+  /** How many issues of every list are without a task, and how many have a task with a request. */
+  const filterCounts = createMemo(() => {
+    const all = [...(mine()?.issues ?? []), ...(projects() ?? []).flatMap((project) => project.issues)];
+    return { free: all.filter((issue) => !issue.taskId).length, requested: all.filter(requested).length };
+  });
+
+  const Sources = () => (
+    <Show
+      when={!sourcesFolded()}
+      fallback={
+        <nav class="issues-side folded" aria-label="Sources, folded">
+          <button
+            type="button"
+            class="btn small ghost issues-unfold"
+            aria-label="Unfold the sources and filters"
+            title="Unfold the sources and filters"
+            onClick={() => setUnfolded(true)}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              aria-hidden="true"
+            >
+              <rect x="2" y="2.5" width="12" height="11" rx="2" />
+              <path d="M6 2.5v11M8.5 6.5L10 8l-1.5 1.5" />
+            </svg>
+          </button>
+          <For each={sources()}>
+            {(one) => (
+              <button
+                type="button"
+                class="issues-rail-source"
+                aria-pressed={sectionNow() === one.id}
+                aria-label={`${one.name}${one.from ? ` · ${one.from}` : ''}: ${one.count}`}
+                title={one.name}
+                onClick={() => setSection(one.id)}
+              >
+                <SourceMark kind={one.kind} />
+                <span class="count">{one.count}</span>
+              </button>
+            )}
+          </For>
+        </nav>
+      }
+    >
+      <aside class="issues-side" aria-label="Sources and filters">
+        <h2 class="issues-side-title">Sources</h2>
+        <div class="issues-sources" role="group" aria-label="Which list to show">
+          <For each={sources()}>
+            {(one) => (
+              <button
+                type="button"
+                class="issues-source"
+                aria-pressed={sectionNow() === one.id}
+                onClick={() => setSection(one.id)}
+              >
+                <SourceMark kind={one.kind} />
+                <span class="issues-source-name">{one.name}</span>
+                <Show when={one.from}>
+                  <span class="issues-source-from">{one.from}</span>
+                </Show>
+                <span class="count">{one.count}</span>
+              </button>
+            )}
+          </For>
+        </div>
+        {/* What is not connected yet, each with the way to connect it; what is, with the way to change it. */}
+        <Show when={services()}>
+          {(status) => (
+            <div class="issues-connects">
+              <div class="issues-connect-line host-linear">
+                <HostMark host="linear" />
+                <span class="grow">Linear</span>
+                <button
+                  type="button"
+                  class="btn tiny"
+                  classList={{ ghost: status().linear.hasKey }}
+                  aria-expanded={connecting() === 'linear'}
+                  aria-label={status().linear.hasKey ? 'Linear settings' : 'Show how to connect Linear'}
+                  onClick={() => setConnecting(connecting() === 'linear' ? null : 'linear')}
+                >
+                  {status().linear.hasKey ? 'Settings' : 'Connect'}
+                </button>
+              </div>
+              <Show when={!status().linear.hasKey}>
+                <p class="issues-connect-note">Not connected. The issues assigned to you come from it.</p>
+              </Show>
+              <div class="issues-connect-line host-sentry">
+                <HostMark host="sentry" />
+                <span class="grow">Sentry</span>
+                <button
+                  type="button"
+                  class="btn tiny"
+                  classList={{ ghost: sentryOn() }}
+                  aria-expanded={connecting() === 'sentry'}
+                  aria-label={sentryOn() ? 'Sentry settings' : 'Show how to connect Sentry'}
+                  onClick={() => setConnecting(connecting() === 'sentry' ? null : 'sentry')}
+                >
+                  {sentryOn() ? 'Settings' : 'Connect'}
+                </button>
+              </div>
+              <Show when={!sentryOn()}>
+                <p class="issues-connect-note">
+                  Not connected. Its errors become tasks, stack trace and all. Sentry is only read.
+                </p>
+              </Show>
+            </div>
+          )}
+        </Show>
+
+        <h2 class="issues-side-title">Filters</h2>
+        <div class="issues-sources" role="group" aria-label="Which issues to show">
+          <button
+            type="button"
+            class="issues-source"
+            aria-pressed={filter() === 'free'}
+            onClick={() => setFilter(filter() === 'free' ? 'open' : 'free')}
+          >
+            <SourceMark kind="none" />
+            <span class="issues-source-name">Without a task</span>
+            <span class="count">{filterCounts().free}</span>
+          </button>
+          <button
+            type="button"
+            class="issues-source"
+            aria-pressed={filter() === 'requested'}
+            onClick={() => setFilter(filter() === 'requested' ? 'open' : 'requested')}
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              aria-hidden="true"
+              class="host-mark"
+            >
+              <circle cx="4.5" cy="3.5" r="1.5" />
+              <circle cx="4.5" cy="12.5" r="1.5" />
+              <circle cx="11.5" cy="12.5" r="1.5" />
+              <path d="M4.5 5v6M11.5 11V7a2 2 0 0 0-2-2H7" />
+            </svg>
+            <span class="issues-source-name">Has a request</span>
+            <span class="count">{filterCounts().requested}</span>
+          </button>
+        </div>
+
+        <div class="issues-side-foot issues-status">
+          <div class="issues-synced">
+            <span class="soft grow">
+              {projects() === null ? 'Reading the issues' : connected()}
+              <Show when={syncedAt()}>{(at) => <> Synced {ago(at())}.</>}</Show>
+            </span>
+            <SyncNow />
+          </div>
+          <p class="fine">
+            Starting a task from a Linear issue moves the issue to In progress; merging its request moves it to Done.
+          </p>
+        </div>
+      </aside>
+    </Show>
+  );
+
+  /** The issues of the user's own in Linear, as a group of the list. */
+  const MineGroup = (props: { linear: NonNullable<LinearMine> }) => (
+    <section class="issues-group" aria-label="Assigned to you in Linear">
+      <div class="issues-group-head">
+        <h2 class="issues-group-title">Assigned to you in Linear</h2>
+        <span class="stage-note">
+          {countWords(shown(props.linear.issues).length, props.linear.issues.length, query(), 'open', picking())} ·
+          every team
+        </span>
+      </div>
+      <Show when={props.linear.problem}>
+        <p class="stage-row plain danger">{props.linear.problem}</p>
+      </Show>
+      <Show when={!props.linear.problem && shown(props.linear.issues).length === 0}>
+        <p class="stage-row plain">
+          {noneWords(props.linear.issues, 'Every issue assigned to you has a task.', 'Nothing is assigned to you.')}
+        </p>
+      </Show>
+      <For each={mineEntries(shown(props.linear.issues))}>
+        {(entry, at) => <Row entry={entry} group={groupHead(shown(props.linear.issues), at())} />}
+      </For>
+    </section>
+  );
+
+  /** The issues of one project, as a group of the list, with the way to pick its Linear team. */
+  const ProjectGroup = (props: { project: ProjectIssues }) => (
+    <section class="issues-group">
+      <div class="issues-group-head">
+        <h2 class="issues-group-title">{projectName(props.project.projectId)}</h2>
+        <span class="stage-note">
+          {props.project.source === 'none'
+            ? 'No tracker: its remote is not on GitHub or GitLab, and no Linear team is set'
+            : `${props.project.label} · ${countWords(shown(props.project.issues).length, props.project.issues.length, query(), 'open', picking())}`}
+        </span>
+        <span class="grow" />
+        <Show
+          when={teamOf() === props.project.projectId}
+          fallback={
+            <button
+              type="button"
+              class="btn tiny ghost"
+              onClick={() => {
+                setTeam(props.project.linearTeam ?? '');
+                setTeamOf(props.project.projectId);
+              }}
+            >
+              {props.project.linearTeam ? 'Change the Linear team' : 'Use a Linear team'}
+            </button>
+          }
+        >
+          <Show
+            when={account()?.teams.length}
+            fallback={
+              <input
+                class="field narrow"
+                aria-label={`Linear team key for ${projectName(props.project.projectId)}`}
+                placeholder="Team key, such as APP"
+                value={team()}
+                onInput={(event) => setTeam(event.currentTarget.value)}
+                onKeyDown={(event) => event.key === 'Enter' && void saveTeam(props.project.projectId)}
+              />
+            }
+          >
+            <select
+              class="issue-place"
+              aria-label={`Linear team for ${projectName(props.project.projectId)}`}
+              value={team()}
+              onChange={(event) => setTeam(event.currentTarget.value)}
+            >
+              <option value="">The code host</option>
+              <For each={account()!.teams}>
+                {(one) => (
+                  <option value={one.key}>
+                    {one.name} ({one.key})
+                  </option>
+                )}
+              </For>
+            </select>
+          </Show>
+          <button type="button" class="btn tiny" onClick={() => void saveTeam(props.project.projectId)}>
+            {team().trim() === '' ? 'Use the code host' : 'Save'}
+          </button>
+          <button type="button" class="btn tiny ghost" onClick={() => setTeamOf(null)}>
+            Cancel
+          </button>
+        </Show>
+      </div>
+
+      <Show when={props.project.problem}>
+        {(said) => (
+          <Show when={missingTool(said())} fallback={<p class="stage-row plain danger">{said()}</p>}>
+            <div class="stage-row plain">
+              <ToolProblem said={said()} />
+            </div>
+          </Show>
+        )}
+      </Show>
+      <Show when={!props.project.problem && shown(props.project.issues).length === 0}>
+        <p class="stage-row plain">
+          {props.project.source === 'none'
+            ? 'Nothing to list.'
+            : noneWords(props.project.issues, 'Every open issue has a task.', 'No open issues.')}
+        </p>
+      </Show>
+      <For each={projectEntries(props.project, shown(props.project.issues))}>
+        {(entry, at) => <Row entry={entry} group={groupHead(shown(props.project.issues), at())} />}
+      </For>
+    </section>
+  );
+
+  const ListView = () => (
+    <div class="issues-a" classList={{ folded: sourcesFolded() }}>
+      <Sources />
       <main
-        class="page"
+        class="page issues-main"
         // On an issue: what its row offers. A link to its task is left to the task's own menu.
         onContextMenu={(event) => {
           const issue = taskAt(event.target) ? null : issueRowAt(event.target);
           if (issue) showMenu(event, issueItems(issue), `${issue.key} ${issue.title}`);
         }}
       >
-        <div class="page-inner wide">
-          <div class="issues-status">
-            <span class="soft">
-              {projects() === null ? 'Reading the issues' : connected()}
-              <Show when={syncedAt()}>{(at) => <> Synced {ago(at())}.</>}</Show>
+        <div class="issues-inner">
+          <div class="issues-head">
+            <h1 class="issues-title">Issues</h1>
+            <span class="issues-sum">
+              {sectionName()} · {totals().all} {totals().all === 1 ? 'issue' : 'issues'} · {totals().held}{' '}
+              {totals().held === 1 ? 'has' : 'have'} a task
             </span>
-            <button
-              type="button"
-              class="btn small"
-              disabled={syncing()}
-              onClick={() => {
-                // What was found of the issues' requests is looked for anew as well.
-                setOthers({});
-                void sync();
-              }}
-            >
-              {syncing() ? 'Syncing' : 'Sync now'}
-            </button>
+            <span class="grow" />
+            <ShownAsSwitch value={as()} onChange={setAs} what="issues" />
           </div>
-
-          <div class="issues-top">
-            <h1 class="headline">Issues</h1>
-            <div class="switcher" role="group" aria-label="Which issues to show">
-              <button type="button" aria-pressed={filter() === 'open'} onClick={() => setFilter('open')}>
-                Open
-              </button>
-              <button type="button" aria-pressed={filter() === 'free'} onClick={() => setFilter('free')}>
-                Without a task
-              </button>
-            </div>
-            <input
-              class="field issues-search"
-              type="search"
-              aria-label="Search the issues"
-              title="Finds by name, key, state, label and who has it; every word has to be there"
-              placeholder="Search by name, key or label"
-              spellcheck={false}
-              value={query()}
-              onInput={(event) => setQuery(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key !== 'Escape' || query() === '') return;
-                // Escape empties the search first; the panels at the side are closed by the next one.
-                event.preventDefault();
-                setQuery('');
-              }}
-            />
+          <div class="issues-tools">
+            <Search />
             <label class="issues-agent">
               Sort
               <select value={issueSort()} onChange={(event) => setIssueSort(event.currentTarget.value as IssueSort)}>
                 <For each={ISSUE_SORTS}>{([sort, words]) => <option value={sort}>{words}</option>}</For>
               </select>
             </label>
+            <Pickers />
             <span class="grow" />
-            <Show when={agents().length > 0}>
-              <div class="issues-agent">
-                <label class="issues-agent">
-                  Start with
-                  <select value={chosenAgent()} onChange={(event) => setAgentId(event.currentTarget.value)}>
-                    <For each={agents()}>{(agent) => <option value={agent.id}>{agent.name}</option>}</For>
-                  </select>
-                </label>
-                <ChoiceSelects of={choices} what="the task" />
-              </div>
-            </Show>
+            <StartWith />
           </div>
-          {/* Which list is on show, and which of its issues: one list at a time reads better than three one under another. */}
-          <Show when={lists() > 1 || states().length > 1 || cycles().length > 0}>
-            <div class="issues-pick">
-              <Show when={lists() > 1}>
-                <div class="switcher" role="group" aria-label="Which list to show">
-                  <button type="button" aria-pressed={sectionNow() === 'all'} onClick={() => setSection('all')}>
-                    All
-                  </button>
-                  <Show when={mine()}>
-                    {(linear) => (
-                      <button type="button" aria-pressed={sectionNow() === 'mine'} onClick={() => setSection('mine')}>
-                        Assigned to you <span class="count">{linear().issues.length}</span>
-                      </button>
-                    )}
-                  </Show>
-                  <For each={projects() ?? []}>
-                    {(project) => (
-                      <button
-                        type="button"
-                        aria-pressed={sectionNow() === project.projectId}
-                        onClick={() => setSection(project.projectId)}
-                      >
-                        {projectName(project.projectId)} <span class="count">{project.issues.length}</span>
-                      </button>
-                    )}
-                  </For>
-                  {/* The errors of Sentry come after a hundred issues in "All": here they are one press away. */}
-                  <Show when={sentryOn()}>
-                    <button type="button" aria-pressed={sectionNow() === 'sentry'} onClick={() => setSection('sentry')}>
-                      Sentry errors <span class="count">{sentry.count()}</span>
-                    </button>
-                  </Show>
-                </div>
-              </Show>
-              <span class="grow" />
-              <Show when={states().length > 1}>
-                <label class="issues-agent">
-                  State
-                  <select value={stateNow()} onChange={(event) => setStateFilter(event.currentTarget.value)}>
-                    <option value="">Every state</option>
-                    <For each={states()}>
-                      {(one) => (
-                        <option value={one.state}>
-                          {one.state} ({one.count})
-                        </option>
-                      )}
-                    </For>
-                  </select>
-                </label>
-              </Show>
-              <Show when={cycles().length > 0}>
-                <label class="issues-agent" title="The cycle an issue of Linear is planned for">
-                  Cycle
-                  <select
-                    value={cycleNow()}
-                    onChange={(event) => setCycleFilter(event.currentTarget.value as CycleFilter)}
-                  >
-                    <For each={CYCLE_FILTERS}>{([value, words]) => <option value={value}>{words}</option>}</For>
-                  </select>
-                </label>
-              </Show>
-            </div>
-          </Show>
-          <p class="fine">
-            Starting a task from a Linear issue moves the issue to In progress; merging its request moves it to Done.
-          </p>
-
-          <Show when={problem()}>
-            <p class="banner danger flush" role="alert">
-              <span class="grow">{problem()}</span>
-              <button type="button" class="btn tiny" onClick={() => setProblem(null)}>
-                Dismiss
+          <Show when={sourcesFolded()}>
+            <p class="issues-folded-note">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+                aria-hidden="true"
+              >
+                <circle cx="8" cy="8" r="6" />
+                <path d="M8 7.2v3.6M8 5h.01" />
+              </svg>
+              <span class="grow">The sources fold to a rail while the previews are open.</span>
+              <button type="button" class="btn tiny ghost" onClick={() => setUnfolded(true)}>
+                Unfold
               </button>
             </p>
           </Show>
+          <Above />
 
-          {/* What is not connected says how to connect it, once, above the lists. */}
-          <Show when={services()}>
-            {(status) => (
-              <>
-                <Show when={used('github') && !status().github.signedIn}>
-                  <p class="banner warn flush">{status().github.hint}</p>
-                </Show>
-                <Show when={used('gitlab') && !status().gitlab.signedIn}>
-                  <p class="banner warn flush">{status().gitlab.hint}</p>
-                </Show>
-                <section class="issues-linear" aria-label="Linear">
-                  <Show
-                    when={!status().linear.hasKey}
-                    fallback={
-                      <>
-                        <span class="grow soft">
-                          <Show
-                            when={account()}
-                            fallback={accountProblem() ?? 'Linear is connected with a key kept on this computer.'}
-                          >
-                            {(who) => (
-                              <>
-                                Connected to Linear
-                                {who().name ? ` as ${who().name}` : ''}
-                                {who().workspace ? ` in ${who().workspace}` : ''}. The key is kept on this computer.
-                                <Show when={status().linear.readOnly}>
-                                  {' '}
-                                  It may only read: issues are not moved when a task starts or merges. A key with write
-                                  access changes that.
-                                </Show>
-                              </>
-                            )}
-                          </Show>
-                        </span>
-                        <button type="button" class="btn small ghost" onClick={() => act(() => setLinearKey(null))}>
-                          Forget the key
-                        </button>
-                      </>
-                    }
-                  >
-                    <div class="issues-linear-how grow">
-                      <strong>Connect Linear</strong> to see the issues assigned to you.{' '}
-                      <span class="soft">
-                        Linear opens in your browser: press “New API key”, copy it and paste it here.
-                      </span>
-                    </div>
-                    <a class="btn small" href={LINEAR_KEYS} target="_blank" rel="noreferrer">
-                      Open Linear
-                    </a>
-                    <label class="sr-only" for="linear-key">
-                      Linear API key
-                    </label>
-                    <input
-                      id="linear-key"
-                      class="field"
-                      type="password"
-                      autocomplete="off"
-                      placeholder="lin_api_…"
-                      value={key()}
-                      onInput={(event) => setKey(event.currentTarget.value)}
-                      onKeyDown={(event) => event.key === 'Enter' && void saveKey()}
-                    />
-                    <button
-                      type="button"
-                      class="btn small"
-                      disabled={key().trim() === ''}
-                      onClick={() => void saveKey()}
-                    >
-                      Connect
-                    </button>
-                  </Show>
-                </section>
-              </>
-            )}
-          </Show>
-
-          {/* Sentry is not found by hunting: its card is here whether it is connected or not. */}
-          <SentryConnect sentry={sentry} onShow={() => setSection('sentry')} />
-
-          <Show when={shows('mine') && mine()}>
-            {(linear) => (
-              <section class="stage" aria-label="Assigned to you in Linear">
-                <div class="stage-head">
-                  <h2 class="stage-title">Assigned to you in Linear</h2>
-                  <span class="stage-note">
-                    {countWords(shown(linear().issues).length, linear().issues.length, query(), 'open', picking())} ·
-                    every team
-                  </span>
-                </div>
-                <Show when={linear().problem}>
-                  <p class="stage-row plain danger">{linear().problem}</p>
-                </Show>
-                <Show when={!linear().problem && shown(linear().issues).length === 0}>
-                  <p class="stage-row plain">
-                    {noneWords(
-                      linear().issues,
-                      'Every issue assigned to you has a task.',
-                      'Nothing is assigned to you.',
-                    )}
-                  </p>
-                </Show>
-                <For each={shown(linear().issues)}>
-                  {(issue, at) => {
-                    const task = () => (issue.taskId ? state.tasks[issue.taskId] : undefined);
-                    return (
-                      <div class="stage-row issue-row" data-group={groupHead(shown(linear().issues), at())}>
-                        <a class="issue-key" href={issue.url} target="_blank" rel="noreferrer">
-                          {issue.key}
-                        </a>
-                        <button
-                          type="button"
-                          class="name issue-open"
-                          title={`${issue.title}\nRead it here: the description, the comments and the pictures`}
-                          onClick={() =>
-                            openIssue(placeFor(issue.key), issue, 'linear', () => (
-                              <IssueFoot
-                                taskId={taskOfMine(issue)}
-                                busy={starting() !== null || chosenAgent() === '' || placeFor(issue.key) === ''}
-                                onStart={() => void start(placeFor(issue.key), issue, 'linear')}
-                              />
-                            ))
-                          }
-                        >
-                          {issue.title}
-                        </button>
-                        <span class="issue-state">
-                          {issue.state}
-                          <Show when={issue.cycle}>{(cycle) => <> · {cycleWords(cycle(), Date.now())}</>}</Show>
-                        </span>
-                        <Show
-                          when={task()}
-                          fallback={
-                            <>
-                              <select
-                                class="issue-place"
-                                aria-label={`Project for ${issue.key}`}
-                                value={placeFor(issue.key)}
-                                onChange={(event) =>
-                                  setPlaceOf({ ...placeOf(), [issue.key]: event.currentTarget.value })
-                                }
-                              >
-                                <For each={projects() ?? []}>
-                                  {(project) => (
-                                    <option value={project.projectId}>{projectName(project.projectId)}</option>
-                                  )}
-                                </For>
-                              </select>
-                              <button
-                                type="button"
-                                class="btn small"
-                                title="Start a task on it and open it in the editor: the agent, the code, the changes and the preview"
-                                disabled={starting() !== null || chosenAgent() === '' || placeFor(issue.key) === ''}
-                                onClick={() => void start(placeFor(issue.key), issue, 'linear')}
-                              >
-                                {starting() === `${placeFor(issue.key)}:${issue.key}` ? 'Starting' : 'Start in editor'}
-                              </button>
-                            </>
-                          }
-                        >
-                          {(held) => (
-                            <>
-                              <span class="where-stopped issue-task">
-                                <Chip agentId={held().info.agentId} short={agentOf(held())?.short ?? '··'} flat />
-                                <StageGlyph stage={stageOfTask(held())} />
-                                {stageWord(stageOfTask(held()))} · {projectName(held().info.projectId)}
-                              </span>
-                              <Show when={requestOf(held().info.id)} fallback={<NoRequestYet task={held()} />}>
-                                {(request) => (
-                                  <button
-                                    type="button"
-                                    class="btn small ghost"
-                                    title="Read the request here: what it says, its comments, its changes and its checks"
-                                    onClick={() => openRequest(held().info.id, held().info.projectId)}
-                                  >
-                                    {requestName(request())}
-                                  </button>
-                                )}
-                              </Show>
-                              <a
-                                class="btn small"
-                                href={taskHref(held().info.id)}
-                                title="Open its task in the editor: the agent, the code, the changes and the preview"
-                              >
-                                Open in editor
-                              </a>
-                            </>
-                          )}
-                        </Show>
-                      </div>
-                    );
-                  }}
-                </For>
-              </section>
-            )}
-          </Show>
-
-          <Show when={projects() !== null && projects()!.length === 0}>
-            <p class="soft">No projects yet. Start a task from Home and its folder becomes a project.</p>
-          </Show>
-
-          <For each={(projects() ?? []).filter((project) => shows(project.projectId))}>
-            {(project) => (
-              <section class="stage">
-                <div class="stage-head">
-                  <h2 class="stage-title">{projectName(project.projectId)}</h2>
-                  <span class="stage-note">
-                    {project.source === 'none'
-                      ? 'No tracker: its remote is not on GitHub or GitLab, and no Linear team is set'
-                      : `${project.label} · ${countWords(shown(project.issues).length, project.issues.length, query(), 'open', picking())}`}
-                  </span>
-                  <span class="grow" />
-                  <Show
-                    when={teamOf() === project.projectId}
-                    fallback={
-                      <button
-                        type="button"
-                        class="btn tiny ghost"
-                        onClick={() => {
-                          setTeam(project.linearTeam ?? '');
-                          setTeamOf(project.projectId);
-                        }}
-                      >
-                        {project.linearTeam ? 'Change the Linear team' : 'Use a Linear team'}
-                      </button>
-                    }
-                  >
-                    <Show
-                      when={account()?.teams.length}
-                      fallback={
-                        <input
-                          class="field narrow"
-                          aria-label={`Linear team key for ${projectName(project.projectId)}`}
-                          placeholder="Team key, such as APP"
-                          value={team()}
-                          onInput={(event) => setTeam(event.currentTarget.value)}
-                          onKeyDown={(event) => event.key === 'Enter' && void saveTeam(project.projectId)}
-                        />
-                      }
-                    >
-                      <select
-                        class="issue-place"
-                        aria-label={`Linear team for ${projectName(project.projectId)}`}
-                        value={team()}
-                        onChange={(event) => setTeam(event.currentTarget.value)}
-                      >
-                        <option value="">The code host</option>
-                        <For each={account()!.teams}>
-                          {(one) => (
-                            <option value={one.key}>
-                              {one.name} ({one.key})
-                            </option>
-                          )}
-                        </For>
-                      </select>
-                    </Show>
-                    <button type="button" class="btn tiny" onClick={() => void saveTeam(project.projectId)}>
-                      {team().trim() === '' ? 'Use the code host' : 'Save'}
-                    </button>
-                    <button type="button" class="btn tiny ghost" onClick={() => setTeamOf(null)}>
-                      Cancel
-                    </button>
-                  </Show>
-                </div>
-
-                <Show when={project.problem}>
-                  {(said) => (
-                    <Show when={missingTool(said())} fallback={<p class="stage-row plain danger">{said()}</p>}>
-                      <div class="stage-row plain">
-                        <ToolProblem said={said()} />
-                      </div>
-                    </Show>
-                  )}
-                </Show>
-                <Show when={!project.problem && shown(project.issues).length === 0}>
-                  <p class="stage-row plain">
-                    {project.source === 'none'
-                      ? 'Nothing to list.'
-                      : noneWords(project.issues, 'Every open issue has a task.', 'No open issues.')}
-                  </p>
-                </Show>
-                <For each={shown(project.issues)}>
-                  {(issue, at) => {
-                    const task = () => (issue.taskId ? state.tasks[issue.taskId] : undefined);
-                    return (
-                      <div class="stage-row issue-row" data-group={groupHead(shown(project.issues), at())}>
-                        <a class="issue-key" href={issue.url} target="_blank" rel="noreferrer">
-                          {issue.key}
-                        </a>
-                        <button
-                          type="button"
-                          class="name issue-open"
-                          title={`${issue.title}\nRead it here: the description, the comments and the pictures`}
-                          onClick={() =>
-                            openIssue(project.projectId, issue, undefined, () => (
-                              <IssueFoot
-                                taskId={taskIn(project.projectId, issue)}
-                                busy={starting() !== null || chosenAgent() === ''}
-                                onStart={() => void start(project.projectId, issue)}
-                              />
-                            ))
-                          }
-                        >
-                          {issue.title}
-                        </button>
-                        <For each={issue.labels.slice(0, 3)}>{(label) => <span class="tag">{label}</span>}</For>
-                        <span class="issue-state">
-                          {issue.state}
-                          <Show when={issue.cycle}>{(cycle) => <> · {cycleWords(cycle(), Date.now())}</>}</Show>
-                        </span>
-                        <Show
-                          when={task()}
-                          fallback={
-                            <>
-                              <span class="where-stopped">No task yet</span>
-                              <button
-                                type="button"
-                                class="btn small"
-                                title="Start a task on it and open it in the editor: the agent, the code, the changes and the preview"
-                                disabled={starting() !== null || chosenAgent() === ''}
-                                onClick={() => void start(project.projectId, issue)}
-                              >
-                                {starting() === `${project.projectId}:${issue.key}` ? 'Starting' : 'Start in editor'}
-                              </button>
-                            </>
-                          }
-                        >
-                          {(held) => (
-                            <>
-                              <span class="where-stopped issue-task">
-                                <Chip agentId={held().info.agentId} short={agentOf(held())?.short ?? '··'} flat />
-                                <StageGlyph stage={stageOfTask(held())} />
-                                {stageWord(stageOfTask(held()))}
-                              </span>
-                              <Show when={requestOf(held().info.id)} fallback={<NoRequestYet task={held()} />}>
-                                {(request) => (
-                                  <button
-                                    type="button"
-                                    class="btn small ghost"
-                                    title="Read the request here: what it says, its comments, its changes and its checks"
-                                    onClick={() => openRequest(held().info.id, held().info.projectId)}
-                                  >
-                                    {requestName(request())}
-                                  </button>
-                                )}
-                              </Show>
-                              <a
-                                class="btn small"
-                                href={taskHref(held().info.id)}
-                                title="Open its task in the editor: the agent, the code, the changes and the preview"
-                              >
-                                Open in editor
-                              </a>
-                            </>
-                          )}
-                        </Show>
-                      </div>
-                    );
-                  }}
-                </For>
-              </section>
-            )}
-          </For>
-
-          {/* The errors of Sentry are a list of their own: on show with all of them, not under one project's. */}
-          <Show when={shows('sentry')}>
-            <SentryIssues
-              sentry={sentry}
-              agentId={chosenAgent()}
-              options={choices.choices()}
-              onlyFree={filter() === 'free'}
-              query={query()}
-              sort={issueSort()}
-            />
-          </Show>
+          <div class="issues-table">
+            <div class="issues-row issues-table-head" aria-hidden="true">
+              <span class="issues-key">Key</span>
+              <span class="issues-what">Issue</span>
+              <span class="issues-who">Assignee</span>
+              <span class="issues-task">Task</span>
+              <span class="issues-do" />
+            </div>
+            <Show when={shows('mine') && mine()}>{(linear) => <MineGroup linear={linear()} />}</Show>
+            <Show when={projects() !== null && projects()!.length === 0}>
+              <p class="soft">No projects yet. Start a task from Home and its folder becomes a project.</p>
+            </Show>
+            <For each={(projects() ?? []).filter((project) => shows(project.projectId))}>
+              {(project) => <ProjectGroup project={project} />}
+            </For>
+            {/* The errors of Sentry are a list of their own: on show with all of them, not under one project's. */}
+            <Show when={shows('sentry')}>
+              <SentryIssues
+                sentry={sentry}
+                agentId={chosenAgent()}
+                options={choices.choices()}
+                onlyFree={filter() === 'free'}
+                query={query()}
+                sort={issueSort()}
+              />
+            </Show>
+          </div>
         </div>
       </main>
+    </div>
+  );
+
+  // ----- the board: no task yet, in work, has a request -----
+
+  /** Every issue of the lists on show, once: one that is in two lists (the user's own and a team's) is the team's. */
+  const boardEntries = createMemo(() => {
+    const projectsOn = (projects() ?? []).filter((project) => shows(project.projectId));
+    const ofProjects = projectsOn.flatMap((project) => projectEntries(project, shown(project.issues)));
+    const keys = new Set(ofProjects.map((entry) => entry.issue.key));
+    const ofMine = shows('mine')
+      ? mineEntries(shown(mine()?.issues ?? [])).filter((entry) => !keys.has(entry.issue.key))
+      : [];
+    return { mine: ofMine, projects: ofProjects };
+  });
+  const heldTask = (entry: Entry) => {
+    const id = taskOf(entry) ?? entry.issue.taskId;
+    return id ? state.tasks[id] : undefined;
+  };
+  const free = createMemo(() => ({
+    mine: boardEntries().mine.filter((entry) => !heldTask(entry)),
+    rest: boardEntries().projects.filter((entry) => !heldTask(entry)),
+  }));
+  const inWork = createMemo(() =>
+    [...boardEntries().mine, ...boardEntries().projects].filter(
+      (entry) => heldTask(entry) && !requestOf(heldTask(entry)!.info.id),
+    ),
+  );
+  const withRequest = createMemo(() =>
+    [...boardEntries().mine, ...boardEntries().projects].filter(
+      (entry) => heldTask(entry) && requestOf(heldTask(entry)!.info.id),
+    ),
+  );
+
+  /** The first column of the board folds to a rail while a preview is open, unless the user unfolds it. */
+  const [freeUnfolded, setFreeUnfolded] = createSignal(false);
+  createEffect(() => {
+    if (!previews.any()) setFreeUnfolded(false);
+  });
+  const freeFolded = () => previews.any() && !freeUnfolded();
+
+  /** An issue nobody works on, as a line of the board's first column. */
+  const FreeLine = (props: { entry: Entry }) => (
+    <div class="issue-row issues-free" data-key={props.entry.issue.key} data-url={props.entry.issue.url}>
+      <div class="issues-what">
+        <div class="issues-name-line">
+          <button
+            type="button"
+            class="name issue-open"
+            title={`${props.entry.issue.title}\nRead it here: the description, the comments and the pictures`}
+            onClick={() => previews.showIssue(opened(props.entry))}
+          >
+            {props.entry.issue.title}
+          </button>
+          <For each={props.entry.issue.labels.slice(0, 1)}>{(label) => <span class="tag">{label}</span>}</For>
+        </div>
+        <div class="issues-sub">
+          <span class="issue-state">
+            {props.entry.from} · {props.entry.issue.state}
+          </span>
+          <Show when={props.entry.issue.assignee}>
+            <span aria-hidden="true">·</span>
+            <span>{props.entry.issue.assignee}</span>
+          </Show>
+        </div>
+      </div>
+      <KeyButton entry={props.entry} />
+      <StartButton entry={props.entry} />
+    </div>
+  );
+
+  /** What a task's agent said last, or asks: the line a card of the board quotes. */
+  const lastWords = (task: Task) => {
+    for (let i = task.feed.length - 1; i >= 0; i--) {
+      const entry = task.feed[i]!;
+      if (entry.kind === 'permission' && !entry.answered)
+        return `${agentOf(task)?.name ?? 'The agent'} asks: ${entry.title}`;
+      if (entry.kind === 'agent') {
+        const said = entry.text.replace(/\s+/g, ' ').trim();
+        return said.length > 160 ? `${said.slice(0, 159)}…` : said;
+      }
+      if (entry.kind === 'user') break;
+    }
+    return task.info.state === 'running' ? `Working. Last sign of life ${ago(task.lastAt)}.` : '';
+  };
+
+  /** An issue in work, or with a request, as a card of the board. */
+  const Card = (props: { entry: Entry }) => (
+    <Show when={heldTask(props.entry)}>{(task) => <CardOf entry={props.entry} task={task()} />}</Show>
+  );
+  const CardOf = (props: { entry: Entry; task: Task }) => {
+    const task = () => props.task;
+    const known = () => requestOf(task().info.id);
+    const stage = () => stageOfTask(task());
+    const total = () => {
+      const checks = known()?.checks;
+      return checks ? checks.passed + checks.failed + checks.pending : 0;
+    };
+    return (
+      <article
+        class="issues-card"
+        classList={{ waits: ['needs', 'turn'].includes(stage()) }}
+        data-key={props.entry.issue.key}
+        aria-label={props.entry.issue.title}
+      >
+        <div class="issues-card-from">
+          <span class="mono">{props.entry.issue.key}</span> · {props.entry.from}
+          <Show when={props.entry.issue.assignee}> · {props.entry.issue.assignee}</Show>
+        </div>
+        <button
+          type="button"
+          class="issues-card-name issue-open"
+          title={`${props.entry.issue.title}\nRead it here: the description, the comments and the pictures`}
+          onClick={() => previews.showIssue(opened(props.entry))}
+        >
+          {props.entry.issue.title}
+        </button>
+        <div class="issues-card-task">
+          <TaskWord task={task()} />
+          <span class="grow" />
+          <span class="home-age">{ago(task().lastAt)}</span>
+        </div>
+        <div class="home-links">
+          <KeyButton entry={props.entry} long />
+          <RequestOf task={task()} />
+        </div>
+        <Show when={known()}>
+          {(request) => (
+            <Show when={total() > 0}>
+              <div class="home-progress">
+                <div
+                  class="home-bar"
+                  role="img"
+                  aria-label={`${request().checks.passed} passed, ${request().checks.failed} failed, ${request().checks.pending} running`}
+                >
+                  <span class="home-bar-part part-green" style={{ flex: `${request().checks.passed} 1 0` }} />
+                  <Show when={request().checks.failed > 0}>
+                    <span class="home-bar-part part-red" style={{ flex: `${request().checks.failed} 1 0` }} />
+                  </Show>
+                  <Show when={request().checks.pending > 0}>
+                    <span class="home-bar-part part-empty" style={{ flex: `${request().checks.pending} 1 0` }} />
+                  </Show>
+                </div>
+                <span class="home-bar-words">
+                  {request().draft ? 'Draft · ' : ''}
+                  {request().checks.passed} of {total()} {total() === 1 ? 'check' : 'checks'} passed
+                  {request().checks.failed > 0 ? ` · ${request().checks.failed} failed` : ''}
+                </span>
+              </div>
+            </Show>
+          )}
+        </Show>
+        <Show when={lastWords(task())}>
+          <p class="issues-card-said">
+            <span>{lastWords(task())}</span>
+          </p>
+        </Show>
+        <div class="home-card-do">
+          <a
+            class="btn small"
+            classList={{ primary: ['needs', 'turn'].includes(stage()) }}
+            href={taskHref(task().info.id)}
+            title="Open its task in the editor: the agent, the code, the changes and the preview"
+          >
+            {stage() === 'needs' && task().info.state === 'waiting_permission' ? 'Answer' : 'Open task'}
+          </a>
+        </div>
+      </article>
+    );
+  };
+
+  const BoardView = () => (
+    <main
+      class="page issues-board-page"
+      onContextMenu={(event) => {
+        const issue = taskAt(event.target) ? null : issueRowAt(event.target);
+        if (issue) showMenu(event, issueItems(issue), `${issue.key} ${issue.title}`);
+      }}
+    >
+      <div class="issues-inner">
+        {/* What is connected, in one line over the board, with the way to connect what is not. */}
+        <div class="issues-strip" role="group" aria-label="Sources">
+          <For each={(['github', 'gitlab', 'linear'] as const).filter(used)}>
+            {(host) => (
+              <span class={`issues-strip-one host-${host}`}>
+                <span
+                  class="issues-dot"
+                  classList={{
+                    on: host === 'linear' ? Boolean(services()?.linear.hasKey) : Boolean(services()?.[host].signedIn),
+                  }}
+                  aria-hidden="true"
+                />
+                <strong>{sourceWords[host]}</strong>
+                <span class="soft">
+                  {(projects() ?? [])
+                    .filter((project) => project.source === host)
+                    .map((project) => projectName(project.projectId))
+                    .join(', ')}
+                </span>
+              </span>
+            )}
+          </For>
+          <Show when={!used('linear')}>
+            <span class="issues-strip-one host-linear">
+              <span class="issues-dot" classList={{ on: Boolean(services()?.linear.hasKey) }} aria-hidden="true" />
+              <strong>Linear</strong>
+              <span class="soft">
+                {services()?.linear.hasKey
+                  ? account()?.name
+                    ? `as ${account()!.name}`
+                    : 'connected'
+                  : 'not connected'}
+              </span>
+              <button
+                type="button"
+                class="btn tiny"
+                classList={{ ghost: Boolean(services()?.linear.hasKey) }}
+                aria-expanded={connecting() === 'linear'}
+                aria-label={services()?.linear.hasKey ? 'Linear settings' : 'Show how to connect Linear'}
+                onClick={() => setConnecting(connecting() === 'linear' ? null : 'linear')}
+              >
+                {services()?.linear.hasKey ? 'Settings' : 'Connect'}
+              </button>
+            </span>
+          </Show>
+          <span class="issues-strip-one host-sentry">
+            <span class="issues-dot" classList={{ on: sentryOn() }} aria-hidden="true" />
+            <strong>Sentry</strong>
+            <span class="soft">{sentryOn() ? sentry.status()?.org : 'not connected'}</span>
+            <button
+              type="button"
+              class="btn tiny"
+              classList={{ ghost: sentryOn() }}
+              aria-expanded={connecting() === 'sentry'}
+              aria-label={sentryOn() ? 'Sentry settings' : 'Show how to connect Sentry'}
+              onClick={() => setConnecting(connecting() === 'sentry' ? null : 'sentry')}
+            >
+              {sentryOn() ? 'Settings' : 'Connect'}
+            </button>
+          </span>
+          <span class="grow" />
+          <span class="soft">
+            <Show when={syncedAt()} fallback="Reading the issues">
+              {(at) => <>Synced {ago(at())}</>}
+            </Show>
+          </span>
+          <SyncNow />
+        </div>
+
+        <div class="issues-head">
+          <h1 class="issues-title">Issues</h1>
+          <span class="issues-sum">
+            <Show when={waiting() > 0}>
+              <span class="issues-waits">
+                {waiting()} {waiting() === 1 ? 'waits' : 'wait'} for you
+              </span>{' '}
+              ·{' '}
+            </Show>
+            {totals().all} open · {totals().held} {totals().held === 1 ? 'has' : 'have'} a task
+          </span>
+          <span class="grow" />
+          <Search />
+          <label class="issues-agent">
+            Source
+            <select value={sectionNow()} onChange={(event) => setSection(event.currentTarget.value)}>
+              <For each={sources()}>
+                {(one) => <option value={one.id}>{one.id === 'all' ? 'Every source' : one.name}</option>}
+              </For>
+            </select>
+          </label>
+          <Pickers />
+          <ShownAsSwitch value={as()} onChange={setAs} what="issues" />
+        </div>
+        <Above />
+        <Show when={(projects() ?? []).filter((project) => shows(project.projectId) && project.problem).length > 0}>
+          <For each={(projects() ?? []).filter((project) => shows(project.projectId) && project.problem)}>
+            {(project) => (
+              <Show
+                when={missingTool(project.problem!)}
+                fallback={
+                  <p class="banner danger flush">
+                    {projectName(project.projectId)}: {project.problem}
+                  </p>
+                }
+              >
+                <ToolProblem said={project.problem!} />
+              </Show>
+            )}
+          </For>
+        </Show>
+
+        <div class="issues-board" classList={{ folded: freeFolded() }}>
+          <Show
+            when={!freeFolded()}
+            fallback={
+              <section class="issues-col folded" aria-label="No task yet, folded">
+                <button
+                  type="button"
+                  class="home-rail"
+                  aria-expanded="false"
+                  aria-label={`Unfold No task yet: ${free().mine.length + free().rest.length} ${free().mine.length + free().rest.length === 1 ? 'issue' : 'issues'}`}
+                  onClick={() => setFreeUnfolded(true)}
+                >
+                  <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+                    <path
+                      d="M6 4l4 4-4 4"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.6"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span class="count">{free().mine.length + free().rest.length}</span>
+                  <span class="home-rail-name">No task yet</span>
+                </button>
+              </section>
+            }
+          >
+            <section class="issues-col" aria-labelledby="issues-col-free">
+              <div class="issues-col-head">
+                <h2 class="issues-col-title" id="issues-col-free">
+                  No task yet <span class="count">{free().mine.length + free().rest.length}</span>
+                </h2>
+                <span class="grow" />
+                <StartWith />
+              </div>
+              <div class="issues-col-body">
+                <Show when={free().mine.length > 0}>
+                  <h3 class="home-sub">Assigned to you · {free().mine.length}</h3>
+                  <For each={allFree() ? free().mine : free().mine.slice(0, AT_FIRST)}>
+                    {(entry) => <FreeLine entry={entry} />}
+                  </For>
+                </Show>
+                <Show when={free().rest.length > 0}>
+                  <Show when={free().mine.length > 0}>
+                    <h3 class="home-sub">Everyone else · {free().rest.length}</h3>
+                  </Show>
+                  <For
+                    each={allFree() ? free().rest : free().rest.slice(0, Math.max(0, AT_FIRST - free().mine.length))}
+                  >
+                    {(entry) => <FreeLine entry={entry} />}
+                  </For>
+                </Show>
+                <Show when={!allFree() && free().mine.length + free().rest.length > AT_FIRST}>
+                  <div class="issues-more">
+                    <span class="soft grow">
+                      {free().mine.length + free().rest.length - AT_FIRST} more without a task
+                    </span>
+                    <button type="button" class="btn tiny ghost" onClick={() => setAllFree(true)}>
+                      Show all
+                    </button>
+                  </div>
+                </Show>
+                <Show when={free().mine.length + free().rest.length === 0}>
+                  <p class="home-col-empty">
+                    {searching() ? `Nothing here matches “${query().trim()}”.` : 'Every open issue here has a task.'}
+                  </p>
+                </Show>
+                <Show when={shows('sentry') && sentryOn()}>
+                  <SentryIssues
+                    sentry={sentry}
+                    agentId={chosenAgent()}
+                    options={choices.choices()}
+                    onlyFree
+                    query={query()}
+                    sort={issueSort()}
+                  />
+                </Show>
+              </div>
+            </section>
+          </Show>
+          <section class="issues-col" aria-labelledby="issues-col-work">
+            <div class="issues-col-head">
+              <h2 class="issues-col-title" id="issues-col-work">
+                In work <span class="count">{inWork().length}</span>
+              </h2>
+              <span class="grow" />
+              <span class="fine">an agent has it</span>
+            </div>
+            <div class="issues-col-body">
+              <For each={inWork()} fallback={<p class="home-col-empty">No issue is in work without a request.</p>}>
+                {(entry) => <Card entry={entry} />}
+              </For>
+              <p class="home-col-note issues-col-foot">
+                Starting a task from a Linear issue moves the issue to In progress; merging its request moves it to
+                Done.
+              </p>
+            </div>
+          </section>
+          <section class="issues-col" aria-labelledby="issues-col-request">
+            <div class="issues-col-head">
+              <h2 class="issues-col-title" id="issues-col-request">
+                Has a request <span class="count">{withRequest().length}</span>
+              </h2>
+              <span class="grow" />
+              <span class="fine">waits to be merged</span>
+            </div>
+            <div class="issues-col-body">
+              <For each={withRequest()} fallback={<p class="home-col-empty">No task of an issue has a request yet.</p>}>
+                {(entry) => <Card entry={entry} />}
+              </For>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  );
+
+  return (
+    <div class="page-with-side issues-screen">
+      <Show when={as() === 'board'} fallback={<ListView />}>
+        <BoardView />
+      </Show>
       <Show when={underWay()}>
         {(found) => (
           <>
@@ -1067,10 +1834,7 @@ export function Issues(): JSX.Element {
         )}
       </Show>
       {/* Two panels, each of its own thing: the issue, and the request of the task that works on it. */}
-      <DetailDock beside>
-        <IssuePanel details={details} />
-        <RequestPanel details={requestDetails} />
-      </DetailDock>
+      <PreviewDock previews={previews} />
     </div>
   );
 }

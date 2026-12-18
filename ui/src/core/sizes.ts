@@ -20,9 +20,9 @@ export const SIZES: Record<SizeName, Limits> = {
   changes: { min: 240, max: 640, initial: 320 },
   /** The width of a list in the Preview: the operations of an API, the jobs. */
   list: { min: 180, max: 560, initial: 300 },
-  /** The width of the panel of an issue, and of a request. */
-  issue: { min: 320, max: 900, initial: 480 },
-  request: { min: 320, max: 900, initial: 480 },
+  /** The width of the panel of an issue, and of a request: two side by side leave a list its room on a laptop. */
+  issue: { min: 320, max: 900, initial: 420 },
+  request: { min: 320, max: 900, initial: 420 },
 };
 
 /**

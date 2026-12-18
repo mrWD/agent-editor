@@ -141,6 +141,62 @@ describe('a picture in a narrow card: rows, top to bottom', () => {
     const edges = many.map((callee) => edge('centre', callee.id));
     // Twelve boxes side by side are far wider than two columns.
     expect(layoutGraph(nodes, edges, 200).direction).toBe('right');
-    expect(layoutGraph([], [], 200)).toEqual({ direction: 'right', width: 0, height: 0, boxes: [], lines: [] });
+    expect(layoutGraph([], [], 200)).toEqual({
+      direction: 'right',
+      width: 0,
+      height: 0,
+      boxes: [],
+      lines: [],
+      layers: [],
+    });
+  });
+});
+
+describe('a picture of boxes of their own sizes', () => {
+  const nodes = [
+    { id: 'modal', label: 'PasswordPolicyModal.tsx', layer: -1 },
+    { id: 'hooks', label: 'hooks.ts', layer: -1 },
+    { id: 'api', label: 'api.ts', layer: 0 },
+    { id: 'model', label: 'model.ts', layer: 1 },
+    { id: 'client', label: 'client.ts', layer: 1 },
+    { id: 'zod', label: 'zod', layer: 2 },
+  ];
+  const edges = [
+    { from: 'modal', to: 'api' },
+    { from: 'hooks', to: 'api' },
+    { from: 'api', to: 'model' },
+    { from: 'api', to: 'client' },
+    { from: 'model', to: 'zod' },
+  ];
+  // The centre is taller: it lists what it defines.
+  const sizeOf = (node: { id: string }) => ({ w: node.id === 'api' ? 220 : 180, h: node.id === 'api' ? 110 : 70 });
+
+  it('stacks the boxes of a column by their heights, under the words over each column', () => {
+    const layout = layoutGraph(nodes, edges, 2000, sizeOf);
+    expect(layout.direction).toBe('right');
+    const at = (id: string) => layout.boxes.find((box) => box.id === id)!;
+    expect([at('modal').h, at('api').h, at('api').w]).toEqual([70, 110, 220]);
+    // Two boxes of a column do not overlap, and none stands over the words of its column.
+    expect(at('hooks').y).toBeGreaterThanOrEqual(at('modal').y + at('modal').h + 20);
+    expect(Math.min(...layout.boxes.map((box) => box.y))).toBeGreaterThanOrEqual(28);
+    expect(layout.layers).toEqual([
+      { layer: -1, x: 0, y: 0, w: 180 },
+      { layer: 0, x: 228, y: 0, w: 220 },
+      { layer: 1, x: 496, y: 0, w: 180 },
+      { layer: 2, x: 724, y: 0, w: 180 },
+    ]);
+    // An arrow leaves a box at the middle of its height.
+    expect(layout.lines[2].startsWith(`M ${228 + 220} ${at('api').y + 55} `)).toBe(true);
+  });
+
+  it('runs down in a narrow card, each row as tall as its tallest box, with room for its words', () => {
+    const layout = layoutGraph(nodes, edges, 500, sizeOf);
+    expect(layout.direction).toBe('down');
+    const at = (id: string) => layout.boxes.find((box) => box.id === id)!;
+    const heads = layout.layers.map((head) => head.y);
+    expect(at('modal').y).toBe(heads[0] + 28);
+    expect(at('api').y).toBe(heads[1] + 28);
+    expect(heads[1]).toBeGreaterThanOrEqual(at('modal').y + 70);
+    expect(heads[2]).toBeGreaterThanOrEqual(at('api').y + 110);
   });
 });

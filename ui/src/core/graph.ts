@@ -13,6 +13,8 @@ export type GraphNode = { id: string; label: string; layer: number };
 export type GraphEdge = { from: string; to: string };
 
 export type Placed = { id: string; x: number; y: number; w: number; h: number };
+/** Where the words over a layer go: over its column, or over its row when the picture runs down. */
+export type LayerHead = { layer: number; x: number; y: number; w: number };
 export type GraphLayout = {
   direction: 'right' | 'down';
   width: number;
@@ -20,7 +22,10 @@ export type GraphLayout = {
   boxes: Placed[];
   /** One path per arrow, ready for an SVG `d`. */
   lines: string[];
+  layers: LayerHead[];
 };
+/** How large a box is, when the boxes are not all one size. */
+export type SizeOf = (node: GraphNode) => { w: number; h: number };
 
 /** The sizes the design draws. */
 const BOX_HEIGHT = 40;
@@ -117,13 +122,15 @@ function across(nodes: GraphNode[], edges: GraphEdge[], sizeOf: (node: GraphNode
 }
 
 /** Lays a graph out with its layers as columns, left to right, as the design draws it. */
-function toTheRight(nodes: GraphNode[], edges: GraphEdge[]): GraphLayout {
-  const spots = across(nodes, edges, () => BOX_HEIGHT, ROW_GAP);
+function toTheRight(nodes: GraphNode[], edges: GraphEdge[], sizeOf?: SizeOf): GraphLayout {
+  const spots = across(nodes, edges, sizeOf ? (node) => sizeOf(node).h : () => BOX_HEIGHT, ROW_GAP);
   const pitch = BOX_HEIGHT + ROW_GAP;
   // How many rows the tallest column needs.
   const rows = Math.round((Math.max(...spots.map((spot) => spot.middle)) - BOX_HEIGHT / 2) / pitch) + 1;
   // The design draws on three rows: one box stands on the middle row, two on the first and the last.
+  // Boxes of their own sizes stand where the tree put them.
   const top = (spot: Spot): number => {
+    if (sizeOf) return TOP + spot.middle - spot.size / 2;
     const row = (spot.middle - BOX_HEIGHT / 2) / pitch;
     if (rows === 1) return TOP + pitch;
     return TOP + row * pitch * (rows === 2 ? 2 : 1);
@@ -134,7 +141,9 @@ function toTheRight(nodes: GraphNode[], edges: GraphEdge[]): GraphLayout {
   const widths = new Map<number, number>();
   let x = 0;
   for (const layer of layers) {
-    const width = Math.max(...nodes.filter((node) => node.layer === layer).map((node) => boxWidth(node.label)));
+    const width = Math.max(
+      ...nodes.filter((node) => node.layer === layer).map((node) => (sizeOf ? sizeOf(node).w : boxWidth(node.label))),
+    );
     lefts.set(layer, x);
     widths.set(layer, width);
     x += width + LAYER_GAP;
@@ -144,7 +153,7 @@ function toTheRight(nodes: GraphNode[], edges: GraphEdge[]): GraphLayout {
     x: lefts.get(spot.node.layer)!,
     y: top(spot),
     w: widths.get(spot.node.layer)!,
-    h: BOX_HEIGHT,
+    h: sizeOf ? sizeOf(spot.node).h : BOX_HEIGHT,
   }));
   const box = new Map(boxes.map((entry) => [entry.id, entry]));
   const lines: string[] = [];
@@ -169,20 +178,31 @@ function toTheRight(nodes: GraphNode[], edges: GraphEdge[]): GraphLayout {
     height: Math.max(200, lowest + BOTTOM),
     boxes,
     lines,
+    layers: layers.map((layer) => ({ layer, x: lefts.get(layer)!, y: 0, w: widths.get(layer)! })),
   };
 }
 
 /** Lays a graph out with its layers as rows, top to bottom: for a card too narrow for columns. */
-function downwards(nodes: GraphNode[], edges: GraphEdge[]): GraphLayout {
-  const spots = across(nodes, edges, (node) => boxWidth(node.label), SIDE_GAP);
+function downwards(nodes: GraphNode[], edges: GraphEdge[], sizeOf?: SizeOf): GraphLayout {
+  const spots = across(nodes, edges, (node) => (sizeOf ? sizeOf(node).w : boxWidth(node.label)), SIDE_GAP);
   const layers = [...new Set(nodes.map((node) => node.layer))].sort((a, b) => a - b);
-  const pitch = BOX_HEIGHT + LAYER_GAP;
+  // Boxes of their own sizes get words over each row, and each row is as tall as its tallest box.
+  const head = sizeOf ? TOP : 0;
+  const tops = new Map<number, number>();
+  let y = BOTTOM + head;
+  for (const layer of layers) {
+    tops.set(layer, y);
+    const tallest = sizeOf
+      ? Math.max(...nodes.filter((node) => node.layer === layer).map((node) => sizeOf(node).h))
+      : BOX_HEIGHT;
+    y += tallest + LAYER_GAP + head;
+  }
   const boxes: Placed[] = spots.map((spot) => ({
     id: spot.node.id,
     x: spot.middle - spot.size / 2,
-    y: BOTTOM + layers.indexOf(spot.node.layer) * pitch,
+    y: tops.get(spot.node.layer)!,
     w: spot.size,
-    h: BOX_HEIGHT,
+    h: sizeOf ? sizeOf(spot.node).h : BOX_HEIGHT,
   }));
   const box = new Map(boxes.map((entry) => [entry.id, entry]));
   const lines: string[] = [];
@@ -199,24 +219,27 @@ function downwards(nodes: GraphNode[], edges: GraphEdge[]): GraphLayout {
         : `M ${x1} ${from.y + from.h} V ${turn} H ${x2} V ${to.y - HEAD}`,
     );
   }
+  const width = Math.max(...boxes.map((entry) => entry.x + entry.w));
   return {
     direction: 'down',
-    width: Math.max(...boxes.map((entry) => entry.x + entry.w)),
+    width,
     height: Math.max(...boxes.map((entry) => entry.y + entry.h)) + BOTTOM,
     boxes,
     lines,
+    layers: layers.map((layer) => ({ layer, x: 0, y: tops.get(layer)! - head, w: width })),
   };
 }
 
 /**
  * Lays a graph out for a card `room` pixels wide. Columns when they fit; rows
  * when those fit instead; else whichever needs less shrinking, which the
- * caller then scales down and lets the user drag.
+ * caller then scales down and lets the user drag. `sizeOf` gives boxes sizes
+ * of their own; without it every box is one line high and as wide as its label.
  */
-export function layoutGraph(nodes: GraphNode[], edges: GraphEdge[], room: number): GraphLayout {
-  if (nodes.length === 0) return { direction: 'right', width: 0, height: 0, boxes: [], lines: [] };
-  const wide = toTheRight(nodes, edges);
+export function layoutGraph(nodes: GraphNode[], edges: GraphEdge[], room: number, sizeOf?: SizeOf): GraphLayout {
+  if (nodes.length === 0) return { direction: 'right', width: 0, height: 0, boxes: [], lines: [], layers: [] };
+  const wide = toTheRight(nodes, edges, sizeOf);
   if (wide.width <= room) return wide;
-  const tall = downwards(nodes, edges);
+  const tall = downwards(nodes, edges, sizeOf);
   return tall.width <= room || tall.width < wide.width ? tall : wide;
 }

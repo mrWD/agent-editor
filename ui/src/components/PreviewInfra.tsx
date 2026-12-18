@@ -1,39 +1,47 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { core } from '../core/client';
 import {
+  absentWords,
   allForAgent,
   byTool,
   changeWord,
-  changeWords,
   checkForAgent,
+  checkSummary,
   dangers,
   fileCount,
   folderWords,
   hasWords,
   infraForAgent,
   infraScope,
+  stepMark,
   toolWord,
+  TOOLS,
+  touchedWords,
+  untouchedCount,
   type InfraAll,
   type InfraCheck,
   type InfraFile,
   type InfraState,
+  type InfraTool,
   type InfraWhole,
 } from '../core/infra';
 import { runWords, type JobRun } from '../core/jobs';
 import { createKept } from '../core/kept';
 import { addShown } from '../core/previewState';
+import { ago } from './bits';
 import { Marked, SETTLE } from './PreviewApi';
 
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
- * The Preview of what a task changes in the infrastructure of a project: its
- * Terraform files, manifests, charts, Dockerfiles, compose files and
- * pipelines, each read before and after, with what deserves a second look
- * marked. All the infrastructure of the project can be listed instead: every
- * file as it stands, with what it holds. Nothing is run by looking. A check of
- * a tool that is on this computer runs when its button is pressed, and nothing
- * is ever applied.
+ * The Preview of what a task changes in the infrastructure of a project, tool
+ * by tool: its Terraform files, manifests, charts, Dockerfiles, compose files
+ * and pipelines, each read before and after, every change on a row of its own
+ * and what deserves a second look marked with why. All the infrastructure of
+ * the project can be listed instead: every file as it stands, with what it
+ * holds. Nothing is run by looking. The checks of a tool (a validation, a
+ * plan, a rendered chart) stand with that tool, and run when their button is
+ * pressed, if the tool is on this computer. Nothing is ever applied.
  */
 export function InfraView(props: { taskId: string }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- made anew for each task
@@ -47,6 +55,8 @@ export function InfraView(props: { taskId: string }): JSX.Element {
   /** The last run of each check that was looked at, and the command it was started with. */
   const [runs, setRuns] = createKept<Record<string, JobRun>>(`task:${taskId}:infra.runs`, {});
   const [commands, setCommands] = createKept<Record<string, string>>(`task:${taskId}:infra.commands`, {});
+  /** The checks whose output is open under their row. */
+  const [open, setOpen] = createKept<Record<string, boolean>>(`task:${taskId}:infra.open`, {});
   const [problem, setProblem] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal<string | null>(null);
   const [handed, setHanded] = createSignal<string | null>(null);
@@ -140,10 +150,16 @@ export function InfraView(props: { taskId: string }): JSX.Element {
   };
   const checks = () => found()?.checks ?? [];
   const byId = createMemo(() => new Map(checks().map((check) => [check.id, check])));
-  /** The rows of the checks, by name: a row stays the same row when the infrastructure is read again. */
-  const checkIds = createMemo(() => checks().map((check) => check.id), [] as string[], {
-    equals: (a, b) => a.join('\n') === b.join('\n'),
-  });
+  /** The checks of each tool, by name: a row stays the same row when the infrastructure is read again. */
+  const checkIds = createMemo(
+    () => {
+      const ids: Partial<Record<InfraTool, string[]>> = {};
+      for (const check of checks()) (ids[check.tool] ??= []).push(check.id);
+      return ids;
+    },
+    {},
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
 
   const start = async (check: InfraCheck) => {
     if (busy()) return;
@@ -154,6 +170,7 @@ export function InfraView(props: { taskId: string }): JSX.Element {
     try {
       const started = await core.request<{ command: string }>('infra.run', { taskId, id: check.id });
       setCommands((before) => ({ ...before, [check.id]: started.command }));
+      setOpen((before) => ({ ...before, [check.id]: true }));
       await watch(check.id);
     } catch (error) {
       setProblem(said(error));
@@ -181,18 +198,30 @@ export function InfraView(props: { taskId: string }): JSX.Element {
   const Check = (row: { id: string }) => (
     <Show when={byId().get(row.id)}>{(check) => <CheckRow check={check()} />}</Show>
   );
+  /** A check of a tool on one line: how its last run went and what it found, and its two buttons. */
   const CheckRow = (row: { check: InfraCheck }) => {
     const run = (): JobRun | null => runs()[row.check.id] ?? null;
     const command = () => commands()[row.check.id] ?? row.check.command;
     const label = () => `${row.check.name} in ${folderWords(row.check.folder)}`;
+    const words = () => runWords(run());
+    /** What its button says, and so what it is called: the name of a button holds the words on it. */
+    const verb = () => (busy() === row.check.id ? 'Starting' : run() ? 'Run again' : 'Run');
     return (
       <li class="infra-check">
-        <div class="db-file">
-          <span class="mono">{row.check.name}</span>
+        <div class="infra-check-row">
+          <span
+            class="infra-mark"
+            data-tone={run()?.running ? 'running' : (words()?.tone ?? 'none')}
+            role="img"
+            aria-label={words()?.text ?? 'Not run yet'}
+          />
+          <span class="mono infra-check-name">{row.check.name}</span>
           <span class="fine">in {folderWords(row.check.folder)}</span>
           <Show when={row.check.changed}>
             <span class="tag accent">changed by this task</span>
           </Show>
+          <span class="infra-found">{checkSummary(run()) ?? words()?.text ?? 'Not run yet'}</span>
+          <Show when={run()?.startedAt}>{(at) => <span class="fine">{ago(at())}</span>}</Show>
           <span class="grow" />
           <Show
             when={run()?.running}
@@ -200,11 +229,12 @@ export function InfraView(props: { taskId: string }): JSX.Element {
               <button
                 type="button"
                 class="btn small"
-                aria-label={`Run ${label()}`}
+                aria-label={`${verb()} ${label()}`}
+                title={row.check.ready ? `$ ${row.check.command}` : (row.check.note ?? undefined)}
                 disabled={!row.check.ready || busy() !== null}
                 onClick={() => void start(row.check)}
               >
-                {busy() === row.check.id ? 'Starting' : 'Run'}
+                {verb()}
               </button>
             }
           >
@@ -212,20 +242,31 @@ export function InfraView(props: { taskId: string }): JSX.Element {
               Stop
             </button>
           </Show>
+          <Show when={run()}>
+            <button
+              type="button"
+              class="btn small ghost"
+              aria-label={`Output of ${label()}`}
+              aria-expanded={open()[row.check.id] === true}
+              onClick={() => setOpen((before) => ({ ...before, [row.check.id]: !before[row.check.id] }))}
+            >
+              {open()[row.check.id] ? 'Hide output' : 'Output'}
+            </button>
+          </Show>
         </div>
         <Show when={row.check.note}>
-          <p class="fine">
+          <p class="fine infra-check-note">
             <Marked text={row.check.note!} />
           </p>
         </Show>
-        <Show when={run()}>
+        <Show when={open()[row.check.id] && run()}>
           {(ran) => (
-            <section class="api-answer" aria-label={`The run of ${label()}`}>
+            <section class="api-answer infra-run" aria-label={`The run of ${label()}`}>
               <div class="api-answer-head">
                 <Show when={runWords(ran())}>
-                  {(words) => (
-                    <span class="tag" data-tone={words().tone === 'bad' ? 'failed' : words().tone}>
-                      {words().text}
+                  {(said) => (
+                    <span class="tag" data-tone={said().tone === 'bad' ? 'failed' : said().tone}>
+                      {said().text}
                     </span>
                   )}
                 </Show>
@@ -257,16 +298,49 @@ export function InfraView(props: { taskId: string }): JSX.Element {
     );
   };
 
-  /** Files tool by tool, each with its steps. A file the task touched says how. */
-  const FileList = (list: { files: (InfraFile | InfraWhole)[]; none: string }) => (
-    <For each={byTool(list.files)}>
-      {(group) => (
-        <section class="infra-tool" aria-label={toolWord[group.tool]}>
-          <h3 class="api-level">{toolWord[group.tool]}</h3>
-          <ul class="db-migrations">
+  /** The checks of one tool, under its name. */
+  const Checks = (part: { tool: InfraTool }) => (
+    <Show when={(checkIds()[part.tool] ?? []).length > 0}>
+      <ul class="infra-checks" aria-label={`Checks of ${toolWord[part.tool]}`}>
+        <For each={checkIds()[part.tool] ?? []}>{(id) => <Check id={id} />}</For>
+      </ul>
+      <Show when={part.tool === 'terraform'}>
+        <p class="fine infra-check-note">
+          A plan is asked not to lock or refresh the state; a provider may still want the credentials of its cloud.
+        </p>
+      </Show>
+    </Show>
+  );
+
+  /**
+   * Files tool by tool, each with its changes on rows of their own, and the checks of the tool with
+   * them. A tool with checks and no file on show is listed for its checks.
+   */
+  const ToolList = (list: { files: (InfraFile | InfraWhole)[]; none: string }) => {
+    const parts = createMemo(() => {
+      const grouped = byTool(list.files);
+      const listed = new Set(grouped.map((group) => group.tool));
+      const more = TOOLS.filter((tool) => !listed.has(tool) && (checkIds()[tool] ?? []).length > 0).map((tool) => ({
+        tool,
+        files: [] as (InfraFile | InfraWhole)[],
+      }));
+      const order = (tool: InfraTool) => TOOLS.indexOf(tool);
+      return [...grouped, ...more].sort((a, b) => order(a.tool) - order(b.tool));
+    });
+    return (
+      <For each={parts()}>
+        {(group) => (
+          <section class="infra-tool" aria-label={toolWord[group.tool]}>
+            <h3 class="infra-tool-name">{toolWord[group.tool]}</h3>
+            <Checks tool={group.tool} />
+            <Show when={group.files.length === 0}>
+              <p class="fine">
+                {showsAll() ? 'The project has no file of it.' : 'This task touched none of its files.'}
+              </p>
+            </Show>
             <For each={group.files}>
               {(one) => (
-                <li>
+                <div class="infra-file">
                   <div class="db-file">
                     <span class="mono">{one.path}</span>
                     <Show when={one.change}>
@@ -277,32 +351,42 @@ export function InfraView(props: { taskId: string }): JSX.Element {
                       )}
                     </Show>
                   </div>
-                  <ul class="db-steps">
-                    <For each={one.steps}>
-                      {(step) => (
-                        <li classList={{ danger: step.danger !== null }}>
-                          <Show when={step.field}>
-                            <span class="tag infra-field">{step.field}</span>{' '}
-                          </Show>
-                          <Marked text={step.text} />
-                          <Show when={step.danger}>
-                            <span class="fine"> {step.danger}</span>
-                          </Show>
-                        </li>
-                      )}
-                    </For>
-                  </ul>
+                  <Show when={one.steps.length > 0}>
+                    <ul class="db-steps infra-steps">
+                      <For each={one.steps}>
+                        {(step) => (
+                          <li classList={{ danger: step.danger !== null }}>
+                            <span
+                              class="infra-mark"
+                              data-mark={stepMark(step, showsAll()).sign}
+                              role="img"
+                              aria-label={stepMark(step, showsAll()).label}
+                            />
+                            <span class="infra-step">
+                              <Show when={step.field}>
+                                <span class="tag infra-field">{step.field}</span>{' '}
+                              </Show>
+                              <Marked text={step.text} />
+                            </span>
+                            <Show when={step.danger}>
+                              <span class="infra-why">{step.danger}</span>
+                            </Show>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </Show>
                   <Show when={one.steps.length === 0 && one.change !== 'deleted'}>
                     <p class="fine">{list.none}</p>
                   </Show>
-                </li>
+                </div>
               )}
             </For>
-          </ul>
-        </section>
-      )}
-    </For>
-  );
+          </section>
+        )}
+      </For>
+    );
+  };
 
   /** What is on show, as it goes to the agent. `null` while there is nothing to hand over. */
   const forAgent = () => {
@@ -336,40 +420,42 @@ export function InfraView(props: { taskId: string }): JSX.Element {
               </div>
             }
           >
-            <div class="db-body">
-              <section
-                class="db-part"
-                aria-label={
-                  showsAll() ? 'The infrastructure of this project' : 'What this task changes in the infrastructure'
-                }
-              >
-                <div class="db-head">
-                  <h2 class="api-title">
-                    Infrastructure
-                    <span class="fine">
-                      {' '}
-                      {showsAll()
-                        ? `${fileCount(now().tools)} ${fileCount(now().tools) === 1 ? 'file' : 'files'}`
-                        : changeWords(files())}
-                    </span>
+            <section
+              class="infra-part"
+              aria-label={
+                showsAll() ? 'The infrastructure of this project' : 'What this task changes in the infrastructure'
+              }
+            >
+              <div class="infra-head">
+                <div class="infra-says">
+                  <h2 class="infra-title">
+                    <Show
+                      when={showsAll()}
+                      fallback={touchedWords(files()) ?? 'This task has touched none of the infrastructure'}
+                    >
+                      {fileCount(now().tools)} {fileCount(now().tools) === 1 ? 'file' : 'files'} of infrastructure
+                    </Show>
+                    <Show when={dangers(onShow()) > 0}>
+                      <span class="infra-twice">
+                        <span class="infra-dot" aria-hidden="true">
+                          {' '}
+                          ·{' '}
+                        </span>
+                        {dangers(onShow())} to look at twice
+                      </span>
+                    </Show>
                   </h2>
-                  <Show when={dangers(onShow()) > 0}>
-                    <span class="tag" data-tone="failed">
-                      {dangers(onShow())} to look at twice
-                    </span>
-                  </Show>
-                  <span class="grow" />
-                  <Show when={forAgent()}>
-                    {(made) => (
-                      <>
-                        <Show when={handed() === made().title}>
-                          <span class="fine">It goes along with your next message.</span>
-                        </Show>
-                        <button type="button" class="btn small" onClick={() => show(made())}>
-                          Show it to the agent
-                        </button>
-                      </>
-                    )}
+                  <p class="fine">
+                    <Show
+                      when={showsAll()}
+                      fallback="Read from the files as they were where the branch left its base, and as they are now."
+                    >
+                      Every file is read as it stands in the folder of the task.
+                    </Show>{' '}
+                    Nothing was run for it, and nothing here is ever applied.
+                  </p>
+                  <Show when={now().note}>
+                    <p class="fine">{now().note}</p>
                   </Show>
                 </div>
                 <div class="switcher infra-scope" role="group" aria-label="Which infrastructure to show">
@@ -390,28 +476,28 @@ export function InfraView(props: { taskId: string }): JSX.Element {
                     All <span class="count">{fileCount(now().tools)}</span>
                   </button>
                 </div>
-                <p class="fine">
-                  <Show when={now().tools.length > 0} fallback="The project has no infrastructure files left.">
-                    The project has {hasWords(now().tools)}.
-                  </Show>{' '}
-                  <Show
-                    when={showsAll()}
-                    fallback="What the task changed since its branch left the base is read from the files; nothing is run for it."
-                  >
-                    Every file is read as it stands in the folder of the task; nothing is run for it.
-                  </Show>
-                </p>
-                <Show when={now().note}>
-                  <p class="fine">{now().note}</p>
+                <Show when={forAgent()}>
+                  {(made) => (
+                    <>
+                      <Show when={handed() === made().title}>
+                        <span class="fine">It goes along with your next message.</span>
+                      </Show>
+                      <button type="button" class="btn small" onClick={() => show(made())}>
+                        Show it to the agent
+                      </button>
+                    </>
+                  )}
                 </Show>
+              </div>
+              <div class="infra-main">
                 <Show
                   when={showsAll()}
-                  fallback={<FileList files={files()} none="Nothing in it could be read as a change." />}
+                  fallback={<ToolList files={files()} none="Nothing in it could be read as a change." />}
                 >
                   <Show when={whole()} fallback={<p class="fine">Reading every file</p>}>
                     {(all) => (
                       <>
-                        <FileList files={all().files} none="Nothing in it could be read." />
+                        <ToolList files={all().files} none="Nothing in it could be read." />
                         <Show when={all().more > 0}>
                           <p class="fine">
                             {all().more} more {all().more === 1 ? 'file is' : 'files are'} not read here.
@@ -421,20 +507,26 @@ export function InfraView(props: { taskId: string }): JSX.Element {
                     )}
                   </Show>
                 </Show>
-              </section>
-              <Show when={checks().length > 0}>
-                <section class="db-part" aria-label="Checks of the infrastructure">
-                  <h2 class="api-title">Checks</h2>
-                  <p class="fine">
-                    Each one runs when you press it, in a terminal of this task, and nothing is ever applied. A plan is
-                    asked not to lock or refresh the state; a provider may still want the credentials of its cloud.
-                  </p>
-                  <ul class="db-migrations">
-                    <For each={checkIds()}>{(id) => <Check id={id} />}</For>
-                  </ul>
-                </section>
-              </Show>
-            </div>
+              </div>
+              <div class="infra-foot fine">
+                <span>
+                  <Show when={now().tools.length > 0} fallback="The project has no infrastructure files left.">
+                    The project has {hasWords(now().tools)}.
+                  </Show>
+                </span>
+                <Show when={!showsAll() && untouchedCount(now().tools, files()) > 0}>
+                  <span>
+                    {untouchedCount(now().tools, files())} not touched: All shows{' '}
+                    {untouchedCount(now().tools, files()) === 1 ? 'it' : 'them'}.
+                  </span>
+                </Show>
+                <Show when={absentWords(now().tools)}>{(absent) => <span>{absent()}.</span>}</Show>
+                <span class="grow" />
+                <Show when={checks().length > 0}>
+                  <span>Checks run only when you press them, in a terminal of this task.</span>
+                </Show>
+              </div>
+            </section>
           </Show>
         )}
       </Show>

@@ -2,10 +2,19 @@ import { describe, expect, it } from 'vitest';
 import {
   argsHint,
   argsProblem,
+  brokerOf,
+  byKind,
   HERE_WORDS,
   matchingJobs,
+  needsArgs,
+  printedLines,
+  queueTrouble,
+  rowWords,
   runForAgent,
   runWords,
+  takesWords,
+  tookWords,
+  useWords,
   workerOf,
   workerWords,
   type Job,
@@ -109,9 +118,10 @@ describe('the worker and the list', () => {
   it('says who will do a queued job', () => {
     expect(workerWords(null)).toMatch(/^No worker is among what this task runs/);
     expect(workerWords({ name: 'worker', state: 'running' })).toBe(
-      'The worker worker is running: what the job prints there is in Run.',
+      'The worker is running: what the job prints there is in Run.',
     );
     expect(workerWords({ name: 'worker', state: 'exited' })).toMatch(/is not running\. Start it in Run/);
+    expect(workerWords({ name: 'celery', state: 'exited' })).toMatch(/^The worker celery is not running\./);
   });
 
   it('finds jobs by every word typed', () => {
@@ -127,5 +137,93 @@ describe('the worker and the list', () => {
     expect(matchingJobs(all, '')).toHaveLength(2);
     expect(matchingJobs(all, 'django expire').map((one) => one.name)).toEqual(['expire_carts']);
     expect(matchingJobs(all, 'celery receipt').map((one) => one.name)).toEqual(['shop.tasks.send_receipt']);
+  });
+});
+
+describe('the list of jobs', () => {
+  it('is in parts of one kind each, in the order their first job stands', () => {
+    const jobs = [
+      job({ id: 'script:seed', kind: 'script', name: 'seed' }),
+      job(),
+      job({ id: 'script:job:prices', kind: 'script', name: 'job:prices' }),
+    ];
+    expect(byKind(jobs).map((part) => [part.kind, part.jobs.map((one) => one.name)])).toEqual([
+      ['script', ['seed', 'job:prices']],
+      ['celery', ['shop.tasks.send_receipt']],
+    ]);
+    expect(byKind([])).toEqual([]);
+  });
+
+  it('says under each name what it takes, short', () => {
+    expect(takesWords(job())).toBe('(order_id, copy_to=None, **options)');
+    expect(takesWords(job({ takes: [] }))).toBe('()');
+    expect(takesWords(job({ kind: 'django', takes: ['--since', '--dry-run'] }))).toBe('--since --dry-run');
+    expect(takesWords(job({ kind: 'script', takes: [], file: 'package.json' }))).toBe('package.json');
+    expect(takesWords(job({ kind: 'django', takes: [] }))).toBe('');
+  });
+
+  it('says how the last run of each went, with how long it took', () => {
+    expect(rowWords(null)).toEqual({ text: 'Not run yet', tone: 'none' });
+    expect(rowWords(run({ exit: null, output: null }))).toEqual({ text: 'Not run yet', tone: 'none' });
+    expect(rowWords(run({ tookMs: 48_200 }))).toEqual({ text: 'Ended well · 48.2 s', tone: 'good' });
+    expect(rowWords(run({ exit: 3, tookMs: 120 }))).toEqual({ text: 'Ended with code 3 · 120 ms', tone: 'bad' });
+    expect(rowWords(run({ running: true, exit: null, startedAt: 1 }))).toEqual({ text: 'Running', tone: 'plain' });
+    expect(rowWords(run({ stopped: true, exit: null, tookMs: 5 }))).toEqual({ text: 'Stopped', tone: 'plain' });
+    expect(tookWords(125_000)).toBe('2 min 5 s');
+  });
+});
+
+describe('a job started from its row', () => {
+  it('needs its form first when it takes something without a default', () => {
+    expect(needsArgs(job())).toBe(true);
+    expect(needsArgs(job({ takes: ['copy_to=None', '*args', '**options'] }))).toBe(false);
+    expect(needsArgs(job({ takes: [] }))).toBe(false);
+    expect(needsArgs(job({ kind: 'django', takes: ['--older-than', '--dry-run'] }))).toBe(false);
+    expect(needsArgs(job({ kind: 'django', takes: ['days'] }))).toBe(true);
+    expect(needsArgs(job({ kind: 'artisan', takes: ['user', '--force'] }))).toBe(true);
+    expect(needsArgs(job({ kind: 'artisan', takes: ['user?', '--force'] }))).toBe(false);
+    expect(needsArgs(job({ kind: 'sidekiq', takes: ['copy_to=nil', '&block'] }))).toBe(false);
+    expect(needsArgs(job({ kind: 'script', takes: ['anything'] }))).toBe(false);
+  });
+
+  it('runs again as it ran last time, and says so on its button', () => {
+    expect(useWords(job(), null)).toBe('It takes arguments: its form opens to fill them in');
+    expect(useWords(job({ takes: [] }), null)).toBe('Runs it with no arguments');
+    expect(useWords(job(), { args: '[42]', kwargs: '{}', here: false })).toBe(
+      'Runs it again as last time: [42], through the queue',
+    );
+    expect(useWords(job(), { args: '[42]', kwargs: '{"copy_to": "a@b.c"}', here: true })).toBe(
+      'Runs it again as last time: [42] {"copy_to": "a@b.c"}, here, past the queue',
+    );
+    expect(useWords(job({ kind: 'script', takes: [] }), { args: '', kwargs: '', here: false })).toBe(
+      'Runs it again as last time: no arguments',
+    );
+  });
+});
+
+describe('what a job printed', () => {
+  it('is read line by line, with its warnings and errors marked and counted', () => {
+    const read = printedLines(
+      '14:05:02  INFO  start\r\n14:05:49  WARN  3 orders have no items\nWARNING: old\nERROR boom\nTraceback (most recent call last):\nwarned in lower case\nno ERRORS here',
+    );
+    expect(read.lines.map((line) => line.mark)).toEqual([null, 'warn', 'warn', 'bad', 'bad', null, null]);
+    expect(read.lines[0].text).toBe('14:05:02  INFO  start');
+    expect([read.warnings, read.errors]).toEqual([2, 2]);
+  });
+});
+
+describe('the queue', () => {
+  const service = (name: string, state: string, runs = '') => ({ name, state, runs });
+
+  it('finds the broker among what the task runs, a running one first', () => {
+    expect(brokerOf([service('db', 'running'), service('cache', 'stopped', 'redis-server')])?.name).toBe('cache');
+    expect(brokerOf([service('rabbitmq', 'stopped'), service('redis', 'running')])?.name).toBe('redis');
+    expect(brokerOf([service('db', 'running'), service('web', 'running', 'npm run dev')])).toBeNull();
+  });
+
+  it('says what stops a job from being sent', () => {
+    expect(queueTrouble(service('redis', 'stopped'))).toBe('redis is not running, so the job cannot be sent.');
+    expect(queueTrouble(service('redis', 'running'))).toBeNull();
+    expect(queueTrouble(null)).toBeNull();
   });
 });

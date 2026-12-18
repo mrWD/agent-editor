@@ -591,7 +591,7 @@ export function SentryIssues(props: {
                                     aria-label={`Start a task for ${issue.key} in the editor`}
                                     onClick={() => void start(project.id, issue)}
                                   >
-                                    {busy() === `start:${issue.id}` ? 'Starting' : 'Start in editor'}
+                                    {busy() === `start:${issue.id}` ? 'Starting' : 'Start'}
                                   </button>
                                 </>
                               }
@@ -608,7 +608,7 @@ export function SentryIssues(props: {
                                     href={taskHref(held().info.id)}
                                     title="Open its task in the editor: the agent, the code, the changes and the preview"
                                   >
-                                    Open in editor
+                                    Open task
                                   </a>
                                 </>
                               )}

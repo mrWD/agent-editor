@@ -55,22 +55,32 @@ export function foldersOf<T>(tree: readonly ChangedNode<T>[]): string[] {
   return tree.flatMap((node) => (node.kind === 'folder' ? [node.path, ...foldersOf(node.children)] : []));
 }
 
+/** How many files a folder holds, in it and in the folders under it. A file counts as one. */
+export function filesUnder<T>(node: ChangedNode<T>): number {
+  return node.kind === 'file' ? 1 : node.children.reduce((sum, child) => sum + filesUnder(child), 0);
+}
+
 const KEY = 'ae.changed.as';
+/** Where the choice is kept for what the commits that are not pushed change, in the Changes view. */
+export const COMMITTED_AS_KEY = 'ae.committed.as';
 export type ChangedAs = 'list' | 'tree';
 
-/** How the changed files are shown, as the user chose last: one list, or a tree of folders. */
-export function keptChangedAs(): ChangedAs {
+/**
+ * How the changed files are shown, as the user chose last: one list, or a tree of folders. Each
+ * list that can be shown so keeps its own choice, under its own name.
+ */
+export function keptChangedAs(key = KEY): ChangedAs {
   try {
-    return localStorage.getItem(KEY) === 'tree' ? 'tree' : 'list';
+    return localStorage.getItem(key) === 'tree' ? 'tree' : 'list';
   } catch {
     return 'list';
   }
 }
 
-export function keepChangedAs(as: ChangedAs) {
+export function keepChangedAs(as: ChangedAs, key = KEY) {
   try {
-    if (as === 'list') localStorage.removeItem(KEY);
-    else localStorage.setItem(KEY, as);
+    if (as === 'list') localStorage.removeItem(key);
+    else localStorage.setItem(key, as);
   } catch {
     // Storage may be refused; the choice still holds while the window is open.
   }

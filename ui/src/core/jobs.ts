@@ -39,8 +39,29 @@ export type JobRun = {
   exit: number | null;
   /** The end of what it printed. */
   output: string | null;
+  /** When it was started, in milliseconds, as the core saw it. */
+  startedAt?: number | null;
+  /** How long it ran, once it has ended by itself. */
+  tookMs?: number | null;
   /** Set here, not by the core: the user stopped it, and this is what it had printed until then. */
   stopped?: boolean;
+};
+
+/** How every job of a task that runs or ran stands, by its id, each with the line it was started with. */
+export type JobRuns = { runs: Record<string, JobRun & { command?: string | null }> };
+
+/** The arguments a job was last started with, and which way. */
+export type JobUse = { args: string; kwargs: string; here: boolean };
+
+/** What the jobs of each kind are called together, over their part of the list. */
+export const kindsWord: Record<JobKind, string> = {
+  celery: 'Celery tasks',
+  dramatiq: 'Dramatiq actors',
+  django: 'Django commands',
+  artisan: 'Laravel commands',
+  sidekiq: 'Sidekiq workers',
+  activejob: 'Active Jobs',
+  script: 'Package scripts',
 };
 
 export const kindWord: Record<JobKind, string> = {
@@ -113,8 +134,99 @@ export function workerOf<T extends { name: string; runs: string; state: string }
 export function workerWords(worker: { name: string; state: string } | null): string {
   if (!worker)
     return 'No worker is among what this task runs. A job put on a queue waits until a worker of the project takes it.';
-  if (worker.state === 'running') return `The worker ${worker.name} is running: what the job prints there is in Run.`;
-  return `The worker ${worker.name} is not running. Start it in Run, or the job waits on the queue.`;
+  // A service called "worker" is not named twice: "The worker worker".
+  const who = /^workers?$/i.test(worker.name.trim()) ? 'The worker' : `The worker ${worker.name}`;
+  if (worker.state === 'running') return `${who} is running: what the job prints there is in Run.`;
+  return `${who} is not running. Start it in Run, or the job waits on the queue.`;
+}
+
+/**
+ * Whether a job cannot be started without something it takes: a parameter of a function with no
+ * default, an argument of a Laravel command without one. Options of a command, and a list of the rest
+ * (`*args`, `&block`), may always be left out.
+ */
+export function needsArgs(job: Pick<Job, 'kind' | 'takes'>): boolean {
+  if (job.kind === 'script') return false;
+  return job.takes.some((one) => {
+    const name = one.trim();
+    if (name === '' || name.includes('=') || /^[*&-]/.test(name)) return false;
+    // `{user?}` and `{user=me}` of Laravel may be left out; Django's are given as written, `--days` or `days`.
+    return !name.endsWith('?');
+  });
+}
+
+/** The jobs in parts of one kind each, in the order their first job stands in the list. */
+export function byKind(jobs: Job[]): { kind: JobKind; jobs: Job[] }[] {
+  const parts: { kind: JobKind; jobs: Job[] }[] = [];
+  for (const one of jobs) {
+    const part = parts.find((each) => each.kind === one.kind);
+    if (part) part.jobs.push(one);
+    else parts.push({ kind: one.kind, jobs: [one] });
+  }
+  return parts;
+}
+
+/** What a job takes, short, under its name in the list: `(order_id, copy_to=None)`, `--days`, `package.json`. */
+export function takesWords(job: Pick<Job, 'kind' | 'takes' | 'file'>): string {
+  if (isQueued(job.kind)) return `(${job.takes.join(', ')})`;
+  if (job.takes.length > 0) return job.takes.join(' ');
+  return job.kind === 'script' ? job.file : '';
+}
+
+/** "820 ms", "6.4 s", "2 min 5 s". */
+export function tookWords(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  return `${Math.floor(ms / 60_000)} min ${Math.floor((ms % 60_000) / 1000)} s`;
+}
+
+/** How the last run of a job stands, short, for its row in the list. */
+export function rowWords(run: JobRun | null | undefined): { text: string; tone: 'good' | 'bad' | 'plain' | 'none' } {
+  const words = runWords(run ?? null);
+  if (!run || !words) return { text: 'Not run yet', tone: 'none' };
+  const took = !run.running && !run.stopped && typeof run.tookMs === 'number' ? ` · ${tookWords(run.tookMs)}` : '';
+  return { text: `${words.text}${took}`, tone: words.tone };
+}
+
+/** One line of what a job printed, with what it says marked: a warning, an error, or nothing. */
+export type PrintedLine = { text: string; mark: 'warn' | 'bad' | null };
+
+const WARNS = /\bWARN(ING)?\b/;
+const ERRORS = /\b(ERROR|CRITICAL|FATAL)\b|^Traceback \(most recent call last\)/;
+
+/** What a job printed, line by line, with the lines that say WARNING or ERROR marked, and how many of each. */
+export function printedLines(output: string): { lines: PrintedLine[]; warnings: number; errors: number } {
+  const lines = output.split('\n').map((text): PrintedLine => {
+    const plain = text.replace(/\r$/, '');
+    return { text: plain, mark: ERRORS.test(plain) ? 'bad' : WARNS.test(plain) ? 'warn' : null };
+  });
+  return {
+    lines,
+    warnings: lines.filter((line) => line.mark === 'warn').length,
+    errors: lines.filter((line) => line.mark === 'bad').length,
+  };
+}
+
+/** A service of the task that carries the queue: a broker such as Redis or RabbitMQ. */
+export function brokerOf<T extends { name: string; runs: string; state: string }>(services: T[]): T | null {
+  const carries = (service: T) =>
+    /redis|valkey|rabbit|amqp|kafka|nats|activemq/i.test(`${service.name} ${service.runs}`);
+  const brokers = services.filter(carries);
+  return brokers.find((service) => service.state === 'running') ?? brokers[0] ?? null;
+}
+
+/** What stands in the way of a job sent to the queue now, in a sentence, or `null` when nothing known does. */
+export function queueTrouble(broker: { name: string; state: string } | null): string | null {
+  if (broker && broker.state !== 'running') return `${broker.name} is not running, so the job cannot be sent.`;
+  return null;
+}
+
+/** The arguments in a few words, for the title of a button that runs a job again with them. */
+export function useWords(job: Pick<Job, 'kind' | 'takes'>, use: JobUse | null): string {
+  if (!use) return needsArgs(job) ? 'It takes arguments: its form opens to fill them in' : 'Runs it with no arguments';
+  const given = [use.args.trim(), use.kwargs.trim() === '{}' ? '' : use.kwargs.trim()].filter(Boolean).join(' ');
+  const how = isQueued(job.kind) ? (use.here ? ', here, past the queue' : ', through the queue') : '';
+  return `Runs it again as last time: ${given || 'no arguments'}${how}`;
 }
 
 /** The jobs that match what was typed into the filter. */
