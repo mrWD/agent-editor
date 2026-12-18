@@ -201,9 +201,9 @@ export async function startSlowSite(wait: number): Promise<OtherSite> {
 export class SiteChecks {
   constructor(readonly app: App) {}
 
-  /** The rows "Indexing" and "AI search", under the lines of "Done when". */
+  /** The rows "Indexing" and "AI search", under the lines of "Done when": they count for nothing by themselves. */
   get group(): Locator {
-    return this.app.page.getByRole('group', { name: 'The site this task serves' });
+    return this.app.page.getByRole('region', { name: 'Not counted · looked at when you ask' });
   }
 
   row(name: 'Indexing' | 'AI search'): Locator {

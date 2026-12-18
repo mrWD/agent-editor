@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test, unique, writeIn, type App, type Project } from './support/fixtures';
 
@@ -9,6 +9,12 @@ import { expect, test, unique, writeIn, type App, type Project } from './support
  */
 const BUILD = `import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+if (existsSync('fail.txt')) {
+  console.log("src/orders/OrderRow.tsx:42:26 - error TS2339: Property 'toFixed' does not exist on type 'string'.");
+  console.log('');
+  console.log('Found 1 error in src/orders/OrderRow.tsx:42');
+  process.exit(2);
+}
 const lines = Number(readFileSync('size.txt', 'utf8'));
 let script = '';
 for (let i = 0; i < lines; i += 1) script += 'export const n' + i + ' = "' + createHash('sha1').update(String(i)).digest('hex') + '";\\n';
@@ -80,7 +86,10 @@ test.describe('The size of a build and the speed of a benchmark, against the bas
     const row = (name: string) => table.getByRole('row', { name: new RegExp(`^${name}`) }).getByRole('cell');
     await expect(row('All of it')).toHaveText(['not built', /^\d+(\.\d)? KB$/, '']);
     await expect(build).toContainText(/The task: 3 files, [\d.]+ KB as they lie, built at \d\d:\d\d\./);
-    await expect(build.getByText('What the task printed')).toBeVisible();
+    // Each side says how it ended and what it weighs; what it printed is a press away.
+    await expect(build).toContainText(/On the taskEnded wellbuilt \d\d:\d\d · 3 files, [\d.]+ KB packed/);
+    await build.getByRole('button', { name: 'Show what it printed' }).click();
+    await expect(build.getByLabel('What the task printed: the build')).toContainText('built 300 lines');
     await expect(build).toContainText('writes dist');
 
     // The base is built in a copy of the project as it was where the branch left it, outside the project.
@@ -125,10 +134,12 @@ test.describe('The size of a build and the speed of a benchmark, against the bas
       .getByRole('table')
       .getByRole('row', { name: /^BenchmarkParse/ })
       .getByRole('cell');
-    await expect(row).toHaveText(['', '700 ns', 'new']);
+    // The two sides as bars, each row to its own scale, and the change in large.
+    await expect(row).toHaveText(['Basenot runTask700 ns', 'Newnot run on the base']);
     await bench.getByRole('button', { name: 'Run the base: npm run bench' }).click();
-    await expect(row).toHaveText(['1.00 µs', '700 ns', '30% less time']);
-    await expect(row.nth(2)).toHaveAttribute('data-tone', 'good');
+    await expect(row).toHaveText(['Base1.00 µsTask700 ns', '1.4× faster30% less time']);
+    await expect(row.nth(0).getByRole('img')).toHaveAccessibleName('Base 1.00 µs, task 700 ns');
+    await expect(row.nth(1)).toHaveAttribute('data-tone', 'good');
     await expect(bench).toContainText('less than a tenth of a difference is not called one');
 
     await bench.getByRole('button', { name: 'Show it to the agent' }).click();
@@ -147,8 +158,68 @@ test.describe('The size of a build and the speed of a benchmark, against the bas
         .getByRole('table')
         .getByRole('row', { name: /^parse/ })
         .getByRole('cell'),
-    ).toHaveText(['', '400 a second', 'new']);
+    ).toHaveText(['Basenot runTask400 a second', 'Newnot run on the base']);
     await expect(second).toContainText('Ended with code 2');
+  });
+
+  test('PF-07 a build that fails and a benchmark that got slower are said first, each with its way out', async ({
+    app,
+    project,
+  }) => {
+    const shop = await shopThatBuilds(project);
+    const { view } = await openPerf(app, shop, (folder) => {
+      // On the task the build fails, naming a file of it; and the benchmark takes half as long again.
+      writeIn(folder, 'fail.txt', 'yes\n');
+      mkdirSync(path.join(folder, 'src/orders'), { recursive: true });
+      writeIn(folder, 'src/orders/OrderRow.tsx', 'export const total = order.total.toFixed(2);\n'.repeat(50));
+      writeIn(folder, 'speed.txt', '1500\n');
+    });
+    const build = view.getByRole('region', { name: 'The size of the build' });
+    await build.getByRole('button', { name: 'Build the task: the build' }).click();
+    await expect(build).toContainText('Ended with code 2');
+    await expect(build).toContainText(/The last \d+ lines it printed/);
+    await expect(build.getByLabel('What the task printed: the build')).toContainText(
+      "Property 'toFixed' does not exist on type 'string'.",
+    );
+    await build.getByRole('button', { name: 'Build the base: the build' }).click();
+    await expect(build).toContainText('On the baseEnded well');
+
+    const bench = view.getByRole('region', { name: 'The benchmark npm run bench' });
+    await bench.getByRole('button', { name: 'Run the task: npm run bench' }).click();
+    await expect(bench.getByRole('table')).toContainText('1.50 µs');
+    await bench.getByRole('button', { name: 'Run the base: npm run bench' }).click();
+    const change = bench
+      .getByRole('row', { name: /^BenchmarkParse/ })
+      .getByRole('cell')
+      .nth(1);
+    await expect(change).toHaveText('1.5× slower50% more timeAsk agent to look');
+    await expect(change).toHaveAttribute('data-tone', 'bad');
+    // What is wrong, in one sentence over the view.
+    await expect(view.locator('.perf-trouble')).toHaveText(
+      '!The build fails on the task and BenchmarkParse takes 50% more time than on the base.',
+    );
+
+    // The slower one goes to the agent with the next message; the box is ready for what to ask.
+    await change.getByRole('button', { name: 'Ask agent to look' }).click();
+    await expect(app.messageBox).toBeFocused();
+    await expect(
+      app.conversation.getByRole('region', { name: 'From the preview: the benchmark npm run bench' }),
+    ).toContainText('- BenchmarkParse: 1.00 µs before, 1.50 µs now (50% more time)');
+
+    // The place the build names opens at its line.
+    await build.getByRole('button', { name: 'src/orders/OrderRow.tsx:42:26' }).click();
+    await expect(app.tab('OrderRow.tsx')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByText('Line 42, column 26')).toBeVisible();
+
+    // The build that fails goes to the agent of the task with what it printed.
+    await app.showView('Preview');
+    await kinds(app).getByRole('button', { name: 'Perf', exact: true }).click();
+    await build.getByRole('button', { name: 'Ask agent to fix' }).click();
+    await expect(build.getByRole('status')).toContainText('Asked. What it printed went along');
+    await expect(app.messages.last()).toContainText(
+      'The build (`npm run build`) fails in the folder of this task: it ended with code 2.',
+    );
+    await expect(app.messages.last()).toContainText('Found 1 error in src/orders/OrderRow.tsx:42');
   });
 
   test('PF-05 a project that builds nothing and measures nothing is not offered the view', async ({ app, project }) => {

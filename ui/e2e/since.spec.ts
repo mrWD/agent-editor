@@ -79,7 +79,7 @@ test.describe('Coming back to a task', () => {
     await app.goHome();
     await expect.poll(() => core.request('tasks.since', { taskId })).not.toBeNull();
     await app.openTask(taskId);
-    await expect(app.messages).toHaveCount(2);
+    await expect(app.asked).toHaveCount(2);
     await expect(card).toBeHidden();
 
     // Something happens while the user is away: the reminder is there, and "Hide" takes it away.
@@ -94,7 +94,7 @@ test.describe('Coming back to a task', () => {
     // A glance at Home and back does not bring the same reminder up again.
     await app.goHome();
     await app.openTask(taskId);
-    await expect(app.messages).toHaveCount(3);
+    await expect(app.asked).toHaveCount(3);
     await app.page.waitForTimeout(700);
     await expect(card).toBeHidden();
 

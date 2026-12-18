@@ -127,9 +127,37 @@ export class App {
     return this.conversation.getByRole('article').getByRole('paragraph');
   }
 
-  /** What the user said, one entry per message. */
+  /** What the user said, one entry per message. A turn that was answered since is one line, without its message. */
   get messages(): Locator {
     return this.conversation.locator('.bubble');
+  }
+
+  /** What the user said, one row per message: the message of the latest turn, and the one line of each earlier turn. */
+  get asked(): Locator {
+    return this.conversation.locator('.feed > .turn, .feed > .asked:not(.said-now)');
+  }
+
+  /** A turn that was answered since, folded into one line, by what was asked in it. */
+  turn(asked: string | RegExp): Locator {
+    return this.conversation.locator('.feed > .turn', { has: this.page.locator('.turn-asked', { hasText: asked }) });
+  }
+
+  /**
+   * Opens "More" in the head of the conversation, which holds Look back, All steps, solo or a team, and
+   * the agent's other settings. It stays open until pressed again, or until something else is pressed.
+   */
+  async more() {
+    // Found by the pane, not by the agent's name: "More" is the same whoever has the task.
+    const more = this.page.locator('aside.agent-pane').getByRole('button', { name: 'More', exact: true });
+    if ((await more.getAttribute('aria-expanded')) !== 'true') await more.click();
+    await expect(this.page.getByRole('region', { name: 'More of this conversation' })).toBeVisible();
+  }
+
+  /** Closes "More" again, so it lies over nothing in the conversation. */
+  async closeMore() {
+    const more = this.page.locator('aside.agent-pane').getByRole('button', { name: 'More', exact: true });
+    if ((await more.getAttribute('aria-expanded')) === 'true') await more.click();
+    await expect(this.page.getByRole('region', { name: 'More of this conversation' })).toBeHidden();
   }
 
   /**
@@ -137,9 +165,23 @@ export class App {
    * The choice is kept in the browser, so it holds for whatever conversation is shown next too.
    */
   async allSteps() {
+    await this.more();
     const all = this.page.getByRole('button', { name: 'All steps', exact: true });
-    if ((await all.getAttribute('aria-pressed')) !== 'true') await all.click();
+    // A choice closes "More"; opened again, it says the choice is on.
+    if ((await all.getAttribute('aria-pressed')) !== 'true') {
+      await all.click();
+      await this.more();
+    }
     await expect(all).toHaveAttribute('aria-pressed', 'true');
+    await this.closeMore();
+  }
+
+  /** Presses one of the choices in "More": Look back, All steps, Solo or Team. It closes "More". */
+  async inMore(name: string) {
+    await this.more();
+    const more = this.page.getByRole('region', { name: 'More of this conversation' });
+    await more.getByRole('button', { name, exact: true }).click();
+    await expect(more).toBeHidden();
   }
 
   /** A run of work folded into one line, by a part of what the line says. */
@@ -167,12 +209,23 @@ export class App {
     await expect(this.conversation.getByText(`${AGENT} finished this turn.`)).toBeVisible();
   }
 
+  /** What the agent said after the user's latest message: the answers of the latest turn. */
+  get latestAnswers(): Locator {
+    const has = (name: string) => `contains(concat(" ", normalize-space(@class), " "), " ${name} ")`;
+    return this.conversation.locator(
+      `xpath=.//*[${has('feed')}]/*[${has('asked')} and not(${has('said-now')})][last()]/following-sibling::article`,
+    );
+  }
+
   /** Sends a message that asks for no edit and waits for the whole answer. */
   async say(text: string) {
-    const before = await this.answers.count();
+    const before = await this.asked.count();
     await this.messageBox.fill(text);
     await this.sendButton.click();
-    await expect(this.answers).toHaveCount(before + 1);
+    // Once the core says the message it is one more; the turn is over once an answer stands under it
+    // and it is the user's turn again.
+    await expect(this.asked).toHaveCount(before + 1);
+    await expect(this.latestAnswers).not.toHaveCount(0);
     await this.turnEnds();
   }
 
@@ -260,8 +313,8 @@ export class App {
   }
 
   async openBottom(tab: 'Terminal' | 'Run' | 'Tests' | 'Problems') {
-    // A tab may carry a count after its name: "Run 1 of 2", "Tests 1", "Problems 3".
-    const button = this.bottom.getByRole('button', { name: new RegExp(`^${tab}( \\d|$)`) });
+    // A tab may say after its name how things stand: "Run 2 running", "Tests 1 failed", "Tests running", "Problems 3".
+    const button = this.bottom.getByRole('button', { name: new RegExp(`^${tab}( \\d| running|$)`) });
     if ((await button.getAttribute('aria-pressed')) !== 'true') await button.click();
     await expect(button).toHaveAttribute('aria-pressed', 'true');
   }
@@ -284,13 +337,13 @@ export class App {
     await this.page.keyboard.press('Enter');
   }
 
-  /** The table of what the project can run. */
+  /** The list of what the project can run. */
   get services(): Locator {
-    return this.bottom.getByRole('table', { name: 'Services of this task' });
+    return this.bottom.getByRole('list', { name: 'Services of this task' });
   }
 
   service(name: string): Locator {
-    return this.services.getByRole('row', { name: new RegExp(`^${escaped(name)} `) });
+    return this.services.getByRole('listitem', { name, exact: true });
   }
 
   // ----- the search over everything -----

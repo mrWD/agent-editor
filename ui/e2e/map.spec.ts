@@ -251,12 +251,13 @@ test.describe('Map: pictures of what a task changed', () => {
     await app.turnEnds();
 
     // "Explain this" is a plain message about the centre of the map. It asks for no change.
-    const answers = await app.answers.count();
+    const asked = await app.asked.count();
     await app.page.getByRole('button', { name: `Ask ${AGENT} to explain this` }).click();
     await expect(app.messages.last()).toHaveText(
       `Map, \`loginLimiter\` in \`${DEMO_FILE}\`\n\nExplain what changed here.`,
     );
-    await expect(app.answers).toHaveCount(answers + 1);
+    await expect(app.asked).toHaveCount(asked + 1);
+    await expect(app.latestAnswers).toHaveCount(1);
     await app.turnEnds();
     await expect(app.answers.last()).toHaveText(PLAIN_ANSWER);
     await expect(app.question).toBeHidden();

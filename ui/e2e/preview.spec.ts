@@ -1503,7 +1503,7 @@ test.describe('Where the branch is deployed', () => {
     mkdirSync(path.join(folder, 'emails'));
     writeIn(folder, 'emails/welcome.html', '<h1>Welcome</h1>\n');
     await expect(emails).toHaveCount(0);
-    await expect(app.page.getByRole('button', { name: /welcome\.html/ })).toBeVisible();
+    await expect(app.page.getByRole('button', { name: /^welcome\.html/ })).toBeVisible();
 
     // A kind that takes a command of the project's own asks for it right there, and is there once it is named.
     await more.click();

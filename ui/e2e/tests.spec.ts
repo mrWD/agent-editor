@@ -86,6 +86,12 @@ const marks = (app: App) => app.page.locator('.cm-test-mark');
 const labels = (app: App) => marks(app).evaluateAll((all) => all.map((one) => one.getAttribute('aria-label')));
 const testsTab = (app: App) => app.bottom.getByRole('group', { name: 'Tests' });
 const testRow = (app: App, name: string) => testsTab(app).locator('.test-row', { hasText: name });
+/** Unfolds the tests that did not fail: with a failure among them they are folded away under one line. */
+async function showOthers(app: App) {
+  const more = testsTab(app).getByRole('button', { name: /passed in \d+ files?/ });
+  if ((await more.getAttribute('aria-expanded')) !== 'true') await more.click();
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+}
 const treeRow = (app: App, path: string) => app.files.locator(`.tree-row[data-path="${path}"]`);
 const caretAt = (app: App, line: number) => app.page.getByText(`Line ${line}, column 1`, { exact: true });
 
@@ -130,7 +136,7 @@ test.describe('Tests run from the code', () => {
     );
 
     // The failing test is counted on the tab, is a problem, and marks its file and folder in the tree.
-    await expect(app.bottom.getByRole('button', { name: 'Tests 1', exact: true })).toBeVisible();
+    await expect(app.bottom.getByRole('button', { name: 'Tests 1 failed', exact: true })).toBeVisible();
     await expect(app.bottom.getByRole('button', { name: 'Problems 1', exact: true })).toBeVisible();
     await expect(treeRow(app, FILE)).toHaveAttribute('data-tests', 'failed');
     await expect(treeRow(app, 'tests')).toHaveAttribute('data-tests', 'failed');
@@ -144,7 +150,7 @@ test.describe('Tests run from the code', () => {
     await expect(marks(app)).toHaveCount(0);
   });
 
-  test('UT-03 UT-04 the Tests tab lists what was run, failed first, runs the file, the failed ones or all; failures are in Problems', async ({
+  test('UT-03 UT-04 BP-04 the Tests tab lists what was run, failed first, runs the file, the failed ones or all; failures are in Problems', async ({
     app,
     core,
     project,
@@ -155,18 +161,23 @@ test.describe('Tests run from the code', () => {
     await app.openFile(FILE);
     await app.openBottom('Tests');
     await expect(testsTab(app)).toContainText('No test was run yet.');
-    await expect(testsTab(app).getByRole('button', { name: 'Run the failed ones' })).toBeDisabled();
+    await expect(testsTab(app).getByRole('button', { name: 'Run failed again' })).toBeDisabled();
 
-    // The tests of the file in front.
+    // The tests of the file in front: the head says how many of them failed, by which runner, and when.
     await testsTab(app).getByRole('button', { name: 'Run the tests of test_demo.py' }).click();
-    await expect(testsTab(app).getByRole('status')).toContainText('1 failed, 2 passed');
-    await expect(testsTab(app).getByRole('status')).toContainText(/The last run took \d/);
+    await expect(testsTab(app).getByRole('status')).toContainText('1 of 3 failed');
+    await expect(testsTab(app).getByRole('status')).toContainText(/pytest · 2 passed · ran just now in \d/);
+    // The failed one first; the two that passed are folded under one line until it is pressed.
+    await expect(testsTab(app).getByRole('list', { name: 'Failed tests' }).locator('.test-row')).toHaveText([
+      /test_fails/,
+    ]);
+    await expect(testsTab(app).locator('.test-row')).toHaveCount(1);
+    await showOthers(app);
     await expect(testsTab(app).locator('.test-row')).toHaveText([/test_fails/, /test_demo/, /test_more/]);
     const failed = testRow(app, 'test_fails');
     await expect(failed).toContainText('failed: test_fails assert total == 4, "sums are off"');
     await expect(failed).toContainText(`${FILE}:10`);
-    await expect(failed).toContainText('pytest');
-    await expect(app.bottom.getByRole('button', { name: 'Tests 1', exact: true })).toHaveAttribute(
+    await expect(app.bottom.getByRole('button', { name: 'Tests 1 failed', exact: true })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
@@ -175,21 +186,27 @@ test.describe('Tests run from the code', () => {
       'test_fails failed: run it again',
       'test_more passed: run it again',
     ]);
+    // The failed one is picked by itself: what it printed is beside the list.
+    await expect(failed.getByRole('button', { name: 'failed: test_fails' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(testsTab(app).getByLabel('What test_fails printed')).toContainText(
+      'assert total == 4, "sums are off"',
+    );
     // What the runner printed is at hand.
     await testsTab(app).getByText('What the runner printed').click();
     await expect(testsTab(app).getByLabel('What the runner printed')).toContainText('1 failed, 2 passed in');
     await expect(testsTab(app).getByLabel('What the runner printed')).toContainText('-m pytest tests/test_demo.py');
 
-    // A press on a failed test opens its file at the line it failed at.
+    // "Open the test" opens the file of the picked test at the line it failed at.
     await app.openFile('app/calc.py');
-    await failed.click();
+    await failed.getByRole('button', { name: 'failed: test_fails' }).click();
+    await testsTab(app).getByRole('button', { name: 'Open the test' }).click();
     await expect(app.tab('test_demo.py')).toHaveAttribute('aria-selected', 'true');
     await expect(caretAt(app, 10)).toBeVisible();
 
     // The same failure is in Problems, named after the runner, and opens there too.
     await app.openFile('app/calc.py');
     await app.openBottom('Problems');
-    const problem = app.bottom.getByLabel('Problems').getByRole('button');
+    const problem = app.bottom.getByLabel('Problems').locator('.problem');
     await expect(problem).toHaveText(/test_fails: assert total == 4, "sums are off".*tests\/test_demo\.py:10.*pytest/);
     await problem.click();
     await expect(app.tab('test_demo.py')).toHaveAttribute('aria-selected', 'true');
@@ -203,27 +220,52 @@ test.describe('Tests run from the code', () => {
           return run.state === 'ended' && run.commands[0].includes(words);
         })
         .toBe(true);
-      await expect(testsTab(app).getByRole('button', { name: 'Run all tests' })).toBeEnabled();
+      await expect(testsTab(app).getByRole('button', { name: 'Run all', exact: true })).toBeEnabled();
     };
     await app.openBottom('Tests');
-    await testsTab(app).getByRole('button', { name: 'Run the failed ones' }).click();
+    await testsTab(app).getByRole('button', { name: 'Run failed again' }).click();
     await ranWith('-m pytest tests/test_demo.py::test_fails ');
-    await testsTab(app).getByRole('button', { name: 'Run all tests' }).click();
+    await testsTab(app).getByRole('button', { name: 'Run all', exact: true }).click();
     await ranWith('-m pytest --junitxml=');
-    await expect(testsTab(app).getByRole('status')).toContainText('1 failed, 2 passed');
+    await expect(testsTab(app).getByRole('status')).toContainText('1 of 3 failed');
     // One test again, from its row, without a mouse.
+    await showOthers(app);
     await testsTab(app).getByRole('button', { name: 'Run test_more', exact: true }).focus();
     await app.page.keyboard.press('Enter');
     await ranWith('::test_more ');
 
     // The tab in front and the verdicts are there again after the window is opened anew.
     await app.page.reload();
-    await expect(app.bottom.getByRole('button', { name: 'Tests 1', exact: true })).toHaveAttribute(
+    await expect(app.bottom.getByRole('button', { name: 'Tests 1 failed', exact: true })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
+    await showOthers(app);
     await expect(testsTab(app).locator('.test-row')).toHaveText([/test_fails/, /test_demo/, /test_more/]);
     await expect(mark(app, 'test_fails failed: run it again')).toBeVisible();
+  });
+
+  test('BP-05 the failed tests go to the agent with where they failed and what the runner printed about them', async ({
+    app,
+    project,
+  }) => {
+    const shop = await pythonProject(project);
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the tests'), folder: shop.dir });
+    await app.openFile(FILE);
+    await app.openBottom('Tests');
+    // Nothing failed yet: there is nothing to ask for.
+    const ask = testsTab(app).getByRole('button', { name: 'Ask Practice agent to fix' });
+    await expect(ask).toHaveCount(0);
+    await testsTab(app).getByRole('button', { name: 'Run the tests of test_demo.py' }).click();
+    await expect(testsTab(app).getByRole('status')).toContainText('1 of 3 failed');
+
+    await ask.click();
+    const said = app.messages.last();
+    await expect(said).toContainText('This test fails:');
+    await expect(said).toContainText(`- test_fails in ${FILE}:10 (pytest): assert total == 4, "sums are off"`);
+    await expect(said).toContainText('What pytest printed about test_fails:');
+    await expect(said).toContainText('Find why and fix it, then run the tests again and say what you changed.');
   });
 
   test('UT-05 a verdict from before a change says so and is not dropped; fixed and run again, the failure is gone from everywhere', async ({
@@ -246,14 +288,14 @@ test.describe('Tests run from the code', () => {
     await expect(mark(app, 'test_fails failed before the last change: run it again')).toBeVisible();
     await expect(mark(app, 'test_demo passed before the last change: run it again')).toBeVisible();
     await expect(mark(app, 'test_fails failed before the last change: run it again')).toHaveClass(/cm-test-stale/);
-    await expect(testRow(app, 'test_fails')).toContainText('pytest, before the last change');
+    await expect(testRow(app, 'test_fails')).toContainText(' · before the last change');
     await expect(testRow(app, 'test_fails')).toContainText('failed before the last change: test_fails');
     // The tree says both things of the file: what git says, and that a test of it failed.
     const row = treeRow(app, FILE);
     await expect(row).toHaveAttribute('data-git', 'modified');
     await expect(row.getByRole('img', { name: 'Changed since the last commit' })).toBeVisible();
     await expect(row.getByRole('img', { name: 'A test in this file failed before the last change' })).toBeVisible();
-    await expect(app.bottom.getByRole('button', { name: 'Tests 1', exact: true })).toBeVisible();
+    await expect(app.bottom.getByRole('button', { name: 'Tests 1 failed', exact: true })).toBeVisible();
     await expect(app.bottom.getByRole('button', { name: 'Problems 1', exact: true })).toBeVisible();
 
     // Run again from its mark, it passes: no count on the tab, no problem, no mark in the tree.
@@ -263,7 +305,7 @@ test.describe('Tests run from the code', () => {
     await expect(app.bottom.getByRole('button', { name: 'Problems', exact: true })).toBeVisible();
     await expect(row).not.toHaveAttribute('data-tests', /./);
     await expect(treeRow(app, 'tests')).not.toHaveAttribute('data-tests', /./);
-    await expect(testsTab(app).getByRole('button', { name: 'Run the failed ones' })).toBeDisabled();
+    await expect(testsTab(app).getByRole('button', { name: 'Run failed again' })).toBeDisabled();
     // The one that was not run again still says it is from before the change.
     await expect(mark(app, 'test_demo passed before the last change: run it again')).toBeVisible();
   });
@@ -332,9 +374,11 @@ test.describe('Tests run from the code', () => {
     await expect(mark(app, 'test_demo is running')).toBeVisible();
     expect(await labels(app)).toEqual(['test_demo is running', 'Run test_fails', 'Run test_more']);
     await expect(testsTab(app).getByRole('status')).toHaveText('Running');
+    // The tab says so too, whichever tab is in front.
+    await expect(app.bottom.getByRole('button', { name: 'Tests running', exact: true })).toBeVisible();
     await expect.poll(running).toBe(true);
     // While one run is under way another is not started.
-    await expect(testsTab(app).getByRole('button', { name: 'Run all tests' })).toBeDisabled();
+    await expect(testsTab(app).getByRole('button', { name: 'Run all', exact: true })).toBeDisabled();
     await mark(app, 'Run test_more').click();
     await expect(
       app.page.getByRole('alert').filter({ hasText: 'Tests of this task are running already.' }),
@@ -426,7 +470,7 @@ test.describe('Tests run from the code', () => {
     const failed = testRow(app, 'is off by one');
     await expect(failed).toContainText('sum > edge cases > is off by one AssertionError: expected 3 to be 4');
     await expect(failed).toContainText(`${JS_FILE}:14`);
-    await expect(failed).toContainText('vitest');
+    await expect(testsTab(app).getByRole('status')).toContainText('vitest');
     await expect(treeRow(app, JS_FILE).getByRole('img', { name: 'A test in this file is failing' })).toBeVisible();
 
     // One test by its whole name; then the file, which brings the one outside the group in.
@@ -434,7 +478,7 @@ test.describe('Tests run from the code', () => {
     await expect(mark(app, 'adds passed: run it again')).toBeVisible();
     expect((await core.request<Tests>('tests.state', { taskId })).run!.commands[0]).toContain("-t '^adds$' ");
     await testsTab(app).getByRole('button', { name: 'Run the tests of sum.test.ts' }).click();
-    await expect(testsTab(app).getByRole('status')).toContainText('1 failed, 2 passed');
+    await expect(testsTab(app).getByRole('status')).toContainText('1 of 3 failed');
   });
 
   test('UT-09 a project of Python without pyproject.toml has the check "Unit tests pass", run in its environment', async ({
@@ -452,7 +496,7 @@ test.describe('Tests run from the code', () => {
     await expect(app.page.locator('.check-command code')).toHaveText('pytest');
     await expect(app.page.getByText('from requirements.txt')).toBeVisible();
     // `pytest` is nowhere but in the environment of the project.
-    await app.page.locator('.diff-head').getByRole('button', { name: 'Run', exact: true }).click();
+    await app.page.locator('.checks-head').getByRole('button', { name: 'Run', exact: true }).click();
     await expect(row).toContainText('failed with code 1');
     await expect(app.page.getByLabel('Output of Unit tests pass')).toContainText('stand-in pytest in');
     await expect(app.page.getByLabel('Output of Unit tests pass')).toContainText('1 failed, 2 passed');
@@ -484,7 +528,7 @@ test.describe('Tests run from the code', () => {
       };
       expect.soft(await read(), 'Tests, before a run').toEqual([]);
       await testsTab(app).getByRole('button', { name: 'Run the tests of test_demo.py' }).click();
-      await expect(testsTab(app).getByRole('status')).toContainText('1 failed, 2 passed');
+      await expect(testsTab(app).getByRole('status')).toContainText('1 of 3 failed');
       await expect(treeRow(app, FILE)).toHaveAttribute('data-tests', 'failed');
       expect.soft(await read(), 'Tests, with a failed one').toEqual([]);
       // The marks in the code are in a column no key walks through: none of them takes the Tab key.

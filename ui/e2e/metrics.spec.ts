@@ -54,22 +54,31 @@ test.describe('The numbers and the tables a task changes, beside those of the ba
     await expect(files.nth(1)).toContainText('results/tuned.yamlwritten by this task');
     await expect(files.nth(2)).toContainText('results/baseline.yaml');
     await expect(files.nth(2)).toContainText('Its 2 numbers are the same as in the base.');
-    await expect(files.nth(2).getByRole('table')).toHaveCount(0);
+    await expect(files.nth(2).locator('.metrics-card')).toHaveCount(0);
 
-    const row = (name: string) =>
-      files
-        .nth(0)
-        .getByRole('row', { name: new RegExp(`^${name}`) })
-        .getByRole('cell');
-    await expect(row('eval\\.accuracy')).toHaveText(['0.9', '0.93', '+0.03 (+3.3%) better']);
-    await expect(row('eval\\.accuracy').nth(2)).toHaveAttribute('data-tone', 'better');
-    await expect(row('eval\\.loss')).toHaveText(['0.3', '0.35', '+0.05 (+17%) worse']);
-    await expect(row('eval\\.loss').nth(2)).toHaveAttribute('data-tone', 'worse');
+    // Each number is a card: which way it went in large, from what to what, the worse ones first.
+    const card = (name: string) => files.nth(0).getByRole('listitem', { name, exact: true });
+    await expect(files.nth(0).locator('.metrics-card .metrics-name')).toHaveText([
+      'eval.loss',
+      'eval.accuracy',
+      'rows',
+      'val.f1',
+    ]);
+    await expect(files.nth(0)).toContainText('4 numbers differ: 1 worse, 1 better, 1 changed, 1 on one side only');
+    await expect(card('eval.accuracy')).toHaveAttribute('data-verdict', 'better');
+    await expect(card('eval.accuracy').locator('.metrics-big')).toHaveText('+3.3%0.9 → 0.93');
+    await expect(card('eval.accuracy')).toContainText('Higher is better');
+    await expect(card('eval.loss')).toHaveAttribute('data-verdict', 'worse');
+    await expect(card('eval.loss').locator('.metrics-big')).toHaveText('+17%0.3 → 0.35');
+    await expect(card('eval.loss')).toContainText('Lower is better');
     // A name that does not say which way is good gets no verdict, and a new number has nothing to stand beside.
-    await expect(row('rows')).toHaveText(['100', '120', '+20 (+20%)']);
-    await expect(row('val\\.f1')).toHaveText(['', '0.6', '']);
+    await expect(card('rows').locator('.metrics-big')).toHaveText('+20%100 → 120');
+    await expect(card('rows')).toContainText('Its name does not say which way is good');
+    await expect(card('val.f1').locator('.metrics-big')).toHaveText('0.6new: not in the base');
     await expect(files.nth(0)).toContainText('1 more number is the same.');
-    await expect(files.nth(1).getByRole('row', { name: /^f1/ }).getByRole('cell')).toHaveText(['', '0.58', '']);
+    await expect(files.nth(1).getByRole('listitem', { name: 'f1' })).toContainText('0.58new: not in the base');
+    // What is wrong is said first, in one sentence.
+    await expect(view.locator('.metrics-trouble')).toHaveText('!eval.loss got 17% worse.1 thing to look at');
 
     // The view passes the rules people who use a screen reader depend on. (The markup is the same in every engine.)
     if (browserName === 'chromium') {
@@ -87,9 +96,16 @@ test.describe('The numbers and the tables a task changes, beside those of the ba
 
     await files.nth(0).getByRole('button', { name: 'Show it to the agent' }).click();
     await expect(files.nth(0)).toContainText('It goes along with your next message.');
-    const card = app.conversation.getByRole('region', { name: 'From the preview: the numbers in metrics.json' });
-    await expect(card).toContainText('- eval.accuracy: 0.9 before, 0.93 now (+0.03 (+3.3%), better)');
-    await expect(card).toContainText('judged by the name of a number alone');
+    const shown = app.conversation.getByRole('region', { name: 'From the preview: the numbers in metrics.json' });
+    await expect(shown).toContainText('- eval.accuracy: 0.9 before, 0.93 now (+0.03 (+3.3%), better)');
+    await expect(shown).toContainText('judged by the name of a number alone');
+
+    // The worse one has its ways out: the agent, with the file going along, and the file itself.
+    await card('eval.loss').getByRole('button', { name: 'Ask agent to look' }).click();
+    await expect(app.messageBox).toBeFocused();
+    await expect(app.conversation.getByRole('list', { name: 'Goes with your message' })).toContainText('metrics.json');
+    await card('eval.loss').getByRole('button', { name: 'Open the file' }).click();
+    await expect(app.tab('metrics.json')).toHaveAttribute('aria-selected', 'true');
   });
 
   test('MT-03 MT-04 a table the task changed is shown with its shape, what its columns hold on both sides, and its first rows', async ({
@@ -112,15 +128,20 @@ test.describe('The numbers and the tables a task changes, beside those of the ba
     await expect(table).toContainText('changed by this task');
     await expect(table).toContainText('3 rows, 3 columns in the base, 4 rows, 4 columns now');
 
-    const columns = table.getByRole('table', { name: /^What the columns/ });
-    const column = (name: string) => columns.getByRole('row', { name: new RegExp(`^${name}`) }).getByRole('cell');
-    await expect(column('score')).toHaveText(['0.4 to 0.9, mean 0.65, 1 empty', '0.6 to 0.9, mean 0.75']);
-    await expect(column('label')).toHaveText(['2 different values', '3 different values']);
-    await expect(column('model')).toHaveText(['', '1 value']);
-    await expect(columns.getByRole('row', { name: /^model/ })).toContainText('new');
+    await expect(table).toContainText('1 more row · 1 column new');
+
+    // Its rows, and each column that differs, as a card: what it holds now, and under it what it held.
+    const columns = table.getByRole('list', { name: /^What the columns/ });
+    const column = (name: string) => columns.getByRole('listitem', { name, exact: true });
+    await expect(column('Rows').locator('.metrics-big')).toHaveText('4+1 (+33%) from 3');
+    await expect(column('score')).toHaveText('scorenumbers0.6 to 0.9, mean 0.75Base: 0.4 to 0.9, mean 0.65, 1 empty');
+    await expect(column('label')).toHaveText('labeltext3 different valuesBase: 2 different values');
+    await expect(column('model')).toHaveText('modelnew1 valueAdded by the task: the base has no such column');
+    // The ids are more, so they differ too: every column of this table has a card.
+    await expect(column('id')).toContainText('1 to 4, mean 2.5');
 
     // Its first rows are folded away until asked for.
-    await table.getByText('Its first 4 rows, as the task left them').click();
+    await table.getByRole('button', { name: 'Show the first rows' }).click();
     const head = table.getByRole('table', { name: /^The first rows/ });
     await expect(head.getByRole('columnheader')).toHaveText(['id', 'label', 'score', 'model']);
     await expect(head.getByRole('row').nth(4).getByRole('cell')).toHaveText(['4', 'bird', '0.7', 'small']);
@@ -175,8 +196,8 @@ test.describe('The numbers and the tables a task changes, beside those of the ba
     // On the task: its numbers are there, with nothing to stand beside.
     await run.getByRole('button', { name: 'Run on the task' }).click();
     const file = metrics.locator('.metrics-list > li').filter({ hasText: 'out/metrics.json' });
-    const row = (name: string) => file.getByRole('row', { name: new RegExp(`^${name}`) }).getByRole('cell');
-    await expect(row('accuracy')).toHaveText(['', '0.93', '']);
+    const big = (name: string) => file.getByRole('listitem', { name, exact: true }).locator('.metrics-big');
+    await expect(big('accuracy')).toHaveText('0.93new: not in the base');
     await expect(run).toContainText(/On the task: ran at \d\d:\d\d and ended well/);
     await expect(view).toContainText(
       'has no base to stand beside until the command that writes it has run on the base',
@@ -184,7 +205,8 @@ test.describe('The numbers and the tables a task changes, beside those of the ba
 
     // On the base: the same command in a copy of the project as it was, and its numbers are the "before".
     await run.getByRole('button', { name: 'Run on the base' }).click();
-    await expect(row('accuracy')).toHaveText(['0.9', '0.93', '+0.03 (+3.3%) better']);
+    await expect(big('accuracy')).toHaveText('+3.3%0.9 → 0.93');
+    await expect(run.locator('.metrics-bar')).toContainText(/^Numbers written by\s*npm run eval/);
     await expect(file).toContainText('1 more number is the same.');
     await expect(view).toContainText('The numbers of the base are those the command wrote when it ran on the base');
     const copy = path.join(core.dataDir, 'perf', taskId, 'base');
@@ -205,11 +227,58 @@ test.describe('The numbers and the tables a task changes, beside those of the ba
     await expect(card).toContainText('- accuracy: 0.9 before, 0.93 now (+0.03 (+3.3%), better)');
 
     // A command of the project's own takes the place of the one that was found.
+    await run.getByRole('button', { name: 'Change' }).click();
     const named = run.getByRole('textbox', { name: 'The command that writes the numbers' });
     await named.fill('node eval.mjs');
     await named.press('Enter');
     await expect(run).toContainText('The command this project names for it.');
     await expect(run).toContainText('It runs node eval.mjs when you press a button');
+  });
+
+  test('MT-08 a number that got worse, a file that does not read and a table that changed shape are said first, each with its way out', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    withResults(shop);
+    const { view } = await openMetrics(app, shop, (folder) => {
+      writeIn(folder, 'metrics.json', '{ "eval": { "accuracy": 0.9, "loss": 0.35 }, "epochs": 3, "rows": 100 }\n');
+      // A run wrote a number JSON has no word for.
+      writeIn(folder, 'results/queue_metrics.json', '{\n  "runs": 31,\n  "wait_ms_p95": NaN,\n  "retries": 0\n}\n');
+      // The scores became words, and the labels are gone.
+      writeIn(folder, 'data/predictions.csv', 'id,score\n1,high\n2,low\n3,high\n');
+    });
+    await expect(view.locator('.metrics-trouble')).toHaveText(
+      '!eval.loss got 17% worse, queue_metrics.json cannot be read, and predictions.csv changed shape.3 things to look at',
+    );
+
+    // Where the reader stopped, and the lines around that place.
+    const unread = view.getByRole('group', { name: 'Why results/queue_metrics.json cannot be read' });
+    await expect(unread).toContainText('Not JSON at line 3, column 18');
+    await expect(unread).toContainText(
+      'The reader said: expected value. Its numbers are left out until the file reads.',
+    );
+    await expect(unread.getByLabel('The lines around line 3')).toHaveText(
+      '2  "runs": 31,\n3  "wait_ms_p95": NaN,\n4  "retries": 0\n',
+    );
+
+    // The table: the columns that are gone or hold another kind of value, with what they held.
+    const table = view.getByRole('region', { name: 'Tables' }).locator('.metrics-list > li');
+    await expect(table).toContainText('1 column gone, 1 now text');
+    const shape = table.getByRole('listitem', { name: 'The shape changed' });
+    await expect(shape).toContainText(
+      'scorenow textwas numbers: 0.4 to 0.9, mean 0.65, 1 empty; now 2 different values',
+    );
+    await expect(shape).toContainText('labelgonewas 2 different values');
+    await shape.getByRole('button', { name: 'Ask agent to look' }).click();
+    await expect(app.messageBox).toBeFocused();
+    await expect(
+      app.conversation.getByRole('region', { name: 'From the preview: the table data/predictions.csv' }),
+    ).toContainText('- label is gone');
+
+    await unread.getByRole('button', { name: 'Open at line 3' }).click();
+    await expect(app.tab('queue_metrics.json')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByText('Line 3, column 18')).toBeVisible();
   });
 
   test('MT-05 a project with no numbers is offered the view once the task writes a table, and a removed file of metrics says what it held', async ({
@@ -228,7 +297,9 @@ test.describe('The numbers and the tables a task changes, beside those of the ba
     const { view } = await openMetrics(app, shop, (folder) => rmSync(path.join(folder, 'metrics.json')));
     const gone = view.getByRole('region', { name: 'Metrics' }).locator('.metrics-list > li').first();
     await expect(gone).toContainText('metrics.jsonremoved by this task');
-    await expect(gone.getByRole('row', { name: /^eval\.accuracy/ }).getByRole('cell')).toHaveText(['0.9', '', '']);
+    await expect(gone.getByRole('listitem', { name: 'eval.accuracy' }).locator('.metrics-big')).toHaveText(
+      '0.9gone: not in the task',
+    );
     await expect(view.getByRole('region', { name: 'Tables' })).toContainText('The task wrote or changed no table');
   });
 });

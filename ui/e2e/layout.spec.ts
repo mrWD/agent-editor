@@ -188,14 +188,16 @@ test.describe('The panes at the sides of a task', () => {
     await expect(app.messageBox).toHaveValue('half a thought');
 
     // A turn goes on while the conversation is folded away: its answer is there when the pane comes back.
-    const answered = await app.answers.count();
+    const asked = await app.asked.count();
     await app.messageBox.fill('What does the limiter allow?');
     await app.sendButton.click();
     await page.keyboard.press(`${mod}+Alt+b`);
     await expect(app.conversation).toBeHidden();
     await expect.poll(async () => (await app.core.task(app.taskId())).state).toBe('idle');
     await showTalk.click();
-    await expect(app.answers).toHaveCount(answered + 1);
+    await expect(app.asked).toHaveCount(asked + 1);
+    await expect(app.messages.last()).toHaveText('What does the limiter allow?');
+    await expect(app.latestAnswers).toHaveCount(1);
 
     // The files stand beside the code only: in another view there is nothing of theirs to fold.
     await app.showView('Changes');

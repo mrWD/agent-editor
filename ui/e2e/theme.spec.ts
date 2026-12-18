@@ -10,7 +10,7 @@ const ground = (app: App) => app.page.evaluate(() => getComputedStyle(document.b
 const choice = (app: App) => app.page.getByLabel('Theme', { exact: true });
 
 async function openSettings(app: App) {
-  await app.page.goto(`${app.core.url}/#/settings`);
+  await app.page.goto(`${app.core.url}/#/settings/editor`);
   await expect(choice(app)).toBeVisible();
 }
 

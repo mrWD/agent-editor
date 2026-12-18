@@ -39,9 +39,7 @@ test.describe('The link to the core', () => {
 
     await expect(app.question).toBeVisible();
     await expect(app.conversation.getByText('Waiting for you', { exact: true })).toBeVisible();
-    await expect(
-      app.conversation.getByRole('heading', { name: 'Practice agent is waiting for your answer' }),
-    ).toBeVisible();
+    await expect(app.conversation.getByText('Practice agent asked before going on. Answer above.')).toBeVisible();
     await app.goHome();
     await expect(app.page.getByRole('heading', { level: 1 })).toHaveText('One thing needs you');
     await expect(app.page.getByRole('article').filter({ hasText: title })).toContainText(

@@ -61,9 +61,11 @@ test.describe('Several chats in one task', () => {
     );
     await expect(mayDo(app).getByRole('checkbox', { name: 'Let it change files' })).not.toBeChecked();
     // What belongs to the task stands with its main chat: the team, looking back, and the mode it may pick.
+    await app.more();
     for (const name of ['Solo', 'Look back']) {
       await expect(app.conversation.getByRole('button', { name, exact: true })).toHaveCount(0);
     }
+    await app.closeMore();
     await expect(modeOf(app)).toHaveCount(0);
 
     // Its first message names it, and its agent answers in it alone.
@@ -78,7 +80,9 @@ test.describe('Several chats in one task', () => {
     await expect(app.messages).toHaveText([title]);
     await expect(app.answers).toHaveText([PLAIN_ANSWER]);
     await expect(mayDo(app)).toHaveCount(0);
+    await app.more();
     await expect(app.conversation.getByRole('button', { name: 'Solo', exact: true })).toBeVisible();
+    await app.closeMore();
     await expect(modeOf(app)).toHaveValue('ask');
   });
 
@@ -278,8 +282,10 @@ test.describe('Several chats at work', () => {
     await expect(chat(app, 'Explain the window')).toHaveAccessibleName('Explain the window your turn', {
       timeout: 30_000,
     });
-    await expect(app.messages).toHaveText([title, 'And who calls it?']);
-    await expect(app.answers).toHaveText([PLAIN_ANSWER, PLAIN_ANSWER]);
+    // The first turn of the main chat is one line now; the latest stands open.
+    await expect(app.turn(title)).toHaveCount(1);
+    await expect(app.messages).toHaveText(['And who calls it?']);
+    await expect(app.answers).toHaveText([PLAIN_ANSWER]);
     await chat(app, 'Explain the window').click();
     await expect(app.messages).toHaveText(['Explain the window']);
     await expect(app.answers).toHaveText([PLAIN_ANSWER]);
@@ -419,7 +425,9 @@ test.describe('A chat with another agent', () => {
     await pane.getByRole('textbox', { name: `Message ${second}` }).fill('And the limit?');
     await pane.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(pane.getByText(`${second} finished this turn.`)).toBeVisible();
-    await expect(pane.getByRole('article').getByRole('paragraph')).toHaveText([PLAIN_ANSWER, PLAIN_ANSWER]);
+    // The chat's first turn is one line now: the answer in sight is the new agent's.
+    await expect(pane.locator('.feed > .turn')).toHaveCount(1);
+    await expect(pane.getByRole('article').getByRole('paragraph')).toHaveText([PLAIN_ANSWER]);
 
     // The main chat is still the first agent's.
     await pane

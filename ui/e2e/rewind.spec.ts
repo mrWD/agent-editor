@@ -13,7 +13,7 @@ test.describe('Looking back and rewinding', () => {
     const folder = await app.folderOf(taskId);
     await app.letAgentEdit('Change the limit');
 
-    await app.conversation.getByRole('button', { name: 'Look back' }).click();
+    await app.inMore('Look back');
     const points = app.conversation.getByLabel('Checkpoints of this task');
     await expect(points.locator('.point')).toHaveText([
       /^\d\d:\d\dStart of the taskView$/,
@@ -56,7 +56,8 @@ test.describe('Looking back and rewinding', () => {
     const told = app.conversation.locator('.rewound');
     await expect(told).toContainText(/You rewound the code to \d\d:\d\d \(Change the limit\): one file went back\./);
     expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
-    await expect(app.messages).toHaveText([/Describe the limiter/, 'Change the limit']);
+    await expect(app.turn(/Describe the limiter/)).toHaveCount(1);
+    await expect(app.messages).toHaveText(['Change the limit']);
 
     await told.getByRole('button', { name: 'Undo this rewind' }).click();
     await expect(app.conversation.locator('.rewound')).toHaveCount(2);
@@ -73,7 +74,7 @@ test.describe('Looking back and rewinding', () => {
     await app.typeAtEndOf('windowMs: 60 * 1000,', ' // mine');
     await app.saveWithKeyboard();
 
-    await app.conversation.getByRole('button', { name: 'Look back' }).click();
+    await app.inMore('Look back');
     const points = app.conversation.getByLabel('Checkpoints of this task');
     await expect(points.locator('.point')).toHaveText([
       /Start of the task/,
@@ -102,7 +103,7 @@ test.describe('Looking back and rewinding', () => {
     const folder = await app.folderOf(taskId);
     await app.letAgentEdit('Change the limit');
 
-    await app.conversation.getByRole('button', { name: 'Look back' }).click();
+    await app.inMore('Look back');
     await app.conversation
       .getByLabel('Checkpoints of this task')
       .getByRole('button', { name: /before your message “Change the limit”$/ })
@@ -134,7 +135,7 @@ test.describe('Looking back and rewinding', () => {
     const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
     const folder = await app.folderOf(taskId);
     await app.letAgentEdit('Change the limit');
-    await app.conversation.getByRole('button', { name: 'Look back' }).click();
+    await app.inMore('Look back');
     await app.conversation
       .getByLabel('Checkpoints of this task')
       .getByRole('button', { name: /at the start of the task$/ })
@@ -147,6 +148,8 @@ test.describe('Looking back and rewinding', () => {
     const plain = await project({ git: false });
     await app.goHome();
     await app.createTask({ text: unique('Describe the folder'), folder: plain.dir });
-    await expect(app.conversation.getByRole('button', { name: 'Look back' })).toBeHidden();
+    await app.more();
+    await expect(app.conversation.getByRole('button', { name: 'Look back' })).toHaveCount(0);
+    await app.closeMore();
   });
 });

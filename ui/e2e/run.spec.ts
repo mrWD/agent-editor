@@ -17,8 +17,8 @@ async function openRun(app: App) {
 }
 
 /**
- * Looks for a text in the log under the table. The log opens below what the panel shows at its
- * usual height, and a terminal draws nothing while it is out of sight: it is brought into view first.
+ * Looks for a text in what the picked service prints, at the right of the list. A terminal draws
+ * nothing while it is out of sight: it is brought into view first.
  */
 async function expectInLog(app: App, expected: string) {
   const log = app.bottom.locator('.run-log .xterm-rows');
@@ -26,9 +26,16 @@ async function expectInLog(app: App, expected: string) {
   await expect(log).toContainText(expected);
 }
 
-/** How many services are up, as the label of the Run tab says it: "1 of 2". */
+/**
+ * How many services are up, as the head of the tab says it: "1 of 2 running". The label of the
+ * tab says how many run, and nothing when nothing does.
+ */
 async function expectUp(app: App, count: string) {
-  await expect(app.bottom.getByRole('button', { name: /^Run / })).toHaveText(`Run ${count}`);
+  await expect(app.bottom.getByText(/^\d+ of \d+ running$/)).toHaveText(`${count} running`);
+  const up = count.split(' ')[0];
+  await expect(app.bottom.getByRole('button', { name: /^Run( |$)/ })).toHaveText(
+    up === '0' ? 'Run' : `Run ${up} running`,
+  );
 }
 
 /** The line of the `docker` stand-in's log for one compose project. */
@@ -54,7 +61,8 @@ test.describe('Running the project of a task', () => {
     await expect(dev).toContainText('stopped');
     await expect(db).toContainText('Docker');
     await expect(db).toContainText('postgres:16');
-    await expect(dev.getByRole('button', { name: 'Logs' })).toBeDisabled();
+    // A command at rest prints nothing: its name, which picks what is shown at the right, cannot be pressed.
+    await expect(dev.getByRole('button', { name: 'dev', exact: true })).toBeDisabled();
 
     await dev.getByRole('button', { name: 'Start' }).click();
     const address = dev.getByRole('link', { name: 'localhost:4567' });
@@ -62,8 +70,10 @@ test.describe('Running the project of a task', () => {
     await expectUp(app, '1 of 2');
     await expect(db).toContainText('stopped');
 
-    // Its output can be read under the table.
-    await dev.getByRole('button', { name: 'Logs' }).click();
+    // What it prints is shown at the right by itself; its name is the one pressed.
+    await expect(app.bottom.getByText('Output of dev')).toBeVisible();
+    await dev.getByRole('button', { name: 'dev', exact: true }).click();
+    await expect(dev.getByRole('button', { name: 'dev', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await expect(app.bottom.getByText('Output of dev')).toBeVisible();
     await expectInLog(app, 'Local: http://localhost:4567/');
     await app.bottom.getByRole('button', { name: 'Close' }).click();
@@ -112,7 +122,7 @@ test.describe('Running the project of a task', () => {
     await openRun(app);
     const composeProject = `ae-${shop.name}-${taskId.slice(0, 4)}`;
     await expect(app.bottom).toContainText(
-      `Each task gets its own ports and its own compose project, here ${composeProject}, so two tasks never fight over a port, a container name or a volume.`,
+      `Read from compose.yaml and package.json. This task has its own ports and its own compose project, ${composeProject}.`,
     );
 
     await app.bottom.getByRole('button', { name: 'Start all' }).click();
@@ -129,7 +139,7 @@ test.describe('Running the project of a task', () => {
       `compose -p ${composeProject} -f ${taskFile} up -d --remove-orphans`,
     );
 
-    await db.getByRole('button', { name: 'Logs' }).click();
+    await db.getByRole('button', { name: 'db', exact: true }).click();
     await expect(app.bottom.getByText('Output of db')).toBeVisible();
     await expectInLog(app, 'database system is ready to accept connections');
 

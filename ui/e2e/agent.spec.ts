@@ -53,8 +53,8 @@ test.describe("The agent's settings, its context and what it writes", () => {
     const shop = await project();
     await app.openHome();
     await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
-    const context = app.conversation.getByText(/^Context \d+%$/);
-    await expect(context).toBeVisible();
+    const context = app.conversation.getByRole('meter', { name: 'Context used' });
+    await expect(context).toHaveText(/^\d+%$/);
     await expect(context).toHaveAttribute('title', /^[\d,]+ of 200,000 tokens of context are in use\.$/);
     const before = Number(/\d+/.exec((await context.getAttribute('title'))!.replace(/,/g, ''))![0]);
 
@@ -209,13 +209,18 @@ test.describe('Pictures in a message', () => {
     await expect(waiting.getByRole('listitem')).toHaveText(['pasted.png70 bytes×']);
     await expect(app.messageBox).toHaveValue('');
     await app.sendButton.click();
-    await expect(app.answers).toHaveCount(3);
+    await expect(app.asked).toHaveCount(3);
+    await expect(app.latestAnswers).toHaveCount(1);
     await expect(app.answers.last()).toHaveText('I see one picture: image/png, 70 bytes. Nothing was changed.');
-    await expect(sent).toHaveCount(2);
-    await expect(sent.last().getByRole('img', { name: 'pasted.png' })).toBeVisible();
+    // The turn before is one line now: the pictures in sight are those of the latest message.
+    await expect(sent).toHaveCount(1);
+    await expect(sent.getByRole('img', { name: 'pasted.png' })).toBeVisible();
 
     // The pictures are there after the page is loaded again: they are kept by the core, not by the window.
+    // The earlier message shows its own when its turn is opened.
     await app.page.reload();
+    await expect(sent).toHaveCount(1);
+    await app.turn('What is wrong on this screen?').locator('.turn-head').click();
     await expect(sent).toHaveCount(2);
     await expect(sent.first().getByRole('img', { name: 'login errors.png' })).toBeVisible();
   });
