@@ -25,9 +25,9 @@ const chip = (app: App): Locator =>
 const panel = (app: App): Locator => app.page.getByRole('region', { name: 'The load of this computer' });
 
 const openSettings = async (app: App) => {
-  await app.page.goto(`${app.core.url}/#/settings`);
+  await app.page.goto(`${app.core.url}/#/settings/computer`);
   await expect(app.page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
-  await expect(app.page.getByRole('region', { name: 'The computer' })).toBeVisible();
+  await expect(app.page.getByRole('region', { name: 'Computer' })).toBeVisible();
 };
 
 test.describe('A limit on the processor', () => {
@@ -44,7 +44,7 @@ test.describe('A limit on the processor', () => {
 
     // No limit, as it is at first: nothing in the header.
     await openSettings(app);
-    const computer = app.page.getByRole('region', { name: 'The computer' });
+    const computer = app.page.getByRole('region', { name: 'Computer' });
     const limit = computer.getByLabel('Limit on the processor', { exact: true });
     await expect(limit).toHaveValue('off');
     await expect(chip(app)).toHaveCount(0);
@@ -144,7 +144,7 @@ test.describe('A limit on memory', () => {
 
     // A setting of its own. With it alone, the header shows memory alone.
     await openSettings(app);
-    const computer = app.page.getByRole('region', { name: 'The computer' });
+    const computer = app.page.getByRole('region', { name: 'Computer' });
     const limit = computer.getByLabel('Limit on memory', { exact: true });
     await expect(limit).toHaveValue('off');
     await limit.selectOption('70');

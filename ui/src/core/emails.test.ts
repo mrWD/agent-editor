@@ -11,14 +11,25 @@ import {
   emailPage,
   emailShown,
   frameHeightFor,
+  framesScale,
   givenWords,
   readEmail,
   readEmailList,
+  SMALLEST_SCALE,
   weightWords,
   type Email,
 } from './emails';
 
 describe('the emails of a project', () => {
+  it('draws the frames down to one scale, so all of them stand side by side', () => {
+    expect(framesScale([320, 600, 800], 900, 14)).toBe(0.5);
+    expect(framesScale([320, 600], 2000, 14)).toBe(1);
+    // Smaller than a third, a message cannot be read: the row scrolls instead.
+    expect(framesScale([320, 600, 800], 300, 14)).toBe(SMALLEST_SCALE);
+    expect(framesScale([], 900, 14)).toBe(1);
+    expect(framesScale([600], 0, 14)).toBe(1);
+  });
+
   it('reads the list the core gives, and nothing it did not say', () => {
     const list = readEmailList({
       templates: [

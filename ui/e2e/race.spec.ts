@@ -170,7 +170,7 @@ test.describe('A race: one task, several agents', () => {
     await card(app, AGENT).getByRole('link', { name: 'Checks not run yet' }).click();
     await app.page.waitForURL(new RegExp(`#/task/${first.id}/checks$`));
     await app.page
-      .getByRole('region', { name: 'Done when' })
+      .getByRole('region', { name: 'How the checks stand' })
       .getByRole('button', { name: 'Run all', exact: true })
       .click();
     await views(app).getByRole('link', { name: 'Compare' }).click();

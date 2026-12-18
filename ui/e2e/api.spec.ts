@@ -944,7 +944,10 @@ test.describe('The API of a task', () => {
     await expect(check).toContainText('not run yet');
     await check.click();
     await expect(app.page.locator('.check-command code')).toHaveText('requests "Shop": answers as the base');
-    await doneWhen.getByRole('button', { name: 'Run all', exact: true }).click();
+    await app.page
+      .getByRole('region', { name: 'How the checks stand' })
+      .getByRole('button', { name: 'Run all', exact: true })
+      .click();
     await expect(check).toContainText('failed');
     const output = app.page.getByLabel('Output of Requests of "Shop" against the base');
     await expect(output).toContainText('GET /health: base ');

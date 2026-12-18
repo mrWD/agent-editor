@@ -1,16 +1,30 @@
 import { createStore } from 'solid-js/store';
 import type { RunDatabase, RunDependencies, RunResources, RunService, RunState, TaskEnv } from './store';
 
+/** How many of a task's services are up, how many there are, and how many did not start. */
+export type RunCount = { up: number; of: number; failed: number };
+
 /**
  * How many of a task's services are up, for the label of the Run tab. Known
  * once the tab was opened: before that nobody asked the core.
  */
-const [counts, setCounts] = createStore<Record<string, { up: number; of: number } | undefined>>({});
+const [counts, setCounts] = createStore<Record<string, RunCount | undefined>>({});
 
 export const runCount = (taskId: string) => counts[taskId];
 
-export function setRunCount(taskId: string, up: number, of: number) {
-  setCounts(taskId, of > 0 ? { up, of } : undefined);
+export function setRunCount(taskId: string, up: number, of: number, failed = 0) {
+  setCounts(taskId, of > 0 ? { up, of, failed } : undefined);
+}
+
+/**
+ * What the label of the Run tab says after its name: a service that did not start first, since
+ * that is what wants a look; else how many run. Nothing when nothing runs.
+ */
+export function runTabWords(count: RunCount | undefined): { words: string; state: 'failed' | 'running' } | null {
+  if (!count) return null;
+  if (count.failed > 0) return { words: `${count.failed} failed`, state: 'failed' };
+  if (count.up > 0) return { words: `${count.up} running`, state: 'running' };
+  return null;
 }
 
 /**

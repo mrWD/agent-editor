@@ -17,6 +17,9 @@
 //! the names of the changed files, and what was learnt about a file is kept
 //! until the file changes.
 //!
+//! `map.tested` with `{ taskId, path }` reads imports the same way for the
+//! Checks view: which files a file of tests covers that the task changed.
+//!
 //! Like `changes` and `review`, everything here blocks. Call it from `spawn_blocking`.
 
 mod go;
@@ -146,6 +149,21 @@ pub struct CodeMap {
     pub calls: Graph,
     /// Plain sentences about what the map could not cover.
     pub notes: Vec<String>,
+}
+
+/// A file a file of tests covers that the task changed.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Tested {
+    pub path: String,
+    /// Where to open it: the first definition the task changed in it, else the first line it changed.
+    pub line: u32,
+    /// The definitions in it the task changed, as they are written in the file.
+    pub names: Vec<String>,
+    /// The task made the file (or it is not text): all of it is the task's.
+    pub new: bool,
+    /// How the test reaches it: 1 when the file of tests imports it, 2 through a file it imports.
+    pub steps: u8,
 }
 
 // ----- what the task changed -----
@@ -279,6 +297,16 @@ impl Manager {
     /// `{ "path": ..., "symbol": ... }`. Without it, or when it is no longer
     /// there, the map picks the first changed function.
     pub fn map_of(&self, task_id: &str, wanted: Option<&Value>) -> Result<Value> {
+        let (root, changed) = self.task_changes(task_id)?;
+        let wanted = wanted.and_then(|value| {
+            let path = value.get("path")?.as_str()?;
+            Some((path, value.get("symbol").and_then(Value::as_str)))
+        });
+        Ok(json!(build(&root, &changed, wanted)))
+    }
+
+    /// The folder of a task, and what it changed there.
+    fn task_changes(&self, task_id: &str) -> Result<(PathBuf, Changed)> {
         let task = self.store().task(task_id)?;
         let root = PathBuf::from(&task.cwd);
         let changed = match &task.branch {
@@ -286,11 +314,13 @@ impl Manager {
             Some(_) if gitops::head_commit(&root).is_some() => changed_in_git(&root, task.base_branch.as_deref())?,
             _ => self.changed_by_marks(task_id)?,
         };
-        let wanted = wanted.and_then(|value| {
-            let path = value.get("path")?.as_str()?;
-            Some((path, value.get("symbol").and_then(Value::as_str)))
-        });
-        Ok(json!(build(&root, &changed, wanted)))
+        Ok((root, changed))
+    }
+
+    /// The files a file of tests of a task covers that the task changed (see [`tested_by`]).
+    pub fn tested_of(&self, task_id: &str, test: &str) -> Result<Value> {
+        let (root, changed) = self.task_changes(task_id)?;
+        Ok(json!({ "files": tested_by(&root, &changed, test) }))
     }
 }
 
@@ -1321,6 +1351,55 @@ pub fn build(root: &Path, changed: &Changed, wanted: Option<(&str, Option<&str>)
     CodeMap { center, centers, tree, deps, calls, notes }
 }
 
+/// The files a file of tests covers that the task changed: what it imports, and what those
+/// import, as the map reads imports. A file of tests among them is a helper, not what is tested.
+pub fn tested_by(root: &Path, changed: &Changed, test: &str) -> Vec<Tested> {
+    let mut project = Project::new(root);
+    let files_needed = |project: &mut Project, path: &str| -> Vec<String> {
+        let scope = project.scope(path);
+        scope
+            .needs
+            .iter()
+            .filter_map(|(need, _)| match need {
+                Need::File(file) => Some(file.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let first = files_needed(&mut project, test);
+    let mut second = Vec::new();
+    for path in &first {
+        second.extend(files_needed(&mut project, path));
+    }
+    let mut seen = BTreeSet::from([test.to_string()]);
+    let mut found = Vec::new();
+    for (path, steps) in first.into_iter().map(|path| (path, 1)).chain(second.into_iter().map(|path| (path, 2))) {
+        let Some(lines) = changed.get(&path) else { continue };
+        if !seen.insert(path.clone()) || (crate::testrun::find::named_as_tests(&path) && !path.ends_with(".rs")) {
+            continue;
+        }
+        let defs: Vec<(String, u32)> = project
+            .facts(&path)
+            .map(|facts| {
+                let touched = facts.defs.iter().filter(|def| lines.touch(def.line, def.end));
+                touched.map(|def| (def.name.clone(), def.line)).collect()
+            })
+            .unwrap_or_default();
+        let first_line = match lines {
+            Lines::All => 1,
+            Lines::Some(ranges) => ranges.iter().map(|(from, _)| *from).min().unwrap_or(1),
+        };
+        found.push(Tested {
+            line: defs.first().map_or(first_line, |(_, line)| *line),
+            names: defs.into_iter().map(|(name, _)| name).collect(),
+            new: matches!(lines, Lines::All),
+            steps,
+            path,
+        });
+    }
+    found
+}
+
 /// What a source file defines, for a reader other than the map: each definition with its name, its
 /// kind, and its first and last line. `None` for a language the map does not read.
 pub(crate) fn definitions(path: &str, text: &str) -> Option<Vec<(String, &'static str, u32, u32)>> {
@@ -1382,6 +1461,33 @@ mod tests {
                 ("styles/app.css", ".rateLimit { color: red }\n"),
             ],
         )
+    }
+
+    #[test]
+    fn a_file_of_tests_covers_the_changed_files_it_imports_one_or_two_steps_away() {
+        let tree = shop("tested");
+        let mut changed = all(&["src/middleware/rateLimit.ts", "tests/rateLimit.test.ts"]);
+        // A change in the route, which the test does not import, is not what it tests.
+        changed.insert("src/routes/auth.ts".into(), Lines::Some(vec![(16, 16)]));
+        let found = tested_by(&tree.0, &changed, "tests/rateLimit.test.ts");
+        assert_eq!(
+            found,
+            vec![Tested {
+                path: "src/middleware/rateLimit.ts".into(),
+                line: 3,
+                names: vec!["loginLimiter".into()],
+                new: true,
+                steps: 1,
+            }]
+        );
+
+        // Through the route: what it imports and the task changed is two steps away; the lines say where.
+        let changed = lines("src/services/users.ts", &[(9, 9)]);
+        let found = tested_by(&tree.0, &changed, "src/routes/auth.ts");
+        let brief: Vec<String> =
+            found.iter().map(|file| format!("{}:{} {:?} {}", file.path, file.line, file.names, file.steps)).collect();
+        assert_eq!(brief, ["src/services/users.ts:8 [\"checkPassword\"] 1"]);
+        assert!(tested_by(&tree.0, &Changed::new(), "tests/rateLimit.test.ts").is_empty());
     }
 
     #[test]

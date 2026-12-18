@@ -77,10 +77,9 @@ export function checkItems(
   if (check.state === 'failed') {
     items.push({
       group: 'agent',
-      label: `Send to ${about.agentName}`,
+      label: 'Ask agent to fix',
       disabled:
-        whileBusy(about.busy) ??
-        (about.canAsk ? undefined : `${about.agentName} is working. Send it when its turn ends.`),
+        whileBusy(about.busy) ?? (about.canAsk ? undefined : `${about.agentName} is working. Ask when its turn ends.`),
       run: does.send,
     });
   }

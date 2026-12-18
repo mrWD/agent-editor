@@ -6,7 +6,10 @@ import {
   notesWords,
   peopleLines,
   pictureFrom,
+  requestKind,
   requestName,
+  standingOf,
+  standingOfDetail,
   type DetailNote,
 } from './details';
 
@@ -77,5 +80,80 @@ describe('a request and its merge', () => {
   it('is called the way its host calls it', () => {
     expect(requestName({ number: 128, url: 'https://github.com/x/shop/pull/128' })).toBe('PR #128');
     expect(requestName({ number: 48, url: 'https://gitlab.example.com/g/shop/-/merge_requests/48' })).toBe('MR !48');
+  });
+});
+
+describe('what the head of a panel says first', () => {
+  const green = {
+    state: 'open' as 'open' | 'merged' | 'closed',
+    draft: false,
+    mergeable: true as boolean | null,
+    checks: { state: 'passed' as 'none' | 'pending' | 'passed' | 'failed', passed: 4, failed: 0, pending: 0 },
+    review: 'none' as 'approved' | 'changes_requested' | 'review_required' | 'none',
+  };
+  const said = (standing: { tone: string; chip: string; title: string }) => [
+    standing.tone,
+    standing.chip,
+    standing.title,
+  ];
+
+  it('says what the request waits for, a draft before everything else', () => {
+    const draft = standingOf({ ...green, draft: true, mergeable: false }, { failed: 2 }, false, 'GitLab', 'main');
+    expect(said(draft)).toEqual(['bad', 'Draft', 'Waits for you to mark it as ready']);
+    expect(draft.hint).toBe('A draft cannot merge. Reviewers are told about it once it is ready.');
+    expect(said(standingOf({ ...green, mergeable: false }, { failed: 2 }, false, 'GitLab', 'main'))).toEqual([
+      'bad',
+      'Can’t merge',
+      '2 checks fail here',
+    ]);
+    expect(standingOf({ ...green, mergeable: false }, null, false, 'GitLab', 'develop').title).toBe(
+      'Conflicts with develop',
+    );
+    const failed = { ...green, checks: { state: 'failed' as const, passed: 3, failed: 1, pending: 0 } };
+    expect(standingOf(failed, null, false, 'GitHub', 'main').title).toBe('1 check fails on GitHub');
+    expect(standingOf({ ...green, review: 'changes_requested' }, null, false, 'GitHub', 'main').title).toBe(
+      'Waits for the changes reviewers asked for',
+    );
+  });
+
+  it('says what is still on its way, and when nothing stands in the way', () => {
+    const running = { ...green, checks: { state: 'pending' as const, passed: 1, failed: 0, pending: 2 } };
+    expect(said(standingOf(running, null, false, 'GitHub', 'main'))).toEqual([
+      'wait',
+      'Waiting',
+      'Waits for the checks on GitHub',
+    ]);
+    expect(standingOf(running, null, false, 'GitHub', 'main').hint).toBe('2 are still running.');
+    expect(standingOf(green, { running: 1 }, false, 'GitHub', 'main').title).toBe('Waits for the checks here');
+    expect(standingOf(green, null, false, 'GitLab', 'main').title).toBe('Waits for GitLab');
+    expect(said(standingOf(green, null, true, 'GitHub', 'main'))).toEqual(['ready', 'Ready', 'Ready to merge']);
+    expect(standingOf({ ...green, review: 'review_required' }, null, true, 'GitHub', 'main').hint).toBe(
+      'GitHub still asks for a review: it may refuse the merge without one.',
+    );
+    expect(said(standingOf({ ...green, state: 'merged' }, null, false, 'GitHub', 'main'))).toEqual([
+      'ready',
+      'Merged',
+      'Merged',
+    ]);
+    expect(standingOf({ ...green, state: 'closed', draft: true }, null, false, 'GitHub', 'main').title).toBe(
+      'Closed without merging',
+    );
+  });
+
+  it('says less of a request no task here is on: only what the tracker said of it as a whole', () => {
+    const request = { source: 'github' as const, state: 'open', draft: false, reviewers: [] as string[] };
+    expect(said(standingOfDetail(request))).toEqual(['wait', 'Open', 'Open on GitHub']);
+    expect(standingOfDetail(request).hint).toBe(
+      'No task here is on its branch: whether it can merge is said on GitHub.',
+    );
+    expect(standingOfDetail({ ...request, reviewers: ['cy', 'dee'] }).title).toBe('Waits for a review by cy and dee');
+    expect(said(standingOfDetail({ ...request, draft: true }))).toEqual([
+      'bad',
+      'Draft',
+      'Waits to be marked as ready',
+    ]);
+    expect(standingOfDetail({ ...request, source: 'gitlab', state: 'merged' }).title).toBe('Merged');
+    expect(standingOfDetail({ ...request, state: 'closed' }).title).toBe('Closed without merging');
+    expect([requestKind('github'), requestKind('gitlab')]).toEqual(['Pull request', 'Merge request']);
   });
 });

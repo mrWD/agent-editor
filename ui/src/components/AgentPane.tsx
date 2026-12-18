@@ -45,12 +45,23 @@ import { teamOf, watchTeam } from '../core/team';
 import { createKept } from '../core/kept';
 import { sizeOf } from '../core/sizes';
 import { Grip } from './Grip';
-import { allSteps, foldFailed, foldWords, keepRows, oneLine, rowsOf, setAllSteps, type Row } from '../core/feed';
+import {
+  allSteps,
+  foldFailed,
+  foldWords,
+  gistOf,
+  keepRows,
+  oneLine,
+  rowsOf,
+  setAllSteps,
+  type Row,
+} from '../core/feed';
 import { clearPointed, pointedText, sendsShot, setSendsShot, shooterOf } from '../core/previewState';
 import { hideSince, sinceOf } from '../core/visits';
 import { Timeline } from '../screens/LookBack';
 import { PlanAbout, planAboutText, PlanProposals, showBlock } from '../screens/Plan';
-import { ago, Check, Chip, clock, Icon, money, Ring, RingDot, sideKeys } from './bits';
+import { ago, Check, Chip, clock, Icon, money, Ring, RingDot, sideKeys, whenLabel } from './bits';
+import { Glyph } from './TalkGlyphs';
 import { fileAt, Markdown } from './Markdown';
 import { fileItems, fileLinkAt, saidItems, stepItems } from '../menus/conversation';
 import { showMenu } from '../menus/show';
@@ -160,6 +171,43 @@ function gitVerb(action: string): string {
     default:
       return action;
   }
+}
+
+/** The mark of a step on the line of the conversation, by what kind of step it is. */
+function toolGlyph(kind: string): JSX.Element {
+  switch (kind) {
+    case 'edit':
+    case 'delete':
+      return <Glyph.Edit />;
+    case 'execute':
+      return <Glyph.Run />;
+    case 'search':
+      return <Glyph.Search />;
+    case 'read':
+    case 'fetch':
+      return <Glyph.Read />;
+    default:
+      return <Glyph.Thought />;
+  }
+}
+
+/** The mark of a run of steps: the weightiest kind in it, a change before a command before a look. */
+function runGlyph(entries: readonly FeedItem[]): JSX.Element {
+  const kinds = new Set(entries.map((entry) => (entry.kind === 'tool' ? entry.toolKind : '')));
+  return toolGlyph(['edit', 'delete', 'execute', 'search', 'read', 'fetch'].find((kind) => kinds.has(kind)) ?? '');
+}
+
+/** When something was said: the time of day for today, with the day before that. Nothing when it is not known. */
+const whenSaid = (at: number) => (at > 0 ? whenLabel(at).replace(/^today, /, '') : '');
+
+/** What a chat is doing, as a mark after its name. The word is read out with the name, and shown in the pane's foot. */
+function ChatState(props: { word: string }): JSX.Element {
+  return (
+    <span class="chat-state" data-state={props.word.replace(/\s+/g, '-')}>
+      <span class="chat-state-dot" aria-hidden="true" />
+      <span class="sr-only">{props.word}</span>
+    </span>
+  );
 }
 
 const isMode = (option: ConfigOption) => option.category === 'mode' || option.id === 'mode';
@@ -597,6 +645,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   const [allOpened, setAllOpened] = createKept<Record<string, Record<string, boolean>>>('feed.opened', {});
   const opened = () => allOpened()[talkId()] ?? {};
   const setOpened = (next: Record<string, boolean>) => setAllOpened({ ...allOpened(), [talkId()]: next });
+  const toggle = (key: string, open: boolean) => setOpened({ ...opened(), [key]: !open });
   const working = () => sessionState() === 'running' || sessionState() === 'waiting_permission';
   /** The conversation as it is read: the work of a turn folded, what was said left open (see `feed`). */
   const rows = createMemo<Row[]>((before) => keepRows(before, rowsOf(talk().feed, working(), allSteps())), []);
@@ -618,17 +667,57 @@ export function AgentPane(props: { task: Task }): JSX.Element {
     );
   };
 
+  // ----- the line of the conversation -----
+  // Each row stands by a mark on one line down the side: who said it, or what kind of step it was.
+  // Inside a fold the same entries stand without their marks, one under another.
+
+  /** The mark of a row on the line. Its words are the row's own; the mark says nothing to a screen reader. */
+  const RowMark = (mark: { tone?: string; children: JSX.Element }): JSX.Element => (
+    <span class={mark.tone ? `talk-node ${mark.tone}` : 'talk-node'} aria-hidden="true">
+      {mark.children}
+    </span>
+  );
+  /** A row on the line, with its mark. Inside a fold, the same without the mark. */
+  const Line = (line: {
+    top: boolean;
+    mark: () => JSX.Element;
+    tone?: string;
+    class?: string;
+    children: JSX.Element;
+  }): JSX.Element => (
+    <Show when={line.top} fallback={line.children}>
+      <div class={`talk-row ${line.class ?? ''}`}>
+        <RowMark tone={line.tone}>{line.mark()}</RowMark>
+        {line.children}
+      </div>
+    </Show>
+  );
+  /** Who did something by hand: a mark on the line, or the chip in front of the words inside a fold. */
+  const By = (by: { top: boolean; agent: string; short: string }): JSX.Element => (
+    <Show when={by.top} fallback={<Chip agentId={by.agent} short={by.short} flat />}>
+      <RowMark tone={by.agent === 'you' ? 'you' : 'agent'}>
+        <Chip agentId={by.agent} short={by.short} />
+      </RowMark>
+    </Show>
+  );
+  const Chevron = (chevron: { open: boolean }): JSX.Element => (
+    <span class="step-chevron">{chevron.open ? <Glyph.Open /> : <Glyph.Closed />}</span>
+  );
+
   /** A step of the agent, on one line. A long command is cut to its first line and opens when pressed. */
-  const ToolRow = (row: { tool: Extract<FeedItem, { kind: 'tool' }> }): JSX.Element => {
+  const ToolRow = (row: { tool: Extract<FeedItem, { kind: 'tool' }>; top: boolean }): JSX.Element => {
     const [whole, setWhole] = createSignal(false);
     const text = () => row.tool.path ?? row.tool.title;
     const cut = () => oneLine(text());
     return (
       <div
         class="activity"
+        classList={{ 'talk-row': row.top, step: row.top }}
         onContextMenu={(event) => showMenu(event, stepItems(row.tool, cwd(), { open: showFile }), 'Step')}
       >
-        <Chip agentId={agentId()} short={short()} flat />
+        <Show when={row.top}>
+          <RowMark>{toolGlyph(row.tool.toolKind)}</RowMark>
+        </Show>
         <span class="verb">{toolVerb(row.tool.toolKind, row.tool.status)}</span>
         <Switch fallback={<span class="what">{text()}</span>}>
           <Match when={inFolder(row.tool.path)}>
@@ -655,6 +744,68 @@ export function AgentPane(props: { task: Task }): JSX.Element {
     );
   };
 
+  /** The plan of a turn: one line that counts its steps, which opens on the steps themselves. */
+  const PlanRow = (row: { plan: Extract<FeedItem, { kind: 'plan' }>; top: boolean }): JSX.Element => {
+    const key = () => `p:${row.plan.at}`;
+    // With every step shown the plan is open too, until it is closed.
+    const open = () => opened()[key()] ?? allSteps();
+    const done = () => row.plan.entries.filter((step) => step.status === 'completed').length;
+    const how = (status: string) => (status === 'completed' ? 'done' : status === 'in_progress' ? 'now' : 'to do');
+    return (
+      <section class="plan" classList={{ 'talk-row': row.top, step: row.top, open: open() }}>
+        <Show when={row.top}>
+          <RowMark>
+            <Glyph.Plan />
+          </RowMark>
+        </Show>
+        <div class="talk-main">
+          <h3 class="plan-title">
+            <button type="button" class="step-head" aria-expanded={open()} onClick={() => toggle(key(), open())}>
+              <span class="plan-name">Plan for this turn</span>
+              <span class="plan-count">
+                {done()} of {row.plan.entries.length} done
+              </span>
+              <span
+                class="plan-bars"
+                role="img"
+                aria-label={row.plan.entries.map((step) => `${step.content}: ${how(step.status)}`).join('. ')}
+              >
+                <For each={row.plan.entries}>
+                  {(step) => (
+                    <span
+                      class="plan-bar"
+                      classList={{ done: step.status === 'completed', now: step.status === 'in_progress' }}
+                    />
+                  )}
+                </For>
+              </span>
+              <Chevron open={open()} />
+            </button>
+          </h3>
+          <Show when={open()}>
+            <div class="plan-entries">
+              <For each={row.plan.entries}>
+                {(step) => (
+                  <div class="plan-entry" classList={{ done: step.status === 'completed' }}>
+                    <Switch fallback={<Ring />}>
+                      <Match when={step.status === 'completed'}>
+                        <Check />
+                      </Match>
+                      <Match when={step.status === 'in_progress'}>
+                        <RingDot />
+                      </Match>
+                    </Switch>
+                    <span>{step.content}</span>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+        </div>
+      </section>
+    );
+  };
+
   /** A run of work folded into one line. Pressed, it shows every entry of the run. */
   const Fold = (fold: { row: Extract<Row, { kind: 'fold' }> }): JSX.Element => {
     const open = () => opened()[fold.row.key] === true;
@@ -669,67 +820,138 @@ export function AgentPane(props: { task: Task }): JSX.Element {
       return `${toolVerb(last.toolKind, last.status)} ${oneLine(text) ?? text}`;
     };
     return (
-      <div class="fold" classList={{ open: open(), whole: fold.row.whole }}>
-        <button
-          type="button"
-          class="fold-head"
-          aria-expanded={open()}
-          onClick={() => setOpened({ ...opened(), [fold.row.key]: !open() })}
-        >
-          <span class="fold-mark" aria-hidden="true" />
-          <span class="fold-words">{foldWords(fold.row.entries, fold.row.whole)}</span>
-          <Show when={failed() > 0}>
-            <span class="status failed">{failed()} not done</span>
+      <div class="fold talk-row step" classList={{ open: open(), whole: fold.row.whole }}>
+        <RowMark>{fold.row.whole ? <Glyph.Worked /> : runGlyph(fold.row.entries)}</RowMark>
+        <div class="talk-main">
+          <button
+            type="button"
+            class="fold-head step-head"
+            aria-expanded={open()}
+            onClick={() => toggle(fold.row.key, open())}
+          >
+            <span class="fold-words">{foldWords(fold.row.entries, fold.row.whole)}</span>
+            <Show when={failed() > 0}>
+              <span class="status failed">{failed()} not done</span>
+            </Show>
+            <Chevron open={open()} />
+          </button>
+          <Show when={now() && !open()}>
+            <p class="fold-now">{now()}</p>
           </Show>
-        </button>
-        <Show when={now() && !open()}>
-          <p class="fold-now">{now()}</p>
-        </Show>
-        <Show when={open()}>
-          <div class="fold-body">
-            <For each={fold.row.entries}>{(entry) => item(entry, false)}</For>
-          </div>
-        </Show>
+          <Show when={open()}>
+            <div class="fold-body">
+              <For each={fold.row.entries}>{(entry) => item(entry, false, false)}</For>
+            </div>
+          </Show>
+        </div>
       </div>
     );
   };
 
-  const item = (entry: FeedItem, lead = true): JSX.Element => (
+  /**
+   * A turn that was answered since, on one line: what was asked, and under it the first line of
+   * the agent's last word. Pressed, it opens on the rows of that turn, and closes again.
+   */
+  const Turn = (turn: { row: Extract<Row, { kind: 'turn' }> }): JSX.Element => {
+    const open = () => opened()[turn.row.key] === true;
+    const asked = () => {
+      const message = turn.row.asked;
+      const first = message.text.split('\n').find((line) => line.trim() !== '');
+      if (first) return first.trim();
+      const pictures = message.images.length;
+      if (pictures > 0) return pictures === 1 ? 'A picture' : `${pictures} pictures`;
+      return message.attached.length > 0 ? 'Files for the agent' : 'Your message';
+    };
+    /** What came of it: the agent's last word, or else how much was done. What the editor said stands under the line. */
+    const gist = () => {
+      if (turn.row.answer) return `${name()}: ${gistOf(turn.row.answer.text)}`;
+      return turn.row.entries.some((entry) => entry.kind === 'tool') ? foldWords(turn.row.entries, true) : '';
+    };
+    return (
+      <>
+        <div class="talk-row turn" classList={{ open: open() }}>
+          <RowMark tone="turn">
+            <span class="talk-dot" />
+          </RowMark>
+          <button
+            type="button"
+            class="turn-head"
+            aria-expanded={open()}
+            title={open() ? 'Fold this turn back into one line' : 'Show this turn'}
+            onClick={() => toggle(turn.row.key, open())}
+          >
+            <span class="turn-asked">
+              <span class="cut">{asked()}</span>
+              <Show when={whenSaid(turn.row.asked.at)}>{(at) => <span class="turn-when">{at()}</span>}</Show>
+              <Chevron open={open()} />
+            </span>
+            {/* Open, the turn shows its answer in full under this line. */}
+            <Show when={gist() && !open()}>
+              <span class="turn-gist cut">{gist()}</span>
+            </Show>
+          </button>
+        </div>
+        <Show when={open()}>
+          <For each={turn.row.rows}>{(row) => <RowView row={row} />}</For>
+        </Show>
+      </>
+    );
+  };
+
+  /** One row of the conversation, as it is drawn on the line. */
+  const RowView = (view: { row: Row }): JSX.Element => (
+    <Switch>
+      <Match when={view.row.kind === 'turn' && view.row}>{(turn) => <Turn row={turn()} />}</Match>
+      <Match when={view.row.kind === 'fold' && view.row}>{(fold) => <Fold row={fold()} />}</Match>
+      <Match when={view.row.kind === 'entry' && view.row}>{(entry) => item(entry().entry, entry().lead, true)}</Match>
+    </Switch>
+  );
+
+  /** An entry of the conversation: on the line with its mark when `top`, inside a fold without it. */
+  const item = (entry: FeedItem, lead: boolean, top: boolean): JSX.Element => (
     <Switch>
       <Match when={entry.kind === 'user' && entry}>
         {(user) => (
-          <>
-            <Show when={user().text !== ''}>
-              <p class="bubble" onContextMenu={(event) => saidMenu(event, 'message', user().text)}>
-                {user().text}
-              </p>
+          <div class="asked" classList={{ 'talk-row': top }}>
+            <Show when={top}>
+              <RowMark tone="you">
+                <Chip agentId="you" short="You" />
+              </RowMark>
             </Show>
-            <MessagePictures taskId={taskId()} images={user().images} />
-            <MessageAttached
-              taskId={taskId()}
-              attached={user().attached}
-              onOpen={showFile}
-              onCommit={(hash) => openCommit(taskId(), hash)}
-            />
-            <Show when={user().edited.length > 0}>
-              <p class="fine sent-with">
-                Sent with a note about your edits to {user().edited.map(baseName).join(', ')}.
-              </p>
-            </Show>
-          </>
+            <div class="talk-main">
+              <span class="talk-when">
+                You asked
+                <Show when={whenSaid(user().at)}>{(at) => <> · {at()}</>}</Show>
+              </span>
+              <Show when={user().text !== ''}>
+                <p class="bubble" onContextMenu={(event) => saidMenu(event, 'message', user().text)}>
+                  {user().text}
+                </p>
+              </Show>
+              <MessagePictures taskId={taskId()} images={user().images} />
+              <MessageAttached
+                taskId={taskId()}
+                attached={user().attached}
+                onOpen={showFile}
+                onCommit={(hash) => openCommit(taskId(), hash)}
+              />
+              <Show when={user().edited.length > 0}>
+                <p class="fine sent-with">
+                  Sent with a note about your edits to {user().edited.map(baseName).join(', ')}.
+                </p>
+              </Show>
+            </div>
+          </div>
         )}
       </Match>
       <Match when={entry.kind === 'block' && entry}>
         {(did) => (
-          <div class="activity">
-            <Show
-              when={did().by === 'you'}
-              fallback={
-                <Chip agentId={did().by} short={state.agents.find((one) => one.id === did().by)?.short ?? 'Ag'} flat />
-              }
-            >
-              <Chip agentId="you" short="You" flat />
-            </Show>
+          <div class="activity" classList={{ 'talk-row': top, step: top }}>
+            <By
+              top={top}
+              agent={did().by}
+              short={did().by === 'you' ? 'You' : (state.agents.find((one) => one.id === did().by)?.short ?? 'Ag')}
+            />
             <span class="verb">
               {did().action} the {did().what}
             </span>
@@ -742,8 +964,12 @@ export function AgentPane(props: { task: Task }): JSX.Element {
       </Match>
       <Match when={entry.kind === 'edit' && entry}>
         {(edit) => (
-          <div class="activity" onContextMenu={(event) => fileMenu(event, edit().path)}>
-            <Chip agentId="you" short="You" flat />
+          <div
+            class="activity"
+            classList={{ 'talk-row': top, step: top }}
+            onContextMenu={(event) => fileMenu(event, edit().path)}
+          >
+            <By top={top} agent="you" short="You" />
             <span class="verb">edited</span>
             <button type="button" class="what link" onClick={() => showFile(edit().path)}>
               {edit().path}
@@ -755,10 +981,11 @@ export function AgentPane(props: { task: Task }): JSX.Element {
         {(did) => (
           <div
             class="activity"
+            classList={{ 'talk-row': top, step: top }}
             // A renamed file is found under its new name; a deleted one is not there to open.
             onContextMenu={(event) => fileMenu(event, did().to ?? did().path, did().action === 'deleted')}
           >
-            <Chip agentId="you" short="You" flat />
+            <By top={top} agent="you" short="You" />
             <span class="verb">{did().action === 'restored' ? 'put back' : did().action}</span>
             <Show
               when={did().action !== 'deleted' && did().action !== 'renamed'}
@@ -789,33 +1016,49 @@ export function AgentPane(props: { task: Task }): JSX.Element {
       </Match>
       <Match when={entry.kind === 'note' && entry}>
         {(note) => (
-          <div class="team-note" onContextMenu={(event) => saidMenu(event, 'note', note().text)}>
-            <span class="fine">
-              Note · {note().from}
-              {note().to ? ` to ${note().to}` : ', for whoever works on this next'}
-            </span>
-            <Markdown text={note().text} onFile={showFile} />
-          </div>
+          <Line top={top} mark={() => <Glyph.Note />}>
+            <div class="team-note" onContextMenu={(event) => saidMenu(event, 'note', note().text)}>
+              <span class="fine">
+                Note · {note().from}
+                {note().to ? ` to ${note().to}` : ', for whoever works on this next'}
+              </span>
+              <Markdown text={note().text} onFile={showFile} />
+            </div>
+          </Line>
         )}
       </Match>
       <Match when={entry.kind === 'agent' && entry}>
         {(said) => (
-          <article class="said" onContextMenu={(event) => saidMenu(event, 'answer', said().text)}>
-            <Show when={lead}>
-              <div class="said-head">
+          <article
+            class="said"
+            classList={{ 'talk-row': top }}
+            onContextMenu={(event) => saidMenu(event, 'answer', said().text)}
+          >
+            <Show when={top}>
+              <RowMark tone="agent">
                 <Chip agentId={agentId()} short={short()} />
-                <span class="who">{name()}</span>
-                <span class="muted">{ago(said().at)}</span>
-              </div>
+              </RowMark>
             </Show>
-            <Markdown text={said().text} onFile={showFile} />
+            <div class="talk-main">
+              <Show when={lead}>
+                <div class="said-head">
+                  <span class="who">{name()}</span>
+                  <span class="muted">{ago(said().at)}</span>
+                </div>
+              </Show>
+              <Markdown text={said().text} onFile={showFile} />
+            </div>
           </article>
         )}
       </Match>
       <Match when={entry.kind === 'git' && entry}>
         {(git) => (
-          <div class="activity">
-            <Chip agentId="you" short="You" flat />
+          <div class="activity" classList={{ 'talk-row': top, step: top }}>
+            <Show when={top} fallback={<Chip agentId="you" short="You" flat />}>
+              <RowMark>
+                <Glyph.Git />
+              </RowMark>
+            </Show>
             <span class="verb">{gitVerb(git().action)}</span>
             <span class="what plain">{git().subject}</span>
             <Show when={git().short}>
@@ -824,106 +1067,164 @@ export function AgentPane(props: { task: Task }): JSX.Element {
           </div>
         )}
       </Match>
-      <Match when={entry.kind === 'thought' && entry}>{(thought) => <p class="thought">{thought().text}</p>}</Match>
-      <Match when={entry.kind === 'tool' && entry}>{(tool) => <ToolRow tool={tool()} />}</Match>
-      <Match when={entry.kind === 'plan' && entry}>
-        {(plan) => (
-          <section class="plan">
-            <h3 class="plan-title">Plan for this turn</h3>
-            <For each={plan().entries}>
-              {(step) => (
-                <div class="plan-entry" classList={{ done: step.status === 'completed' }}>
-                  <Switch fallback={<Ring />}>
-                    <Match when={step.status === 'completed'}>
-                      <Check />
-                    </Match>
-                    <Match when={step.status === 'in_progress'}>
-                      <RingDot />
-                    </Match>
-                  </Switch>
-                  <span>{step.content}</span>
-                </div>
-              )}
-            </For>
-          </section>
+      <Match when={entry.kind === 'thought' && entry}>
+        {(thought) => (
+          <Line top={top} mark={() => <Glyph.Thought />} class="thought-row">
+            <p class="thought">{thought().text}</p>
+          </Line>
         )}
       </Match>
+      <Match when={entry.kind === 'tool' && entry}>{(tool) => <ToolRow tool={tool()} top={top} />}</Match>
+      <Match when={entry.kind === 'plan' && entry}>{(plan) => <PlanRow plan={plan()} top={top} />}</Match>
       <Match when={entry.kind === 'permission' && entry}>
         {(ask) => (
           <Show
             when={!ask().answered}
             fallback={
-              <p class="notice">
-                {ask().chosen === null
-                  ? `Cancelled: ${ask().title}.`
-                  : `You answered “${ask().options.find((o) => o.optionId === ask().chosen)?.name ?? ask().chosen}” to: ${ask().title}.`}
-              </p>
+              <Line top={top} mark={() => <Glyph.Ask />}>
+                <p class="notice">
+                  {ask().chosen === null
+                    ? `Cancelled: ${ask().title}.`
+                    : `You answered “${ask().options.find((o) => o.optionId === ask().chosen)?.name ?? ask().chosen}” to: ${ask().title}.`}
+                </p>
+              </Line>
             }
           >
-            <section class="card needs">
-              <h3>
-                {name()} asks: {ask().title}
-              </h3>
-              <Show when={ask().diff}>{(diff) => <DiffView diff={diff()} />}</Show>
-              <div class="actions">
-                <For each={ask().options}>
-                  {(option, index) => (
-                    <button
-                      type="button"
-                      class="btn tall"
-                      classList={{ primary: index() === 0 && option.kind.startsWith('allow') }}
-                      onClick={() => {
-                        const [task, chat] = [taskId(), chatId()];
-                        void act(() => answerPermission(task, ask().requestId, option.optionId, chat));
-                      }}
-                    >
-                      {option.name}
-                    </button>
-                  )}
-                </For>
-              </div>
-              <span class="fine">Nothing is changed until you answer.</span>
-            </section>
+            {/* What waits for the user stands out: the question, in the colour of the user's turn. */}
+            <Line top={top} mark={() => <Glyph.Ask />} tone="needs" class="needs-row">
+              <section class="card needs">
+                <h3>
+                  {name()} asks: {ask().title}
+                </h3>
+                <Show when={ask().diff}>{(diff) => <DiffView diff={diff()} />}</Show>
+                <div class="actions">
+                  <For each={ask().options}>
+                    {(option, index) => (
+                      <button
+                        type="button"
+                        class="btn tall"
+                        classList={{ primary: index() === 0 && option.kind.startsWith('allow') }}
+                        onClick={() => {
+                          const [task, chat] = [taskId(), chatId()];
+                          void act(() => answerPermission(task, ask().requestId, option.optionId, chat));
+                        }}
+                      >
+                        {option.name}
+                      </button>
+                    )}
+                  </For>
+                </div>
+                <span class="fine">Nothing is changed until you answer.</span>
+              </section>
+            </Line>
           </Show>
         )}
       </Match>
       <Match when={entry.kind === 'rewound' && entry}>
         {(back) => (
-          <div class="notice rewound">
-            <span class="grow">
-              You rewound the code to {clock(back().toAt)}
-              {back().label && back().label !== 'Before the rewind' ? ` (${back().label})` : ''}:{' '}
-              {back().files === 1 ? 'one file' : `${back().files} files`} went back
-              {back().kept.length > 0 ? ', your own lines stayed' : ''}
-              {back().droppedMessages ? ', and the later messages left the chat' : ''}.
-            </span>
-            <button
-              type="button"
-              class="btn tiny"
-              disabled={!canSend()}
-              onClick={() => act(() => rewindTo(taskId(), back().undo, { keepMine: false, dropMessages: false }))}
-            >
-              Undo this rewind
-            </button>
-          </div>
+          <Line top={top} mark={() => <Glyph.Rewind />}>
+            <div class="notice rewound">
+              <span class="grow">
+                You rewound the code to {clock(back().toAt)}
+                {back().label && back().label !== 'Before the rewind' ? ` (${back().label})` : ''}:{' '}
+                {back().files === 1 ? 'one file' : `${back().files} files`} went back
+                {back().kept.length > 0 ? ', your own lines stayed' : ''}
+                {back().droppedMessages ? ', and the later messages left the chat' : ''}.
+              </span>
+              <button
+                type="button"
+                class="btn tiny"
+                disabled={!canSend()}
+                onClick={() => act(() => rewindTo(taskId(), back().undo, { keepMine: false, dropMessages: false }))}
+              >
+                Undo this rewind
+              </button>
+            </div>
+          </Line>
         )}
       </Match>
       <Match when={entry.kind === 'notice' && entry}>
         {(notice) => (
-          <p class="notice" classList={{ danger: notice().tone === 'danger' }}>
-            {notice().text}
-          </p>
+          <Line
+            top={top}
+            mark={() => <span class="talk-dot" />}
+            tone={notice().tone === 'danger' ? 'danger' : undefined}
+          >
+            <p class="notice" classList={{ danger: notice().tone === 'danger' }}>
+              {notice().text}
+            </p>
+          </Line>
         )}
       </Match>
       {/* What the editor did outside the conversation, or learned there: an issue moved, a job started again. */}
       <Match when={entry.kind === 'tracker' && entry}>
         {(said) => (
-          <p class="notice" classList={{ danger: said().failed }}>
-            {said().text}
-          </p>
+          <Line top={top} mark={() => <span class="talk-dot" />} tone={said().failed ? 'danger' : undefined}>
+            <p class="notice" classList={{ danger: said().failed }}>
+              {said().text}
+            </p>
+          </Line>
         )}
       </Match>
     </Switch>
+  );
+
+  // ----- how the turn stands, over the box to type in -----
+  /** The state of the conversation in a word, and whether it waits for the user. Nothing for a task done by hand. */
+  const turnWord = (): { word: string; needs: boolean; busy: boolean } | null => {
+    if (byHand()) return null;
+    if (starting()) return { word: 'Starting', needs: false, busy: true };
+    // A message on its way is not anybody's turn yet.
+    if (onItsWay()) return { word: 'Sending', needs: false, busy: true };
+    switch (sessionState()) {
+      case 'running':
+        return { word: 'Working', needs: false, busy: true };
+      case 'waiting_permission':
+        return { word: 'Waiting for you', needs: true, busy: false };
+      case 'idle':
+        return { word: 'Your turn', needs: true, busy: false };
+      default:
+        return { word: side() && talk().feed.length === 0 ? 'New chat' : 'Asleep', needs: false, busy: false };
+    }
+  };
+
+  // ----- "More": what the head of the conversation holds besides the agent and how full it is -----
+  const canTeam = () => !props.task.info.race && !byHand() && !side();
+  const canLookBack = () => Boolean(props.task.info.branch) && !side();
+  const hasMore = () => canTeam() || canLookBack() || !byHand() || otherOptions().length > 0;
+  /** Something that "More" holds is on: the head says so, so it is not forgotten behind the button. */
+  const moreIsOn = () => allSteps() || (canLookBack() && lookingBack()) || (canTeam() && Boolean(team()));
+  let moreButton: HTMLButtonElement | undefined;
+  let moreBox: HTMLElement | undefined;
+  // Pressed elsewhere, or left with Escape, "More" closes; it closes when another task comes too.
+  createEffect(() => {
+    if (!moreOpen()) return;
+    const away = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && (moreBox?.contains(target) || moreButton?.contains(target))) return;
+      setMoreOpen(false);
+    };
+    document.addEventListener('pointerdown', away, true);
+    onCleanup(() => document.removeEventListener('pointerdown', away, true));
+  });
+  createEffect(on(talkId, () => setMoreOpen(false), { defer: true }));
+  const closeMoreByKey = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || !moreOpen()) return;
+    event.stopPropagation();
+    setMoreOpen(false);
+    moreButton?.focus();
+  };
+
+  const foldButton = () => (
+    <button
+      type="button"
+      class="side-fold"
+      aria-label="Hide the conversation"
+      title={`Hide the conversation (${sideKeys.agent})`}
+      onClick={() => foldSide('agent')}
+    >
+      <Icon.SideRight />
+    </button>
   );
 
   return (
@@ -942,56 +1243,57 @@ export function AgentPane(props: { task: Task }): JSX.Element {
       </Show>
       {/* An entrant of a race works alone: it has its one conversation and no row of chats. */}
       <Show when={!props.task.info.race}>
-        <div class="chat-tabs" role="group" aria-label="Chats of this task">
-          <span class="chat-tab" classList={{ on: !side() }}>
-            {/* A chat is called by what its button shows: its name, then what it is doing. */}
+        <div class="chat-bar">
+          <div class="chat-tabs" role="group" aria-label="Chats of this task">
+            <span class="chat-tab" classList={{ on: !side() }}>
+              {/* A chat is called by what its button shows: its name, then what it is doing. */}
+              <button
+                type="button"
+                class="chat-open"
+                aria-pressed={!side()}
+                title="The task’s own conversation"
+                onClick={() => showChat(taskId(), null)}
+              >
+                <span class="chat-name">Main chat</span>{' '}
+                <ChatState word={isByHand(props.task) ? 'by hand' : stateWord(props.task.info.state, true)} />
+              </button>
+            </span>
+            <For each={chats()}>
+              {(chat) => (
+                <span class="chat-tab" classList={{ on: chat.chat.id === chatId() }}>
+                  <button
+                    type="button"
+                    class="chat-open"
+                    aria-pressed={chat.chat.id === chatId()}
+                    title={chat.info.title}
+                    onClick={() => showChat(taskId(), chat.chat.id)}
+                  >
+                    <span class="chat-name">{chat.info.title}</span>{' '}
+                    <ChatState word={stateWord(chat.info.state, said(chat))} />
+                  </button>
+                  <button
+                    type="button"
+                    class="chat-close"
+                    aria-label={`Close ${chat.info.title}`}
+                    title="Close this chat"
+                    onClick={() => close(chat)}
+                  >
+                    <Icon.Close />
+                  </button>
+                </span>
+              )}
+            </For>
             <button
               type="button"
-              class="chat-open"
-              aria-pressed={!side()}
-              title="The task’s own conversation"
-              onClick={() => showChat(taskId(), null)}
+              class="chat-add"
+              aria-label="New chat"
+              title="Another chat in this task, with an agent of its own. It only reads, unless you let it change files."
+              onClick={newChat}
             >
-              <span class="chat-name">Main chat</span>{' '}
-              <span class="chat-state">
-                {isByHand(props.task) ? 'by hand' : stateWord(props.task.info.state, true)}
-              </span>
+              <Icon.Plus />
             </button>
-          </span>
-          <For each={chats()}>
-            {(chat) => (
-              <span class="chat-tab" classList={{ on: chat.chat.id === chatId() }}>
-                <button
-                  type="button"
-                  class="chat-open"
-                  aria-pressed={chat.chat.id === chatId()}
-                  title={chat.info.title}
-                  onClick={() => showChat(taskId(), chat.chat.id)}
-                >
-                  <span class="chat-name">{chat.info.title}</span>{' '}
-                  <span class="chat-state">{stateWord(chat.info.state, said(chat))}</span>
-                </button>
-                <button
-                  type="button"
-                  class="chat-close"
-                  aria-label={`Close ${chat.info.title}`}
-                  title="Close this chat"
-                  onClick={() => close(chat)}
-                >
-                  <Icon.Close />
-                </button>
-              </span>
-            )}
-          </For>
-          <button
-            type="button"
-            class="chat-add"
-            aria-label="New chat"
-            title="Another chat in this task, with an agent of its own. It only reads, unless you let it change files."
-            onClick={newChat}
-          >
-            <Icon.Plus />
-          </button>
+          </div>
+          {foldButton()}
         </div>
       </Show>
       {/* Closing a chat whose agent is at work stops that agent: it is asked first, over the chat itself. */}
@@ -1008,12 +1310,13 @@ export function AgentPane(props: { task: Task }): JSX.Element {
           </div>
         )}
       </Show>
+      {/* One line: who works here and on what model, how full its context is, and "More". */}
       <div class="agent-head">
         <span class="agent-name">
           <Show when={!byHand()}>
             <Chip agentId={agentId()} short={short()} />
           </Show>
-          <Show when={others().length > 0} fallback={byHand() ? 'No agent' : name()}>
+          <Show when={others().length > 0} fallback={<span class="agent-title">{byHand() ? 'No agent' : name()}</span>}>
             <select
               class="pick agent-pick"
               aria-label={side() ? 'The agent of this chat' : 'The agent of this task'}
@@ -1043,101 +1346,131 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             />
           )}
         </Show>
-        <Show when={otherOptions().length > 0}>
-          <button
-            type="button"
-            class="btn small ghost"
-            aria-expanded={moreOpen()}
-            aria-controls={`more-${taskId()}`}
-            onClick={() => setMoreOpen(!moreOpen())}
-          >
-            More
-          </button>
-        </Show>
-        {/* An entrant of a race works alone: a team on it would be a race inside a race. By hand there is nobody to team up. */}
-        {/* A team, and looking back at the code, are the task's: they stand with the main chat. */}
-        <Show when={!props.task.info.race && !byHand() && !side()}>
-          <button
-            type="button"
-            class="btn small ghost"
-            aria-expanded={teamOpen() || Boolean(team())}
-            title="Several agents on this task, one after another: one plans, one builds, one reviews"
-            onClick={() => setTeamOpen(!teamOpen())}
-          >
-            {team() ? (team()!.running ? 'Team at work' : 'Team') : 'Solo'}
-          </button>
-        </Show>
-        <Show when={props.task.info.branch && !side()}>
-          <button
-            type="button"
-            class="btn small ghost"
-            aria-pressed={lookingBack()}
-            title="See the code as it was at an earlier point, and rewind to it"
-            onClick={() => setWork(taskId(), { lookBack: lookingBack() ? null : 0 })}
-          >
-            Look back
-          </button>
-        </Show>
-        <Show when={!byHand()}>
-          <button
-            type="button"
-            class="btn small ghost"
-            aria-pressed={allSteps()}
-            title="Show every step of the work, one under another, in place of one line for each run of them"
-            onClick={() => setAllSteps(!allSteps())}
-          >
-            All steps
-          </button>
-        </Show>
         <span class="grow" />
         <Show when={usage()}>
-          <span class="meta" title={usageTitle()}>
-            Context {contextShare()}%
-            <Show when={spentOn(talk()) > 0}> · {money(spentOn(talk()), usage()!.currency)}</Show>
+          <span
+            class="context"
+            role="meter"
+            aria-label="Context used"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow={contextShare()}
+            title={usageTitle()}
+          >
+            <span class="context-bar" aria-hidden="true">
+              <span style={{ width: `${contextShare()}%` }} />
+            </span>
+            <span>
+              {contextShare()}%<Show when={spentOn(talk()) > 0}> · {money(spentOn(talk()), usage()!.currency)}</Show>
+            </span>
           </span>
         </Show>
-        <span class="meta">
-          <Switch>
-            <Match when={byHand()}>By hand</Match>
-            <Match when={sessionState() === 'running'}>Working</Match>
-            <Match when={sessionState() === 'waiting_permission'}>Waiting for you</Match>
-            <Match when={sessionState() === 'idle'}>Paused</Match>
-            <Match when={starting()}>Starting</Match>
-            <Match when={sessionState() === 'asleep'}>Asleep</Match>
-          </Switch>
-        </span>
-        <button
-          type="button"
-          class="side-fold"
-          aria-label="Hide the conversation"
-          title={`Hide the conversation (${sideKeys.agent})`}
-          onClick={() => foldSide('agent')}
-        >
-          <Icon.SideRight />
-        </button>
-      </div>
-      <Show when={moreOpen() && otherOptions().length > 0}>
-        <section class="agent-more" id={`more-${taskId()}`} aria-label={`More settings of ${name()}`}>
-          <For each={otherOptions()}>
-            {(option) => (
-              <label class="agent-more-row">
-                <span class="grow" title={option.description ?? undefined}>
-                  {option.name}
+        <Show when={hasMore()}>
+          <button
+            ref={moreButton}
+            type="button"
+            class="btn ghost head-more"
+            classList={{ lit: moreIsOn() }}
+            aria-label="More"
+            aria-expanded={moreOpen()}
+            aria-controls={`more-${talkId()}`}
+            title={[
+              canLookBack() ? 'Look back' : '',
+              !byHand() ? 'all steps' : '',
+              canTeam() ? 'solo or a team' : '',
+              otherOptions().length > 0 ? `more settings of ${name()}` : '',
+            ]
+              .filter(Boolean)
+              .join(', ')
+              .replace(/^./, (first) => first.toUpperCase())}
+            onClick={() => setMoreOpen(!moreOpen())}
+            onKeyDown={closeMoreByKey}
+          >
+            <Glyph.More />
+          </button>
+        </Show>
+        {/* In a race the pane has no row of chats: hiding it is done from here. */}
+        <Show when={props.task.info.race}>{foldButton()}</Show>
+        <Show when={moreOpen() && hasMore()}>
+          <section
+            ref={moreBox}
+            class="agent-more"
+            id={`more-${talkId()}`}
+            aria-label="More of this conversation"
+            onKeyDown={closeMoreByKey}
+          >
+            {/* A choice here closes "More", as a menu does; the dot on its button says when one is on. */}
+            <div class="agent-more-toggles">
+              {/* A team, and looking back at the code, are the task's: they stand with the main chat. */}
+              <Show when={canLookBack()}>
+                <button
+                  type="button"
+                  class="more-toggle"
+                  aria-pressed={lookingBack()}
+                  title="See the code as it was at an earlier point, and rewind to it"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setWork(taskId(), { lookBack: lookingBack() ? null : 0 });
+                  }}
+                >
+                  Look back
+                </button>
+              </Show>
+              <Show when={!byHand()}>
+                <button
+                  type="button"
+                  class="more-toggle"
+                  aria-pressed={allSteps()}
+                  title="Show every step of the work, one under another, in place of one line for each run of them"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setAllSteps(!allSteps());
+                  }}
+                >
+                  All steps
+                </button>
+              </Show>
+              {/* An entrant of a race works alone: a team on it would be a race inside a race. By hand there is nobody to team up. */}
+              <Show when={canTeam()}>
+                <button
+                  type="button"
+                  class="more-toggle"
+                  aria-expanded={teamOpen() || Boolean(team())}
+                  title="Several agents on this task, one after another: one plans, one builds, one reviews"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setTeamOpen(!teamOpen());
+                  }}
+                >
+                  {team() ? (team()!.running ? 'Team at work' : 'Team') : 'Solo'}
+                </button>
+              </Show>
+            </div>
+            <Show when={otherOptions().length > 0}>
+              <div class="agent-more-settings" role="group" aria-label={`More settings of ${name()}`}>
+                <For each={otherOptions()}>
+                  {(option) => (
+                    <label class="agent-more-row">
+                      <span class="grow" title={option.description ?? undefined}>
+                        {option.name}
+                      </span>
+                      <OptionSelect
+                        option={option}
+                        label={option.name}
+                        busy={setting()}
+                        onPick={(value) => pick(option, value)}
+                      />
+                    </label>
+                  )}
+                </For>
+                <span class="fine">
+                  These go with {name()} to your next tasks. The mode stays with this {side() ? 'chat' : 'task'}.
                 </span>
-                <OptionSelect
-                  option={option}
-                  label={option.name}
-                  busy={setting()}
-                  onPick={(value) => pick(option, value)}
-                />
-              </label>
-            )}
-          </For>
-          <span class="fine">
-            These go with {name()} to your next tasks. The mode stays with this {side() ? 'chat' : 'task'}.
-          </span>
-        </section>
-      </Show>
+              </div>
+            </Show>
+          </section>
+        </Show>
+      </div>
 
       <Show
         // Looking back is at the task's code and its main chat: another chat in front stays as it is.
@@ -1271,74 +1604,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
           {/* A block the agent thinks is missing from the plan waits here for a yes or a no. */}
           <PlanProposals task={props.task} />
         </Show>
-        <Switch>
-          {/* By hand it is nobody's turn and nobody sleeps: none of the cards below is true of such a task. */}
-          <Match when={byHand()}>{null}</Match>
-          <Match when={sessionState() === 'waiting_permission' && !props.task.info.race}>
-            <section class="card pinned">
-              <h2>{name()} is waiting for your answer</h2>
-              <p>It asked before doing something. The question is at the end of the conversation.</p>
-            </section>
-          </Match>
-          <Match when={sessionState() === 'idle' && work().pausedByTyping && !side()}>
-            <section class="card pinned">
-              <h2>Your turn</h2>
-              <p>{name()} paused when you started typing. It will see your edits when it continues.</p>
-              <div class="actions">
-                <button type="button" class="btn tall primary" onClick={() => send('Continue.')}>
-                  Let {name()} continue
-                </button>
-              </div>
-            </section>
-          </Match>
-          {/* An agent in a terminal says this in the line over its terminal: a card would take the terminal's room. */}
-          <Match
-            when={
-              sessionState() === 'idle' &&
-              !inTerminal() &&
-              talk().feed.length > 0 &&
-              !props.task.info.race &&
-              !onItsWay()
-            }
-          >
-            <section class="card pinned slim">
-              <h2>Your turn</h2>
-              <p>{name()} finished this turn. Say what to do next.</p>
-            </section>
-          </Match>
-          <Match when={starting()}>
-            <section class="card pinned slim">
-              <h2>Starting {name()}</h2>
-              <p>It is told what was said so far, then gets your message.</p>
-            </section>
-          </Match>
-          {/* A chat nothing was said in yet has no agent, and none that stopped: it has not begun. */}
-          <Match when={side() && sessionState() === 'asleep' && talk().feed.length === 0}>
-            <section class="card pinned slim">
-              <h2>A chat beside the main one</h2>
-              <p>
-                {name()} starts with your first message. It knows nothing of what was said in the main chat: say what it
-                should look at.
-              </p>
-            </section>
-          </Match>
-          <Match when={sessionState() === 'asleep' && inTerminal() && !props.task.info.race}>
-            <section class="card pinned">
-              <h2>{name()} is not running</h2>
-              <p>
-                Your next message starts it again in a new terminal and types to it what you said before. What it
-                printed in the old terminal is gone.
-              </p>
-            </section>
-          </Match>
-          <Match when={sessionState() === 'asleep' && !props.task.info.race}>
-            <section class="card pinned slim">
-              <h2>No agent is running</h2>
-              <p>Everything said so far is kept. Your next message starts {name()} again and tells it what was said.</p>
-            </section>
-          </Match>
-        </Switch>
-        {/* In a race the next step is to pick a result: that card stands where the cards above would. */}
+        {/* In a race the next step is to pick a result: that card stands over the conversation. */}
         <Show when={props.task.info.race}>
           <PickResult task={props.task} />
         </Show>
@@ -1364,27 +1630,33 @@ export function AgentPane(props: { task: Task }): JSX.Element {
           )}
         </Show>
 
-        <div class="feed" classList={{ beside: inTerminal() }} ref={feedEl} onScroll={onScroll}>
-          <For each={rows()}>{(row) => (row.kind === 'fold' ? <Fold row={row} /> : item(row.entry, row.lead))}</For>
+        <div class="feed talk" classList={{ beside: inTerminal() }} ref={feedEl} onScroll={onScroll}>
+          <For each={rows()}>{(row) => <RowView row={row} />}</For>
           {/* What the user just sent stands here at once; the core's own word takes its place when it comes. */}
           <Show when={onItsWay()}>
             {(message) => (
-              <div class="said-now" role="status">
-                <Show when={message().text !== ''}>
-                  <p class="bubble">{message().text}</p>
-                </Show>
-                <p class="fine sent-with">
-                  On its way to {name()}
-                  {alongInWords(message()) ? `, with ${alongInWords(message())}` : ''}.
-                </p>
+              <div class="said-now asked talk-row" role="status">
+                <RowMark tone="you">
+                  <Chip agentId="you" short="You" />
+                </RowMark>
+                <div class="talk-main">
+                  <span class="talk-when">You asked · now</span>
+                  <Show when={message().text !== ''}>
+                    <p class="bubble">{message().text}</p>
+                  </Show>
+                  <p class="fine sent-with">
+                    On its way to {name()}
+                    {alongInWords(message()) ? `, with ${alongInWords(message())}` : ''}.
+                  </p>
+                </div>
               </div>
             )}
           </Show>
           {/* What the user is typing in the code is said in the main chat, whose agent it stops. */}
           <Show when={!side() && work().editing}>
             {(editing) => (
-              <div class="activity live">
-                <Chip agentId="you" short="You" flat />
+              <div class="activity live talk-row step">
+                <By top agent="you" short="You" />
                 <span class="verb">are editing</span>
                 <span class="what">{editing().path}</span>
                 <span class="muted">line {editing().line}</span>
@@ -1418,7 +1690,83 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             label="Drag to make the box you type in taller or shorter"
             room={() => (feedEl?.clientHeight ?? 400) + sizeOf('composer') - LEAST_FEED}
           />
-          <label for={`msg-${props.task.info.id}`}>Message {name()}</label>
+          {/* Whose turn it is, in a word that stands out when it is the user's, and what that means. */}
+          <Show when={turnWord()}>
+            {(turn) => (
+              <div class="turn-line">
+                <span class="turn-pill" classList={{ needs: turn().needs, busy: turn().busy }} role="status">
+                  <span class="turn-pill-dot" aria-hidden="true" />
+                  {turn().word}
+                </span>
+                <Switch>
+                  <Match when={sessionState() === 'waiting_permission' && !props.task.info.race}>
+                    <p class="turn-title">{name()} asked before going on. Answer above.</p>
+                  </Match>
+                  <Match when={sessionState() === 'idle' && work().pausedByTyping && !side()}>
+                    <p class="turn-title">
+                      {name()} paused when you started typing. It will see your edits when it continues.
+                    </p>
+                  </Match>
+                  {/* An agent in a terminal says this in the line over its terminal. */}
+                  <Match
+                    when={
+                      sessionState() === 'idle' &&
+                      !inTerminal() &&
+                      talk().feed.length > 0 &&
+                      !props.task.info.race &&
+                      !onItsWay()
+                    }
+                  >
+                    <p class="turn-title">{name()} finished this turn.</p>
+                  </Match>
+                  <Match when={starting()}>
+                    <p class="turn-title">{name()} is told what was said so far, then gets your message.</p>
+                  </Match>
+                  {/* A chat nothing was said in yet has no agent, and none that stopped: it has not begun. */}
+                  <Match when={side() && sessionState() === 'asleep' && talk().feed.length === 0}>
+                    <h2 class="turn-title">A chat beside the main one</h2>
+                    <p class="turn-more">
+                      {name()} starts with your first message. It knows nothing of what was said in the main chat: say
+                      what it should look at.
+                    </p>
+                  </Match>
+                  <Match when={sessionState() === 'asleep' && inTerminal() && !props.task.info.race}>
+                    <h2 class="turn-title">{name()} is not running</h2>
+                    <p class="turn-more">
+                      Your next message starts it again in a new terminal and types to it what you said before. What it
+                      printed in the old terminal is gone.
+                    </p>
+                  </Match>
+                  <Match when={sessionState() === 'asleep' && !props.task.info.race}>
+                    <h2 class="turn-title">No agent is running</h2>
+                    <p class="turn-more">
+                      Everything said so far is kept. Your next message starts {name()} again and tells it what was
+                      said.
+                    </p>
+                  </Match>
+                </Switch>
+                <Switch>
+                  <Match when={sessionState() === 'running' || sessionState() === 'waiting_permission'}>
+                    <button
+                      type="button"
+                      class="btn small ghost turn-act"
+                      onClick={() => {
+                        const [task, chat] = [taskId(), chatId()];
+                        void act(() => cancelTurn(task, chat));
+                      }}
+                    >
+                      Stop this turn
+                    </button>
+                  </Match>
+                  <Match when={sessionState() === 'idle' && work().pausedByTyping && !side()}>
+                    <button type="button" class="btn small primary turn-act" onClick={() => send('Continue.')}>
+                      Let {name()} continue
+                    </button>
+                  </Match>
+                </Switch>
+              </div>
+            )}
+          </Show>
           <Show when={work().quote}>
             {(quote) => (
               <div class="quote">
@@ -1436,6 +1784,9 @@ export function AgentPane(props: { task: Task }): JSX.Element {
           <WaitingPictures taskId={taskId()} />
           <WaitingAttached taskId={taskId()} onIntoBox={intoBox} />
           <div class="box">
+            <label class="sr-only" for={`msg-${props.task.info.id}`}>
+              Message {name()}
+            </label>
             {/* The list "@" and "/" open stands over the box; the keyboard stays in the box. */}
             <picker.List />
             <textarea
@@ -1451,7 +1802,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
                   ? `Ask ${name()} about the code you picked`
                   : work().editing
                     ? `Message ${name()} about ${baseName(work().editing!.path)} line ${work().editing!.line}`
-                    : 'Ask a question or say what to do next'
+                    : `Message ${name()}: ask a question or say what to do next`
               }
               value={draft()}
               onInput={(event) => {
@@ -1465,6 +1816,62 @@ export function AgentPane(props: { task: Task }): JSX.Element {
               onBlur={() => picker.close()}
               onPaste={onPaste}
             />
+            <div class="composer-row">
+              {/* While a chat only reads, its mode is the editor's to hold: there is nothing to pick. */}
+              <Show when={!side() || side()!.chat.writes ? modeOption() : undefined}>
+                {(option) => (
+                  <OptionSelect
+                    option={option()}
+                    label={`What ${name()} may do without asking`}
+                    busy={setting()}
+                    onPick={(value) => pick(option(), value)}
+                  />
+                )}
+              </Show>
+              <AttachButton task={props.task} agent={takes()} onProjectFile={askForFile} />
+              <Show when={shooter()}>
+                {(camera) => (
+                  <button
+                    type="button"
+                    class="btn ghost shot-too"
+                    aria-pressed={shotToo()}
+                    disabled={camera().refusal() !== null}
+                    title={camera().refusal() ?? camera().words()}
+                    onClick={() => setSendsShot(taskId(), !sendsShot(taskId()))}
+                  >
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <rect x="2" y="3" width="12" height="10" rx="2" />
+                      <path d="M2 11l3.5-3.5L8 10l2.5-2.5L14 11" />
+                    </svg>
+                    Send a screenshot too
+                  </button>
+                )}
+              </Show>
+              <span class="grow" />
+              <button
+                type="button"
+                class="btn primary send"
+                onClick={() => send()}
+                disabled={
+                  !canSend() ||
+                  starting() ||
+                  shooting() ||
+                  (draft().trim() === '' && pictureCount(taskId()) + attachedCount(taskId()) === 0)
+                }
+              >
+                Send
+              </button>
+            </div>
           </div>
           <Show when={problem()}>
             <p class="notice danger" role="alert">
@@ -1479,74 +1886,6 @@ export function AgentPane(props: { task: Task }): JSX.Element {
               {shooting() ? 'Taking the screenshot, then sending.' : `Goes with your message: ${shooter()!.words()}`}
             </span>
           </Show>
-          <div class="composer-row">
-            <Show when={sessionState() === 'running' || sessionState() === 'waiting_permission'}>
-              <button
-                type="button"
-                class="btn ghost"
-                onClick={() => {
-                  const [task, chat] = [taskId(), chatId()];
-                  void act(() => cancelTurn(task, chat));
-                }}
-              >
-                Stop this turn
-              </button>
-            </Show>
-            {/* While a chat only reads, its mode is the editor's to hold: there is nothing to pick. */}
-            <Show when={!side() || side()!.chat.writes ? modeOption() : undefined}>
-              {(option) => (
-                <OptionSelect
-                  option={option()}
-                  label={`What ${name()} may do without asking`}
-                  busy={setting()}
-                  onPick={(value) => pick(option(), value)}
-                />
-              )}
-            </Show>
-            <AttachButton task={props.task} agent={takes()} onProjectFile={askForFile} />
-            <Show when={shooter()}>
-              {(camera) => (
-                <button
-                  type="button"
-                  class="btn ghost shot-too"
-                  aria-pressed={shotToo()}
-                  disabled={camera().refusal() !== null}
-                  title={camera().refusal() ?? camera().words()}
-                  onClick={() => setSendsShot(taskId(), !sendsShot(taskId()))}
-                >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <rect x="2" y="3" width="12" height="10" rx="2" />
-                    <path d="M2 11l3.5-3.5L8 10l2.5-2.5L14 11" />
-                  </svg>
-                  Send a screenshot too
-                </button>
-              )}
-            </Show>
-            <span class="grow" />
-            <button
-              type="button"
-              class="btn strong"
-              onClick={() => send()}
-              disabled={
-                !canSend() ||
-                starting() ||
-                shooting() ||
-                (draft().trim() === '' && pictureCount(taskId()) + attachedCount(taskId()) === 0)
-              }
-            >
-              Send
-            </button>
-          </div>
         </section>
       </Show>
     </aside>

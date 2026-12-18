@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from 'solid-js';
+import { go, taskHref } from '../app/router';
 import { core } from '../core/client';
 import {
   askHolds,
@@ -12,6 +13,7 @@ import {
   emailPage,
   emailShown,
   frameHeightFor,
+  framesScale,
   givenWords,
   readEmail,
   readEmailList,
@@ -21,12 +23,15 @@ import {
   type EmailList,
 } from '../core/emails';
 import { createKept } from '../core/kept';
-import { addShown } from '../core/previewState';
 import { sizeOf } from '../core/sizes';
+import { openInEditor } from '../core/work';
 import { Grip } from './Grip';
+import { handToAgent } from './handToAgent';
 import { Marked, SETTLE } from './PreviewApi';
 
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
+/** The room between two frames, in pixels. */
+const FRAME_GAP = 14;
 
 /**
  * The Preview of the emails of a project. An email is a page nobody opens in
@@ -34,7 +39,10 @@ const said = (error: unknown) => (error instanceof Error ? error.message : Strin
  * dark and often with its pictures held back. So a template is shown the way
  * it is written, at the widths mail is read at, in light or in dark, with or
  * without its pictures, and beside it stands what mail clients are known to
- * do to a message like it.
+ * do to a message like it. The widths stand side by side, drawn down to one
+ * scale so that all of them fit. The file of the template is one press away in
+ * the code, and "Ask agent to change it" opens the conversation with the
+ * template and what is said of it going along with the next message.
  *
  * A template says where something is filled in when the message is sent.
  * The user gives values for those places, and the message is shown with them
@@ -56,9 +64,12 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
   const [theme, setTheme] = createKept<'light' | 'dark'>(`task:${taskId}:emails.theme`, 'light');
   const [pictures, setPictures] = createKept(`task:${taskId}:emails.pictures`, true);
   const [how, setHow] = createKept<EmailHow>(`task:${taskId}:emails.how`, 'filled');
-  const [widths, setWidths] = createKept<number[]>(`task:${taskId}:emails.widths`, [320, 600]);
+  const [widths, setWidths] = createKept<number[]>(
+    `task:${taskId}:emails.widths`,
+    EMAIL_WIDTHS.map((one) => one.width),
+  );
   const [problem, setProblem] = createSignal<string | null>(null);
-  const [handed, setHanded] = createSignal<string | null>(null);
+  const [asked, setAsked] = createSignal<string | null>(null);
   /** How high the page in each frame turned out to be, by its width. */
   const [heights, setHeights] = createSignal<Record<number, number>>({});
   let gone = false;
@@ -132,7 +143,7 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
       onShow,
       (path, before) => {
         if (path === before) return;
-        setHanded(null);
+        setAsked(null);
         setHeights({});
         if (email()?.path !== path) setEmail(null);
         void read();
@@ -183,11 +194,26 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
   const askKeys = () => email()?.filled?.asks.map((ask) => ask.key) ?? [];
   const askOf = (key: string) => email()?.filled?.asks.find((ask) => ask.key === key);
 
-  const show = (one: Email) => {
-    const made = emailForAgent(one);
-    addShown(taskId, made.title, made.text);
-    setHanded(made.title);
+  /** Opens the file the email is made from, in the code. */
+  const openTemplate = (path: string) => {
+    go(taskHref(taskId, 'code'));
+    setTimeout(() => openInEditor(taskId, path, 1), 0);
   };
+  /** The conversation, with the template and what is said of it going along with the next message. */
+  const ask = (one: Email) => {
+    handToAgent(taskId, { files: [one.path], shown: emailForAgent(one) });
+    setAsked(one.path);
+  };
+  const changeOf = (path: string) => list()?.templates.find((one) => one.path === path)?.change ?? null;
+
+  /** How wide the row of frames is, so that all of them stand side by side at one scale. */
+  const [room, setRoom] = createSignal(0);
+  const watchRoom = (el: HTMLDivElement) => {
+    const seen = new ResizeObserver(() => setRoom(el.clientWidth));
+    seen.observe(el);
+    onCleanup(() => seen.disconnect());
+  };
+  const scale = () => framesScale(widths(), room(), FRAME_GAP);
 
   return (
     <div class="api emails">
@@ -217,6 +243,7 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
           >
             <div class="api-split">
               <nav class="api-list" aria-label="The emails of the project" style={{ flex: `0 0 ${sizeOf('list')}px` }}>
+                <h2 class="emails-kicker">Emails · {found().templates.length + found().more}</h2>
                 <Show when={found().note}>
                   <p class="fine api-none">{found().note}</p>
                 </Show>
@@ -249,20 +276,97 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
                 <Show when={found().more > 0}>
                   <p class="fine api-none">And {found().more} more that are not listed.</p>
                 </Show>
+                <p class="fine emails-dark">
+                  Dark is the message's own dark: what its styles say for a reader whose system is dark. A mail client
+                  that darkens messages by itself is not imitated, and neither is the way one client or another draws a
+                  table.
+                </p>
               </nav>
               <Grip name="list" edge="right" label="Drag to make the list of emails wider or narrower" />
               <Show when={email()} fallback={<p class="bottom-note">Reading the template</p>}>
                 {(one) => (
-                  <section class="api-one" aria-label="Email">
-                    <h2 class="api-title">
-                      <span class="mono">{one().path}</span>
+                  <section class="api-one emails-one" aria-label="Email">
+                    <div class="emails-head">
+                      <h2 class="api-title">
+                        <button
+                          type="button"
+                          class="link-button mono"
+                          title={`Open ${one().path} in the code`}
+                          onClick={() => openTemplate(one().path)}
+                        >
+                          {one().path}
+                        </button>
+                        <Show when={changeOf(one().path)}>
+                          {(change) => (
+                            <span class="tag" classList={{ good: change() === 'added', accent: change() !== 'added' }}>
+                              {change() === 'added' ? 'new in the task' : 'changed by the task'}
+                            </span>
+                          )}
+                        </Show>
+                      </h2>
+                      <div class="emails-actions">
+                        <button
+                          type="button"
+                          class="btn small"
+                          title={`${one().path}, in the code`}
+                          onClick={() => openTemplate(one().path)}
+                        >
+                          <svg
+                            width="14"
+                            height="14"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            aria-hidden="true"
+                          >
+                            <path d="M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5z" stroke-width="1.4" />
+                            <path d="M9 1.5v4h4M6.5 8.5 5 10l1.5 1.5M9.5 8.5 11 10l-1.5 1.5" stroke-width="1.4" />
+                          </svg>
+                          Open the template
+                        </button>
+                        <button
+                          type="button"
+                          class="btn small primary"
+                          title="Opens the conversation with the template and what is said of it going along with your next message"
+                          onClick={() => ask(one())}
+                        >
+                          Ask agent to change it
+                        </button>
+                      </div>
                       <Show when={one().html !== null}>
-                        <span class="fine">
+                        <p class="fine emails-made">
                           shown {emailShown(one(), how()).filled ? 'with its values put in' : one().made} ·{' '}
                           {weightWords(one().bytes)}
-                        </span>
+                        </p>
                       </Show>
-                    </h2>
+                      <Show when={emailShown(one(), how()).html}>
+                        <div class="emails-toggles">
+                          <label class="emails-switch">
+                            <input
+                              type="checkbox"
+                              role="switch"
+                              checked={theme() === 'dark'}
+                              onChange={(event) => setTheme(event.currentTarget.checked ? 'dark' : 'light')}
+                            />
+                            Dark
+                          </label>
+                          <label class="emails-switch">
+                            <input
+                              type="checkbox"
+                              role="switch"
+                              checked={pictures()}
+                              onChange={(event) => setPictures(event.currentTarget.checked)}
+                            />
+                            Pictures
+                          </label>
+                        </div>
+                      </Show>
+                    </div>
+                    <Show when={asked() === one().path}>
+                      <p class="fine" role="status">
+                        The template and what is said of it go along with your next message. Say what to change.
+                      </p>
+                    </Show>
                     <Show
                       when={emailShown(one(), how()).html}
                       fallback={
@@ -273,82 +377,19 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
                     >
                       {(html) => (
                         <>
-                          <div class="emails-look">
-                            <Show when={one().filled}>
-                              <div class="switcher" role="group" aria-label="What the email is shown with">
-                                <button
-                                  type="button"
-                                  aria-pressed={how() === 'filled'}
-                                  title="The message as a reader gets it: your values where the template fills something in"
-                                  onClick={() => setHow('filled')}
-                                >
-                                  Values put in
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-pressed={how() === 'written'}
-                                  title="The template as its file has it"
-                                  onClick={() => setHow('written')}
-                                >
-                                  As it is written
-                                </button>
-                              </div>
-                            </Show>
-                            <div class="switcher" role="group" aria-label="Widths of the email">
-                              <For each={EMAIL_WIDTHS}>
-                                {(width) => (
-                                  <button
-                                    type="button"
-                                    aria-pressed={widths().includes(width.width)}
-                                    title={`${width.name}, ${width.width} pixels wide`}
-                                    onClick={() => toggleWidth(width.width)}
-                                  >
-                                    {width.name} <span class="mono">{width.width}</span>
-                                  </button>
-                                )}
-                              </For>
-                            </div>
-                            <div class="switcher" role="group" aria-label="Theme of the email">
-                              <button
-                                type="button"
-                                aria-pressed={theme() === 'light'}
-                                onClick={() => setTheme('light')}
-                              >
-                                Light
-                              </button>
-                              <button type="button" aria-pressed={theme() === 'dark'} onClick={() => setTheme('dark')}>
-                                Dark
-                              </button>
-                            </div>
-                            <div class="switcher" role="group" aria-label="Pictures of the email">
-                              <button type="button" aria-pressed={pictures()} onClick={() => setPictures(true)}>
-                                Pictures shown
-                              </button>
-                              <button type="button" aria-pressed={!pictures()} onClick={() => setPictures(false)}>
-                                Held back
-                              </button>
-                            </div>
-                          </div>
                           <Show when={one().filled}>
                             {(filled) => (
                               <section class="emails-values" aria-label="Values of the message">
-                                <details open>
-                                  <summary>
-                                    <h3 class="api-level">Values</h3>
-                                    <span class="fine">{givenWords(filled().asks)}</span>
-                                  </summary>
+                                <div class="emails-values-row">
+                                  <h3 class="emails-kicker" title={givenWords(filled().asks)}>
+                                    Values
+                                  </h3>
                                   <Show
                                     when={filled().asks.length > 0}
                                     fallback={
                                       <p class="fine">This template has no place a value could be given for.</p>
                                     }
                                   >
-                                    <p class="fine emails-says">
-                                      What the template fills in when the message is sent. Give a value and the message
-                                      is shown with it; a place with none stays as it is written. A condition is not
-                                      worked out: you say which way it goes. The values are kept for this project and
-                                      are put in here only: nothing of the project is run, and nothing is sent.
-                                    </p>
                                     <ul class="emails-asks">
                                       <For each={askKeys()}>
                                         {(key) => (
@@ -393,7 +434,7 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
                                                   <Match when={ask().kind === 'block'}>
                                                     <textarea
                                                       class="emails-block mono"
-                                                      rows="3"
+                                                      rows="2"
                                                       placeholder="HTML that stands in this block"
                                                       value={ask().value ?? ''}
                                                       aria-label={`What stands in the ${key}`}
@@ -417,32 +458,84 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
                                         )}
                                       </For>
                                     </ul>
-                                    <Show when={filled().asks.some((ask) => ask.value !== null)}>
-                                      <div>
-                                        <button type="button" class="btn tiny" onClick={() => void forget()}>
-                                          Take all values away
-                                        </button>
-                                      </div>
-                                    </Show>
                                   </Show>
-                                  <Show when={filled().left.length > 0}>
-                                    <p class="fine">
-                                      Not understood, and left out of the message with the values put in:
-                                    </p>
-                                    <ul class="emails-left">
-                                      <For each={filled().left}>
-                                        {(left) => (
-                                          <li>
-                                            <code class="mono api-name">{left}</code>
-                                          </li>
-                                        )}
-                                      </For>
-                                    </ul>
+                                  <span class="grow" />
+                                  <Show when={filled().asks.some((ask) => ask.value !== null)}>
+                                    <button type="button" class="btn tiny ghost" onClick={() => void forget()}>
+                                      Take all values away
+                                    </button>
                                   </Show>
-                                </details>
+                                  <div class="switcher" role="group" aria-label="What the email is shown with">
+                                    <button
+                                      type="button"
+                                      aria-pressed={how() === 'filled'}
+                                      title="The message as a reader gets it: your values where the template fills something in"
+                                      onClick={() => setHow('filled')}
+                                    >
+                                      Values put in
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-pressed={how() === 'written'}
+                                      title="The template as its file has it"
+                                      onClick={() => setHow('written')}
+                                    >
+                                      As it is written
+                                    </button>
+                                  </div>
+                                </div>
+                                <Show when={filled().asks.length > 0}>
+                                  <p class="fine emails-says">
+                                    {givenWords(filled().asks)}. What the template fills in when the message is sent: a
+                                    place with no value stays as it is written, and a condition goes the way you say.
+                                    The values are kept for this project and put in here only: nothing is run or sent.
+                                  </p>
+                                </Show>
+                                <Show when={filled().left.length > 0}>
+                                  <p class="fine">
+                                    Not understood, and left out of the message with the values put in:
+                                  </p>
+                                  <ul class="emails-left">
+                                    <For each={filled().left}>
+                                      {(left) => (
+                                        <li>
+                                          <code class="mono api-name">{left}</code>
+                                        </li>
+                                      )}
+                                    </For>
+                                  </ul>
+                                </Show>
                               </section>
                             )}
                           </Show>
+                          <section aria-label="What mail clients do to it" class="emails-notes">
+                            <h3 class="emails-kicker">What mail clients do to it</h3>
+                            <Show
+                              when={one().notes.length > 0}
+                              fallback={
+                                <p class="fine">
+                                  Nothing was found that mail clients are known to break. Looked at by rule: its weight,
+                                  scripts, styles kept in a file, pictures, and what it says of the dark.
+                                </p>
+                              }
+                            >
+                              <ol class="emails-note-list">
+                                <For each={one().notes}>
+                                  {(note) => (
+                                    <li classList={{ danger: note.danger }}>
+                                      <Marked text={note.text} />
+                                    </li>
+                                  )}
+                                </For>
+                              </ol>
+                              <Show when={emailDangers(one()) > 0}>
+                                <p class="fine">
+                                  {emailDangers(one())} of these {emailDangers(one()) === 1 ? 'breaks' : 'break'} the
+                                  message for a reader.
+                                </p>
+                              </Show>
+                            </Show>
+                          </section>
                           <Show when={emailShown(one(), how()).part}>
                             <p class="fine">
                               This is a part of a message: the layout that is put around it when it is sent is not
@@ -456,40 +549,70 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
                               </p>
                             )}
                           </Show>
-                          <div class="emails-frames" role="group" aria-label="The email at its widths" tabindex="0">
+                          <div class="emails-widths">
+                            <div class="switcher" role="group" aria-label="Widths of the email">
+                              <For each={EMAIL_WIDTHS}>
+                                {(width) => (
+                                  <button
+                                    type="button"
+                                    aria-pressed={widths().includes(width.width)}
+                                    title={`${width.name}, ${width.width} pixels wide`}
+                                    onClick={() => toggleWidth(width.width)}
+                                  >
+                                    {width.name} <span class="mono">{width.width}</span>
+                                  </button>
+                                )}
+                              </For>
+                            </div>
+                            <span class="grow" />
+                            <span class="fine">
+                              {scale() < 1 ? `all at ${Math.round(scale() * 100)}%` : 'at their own size'}
+                            </span>
+                          </div>
+                          <div
+                            class="emails-frames"
+                            role="group"
+                            aria-label="The email at its widths"
+                            tabindex="0"
+                            ref={watchRoom}
+                          >
                             <For each={shownWidths()}>
                               {(width) => (
                                 <figure class="emails-frame">
                                   <figcaption class="fine">
                                     {width.name} <span class="mono">{width.width}</span>
                                   </figcaption>
-                                  {/* Nothing runs in it and nothing in it can leave it: a mail client runs no script either. */}
-                                  <iframe
-                                    title={`${emailName(one().path)} at ${width.width}, ${theme()}`}
-                                    sandbox="allow-same-origin"
-                                    srcdoc={emailPage(html(), pictures(), theme())}
+                                  <div
+                                    class="emails-scaled"
                                     style={{
-                                      width: `${width.width}px`,
-                                      height: `${heights()[width.width] ?? frameHeightFor(0)}px`,
-                                      'color-scheme': theme(),
+                                      width: `${(width.width + 2) * scale()}px`,
+                                      height: `${((heights()[width.width] ?? frameHeightFor(0)) + 2) * scale()}px`,
                                     }}
-                                    onLoad={(event) => measure(width.width, event.currentTarget)}
-                                  />
+                                  >
+                                    {/* Nothing runs in it and nothing in it can leave it: a mail client runs no script either. */}
+                                    <iframe
+                                      title={`${emailName(one().path)} at ${width.width}, ${theme()}`}
+                                      sandbox="allow-same-origin"
+                                      srcdoc={emailPage(html(), pictures(), theme())}
+                                      style={{
+                                        width: `${width.width}px`,
+                                        height: `${heights()[width.width] ?? frameHeightFor(0)}px`,
+                                        'color-scheme': theme(),
+                                        transform: scale() < 1 ? `scale(${scale()})` : undefined,
+                                      }}
+                                      onLoad={(event) => measure(width.width, event.currentTarget)}
+                                    />
+                                  </div>
                                 </figure>
                               )}
                             </For>
                           </div>
-                          <p class="fine emails-says">
-                            Dark is the message's own dark: what its styles say for a reader whose system is dark. A
-                            mail client that darkens messages by itself is not imitated, and neither is the way one
-                            client or another draws a table.
-                          </p>
                         </>
                       )}
                     </Show>
                     <Show when={!one().filled && one().places.length > 0}>
                       <section class="emails-places" aria-label="Filled in when it is sent">
-                        <h3 class="api-level">Filled in when it is sent</h3>
+                        <h3 class="emails-kicker">Filled in when it is sent</h3>
                         <p class="fine">Shown here as it is written:</p>
                         <ul>
                           <For each={one().places}>
@@ -502,44 +625,6 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
                         </ul>
                       </section>
                     </Show>
-                    <Show when={one().html !== null}>
-                      <section aria-label="What mail clients do to it">
-                        <h3 class="api-level">What mail clients do to it</h3>
-                        <Show
-                          when={one().notes.length > 0}
-                          fallback={
-                            <p class="fine">
-                              Nothing was found that mail clients are known to break. Looked at by rule: its weight,
-                              scripts, styles kept in a file, pictures, and what it says of the dark.
-                            </p>
-                          }
-                        >
-                          <ul class="db-steps">
-                            <For each={one().notes}>
-                              {(note) => (
-                                <li classList={{ danger: note.danger }}>
-                                  <Marked text={note.text} />
-                                </li>
-                              )}
-                            </For>
-                          </ul>
-                          <Show when={emailDangers(one()) > 0}>
-                            <p class="fine">
-                              {emailDangers(one())} of these {emailDangers(one()) === 1 ? 'breaks' : 'break'} the
-                              message for a reader.
-                            </p>
-                          </Show>
-                        </Show>
-                      </section>
-                    </Show>
-                    <div class="api-send">
-                      <button type="button" class="btn small" onClick={() => show(one())}>
-                        Show it to the agent
-                      </button>
-                      <Show when={handed() === emailForAgent(one()).title}>
-                        <span class="fine">It goes along with your next message.</span>
-                      </Show>
-                    </div>
                   </section>
                 )}
               </Show>

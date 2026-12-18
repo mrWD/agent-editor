@@ -172,6 +172,41 @@ pub fn numbers(path: &str, text: &str) -> Option<Vec<(String, f64)>> {
     Some(found)
 }
 
+/// Why the text of a file of metrics cannot be read as JSON or YAML: where the reader stopped, what
+/// it said, and the lines around that place. `None` when it reads.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Unread {
+    /// "JSON" or "YAML": what the file was read as.
+    pub language: &'static str,
+    /// Counted from 1. A reader that names no place gives line 1, column 0.
+    pub line: usize,
+    pub column: usize,
+    /// What the reader said, without the place: "expected value".
+    pub said: String,
+    /// The line before the place, the line itself and the one after, each with its number.
+    pub around: Vec<(usize, String)>,
+}
+
+/// Why a file of metrics does not read (see [`Unread`]).
+pub fn unreadable(path: &str, text: &str) -> Option<Unread> {
+    let json = path.to_lowercase().ends_with(".json");
+    let (line, column, said) = if json {
+        let error = serde_json::from_str::<Value>(text).err()?;
+        (error.line(), error.column(), error.to_string())
+    } else {
+        let error = serde_yaml_ng::from_str::<Value>(text).err()?;
+        let (line, column) = error.location().map_or((1, 0), |at| (at.line(), at.column()));
+        (line, column, error.to_string())
+    };
+    // The readers end what they say with the place, which is told apart here.
+    let said = said.split(" at line ").next().unwrap_or(&said).trim().to_string();
+    let lines: Vec<&str> = text.lines().collect();
+    let around = (line.saturating_sub(1).max(1)..=line + 1)
+        .filter_map(|number| Some((number, lines.get(number - 1)?.chars().take(200).collect())))
+        .collect();
+    Some(Unread { language: if json { "JSON" } else { "YAML" }, line, column, said, around })
+}
+
 /// Whether more of a metric is better, by what it is called: `Some(true)` for more, `Some(false)` for
 /// less, `None` when its name does not say.
 pub fn more_is_better(name: &str) -> Option<bool> {
@@ -344,7 +379,13 @@ pub fn look(root: &Path, start: Option<&str>, ran: &Ran) -> Result<Value> {
     let mut metrics = Vec::new();
     for path in paths {
         let change = change_of(&path);
-        let now = text_now(root, &path, MAX_METRICS).and_then(|text| numbers(&path, &text));
+        let now_text = text_now(root, &path, MAX_METRICS);
+        let now = now_text.as_deref().and_then(|text| numbers(&path, text));
+        // A file that is there and does not read is said to be so, not passed over.
+        let unread = match (&now_text, &now) {
+            (Some(text), None) => unreadable(&path, text),
+            _ => None,
+        };
         let known = start.is_some_and(|start| gitops::bytes_at(root, start, &path).ok().flatten().is_some());
         let was = match (&ran.base, change) {
             // The command ran on the base: what it wrote there, or left there, is the "before".
@@ -361,11 +402,15 @@ pub fn look(root: &Path, start: Option<&str>, ran: &Ran) -> Result<Value> {
             (None, Some(_)) => Some("git"),
         };
         let none = now.as_ref().is_none_or(Vec::is_empty) && was.as_ref().is_none_or(Vec::is_empty);
-        if none {
+        if none && unread.is_none() {
             continue;
         }
         let (rows, same) = compare(was.as_deref(), now.as_deref());
-        metrics.push(json!({ "path": path, "change": change, "before": before, "rows": rows, "same": same }));
+        let mut entry = json!({ "path": path, "change": change, "before": before, "rows": rows, "same": same });
+        if let Some(unread) = unread {
+            entry["unread"] = json!(unread);
+        }
+        metrics.push(entry);
     }
     // The ones the task touched come first, then the ones whose numbers differ.
     metrics.sort_by_key(|file| {
@@ -588,6 +633,31 @@ mod tests {
         assert_eq!(numbers("score.json", "0.5").unwrap(), vec![("value".to_string(), 0.5)]);
         assert_eq!(numbers("metrics.json", "not json"), None);
         assert_eq!(numbers("metrics.json", "{}").unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_file_of_metrics_that_does_not_read_says_where_the_reader_stopped() {
+        let json = "{\n  \"runs\": 31,\n  \"wait_ms_p95\": NaN,\n  \"retries\": 0\n}\n";
+        let unread = unreadable("reports/queue_metrics.json", json).unwrap();
+        assert_eq!((unread.language, unread.line, unread.column), ("JSON", 3, 18));
+        assert_eq!(unread.said, "expected value");
+        assert_eq!(
+            unread.around,
+            vec![
+                (2, "  \"runs\": 31,".to_string()),
+                (3, "  \"wait_ms_p95\": NaN,".to_string()),
+                (4, "  \"retries\": 0".to_string())
+            ]
+        );
+        let yaml = unreadable("eval/summary.yaml", "eval:\n  accuracy: 0.9\n bad: [\n").unwrap();
+        assert_eq!(unread_brief(&yaml), "YAML 3");
+        // What reads, reads: too many numbers make a table, not a broken file.
+        assert_eq!(unreadable("metrics.json", "{\"a\": 1}"), None);
+        assert_eq!(unreadable("metrics.yaml", "a: 1\n"), None);
+    }
+
+    fn unread_brief(unread: &Unread) -> String {
+        format!("{} {}", unread.language, unread.line)
     }
 
     #[test]

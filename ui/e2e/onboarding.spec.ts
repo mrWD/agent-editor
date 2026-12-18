@@ -251,8 +251,8 @@ test.describe('The first run', () => {
     await expect(app.page.getByRole('textbox', { name: 'New task' })).toBeVisible();
     await expect(dialog(app)).toHaveCount(0);
 
-    // Settings brings it back, from its first chapter.
-    await app.page.goto(`${app.core.url}/#/settings`);
+    // Settings brings it back, from its first chapter: it is under About.
+    await app.page.goto(`${app.core.url}/#/settings/about`);
     await app.page.getByRole('button', { name: 'Open it again' }).click();
     await expect(dialog(app).getByRole('heading', { name: 'Connect your tracker' })).toBeVisible();
   });

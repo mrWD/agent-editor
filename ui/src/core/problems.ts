@@ -44,3 +44,44 @@ export function problemsOf(taskId: string): Problem[] {
 export function problemCount(taskId: string): number {
   return problemsOf(taskId).filter((problem) => problem.severity !== 'info').length;
 }
+
+/** How many errors a task has: the number on the tab is red when there is one. */
+export function errorCount(taskId: string): number {
+  return problemsOf(taskId).filter((problem) => problem.severity === 'error').length;
+}
+
+/** The problems of one file, as the Problems tab groups them. */
+export type FileProblems = { path: string; problems: Problem[] };
+
+/**
+ * The problems by file, in the order of the list: a file with an error before one with only
+ * warnings, as the list sorts them.
+ */
+export function byFile(list: Problem[]): FileProblems[] {
+  const files = new Map<string, Problem[]>();
+  for (const problem of list) files.set(problem.path, [...(files.get(problem.path) ?? []), problem]);
+  return [...files].map(([path, problems]) => ({
+    path,
+    problems: [...problems].sort((a, b) => a.line - b.line || (a.column ?? 0) - (b.column ?? 0)),
+  }));
+}
+
+/** Where a problem is in its file, as the list says it: "49:56", or "42" without a column. */
+export function placeOf(problem: Problem): string {
+  return problem.column ? `${problem.line}:${problem.column}` : String(problem.line);
+}
+
+/** "4 problems", "3 errors", "1 warning". */
+export function many(n: number, one: string): string {
+  return `${n} ${one}${n === 1 ? '' : 's'}`;
+}
+
+/** The message that asks the task's agent to fix what is wrong in one file. */
+export function fixFilePrompt(path: string, problems: Problem[]): string {
+  const lines = problems.map(
+    (problem) =>
+      `- ${placeOf(problem)} ${problem.severity}: ${problem.message.replace(/\s*\n\s*/g, ' ')} (${problem.from})`,
+  );
+  const these = problems.length === 1 ? 'this problem' : 'these problems';
+  return `The editor shows ${these} in ${path}:\n\n${lines.join('\n')}\n\nFix ${problems.length === 1 ? 'it' : 'them'}, then say what you changed.`;
+}

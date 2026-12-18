@@ -24,9 +24,9 @@ describe('the menus of the other lists', () => {
     expect(shape(checkItems({ ...check, state: 'running' }, about, does))).toMatch(/\| Stop Turn off/);
     const failed = checkItems({ ...check, state: 'failed', from: 'you', on: false }, { ...about, canAsk: false }, does);
     expect(shape(failed)).toBe(
-      'Show what it printed | Run again Turn on for this project | Copy the command | Send to Claude | Remove',
+      'Show what it printed | Run again Turn on for this project | Copy the command | Ask agent to fix | Remove',
     );
-    expect(byName(failed, 'Send to Claude').disabled).toBe('Claude is working. Send it when its turn ends.');
+    expect(byName(failed, 'Ask agent to fix').disabled).toBe('Claude is working. Ask when its turn ends.');
   });
 
   it('list a line about the site, which is turned for one task too', () => {

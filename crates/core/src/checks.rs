@@ -165,6 +165,9 @@ pub struct Problem {
     /// "error" or "warning".
     pub severity: &'static str,
     pub message: String,
+    /// The test that failed here, by its name, when the output is that of a runner of tests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test: Option<String>,
 }
 
 fn severity_of(text: &str) -> &'static str {
@@ -213,6 +216,7 @@ pub fn problems_in(output: &str, root: &Path) -> Vec<Problem> {
                     column: column.and_then(number),
                     severity: severity_of(&message),
                     message,
+                    test: None,
                 });
             }
             continue;
@@ -239,6 +243,7 @@ pub fn problems_in(output: &str, root: &Path) -> Vec<Problem> {
                 column: Some(column),
                 severity: if rest.starts_with("warn") { "warning" } else { "error" },
                 message: rest.trim_start_matches("error").trim_start_matches("warning").trim().to_string(),
+                test: None,
             });
             continue;
         }
@@ -258,6 +263,7 @@ pub fn problems_in(output: &str, root: &Path) -> Vec<Problem> {
                 column: number(column),
                 severity: severity_of(message),
                 message: message.trim().to_string(),
+                test: None,
             });
             continue;
         }
@@ -280,8 +286,157 @@ pub fn problems_in(output: &str, root: &Path) -> Vec<Problem> {
             };
             let message = message.trim().to_string();
             if !message.is_empty() {
-                problems.push(Problem { path: file, line: row, column, severity: severity_of(&message), message });
+                problems.push(Problem {
+                    path: file,
+                    line: row,
+                    column,
+                    severity: severity_of(&message),
+                    message,
+                    test: None,
+                });
             }
+        }
+    }
+    problems
+}
+
+/// A test that failed, as a runner's output tells of it, while it is being read.
+struct Failing {
+    name: String,
+    /// The first line that says what went wrong.
+    message: Option<String>,
+    /// That line is the one pytest marks with "E".
+    marked: bool,
+    /// The places of the project the output names under it: file, line, column.
+    places: Vec<(String, usize, Option<usize>)>,
+}
+
+/// The name of a test that failed, when a line of a runner's output starts telling of one:
+/// Vitest's `FAIL  file > group > name`, Jest's `● group › name`, pytest's `____ name ____` and
+/// cargo's `---- name stdout ----`.
+fn failed_title(trimmed: &str) -> Option<String> {
+    if let Some(rest) = trimmed.strip_prefix("FAIL ") {
+        // A file that did not load has no " > ": no test of it ran.
+        return rest.split_once(" > ").map(|(_, name)| name.trim().to_string());
+    }
+    if let Some(name) = trimmed.strip_prefix("● ") {
+        return Some(name.trim().to_string());
+    }
+    if trimmed.len() > 6 && trimmed.starts_with("___") && trimmed.ends_with("___") {
+        let name = trimmed.trim_matches('_').trim();
+        return (!name.is_empty()).then(|| name.to_string());
+    }
+    let name = trimmed.strip_prefix("---- ")?.strip_suffix(" stdout ----")?;
+    Some(name.trim().to_string())
+}
+
+/// Whether a line shows the code around a place, as runners print it: `  5| …`, `> 5 | …`, `   |  ^`.
+fn code_frame(trimmed: &str) -> bool {
+    let rest = trimmed.trim_start_matches('>').trim_start();
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    rest.starts_with('|') || (digits > 0 && rest[digits..].trim_start().starts_with('|'))
+}
+
+/// The place of the project a line of a stack names: Vitest's `❯ [name] file:line:col`, Jest's
+/// `at name (file:line:col)`, cargo's `panicked at file:line:col:` and pytest's `file:line: Error`.
+/// What is installed (`node_modules`) is no place of the project's.
+fn stack_place(trimmed: &str, root: &Path) -> Option<(String, usize, Option<usize>)> {
+    let written = if let Some(rest) = trimmed.strip_prefix("❯ ") {
+        rest.rsplit(' ').next()?
+    } else if let Some(rest) = trimmed.strip_prefix("at ") {
+        match rest.rsplit_once('(') {
+            Some((_, inside)) => inside.trim_end_matches(')'),
+            None => rest,
+        }
+    } else if let Some((_, rest)) = trimmed.split_once("panicked at ") {
+        rest.rsplit(' ').next()?.trim_end_matches(':')
+    } else {
+        // pytest: "tests/test_a.py:3: AssertionError".
+        let (place, _) = trimmed.split_once(": ")?;
+        place
+    };
+    let mut parts = written.rsplitn(3, ':');
+    let (last, middle, first) = (parts.next()?, parts.next()?, parts.next());
+    let number = |text: &str| text.trim().parse::<usize>().ok().filter(|n| *n > 0);
+    let (file, row, column) = match first {
+        Some(file) if number(middle).is_some() => (file, number(middle)?, number(last)),
+        _ => (middle, number(last)?, None),
+    };
+    let file = known_file(root, file)?;
+    (!file.split('/').any(|part| part == "node_modules")).then_some((file, row, column))
+}
+
+/// Where the tests that failed failed, read out of what a runner of tests printed: one problem
+/// for each, named after the test, at the line of its file of tests the output names (or, when it
+/// names none, at the first place of the project it does). Understood: Vitest, Jest, pytest and
+/// cargo test, as they print with no colour.
+pub fn failed_tests(output: &str, root: &Path) -> Vec<Problem> {
+    let mut found: Vec<Problem> = Vec::new();
+    let mut current: Option<Failing> = None;
+    let flush = |failing: Option<Failing>, found: &mut Vec<Problem>| {
+        let Some(failing) = failing else { return };
+        let place = failing
+            .places
+            .iter()
+            .find(|(path, _, _)| crate::testrun::find::named_as_tests(path))
+            .or_else(|| failing.places.first());
+        let Some((path, line, column)) = place.cloned() else { return };
+        if found.iter().any(|known| known.test.as_deref() == Some(failing.name.as_str())) {
+            return;
+        }
+        found.push(Problem {
+            path,
+            line,
+            column,
+            severity: "error",
+            message: failing.message.unwrap_or_else(|| "It failed".into()),
+            test: Some(failing.name),
+        });
+    };
+    for raw in output.lines() {
+        if found.len() >= MAX_PROBLEMS {
+            break;
+        }
+        let trimmed = raw.trim();
+        if let Some(name) = failed_title(trimmed) {
+            flush(current.take(), &mut found);
+            current = Some(Failing { name, message: None, marked: false, places: Vec::new() });
+            continue;
+        }
+        let Some(failing) = current.as_mut() else { continue };
+        if let Some(place) = stack_place(trimmed, root) {
+            failing.places.push(place);
+            continue;
+        }
+        // pytest marks the line that says what went wrong with "E", after the code of the test;
+        // the others say it first, before the code around the place.
+        if let Some(said) = trimmed.strip_prefix("E ") {
+            if !failing.marked {
+                failing.message = Some(said.trim().to_string());
+                failing.marked = true;
+            }
+        } else if failing.message.is_none()
+            && !trimmed.is_empty()
+            && !code_frame(trimmed)
+            && !trimmed.starts_with("note: ")
+        {
+            failing.message = Some(trimmed.to_string());
+        }
+    }
+    flush(current.take(), &mut found);
+    found
+}
+
+/// What a check's output names as wrong: the tests that failed first, then the other places it
+/// names, each place once.
+pub fn problems_of(output: &str, root: &Path) -> Vec<Problem> {
+    let mut problems = failed_tests(output, root);
+    for problem in problems_in(output, root) {
+        if problems.len() >= MAX_PROBLEMS {
+            break;
+        }
+        if !problems.iter().any(|known| known.path == problem.path && known.line == problem.line) {
+            problems.push(problem);
         }
     }
     problems
@@ -766,7 +921,7 @@ impl Manager {
                         entry["ms"] = json!(ms);
                         // A verdict from before the files last changed says nothing about them now.
                         entry["stale"] = json!(changed_at > run.started_at);
-                        entry["problems"] = json!(if code == 0 { Vec::new() } else { problems_in(&plain, &root) });
+                        entry["problems"] = json!(if code == 0 { Vec::new() } else { problems_of(&plain, &root) });
                     }
                 }
             }
@@ -1217,6 +1372,61 @@ mod tests {
                 "src/a.ts:2:1 warning Unexpected console statement  no-console",
             ]
         );
+    }
+
+    #[test]
+    fn the_tests_that_failed_are_read_out_of_what_their_runner_printed() {
+        let dir = folder("failed-tests");
+        for file in ["src/sum.ts", "src/sum.test.ts", "src/b.test.js", "tests/test_a.py", "src/lib.rs"] {
+            std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("node_modules/x")).unwrap();
+        std::fs::write(dir.join("node_modules/x/index.js"), "").unwrap();
+        let brief = |output: &str| -> Vec<String> {
+            failed_tests(output, &dir)
+                .iter()
+                .map(|p| format!("{} @ {}:{} · {}", p.test.as_deref().unwrap_or("-"), p.path, p.line, p.message))
+                .collect()
+        };
+
+        // Vitest: the place in the file of tests is taken over the place in the code it tests.
+        let vitest = " ❯ src/sum.test.ts (2 tests | 1 failed) 5ms\n\
+             ⎯⎯⎯ Failed Tests 1 ⎯⎯⎯\n\n FAIL  src/sum.test.ts > sum > adds\n\
+             AssertionError: expected 3 to be 4 // Object.is equality\n\n\
+             \x20❯ Module.sum src/sum.ts:2:9\n ❯ src/sum.test.ts:5:23\n      3| describe('sum', () => {\n\
+             \x20     5|     expect(sum(1, 2)).toBe(4);\n       |                       ^\n\n\
+             \x20FAIL  src/sum.test.ts [ src/sum.test.ts ]\n";
+        assert_eq!(
+            brief(vitest),
+            ["sum > adds @ src/sum.test.ts:5 · AssertionError: expected 3 to be 4 // Object.is equality"]
+        );
+
+        // Jest: what is installed is passed over; the message is said under the name.
+        let jest = " FAIL  src/b.test.js\n  ● b › says no\n\n    expect(received).toBe(expected)\n\n\
+             \x20     3 | it('says no', () => {\n    > 4 |   expect(b()).toBe(1);\n\n\
+             \x20     at Object.check (node_modules/x/index.js:1:1)\n      at Object.toBe (src/b.test.js:4:15)\n";
+        assert_eq!(brief(jest), ["b › says no @ src/b.test.js:4 · expect(received).toBe(expected)"]);
+
+        // pytest: the line marked "E" says what went wrong, after the code of the test.
+        let pytest = "=== FAILURES ===\n_____________ test_total _____________\n\ndef test_total():\n\
+             >       assert total() == 3\nE       assert 2 == 3\n\ntests/test_a.py:7: AssertionError\n\
+             FAILED tests/test_a.py::test_total - assert 2 == 3\n";
+        assert_eq!(brief(pytest), ["test_total @ tests/test_a.py:7 · assert 2 == 3"]);
+
+        // cargo: the panic names the place, the line after it what went wrong.
+        let cargo = "---- tests::adds stdout ----\nthread 'tests::adds' panicked at src/lib.rs:10:9:\n\
+             assertion `left == right` failed\nnote: run with `RUST_BACKTRACE=1`\n";
+        assert_eq!(brief(cargo), ["tests::adds @ src/lib.rs:10 · assertion `left == right` failed"]);
+
+        // A test the output names no place of the project for has nothing to open.
+        assert!(brief(" FAIL  src/gone.test.ts > a > b\nError: boom\n ❯ src/gone.test.ts:1:1\n").is_empty());
+
+        // Beside the other places the output names, each place once, the tests first.
+        let both = format!("{pytest}tests/test_a.py:7: AssertionError\nsrc/sum.ts:2:1: error: something else\n");
+        let found: Vec<String> =
+            problems_of(&both, &dir).iter().map(|p| format!("{}:{} {}", p.path, p.line, p.test.is_some())).collect();
+        assert_eq!(found, ["tests/test_a.py:7 true", "src/sum.ts:2 false"]);
     }
 
     #[test]

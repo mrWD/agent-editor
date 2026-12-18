@@ -91,19 +91,20 @@ test.describe('The emails of a project', () => {
     await list.getByRole('button', { name: /^welcome\.html/ }).click();
     const email = view.getByRole('region', { name: 'Email' });
     await expect(email.getByRole('heading', { level: 2 })).toContainText('emails/welcome.html');
-    await expect(email.getByRole('heading', { level: 2 })).toContainText('shown with its values put in · 1 KB');
+    await expect(email.getByRole('heading', { level: 2 })).toContainText('changed by the task');
+    await expect(email).toContainText('shown with its values put in · 1 KB');
 
-    // A phone and the column mail is written for, side by side, each as wide as it says.
+    // A phone, the column mail is written for and a wide window, side by side at one scale, each as wide as it says.
     const frames = email.locator('iframe');
-    await expect(frames).toHaveCount(2);
+    await expect(frames).toHaveCount(3);
     const phone = email.frameLocator('iframe[title="welcome.html at 320, light"]');
     await expect(phone.getByRole('heading', { name: 'Welcome, {{ user.name }}' })).toBeVisible();
     await expect(phone.getByText('Here is your code: {{ code }}.')).toBeVisible();
     expect(await frames.evaluateAll((all) => all.map((frame) => (frame as HTMLIFrameElement).clientWidth))).toEqual([
-      320, 600,
+      320, 600, 800,
     ]);
+    await expect(email).toContainText(/all at \d+%/);
     const widths = email.getByRole('group', { name: 'Widths of the email' });
-    await widths.getByRole('button', { name: /^Wide window/ }).click();
     await widths.getByRole('button', { name: /^Phone/ }).click();
     await expect(frames).toHaveCount(2);
     await expect(email.locator('iframe[title="welcome.html at 800, light"]')).toBeVisible();
@@ -122,15 +123,12 @@ test.describe('The emails of a project', () => {
     expect(await ground(wide)).toBe('rgb(255, 255, 255)');
 
     // Dark is the message's own dark: what its styles say for a reader whose system is dark.
-    await email.getByRole('group', { name: 'Theme of the email' }).getByRole('button', { name: 'Dark' }).click();
+    await email.getByRole('switch', { name: 'Dark' }).check();
     const dark = email.frameLocator('iframe[title="welcome.html at 800, dark"]');
     await expect.poll(() => ground(dark)).toBe('rgb(17, 17, 17)');
 
     // Held back, no picture is drawn, as in a mail client that waits for the reader to allow them.
-    await email
-      .getByRole('group', { name: 'Pictures of the email' })
-      .getByRole('button', { name: 'Held back' })
-      .click();
+    await email.getByRole('switch', { name: 'Pictures' }).uncheck();
     await expect.poll(() => drawn(dark)).toBe(false);
     await expect(dark.getByRole('heading', { name: 'Welcome, {{ user.name }}' })).toBeVisible();
 
@@ -140,7 +138,7 @@ test.describe('The emails of a project', () => {
     expect(app.page.context().pages()).toHaveLength(1);
   });
 
-  test('EM-03 EM-04 what mail clients do to a message is said beside it, what is filled in later is listed, and both go to the agent', async ({
+  test('EM-03 EM-04 EM-10 what mail clients do to a message is said beside it, what is filled in later is listed, and both go to the agent with the template', async ({
     app,
     project,
     browserName,
@@ -187,8 +185,13 @@ test.describe('The emails of a project', () => {
       ).toEqual([]);
     }
 
-    await email.getByRole('button', { name: 'Show it to the agent' }).click();
-    await expect(email).toContainText('It goes along with your next message.');
+    // The file it is made from is one press away, and so is the agent, with the template and what is said of it.
+    await email.getByRole('button', { name: 'Ask agent to change it' }).click();
+    await expect(email.getByRole('status').filter({ hasText: 'go along with your next message' })).toBeVisible();
+    await expect(app.messageBox).toBeFocused();
+    await expect(app.conversation.getByRole('list', { name: 'Goes with your message' })).toContainText(
+      'emails/poor.html',
+    );
     const card = app.conversation.getByRole('region', { name: 'From the preview: the email emails/poor.html' });
     await expect(card).toContainText('It is shown as it is written and weighs 1 KB.');
     await expect(card).toContainText(
@@ -203,6 +206,9 @@ test.describe('The emails of a project', () => {
     );
     await expect(values.getByRole('listitem')).toHaveText(["<%= link_to 'Choose a new one', @url %>"]);
     await expect(notes).toContainText('Nothing was found that mail clients are known to break.');
+
+    await email.getByRole('button', { name: 'Open the template' }).click();
+    await expect(app.tab('reset.html.erb')).toHaveAttribute('aria-selected', 'true');
   });
 
   test('EM-07 EM-08 EM-09 values are given for what a template fills in, and the message is shown with them inside its layout', async ({
@@ -241,7 +247,7 @@ test.describe('The emails of a project', () => {
     await expect(list.getByRole('button', { name: /^order\.html/ })).toHaveAttribute('aria-current', 'true');
     await expect(list.getByRole('button', { name: /^base\.html/ })).toHaveCount(0);
     const email = view.getByRole('region', { name: 'Email' });
-    await expect(email.getByRole('heading', { level: 2 })).toContainText('shown with its values put in');
+    await expect(email).toContainText('shown with its values put in');
 
     // Before any value is given: the template stands inside its layout, the marks of a translation
     // and of a condition are gone, and a place with no value stays as it is written.
@@ -288,7 +294,7 @@ test.describe('The emails of a project', () => {
     // The template as its file has it stays one press away.
     const how = email.getByRole('group', { name: 'What the email is shown with' });
     await how.getByRole('button', { name: 'As it is written' }).click();
-    await expect(email.getByRole('heading', { level: 2 })).toContainText('shown as it is written');
+    await expect(email).toContainText('shown as it is written');
     await expect(column.getByText('Order {{ code }}')).toBeVisible();
     await expect(column.getByRole('heading')).toHaveCount(0);
     await expect(email).toContainText(
@@ -346,7 +352,7 @@ test.describe('The emails of a project', () => {
     chmodSync(path.join(bin, 'mjml'), 0o755);
     await kinds(app).getByRole('button', { name: 'Infra', exact: true }).click();
     await kinds(app).getByRole('button', { name: 'Emails', exact: true }).click();
-    await expect(email.getByRole('heading', { level: 2 })).toContainText("shown by the project's mjml");
+    await expect(email).toContainText("shown by the project's mjml");
     await expect(
       email.frameLocator('iframe[title="news.mjml at 600, light"]').getByText('The news of May'),
     ).toBeVisible();

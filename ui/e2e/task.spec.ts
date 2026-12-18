@@ -13,9 +13,7 @@ test.describe('A task and its conversation', () => {
 
     await app.askForEdit('Change the limit');
     await expect(app.question).toHaveText(`Practice agent asks: Edit ${DEMO_FILE}`);
-    await expect(
-      app.conversation.getByRole('heading', { name: 'Practice agent is waiting for your answer' }),
-    ).toBeVisible();
+    await expect(app.conversation.getByText('Practice agent asked before going on. Answer above.')).toBeVisible();
     await expect(app.conversation.getByText('Waiting for you', { exact: true })).toBeVisible();
     // The question shows what would change, and nothing is changed before the answer.
     const change = app.conversation.getByLabel(/^Change to .*rateLimit\.ts$/);
@@ -75,7 +73,10 @@ test.describe('A task and its conversation', () => {
     // Now it is the user's turn, and the message goes out.
     await expect(app.sendButton).toBeEnabled();
     await app.messageBox.press('Enter');
-    await expect(app.messages).toHaveText([/^Change the limit/, 'One more thing']);
+    // The stopped turn is one line now; what the editor said of it stands under that line.
+    await expect(app.messages).toHaveText(['One more thing']);
+    await expect(app.turn(/^Change the limit/)).toHaveCount(1);
+    await expect(app.conversation.getByText('You stopped this turn.')).toBeVisible();
     await app.turnEnds();
   });
 
@@ -106,8 +107,8 @@ test.describe('A task and its conversation', () => {
     const feed = (await app.conversation.locator('.feed > *').allInnerTexts()).map((text) => text.replace(/\s+/g, ' '));
     const at = (pattern: RegExp) => feed.findIndex((entry) => pattern.test(entry));
     const order = [
-      at(new RegExp(`^${title}$`)),
-      at(/^Plan for this turn Read the file the task is about Say what was done$/i),
+      at(new RegExp(`^You You asked · \\d\\d:\\d\\d ${title}$`)),
+      at(/^Plan for this turn \d of 2 done Read the file the task is about Say what was done$/i),
       at(new RegExp(`^The user asked: ${title}$`)),
       at(/read ?src\/middleware\/rateLimit\.ts$/),
       at(/The limiter allows five attempts a minute/),

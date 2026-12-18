@@ -228,86 +228,22 @@ export function ToolServers(): JSX.Element {
     </form>
   );
 
+  /** How many there are, and how many of them agents get. */
+  const counted = () => {
+    const list = servers();
+    if (!list || list.length === 0) return '';
+    const on = list.filter((server) => server.on).length;
+    return on === list.length ? `${list.length} handed to agents` : `${list.length} set up, ${on} handed to agents`;
+  };
+
   return (
-    <section class="stage" aria-label="Tool servers">
-      <div class="stage-head">
-        <h2 class="stage-title">Tool servers</h2>
-        <span class="stage-note">
-          Servers that speak the Model Context Protocol: a tracker of errors, a design, a wiki, a database. Every agent
-          that speaks the protocol is named these when it starts, next to the editor's own tools. A program in a
-          terminal keeps its own list, in its own settings.
-        </span>
-      </div>
-      <Show when={problem()}>
-        <p class="banner danger flush" role="alert">
-          <span class="grow">{problem()}</span>
-          <button type="button" class="btn tiny" onClick={() => setProblem(null)}>
-            Dismiss
-          </button>
-        </p>
-      </Show>
-      <Show when={servers()} fallback={<p class="stage-row fine">Reading the tool servers</p>}>
-        <Show when={servers()!.length === 0}>
-          <p class="stage-row fine">None yet. Pick one that is ready, or add your own.</p>
+    <section class="settings-section" aria-label="Tool servers">
+      <div class="settings-head">
+        <h2 class="settings-h2">Tool servers</h2>
+        <Show when={counted()}>
+          <span class="soft settings-count">{counted()}</span>
         </Show>
-        <For each={servers()!}>
-          {(server) => (
-            <>
-              <div class="stage-row setting-row" role="group" aria-label={server.name}>
-                <div class="setting-what">
-                  <span class="setting-head">
-                    <span class="name">{server.name}</span>
-                    <span class="tag">{toolKindWords(server.kind)}</span>
-                    <Show when={!server.on}>
-                      <span class="tag">Off</span>
-                    </Show>
-                  </span>
-                  <code class="setting-command">{toolLine(server)}</code>
-                  <Show when={toolHanded(server).names}>
-                    <span class="fine">With {toolHanded(server).names} set.</span>
-                  </Show>
-                  <Show when={toolHanded(server).empty.length > 0}>
-                    <span class="fine text-bad">
-                      {toolHanded(server).empty.join(', ')} {toolHanded(server).empty.length === 1 ? 'is' : 'are'} still
-                      empty: it will not work until you fill it in.
-                    </span>
-                  </Show>
-                </div>
-                <div class="actions">
-                  <button
-                    type="button"
-                    class="btn small ghost"
-                    aria-pressed={server.on}
-                    aria-label={`Hand ${server.name} to agents`}
-                    disabled={busy()}
-                    onClick={() => void act(() => saveToolServer({ ...server, on: !server.on }))}
-                  >
-                    {server.on ? 'On' : 'Off'}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn small"
-                    aria-expanded={editing() === server.id}
-                    aria-label={`Change ${server.name}`}
-                    onClick={() => (editing() === server.id ? setEditing(null) : open(server))}
-                  >
-                    Change
-                  </button>
-                  <Sure
-                    class="btn small ghost"
-                    label="Remove"
-                    sure="Press again to remove"
-                    about={server.id}
-                    onSure={() => void act(() => removeToolServer(server.id))}
-                  />
-                </div>
-              </div>
-              <Show when={editing() === server.id}>{form(server)}</Show>
-            </>
-          )}
-        </For>
-      </Show>
-      <div class="stage-row setting-add">
+        <span class="grow" />
         <div class="actions">
           <button
             type="button"
@@ -329,29 +265,105 @@ export function ToolServers(): JSX.Element {
             Add your own
           </button>
         </div>
-        <Show when={picking()}>
-          <ul class="tool-presets" aria-label="Tool servers that are ready to be filled in">
-            <For each={TOOL_PRESETS}>
-              {(preset) => (
-                <li>
-                  <span class="tool-preset-what">
-                    <span class="name">{preset.name}</span>
-                    <span class="fine">{preset.gives}</span>
-                  </span>
-                  <button
-                    type="button"
-                    class="btn small"
-                    aria-label={`Fill in ${preset.name}`}
-                    onClick={() => pick(preset)}
-                  >
-                    Fill in
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
+      </div>
+      <p class="soft settings-note">
+        Servers that speak the Model Context Protocol: a tracker of errors, a design, a wiki, a database. Every agent
+        that speaks the protocol is named these when it starts, next to the editor's own tools. A program in a terminal
+        keeps its own list, in its own settings.
+      </p>
+      <Show when={problem()}>
+        <p class="banner danger flush" role="alert">
+          <span class="grow">{problem()}</span>
+          <button type="button" class="btn tiny" onClick={() => setProblem(null)}>
+            Dismiss
+          </button>
+        </p>
+      </Show>
+      <Show when={picking()}>
+        <ul class="tool-presets" aria-label="Tool servers that are ready to be filled in">
+          <For each={TOOL_PRESETS}>
+            {(preset) => (
+              <li>
+                <span class="tool-preset-what">
+                  <span class="name">{preset.name}</span>
+                  <span class="fine">{preset.gives}</span>
+                </span>
+                <button
+                  type="button"
+                  class="btn small"
+                  aria-label={`Fill in ${preset.name}`}
+                  onClick={() => pick(preset)}
+                >
+                  Fill in
+                </button>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+      <Show when={editing() === NEW}>{form(null)}</Show>
+      <div class="stage settings-card">
+        <Show when={servers()} fallback={<p class="stage-row fine">Reading the tool servers</p>}>
+          <Show when={servers()!.length === 0}>
+            <p class="stage-row fine">None yet. Pick one that is ready, or add your own.</p>
+          </Show>
+          <For each={servers()!}>
+            {(server) => (
+              <>
+                <div class="stage-row setting-row" role="group" aria-label={server.name}>
+                  <div class="setting-what">
+                    <span class="setting-head">
+                      <span class="name">{server.name}</span>
+                      <span class="tag">{toolKindWords(server.kind)}</span>
+                      <Show when={!server.on}>
+                        <span class="tag">Off</span>
+                      </Show>
+                    </span>
+                    <code class="setting-command">{toolLine(server)}</code>
+                    <Show when={toolHanded(server).names}>
+                      <span class="fine">With {toolHanded(server).names} set.</span>
+                    </Show>
+                    <Show when={toolHanded(server).empty.length > 0}>
+                      <span class="fine text-bad">
+                        {toolHanded(server).empty.join(', ')} {toolHanded(server).empty.length === 1 ? 'is' : 'are'}{' '}
+                        still empty: it will not work until you fill it in.
+                      </span>
+                    </Show>
+                  </div>
+                  <div class="actions">
+                    <button
+                      type="button"
+                      class="btn small ghost"
+                      aria-pressed={server.on}
+                      aria-label={`Hand ${server.name} to agents: ${server.on ? 'on' : 'off'}`}
+                      disabled={busy()}
+                      onClick={() => void act(() => saveToolServer({ ...server, on: !server.on }))}
+                    >
+                      {server.on ? 'On' : 'Off'}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn small"
+                      aria-expanded={editing() === server.id}
+                      aria-label={`Change ${server.name}`}
+                      onClick={() => (editing() === server.id ? setEditing(null) : open(server))}
+                    >
+                      Change
+                    </button>
+                    <Sure
+                      class="btn small ghost"
+                      label="Remove"
+                      sure="Press again to remove"
+                      about={server.id}
+                      onSure={() => void act(() => removeToolServer(server.id))}
+                    />
+                  </div>
+                </div>
+                <Show when={editing() === server.id}>{form(server)}</Show>
+              </>
+            )}
+          </For>
         </Show>
-        <Show when={editing() === NEW}>{form(null)}</Show>
       </div>
     </section>
   );

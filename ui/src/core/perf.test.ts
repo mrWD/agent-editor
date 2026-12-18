@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  barShares,
   benchChange,
   benchForAgent,
+  benchRatio,
   buildName,
   bytesWords,
+  listed,
+  perfTrouble,
+  placesIn,
   readPerf,
+  slowerFirst,
   sizeChange,
   sizeForAgent,
   sizeRows,
@@ -184,5 +190,78 @@ describe('the size and the speed of a task', () => {
     expect(benchForAgent({ ...state.benches[0]!, rows: [] }, null).text).toContain(
       'No numbers were read from what it printed.',
     );
+  });
+});
+
+describe('what Perf says when something is wrong', () => {
+  const row = (change: Partial<BenchRow>): BenchRow => ({
+    name: 'bench_list_orders',
+    unit: 'ns',
+    base: 41_000_000,
+    task: 58_000_000,
+    change: 41,
+    verdict: 'slower',
+    ...change,
+  });
+
+  it('says how many times faster or slower in large, and the time in words under it', () => {
+    expect(benchRatio(row({}))).toEqual({ big: '1.4× slower', small: '41% more time', tone: 'bad' });
+    expect(benchRatio(row({ base: 31.2e9, task: 0.84e9, change: -97.3, verdict: 'faster' }))).toEqual({
+      big: '37× faster',
+      small: '97% less time',
+      tone: 'good',
+    });
+    expect(benchRatio(row({ change: 7, verdict: 'same' }))).toEqual({
+      big: 'About the same',
+      small: '(+7%)',
+      tone: 'plain',
+    });
+    expect(benchRatio(row({ base: null, change: null, verdict: null })).big).toBe('New');
+    expect(benchRatio(row({ task: null, change: null, verdict: null })).big).toBe('Gone');
+  });
+
+  it('draws each row to its own scale and puts the slower ones first', () => {
+    expect(barShares(row({ base: 40, task: 20 }))).toEqual({ base: 1, task: 0.5 });
+    expect(barShares(row({ base: null, task: 0 }))).toEqual({ base: 0, task: 0 });
+    const rows = [row({ name: 'a', verdict: 'faster' }), row({ name: 'b' }), row({ name: 'c', verdict: 'same' })];
+    expect(slowerFirst(rows).map((one) => one.name)).toEqual(['b', 'a', 'c']);
+  });
+
+  it('puts what is wrong in one sentence: the builds that fail, then what got slower', () => {
+    const state = readPerf({
+      base: { commit: 'a41c9e2' },
+      builds: [{ id: 'build:admin', folder: 'admin', command: 'npm run build' }],
+      benches: [
+        { id: 'bench', command: 'pytest', rows: [row({}), row({ name: 'fast', verdict: 'faster', change: -50 })] },
+      ],
+    });
+    const parts = perfTrouble(state, [{ id: 'build:admin', side: 'task' }]);
+    expect(parts).toEqual([
+      'The build of admin fails on the task',
+      'bench_list_orders takes 41% more time than on the base',
+    ]);
+    expect(listed(parts)).toBe(
+      'The build of admin fails on the task and bench_list_orders takes 41% more time than on the base',
+    );
+    expect(listed(['a', 'b', 'c'])).toBe('a, b and c');
+    expect(perfTrouble(state, [])).toHaveLength(1);
+  });
+
+  it('tells the places in files a build printed apart, so each opens at its line', () => {
+    const line = "src/orders/OrderRow.tsx:42:26 - error TS2339: Property 'toFixed' does not exist.";
+    expect(placesIn(line)).toEqual([
+      { text: 'src/orders/OrderRow.tsx:42:26', path: 'src/orders/OrderRow.tsx', line: 42, column: 26 },
+      { text: " - error TS2339: Property 'toFixed' does not exist." },
+    ]);
+    expect(placesIn('Found 1 error in ./src/a.ts(7,3).')).toEqual([
+      { text: 'Found 1 error in ' },
+      { text: './src/a.ts(7,3)', path: 'src/a.ts', line: 7, column: 3 },
+      { text: '.' },
+    ]);
+    // An address or a time of day is no place in a file; an absolute path is not the project's.
+    expect(placesIn('Serving at http://localhost:5173 at 12:30:45')).toEqual([
+      { text: 'Serving at http://localhost:5173 at 12:30:45' },
+    ]);
+    expect(placesIn('/usr/lib/node.js:12')).toEqual([{ text: '/usr/lib/node.js:12' }]);
   });
 });

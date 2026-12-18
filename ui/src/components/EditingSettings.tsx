@@ -19,11 +19,13 @@ import { SnippetSettings } from './SnippetSettings';
 /**
  * The rows of Settings about typing in the editor: which key takes a
  * suggestion, where the line for the longest line stands, whether a file opens
- * with its imports folded, whether abbreviations are offered, the user's own abbreviations (see
- * `SnippetSettings`), what is pinned above the code, the indentation
+ * with its imports folded, what is pinned above the code, the indentation
  * of all files, and the rules that
  * override it for the file endings they name. Each change is sent to the core
  * as it is made; what the core refuses is said next to the row it was made in.
+ *
+ * Abbreviations have a section of their own: with `part="abbreviations"` the
+ * rows are whether they are offered and the user's own (see `SnippetSettings`).
  */
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -81,6 +83,8 @@ export function EditingSettings(props: {
   editing: Editing;
   /** Called with all the settings as they are after a change. */
   onChanged: (now: Settings) => void;
+  /** Which rows: those about typing (the default), or those about abbreviations. */
+  part?: 'typing' | 'abbreviations';
 }): JSX.Element {
   const [busy, setBusy] = createSignal(false);
   /** What is wrong, by the row it was made in: "all", "new", or the place of a rule in the list. */
@@ -164,73 +168,225 @@ export function EditingSettings(props: {
   );
 
   return (
-    <>
-      <div class="stage-row setting-row">
-        <div class="setting-what">
-          <label class="name" for={acceptId}>
-            Accept a suggestion with
-          </label>
-          <span class="soft">
-            The key that takes the suggestion picked in the list of completions. A key that does not take it keeps its
-            own job while the list is open: Enter starts a new line, Tab indents.
-          </span>
-          {problemOf('accept')}
-        </div>
-        <select
-          id={acceptId}
-          class="select-button"
-          disabled={busy()}
-          onChange={(event) => void send('accept', { acceptWith: event.currentTarget.value as AcceptWith })}
-        >
-          <For each={ACCEPT_KEYS}>
-            {(key) => (
-              <option value={key.value} selected={props.editing.acceptWith === key.value}>
-                {key.name}
-              </option>
+    <Show
+      when={props.part === 'abbreviations'}
+      fallback={
+        <>
+          <div class="stage-row setting-row">
+            <div class="setting-what">
+              <label class="name" for={acceptId}>
+                Accept a suggestion with
+              </label>
+              <span class="soft">
+                The key that takes the suggestion picked in the list of completions. A key that does not take it keeps
+                its own job while the list is open: Enter starts a new line, Tab indents.
+              </span>
+              {problemOf('accept')}
+            </div>
+            <select
+              id={acceptId}
+              class="select-button"
+              disabled={busy()}
+              onChange={(event) => void send('accept', { acceptWith: event.currentTarget.value as AcceptWith })}
+            >
+              <For each={ACCEPT_KEYS}>
+                {(key) => (
+                  <option value={key.value} selected={props.editing.acceptWith === key.value}>
+                    {key.name}
+                  </option>
+                )}
+              </For>
+            </select>
+          </div>
+
+          <div class="stage-row setting-row">
+            <div class="setting-what">
+              <label class="name" for={rulerId}>
+                Longest line, in characters
+              </label>
+              <span class="soft">
+                A thin line stands in the editor after this many characters, so it is seen at a glance when a line of
+                code gets longer. It only shows: nothing is wrapped, cut or refused. Leave the field empty for no line.
+              </span>
+              {problemOf('ruler')}
+            </div>
+            <input
+              id={rulerId}
+              class="field ruler-at mono"
+              inputmode="numeric"
+              placeholder="none"
+              disabled={busy()}
+              value={props.editing.ruler ?? ''}
+              onChange={(event) => typedRuler(event.currentTarget.value)}
+            />
+          </div>
+
+          <div class="stage-row setting-row">
+            <div class="setting-what">
+              <span class="name">Fold imports when a file opens</span>
+              <span class="soft">
+                The imports at the head of a file are folded into one line as the file opens, so the code starts at the
+                top of the screen. They open with their arrow, and by themselves when a search or a jump lands in them.
+              </span>
+              {problemOf('foldImports')}
+            </div>
+            <Switch
+              on={props.editing.foldImports}
+              label="Fold imports when a file opens"
+              disabled={busy()}
+              onChange={(on) => void send('foldImports', { foldImports: on })}
+            />
+          </div>
+
+          <div class="stage-row setting-row" role="group" aria-label="Pinned lines">
+            <div class="setting-what">
+              <span class="name">Pin the lines the code on screen belongs to</span>
+              <span class="soft">
+                The first line of the class, the function and the block the top of the screen is inside stays above the
+                code while it is scrolled, so it is seen where you are without scrolling back. A press on a pinned line
+                goes to it. The number is how many lines are pinned at most; where code is nested deeper, the innermost
+                stay.
+              </span>
+              {problemOf('pinned')}
+            </div>
+            <div class="indent-choice">
+              <input
+                class="field indent-width mono"
+                inputmode="numeric"
+                aria-label="Most pinned lines"
+                title="How many lines are pinned at most"
+                disabled={busy() || !props.editing.pinned}
+                value={props.editing.pinnedMost}
+                onChange={(event) => typedPinnedMost(event.currentTarget.value)}
+              />
+              <Switch
+                on={props.editing.pinned}
+                label="Pin the lines the code on screen belongs to"
+                disabled={busy()}
+                onChange={(on) => void send('pinned', { pinned: on })}
+              />
+            </div>
+          </div>
+
+          <div class="stage-row setting-row" role="group" aria-label="Indentation for all files">
+            <div class="setting-what">
+              <span class="name">Indentation for all files</span>
+              <span class="soft">
+                What a new or empty file is indented with, and what Tab writes in it. A file that is indented another
+                way already keeps its own, so no file is indented two ways; the line under the code says which is in
+                use. With tabs, the number is how wide a tab is shown.
+              </span>
+              {problemOf('all')}
+            </div>
+            <div class="indent-choice">
+              <IndentFields
+                what="all files"
+                indent={indent()}
+                disabled={busy()}
+                onChange={(all) => void setAll(all)}
+                onProblem={(problem) => say('all', problem)}
+              />
+            </div>
+          </div>
+
+          <For each={indent().rules}>
+            {(rule, at) => (
+              <div
+                class="stage-row setting-row"
+                role="group"
+                aria-label={`Indentation for ${rule.extensions.join(', ')}`}
+              >
+                <div class="setting-what">
+                  <input
+                    class="field mono indent-endings"
+                    aria-label="File endings of this rule"
+                    title="File endings without the dot, or whole file names such as Makefile, parted by commas"
+                    spellcheck={false}
+                    disabled={busy()}
+                    value={rule.extensions.join(', ')}
+                    onChange={(event) => typedEndings(at(), rule, event.currentTarget.value)}
+                  />
+                  {problemOf(String(at()))}
+                </div>
+                <div class="indent-choice">
+                  <IndentFields
+                    what={rule.extensions.join(', ')}
+                    indent={rule}
+                    disabled={busy()}
+                    onChange={(changed) => void setRule(at(), { ...changed, extensions: rule.extensions })}
+                    onProblem={(problem) => say(String(at()), problem)}
+                  />
+                  <button
+                    type="button"
+                    class="btn small ghost"
+                    disabled={busy()}
+                    onClick={() => void setRule(at(), null)}
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
             )}
           </For>
-        </select>
-      </div>
 
-      <div class="stage-row setting-row">
-        <div class="setting-what">
-          <label class="name" for={rulerId}>
-            Longest line, in characters
-          </label>
-          <span class="soft">
-            A thin line stands in the editor after this many characters, so it is seen at a glance when a line of code
-            gets longer. It only shows: nothing is wrapped, cut or refused. Leave the field empty for no line.
-          </span>
-          {problemOf('ruler')}
-        </div>
-        <input
-          id={rulerId}
-          class="field ruler-at mono"
-          inputmode="numeric"
-          placeholder="none"
-          disabled={busy()}
-          value={props.editing.ruler ?? ''}
-          onChange={(event) => typedRuler(event.currentTarget.value)}
-        />
-      </div>
-
-      <div class="stage-row setting-row">
-        <div class="setting-what">
-          <span class="name">Fold imports when a file opens</span>
-          <span class="soft">
-            The imports at the head of a file are folded into one line as the file opens, so the code starts at the top
-            of the screen. They open with their arrow, and by themselves when a search or a jump lands in them.
-          </span>
-          {problemOf('foldImports')}
-        </div>
-        <Switch
-          on={props.editing.foldImports}
-          label="Fold imports when a file opens"
-          disabled={busy()}
-          onChange={(on) => void send('foldImports', { foldImports: on })}
-        />
-      </div>
-
+          <div class="stage-row setting-row">
+            <span class="setting-what soft">
+              A rule gives the files whose endings it names an indentation of their own, in place of the one for all
+              files. An ending is written without its dot; a whole file name, such as Makefile, works too.
+            </span>
+            <button
+              type="button"
+              class="btn small"
+              aria-expanded={adding()}
+              onClick={() => {
+                say('new', null);
+                setAdding(!adding());
+              }}
+            >
+              Add a rule
+            </button>
+            <Show when={adding()}>
+              <form
+                class="card auto-form setting-form"
+                aria-label="A new rule of indentation"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void addRule();
+                }}
+              >
+                <label for={newId}>File endings, parted by commas</label>
+                <input
+                  id={newId}
+                  class="field mono"
+                  placeholder="java, kt"
+                  spellcheck={false}
+                  value={newEndings()}
+                  onInput={(event) => setNewEndings(event.currentTarget.value)}
+                />
+                <div class="indent-choice">
+                  <IndentFields
+                    what="the new rule"
+                    indent={newIndent()}
+                    disabled={busy()}
+                    onChange={setNewIndent}
+                    onProblem={(problem) => say('new', problem)}
+                  />
+                </div>
+                {problemOf('new')}
+                <div class="actions">
+                  <button type="submit" class="btn primary" disabled={busy()}>
+                    Add the rule
+                  </button>
+                  <button type="button" class="btn ghost" onClick={() => setAdding(false)}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            </Show>
+          </div>
+        </>
+      }
+    >
       <div class="stage-row setting-row">
         <div class="setting-what">
           <span class="name">Offer abbreviations</span>
@@ -252,143 +408,6 @@ export function EditingSettings(props: {
       </div>
 
       <SnippetSettings snippets={props.editing.snippets} onChanged={props.onChanged} />
-
-      <div class="stage-row setting-row" role="group" aria-label="Pinned lines">
-        <div class="setting-what">
-          <span class="name">Pin the lines the code on screen belongs to</span>
-          <span class="soft">
-            The first line of the class, the function and the block the top of the screen is inside stays above the code
-            while it is scrolled, so it is seen where you are without scrolling back. A press on a pinned line goes to
-            it. The number is how many lines are pinned at most; where code is nested deeper, the innermost stay.
-          </span>
-          {problemOf('pinned')}
-        </div>
-        <div class="indent-choice">
-          <input
-            class="field indent-width mono"
-            inputmode="numeric"
-            aria-label="Most pinned lines"
-            title="How many lines are pinned at most"
-            disabled={busy() || !props.editing.pinned}
-            value={props.editing.pinnedMost}
-            onChange={(event) => typedPinnedMost(event.currentTarget.value)}
-          />
-          <Switch
-            on={props.editing.pinned}
-            label="Pin the lines the code on screen belongs to"
-            disabled={busy()}
-            onChange={(on) => void send('pinned', { pinned: on })}
-          />
-        </div>
-      </div>
-
-      <div class="stage-row setting-row" role="group" aria-label="Indentation for all files">
-        <div class="setting-what">
-          <span class="name">Indentation for all files</span>
-          <span class="soft">
-            What a new or empty file is indented with, and what Tab writes in it. A file that is indented another way
-            already keeps its own, so no file is indented two ways; the line under the code says which is in use. With
-            tabs, the number is how wide a tab is shown.
-          </span>
-          {problemOf('all')}
-        </div>
-        <div class="indent-choice">
-          <IndentFields
-            what="all files"
-            indent={indent()}
-            disabled={busy()}
-            onChange={(all) => void setAll(all)}
-            onProblem={(problem) => say('all', problem)}
-          />
-        </div>
-      </div>
-
-      <For each={indent().rules}>
-        {(rule, at) => (
-          <div class="stage-row setting-row" role="group" aria-label={`Indentation for ${rule.extensions.join(', ')}`}>
-            <div class="setting-what">
-              <input
-                class="field mono indent-endings"
-                aria-label="File endings of this rule"
-                title="File endings without the dot, or whole file names such as Makefile, parted by commas"
-                spellcheck={false}
-                disabled={busy()}
-                value={rule.extensions.join(', ')}
-                onChange={(event) => typedEndings(at(), rule, event.currentTarget.value)}
-              />
-              {problemOf(String(at()))}
-            </div>
-            <div class="indent-choice">
-              <IndentFields
-                what={rule.extensions.join(', ')}
-                indent={rule}
-                disabled={busy()}
-                onChange={(changed) => void setRule(at(), { ...changed, extensions: rule.extensions })}
-                onProblem={(problem) => say(String(at()), problem)}
-              />
-              <button type="button" class="btn small ghost" disabled={busy()} onClick={() => void setRule(at(), null)}>
-                Remove
-              </button>
-            </div>
-          </div>
-        )}
-      </For>
-
-      <div class="stage-row setting-row">
-        <span class="setting-what soft">
-          A rule gives the files whose endings it names an indentation of their own, in place of the one for all files.
-          An ending is written without its dot; a whole file name, such as Makefile, works too.
-        </span>
-        <button
-          type="button"
-          class="btn small"
-          aria-expanded={adding()}
-          onClick={() => {
-            say('new', null);
-            setAdding(!adding());
-          }}
-        >
-          Add a rule
-        </button>
-        <Show when={adding()}>
-          <form
-            class="card auto-form setting-form"
-            aria-label="A new rule of indentation"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void addRule();
-            }}
-          >
-            <label for={newId}>File endings, parted by commas</label>
-            <input
-              id={newId}
-              class="field mono"
-              placeholder="java, kt"
-              spellcheck={false}
-              value={newEndings()}
-              onInput={(event) => setNewEndings(event.currentTarget.value)}
-            />
-            <div class="indent-choice">
-              <IndentFields
-                what="the new rule"
-                indent={newIndent()}
-                disabled={busy()}
-                onChange={setNewIndent}
-                onProblem={(problem) => say('new', problem)}
-              />
-            </div>
-            {problemOf('new')}
-            <div class="actions">
-              <button type="submit" class="btn primary" disabled={busy()}>
-                Add the rule
-              </button>
-              <button type="button" class="btn ghost" onClick={() => setAdding(false)}>
-                Cancel
-              </button>
-            </div>
-          </form>
-        </Show>
-      </div>
-    </>
+    </Show>
   );
 }

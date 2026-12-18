@@ -101,6 +101,17 @@ async fn the_metrics_a_task_changed_stand_beside_those_of_the_base_and_say_which
     assert_eq!(files[0]["same"], 1);
     assert_eq!(files[1]["rows"], json!([{ "name": "auc", "base": 0.7, "task": null, "verdict": null }]));
     assert_eq!(files[2]["rows"], json!([{ "name": "f1", "base": null, "task": 0.58, "verdict": null }]));
+
+    // A file that does not read is said to be so, with where its reader stopped, not passed over.
+    write(&folder, "results/queue.json", "{\n  \"runs\": 31,\n  \"wait\": NaN\n}\n");
+    let found = get().await;
+    let broken = found["metrics"].as_array().unwrap().iter().find(|file| file["path"] == "results/queue.json").unwrap();
+    assert_eq!(broken["rows"], json!([]));
+    assert_eq!(
+        broken["unread"],
+        json!({ "language": "JSON", "line": 3, "column": 11, "said": "expected value",
+                "around": [[2, "  \"runs\": 31,"], [3, "  \"wait\": NaN"], [4, "}"]] })
+    );
     state.manager.stop_all().await;
 }
 

@@ -14,7 +14,7 @@ test.describe('A team on one task', () => {
     const folder = await app.folderOf(taskId);
 
     // The form: who plans, who builds, who reviews. The reviewer is another agent by default.
-    await app.conversation.getByRole('button', { name: 'Solo' }).click();
+    await app.inMore('Solo');
     const team = app.page.getByRole('region', { name: 'Team' });
     await expect(team.getByLabel('Who has the role: Plans')).toHaveValue('mock');
     await expect(team.getByLabel('Who has the role: Reviews')).toHaveValue('mock-2');
@@ -57,7 +57,7 @@ test.describe('A team on one task', () => {
       .getByLabel('What Practice agent may do without asking')
       .selectOption({ label: 'Edit freely' });
 
-    await app.conversation.getByRole('button', { name: 'Solo' }).click();
+    await app.inMore('Solo');
     const team = app.page.getByRole('region', { name: 'Team' });
     await team.getByRole('button', { name: 'Start the team' }).click();
     const pane = app.page.getByRole('complementary', { name: /^Conversation with / });
@@ -83,7 +83,7 @@ test.describe('A team on one task', () => {
     const shop = await project();
     await app.openHome();
     await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
-    await app.conversation.getByRole('button', { name: 'Solo' }).click();
+    await app.inMore('Solo');
     const team = app.page.getByRole('region', { name: 'Team' });
     await team.getByLabel('Who has the role: Reviews').selectOption({ label: 'Nobody' });
     await team.getByRole('button', { name: 'Start the team' }).click();

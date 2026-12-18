@@ -1342,6 +1342,13 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             let manager = manager.clone();
             tokio::task::spawn_blocking(move || manager.map_of(&task_id, center.as_ref())).await?
         }
+        // The files a file of tests covers that the task changed: `{ files: [{ path, line, names, new, steps }] }`.
+        "map.tested" => {
+            let task_id = text_param(params, "taskId")?.to_string();
+            let path = text_param(params, "path")?.to_string();
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.tested_of(&task_id, &path)).await?
+        }
 
         "integrations.status" => {
             let manager = manager.clone();

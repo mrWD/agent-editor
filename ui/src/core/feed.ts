@@ -8,9 +8,12 @@ import type { FeedItem } from './store';
  * do, a hundred times in a turn. Shown one under another, that is a wall
  * with the answer somewhere at its end. So the work is folded:
  *
- * - **A turn that is over and was answered since** shows what was asked and
- *   the agent's last word. Everything between is one line, "Worked for 12m:
- *   ran 40 commands, read 12 files", that opens when pressed.
+ * - **A turn that is over and was answered since** is one line: what was
+ *   asked, and under it the first line of the agent's last word. Pressed, it
+ *   opens on what was asked, the agent's last word, and between them one line
+ *   for everything else, "Worked for 12m: ran 40 commands, read 12 files",
+ *   that opens in its turn. What the user did by hand and what the editor
+ *   said stand under the line, as they are.
  * - **The latest turn** shows what the agent says along the way, with each
  *   run of three or more steps between two messages folded into one line.
  *   One step or two stand as they are.
@@ -38,6 +41,18 @@ export type Row =
       whole: boolean;
       /** The agent is at it right now: the last step is said under the line. */
       live: boolean;
+    }
+  | {
+      kind: 'turn';
+      key: string;
+      /** The message the turn began with. */
+      asked: Extract<FeedItem, { kind: 'user' }>;
+      /** The last thing the agent said in it, when it said anything. */
+      answer: Extract<FeedItem, { kind: 'agent' }> | null;
+      /** Everything after the message, up to the next one. */
+      entries: FeedItem[];
+      /** What the turn opens to: the message, one line for the work, and the agent's last word. */
+      rows: Row[];
     };
 
 /** Where the choice "All steps" is kept: in this browser, as the theme is. */
@@ -89,6 +104,27 @@ function quiet(entry: FeedItem, latest: boolean, last: boolean): boolean {
 }
 
 /**
+ * What stands under the line of a turn that is over, and not inside it: what needs the user (a
+ * question that waits, a rewind), what the user did by hand, and what the editor said of the turn.
+ */
+function staysOut(entry: FeedItem): boolean {
+  switch (entry.kind) {
+    case 'rewound':
+    case 'notice':
+    case 'tracker':
+    case 'edit':
+    case 'file':
+    case 'block':
+    case 'git':
+      return true;
+    case 'permission':
+      return !entry.answered;
+    default:
+      return false;
+  }
+}
+
+/**
  * The rows of a conversation. `working` is whether the agent has the turn right now;
  * `everything` shows each entry by itself, as it happened.
  */
@@ -96,13 +132,13 @@ export function rowsOf(feed: readonly FeedItem[], working: boolean, everything: 
   const rows: Row[] = [];
   const lastUser = feed.map((entry) => entry.kind).lastIndexOf('user');
   let spoke = false;
-  const push = (entry: FeedItem, index: number) => {
+  const push = (into: Row[], entry: FeedItem, index: number) => {
     if (entry.kind === 'user') spoke = false;
-    rows.push({ kind: 'entry', key: `e:${index}`, entry, lead: entry.kind === 'agent' && !spoke });
+    into.push({ kind: 'entry', key: `e:${index}`, entry, lead: entry.kind === 'agent' && !spoke });
     if (entry.kind === 'agent') spoke = true;
   };
   if (everything) {
-    feed.forEach(push);
+    feed.forEach((entry, index) => push(rows, entry, index));
     return rows;
   }
 
@@ -115,13 +151,14 @@ export function rowsOf(feed: readonly FeedItem[], working: boolean, everything: 
     let lastWord = -1;
     for (let index = from; index < to; index += 1) if (feed[index]!.kind === 'agent') lastWord = index;
 
+    const turn: Row[] = [];
     let run: { entry: FeedItem; index: number }[] = [];
     const flush = (atEnd: boolean) => {
       // A thought is read only inside a fold: by itself it is not a step.
       const steps = run.filter((one) => one.entry.kind !== 'thought');
       if (steps.length >= MOST_UNFOLDED + 1) {
         const first = run[0]!;
-        rows.push({
+        turn.push({
           kind: 'fold',
           key: `f:${first.index}:${first.entry.at}`,
           entries: run.map((one) => one.entry),
@@ -129,7 +166,7 @@ export function rowsOf(feed: readonly FeedItem[], working: boolean, everything: 
           live: latest && working && atEnd,
         });
       } else {
-        for (const one of steps) push(one.entry, one.index);
+        for (const one of steps) push(turn, one.entry, one.index);
       }
       run = [];
     };
@@ -140,9 +177,25 @@ export function rowsOf(feed: readonly FeedItem[], working: boolean, everything: 
         continue;
       }
       flush(false);
-      push(entry, index);
+      push(turn, entry, index);
     }
     flush(to === feed.length);
+
+    // A turn that was answered since is one line, which opens on the rows above. What needs the
+    // user, what the user did and what the editor said stand under that line, never inside it.
+    const asked = feed[from]!;
+    if (!latest && asked.kind === 'user') {
+      const answer = lastWord >= 0 ? feed[lastWord]! : null;
+      rows.push({
+        kind: 'turn',
+        key: `t:${from}:${asked.at}`,
+        asked,
+        answer: answer?.kind === 'agent' ? answer : null,
+        entries: feed.slice(from + 1, to),
+        rows: turn.filter((row) => row.kind !== 'entry' || !staysOut(row.entry)),
+      });
+      rows.push(...turn.filter((row) => row.kind === 'entry' && staysOut(row.entry)));
+    } else rows.push(...turn);
     from = to;
   }
   return rows;
@@ -157,6 +210,15 @@ export function keepRows(before: readonly Row[], now: Row[]): Row[] {
   return now.map((row) => {
     const was = known.get(row.key);
     if (!was || was.kind !== row.kind) return row;
+    if (row.kind === 'turn' && was.kind === 'turn') {
+      const inside = keepRows(was.rows, row.rows);
+      const same =
+        was.asked === row.asked &&
+        was.answer === row.answer &&
+        inside.length === was.rows.length &&
+        inside.every((one, index) => one === was.rows[index]);
+      return same ? was : { ...row, rows: inside };
+    }
     if (row.kind === 'entry' && was.kind === 'entry')
       return was.entry === row.entry && was.lead === row.lead ? was : row;
     if (row.kind === 'fold' && was.kind === 'fold') {
@@ -235,4 +297,22 @@ export function oneLine(text: string, most = 96): string | null {
   const first = (lines[0] ?? '').trim();
   if (lines.length <= 1 && first.length <= most && first === text.trim()) return null;
   return first.length > most ? `${first.slice(0, most - 1)}…` : `${first} …`;
+}
+
+/**
+ * The first line of what the agent said, as words to read in a line: without the marks of
+ * Markdown, and with a link or a piece of code by its text. Empty when nothing was said.
+ */
+export function gistOf(text: string): string {
+  const line =
+    text
+      .split('\n')
+      .map((one) => one.trim())
+      .find((one) => one !== '' && !one.startsWith('```')) ?? '';
+  return line
+    .replace(/^(#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)/, '')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/(\*\*|`)(.+?)\1/g, '$2')
+    .replace(/\s+/g, ' ')
+    .trim();
 }

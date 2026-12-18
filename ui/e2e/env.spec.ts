@@ -11,9 +11,16 @@ async function openRun(app: App) {
   await expect(app.services).toBeVisible();
 }
 
-/** How many services are up, as the label of the Run tab says it: "1 of 2". */
+/**
+ * How many services are up, as the head of the tab says it: "1 of 2 running". The label of the
+ * tab says how many run, and nothing when nothing does.
+ */
 async function expectUp(app: App, count: string) {
-  await expect(app.bottom.getByRole('button', { name: /^Run / })).toHaveText(`Run ${count}`);
+  await expect(app.bottom.getByText(/^\d+ of \d+ running$/)).toHaveText(`${count} running`);
+  const up = count.split(' ')[0];
+  await expect(app.bottom.getByRole('button', { name: /^Run( |$)/ })).toHaveText(
+    up === '0' ? 'Run' : `Run ${up} running`,
+  );
 }
 
 /** One of the cards under the table, by its title. */
@@ -23,7 +30,7 @@ const card = (app: App, title: string) => app.bottom.getByRole('region', { name:
 const composeCalls = (app: App, composeProject: string) =>
   app.core.calls('docker').filter((call) => call.includes(`-p ${composeProject} `));
 
-/** The text of what is shown under the table: a log or a shell. */
+/** The text of what is shown at the right of the list: a log or a shell. */
 async function expectInPanel(app: App, expected: string | RegExp) {
   const rows = app.bottom.locator('.run-log .xterm-rows');
   await rows.scrollIntoViewIfNeeded();
@@ -56,7 +63,7 @@ async function withDatabase(shop: Project) {
 const volumesOf = (core: Core) => path.join(core.toolsDir, 'state', 'docker', 'volumes');
 
 test.describe('The Run tab as the design has it', () => {
-  test('EN-01 the profile, the columns, the compose project of the task and the cards stand where the design puts them', async ({
+  test('EN-01 the profile, the list, the compose project of the task and the cards stand where the design puts them', async ({
     app,
     project,
   }) => {
@@ -67,12 +74,19 @@ test.describe('The Run tab as the design has it', () => {
     const run = app.bottom;
 
     await expectUp(app, '0 of 2');
-    await expect(run.getByLabel('Start profile')).toHaveValue('Full stack');
+    await expect(run.getByRole('combobox', { name: /^Profile/ })).toHaveValue('Full stack');
     await expect(run).toContainText('Read from compose.yaml and package.json.');
     await expect(run).not.toContainText('Other profiles');
-    await expect(app.services.getByRole('columnheader')).toHaveText(['Service', 'Runs', 'Address', 'Memory', '']);
+    // A row for each service: its state, its name, what it runs.
+    await expect(app.services.getByRole('listitem')).toHaveCount(2);
+    await expect(app.service('dev').getByRole('img', { name: 'Stopped' })).toBeVisible();
+    await expect(app.service('dev')).toContainText('npm run dev');
     await expect(run).toContainText(
-      `Each task gets its own ports and its own compose project, here ae-${shop.name}-${taskId.slice(0, 4)}, so two tasks never fight over a port, a container name or a volume.`,
+      `This task has its own ports and its own compose project, ae-${shop.name}-${taskId.slice(0, 4)}.`,
+    );
+    // Nothing runs, so nothing is shown at the right yet; it says how to show something.
+    await expect(run.getByRole('region', { name: 'Output' })).toContainText(
+      'Press the name of a service to see what it prints.',
     );
     await expect(card(app, 'Environment').getByRole('heading', { level: 3 })).toHaveText('Environment');
     await expect(card(app, 'Environment')).toContainText('The project has no .env. Nothing is set for this task only.');
@@ -86,16 +100,16 @@ test.describe('The Run tab as the design has it', () => {
     );
     await expect(card(app, 'Database').getByRole('button', { name: 'Reset to empty' })).toBeVisible();
 
-    // At rest a row offers its log and a start; one button starts everything.
+    // At rest a row offers a start, and its name picks it; one button starts everything.
     const dev = app.service('dev');
     const db = app.service('db');
-    await expect(dev.getByRole('button')).toHaveText(['Logs', 'Start']);
+    await expect(dev.getByRole('button')).toHaveText(['dev', 'Start']);
     await expect(run.getByRole('button', { name: 'Stop all' })).toBeDisabled();
     await run.getByRole('button', { name: 'Start all', exact: true }).click();
     await expectUp(app, '2 of 2');
     // Up, a command can be restarted and stopped; a container also has a shell.
-    await expect(dev.getByRole('button')).toHaveText(['Logs', 'Restart', 'Stop']);
-    await expect(db.getByRole('button')).toHaveText(['Logs', 'Shell', 'Restart', 'Stop']);
+    await expect(dev.getByRole('button')).toHaveText(['dev', 'Restart', 'Stop']);
+    await expect(db.getByRole('button')).toHaveText(['db', 'Shell', 'Restart', 'Stop']);
     await expect(dev.getByRole('img', { name: 'Running' })).toHaveCSS('background-color', 'rgb(91, 208, 138)');
     await expect(run.getByRole('button', { name: 'Start all', exact: true })).toHaveCount(0);
     await expect(run.getByRole('button', { name: 'Restart all' })).toBeVisible();
@@ -113,7 +127,7 @@ test.describe('The Run tab as the design has it', () => {
     const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
     await openRun(app);
     const run = app.bottom;
-    const profile = run.getByLabel('Start profile');
+    const profile = run.getByRole('combobox', { name: /^Profile/ });
     const composeProject = `ae-${shop.name}-${taskId.slice(0, 4)}`;
 
     await profile.selectOption({ label: 'New profile…' });
@@ -203,7 +217,7 @@ test.describe('The Run tab as the design has it', () => {
     await openRun(app);
     const run = app.bottom;
     const [dev, db, cache] = [app.service('dev'), app.service('db'), app.service('cache')];
-    const memory = (row: typeof dev) => row.getByRole('cell').nth(3);
+    const memory = (row: typeof dev) => row.locator('.run-memory');
     await expect(memory(db)).toHaveText('');
 
     await run.getByRole('button', { name: 'Start all', exact: true }).click();
@@ -318,7 +332,7 @@ test.describe('The Run tab as the design has it', () => {
     await app.bottom.getByRole('button', { name: 'Start all', exact: true }).click();
     await expectUp(app, '2 of 2');
     await expect(editor).toContainText('What is running keeps the values it was started with: restart it.');
-    await app.service('dev').getByRole('button', { name: 'Logs' }).click();
+    await app.service('dev').getByRole('button', { name: 'dev', exact: true }).click();
     await expectInPanel(app, `port=3012 token-length=12 key-length=${API_KEY.length}`);
     const composeProject = `ae-${shop.name}-${taskId.slice(0, 4)}`;
     const given = readFileSync(path.join(app.core.toolsDir, 'state', 'docker', `${composeProject}.env`), 'utf8');

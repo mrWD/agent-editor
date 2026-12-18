@@ -160,6 +160,20 @@ export const EMAIL_WIDTHS: { width: number; name: string }[] = [
   { width: 800, name: 'Wide window' },
 ];
 
+/** The smallest a frame is drawn: below it, the row scrolls instead. */
+export const SMALLEST_SCALE = 0.35;
+
+/**
+ * How far the frames are drawn down so that all of them stand side by side in `room` pixels, with
+ * `gap` between two: one scale for all, so their widths still compare. Never larger than they are.
+ */
+export function framesScale(widths: number[], room: number, gap: number): number {
+  const frames = widths.reduce((sum, width) => sum + width, 0);
+  const free = room - gap * Math.max(0, widths.length - 1);
+  if (frames <= 0 || !Number.isFinite(room) || free <= 0) return 1;
+  return Math.min(1, Math.max(SMALLEST_SCALE, Math.floor((free / frames) * 100) / 100));
+}
+
 /** The file of a template without its folders, and the folders without the file. */
 export function emailName(path: string): string {
   return path.split('/').pop() || path;

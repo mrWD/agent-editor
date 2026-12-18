@@ -42,7 +42,9 @@ import { LspBadge, LspStatus } from '../components/LspStatus';
 import { ProblemsTab } from '../components/ProblemsTab';
 import { TestSign, TestsTab } from '../components/TestsTab';
 import { RunTab } from '../components/RunTab';
-import { runCount } from '../core/run';
+import { ProblemsTabState, RunTabState, TerminalSign, TestsTabState, FoldDownSign } from '../components/BottomTabs';
+import { attachOutput, attachTerminal } from '../components/AttachMenu';
+import { terminalsOf } from '../core/termText';
 import { Chip, Icon, modKey, onMac, sideKeys } from '../components/bits';
 import { stageOfTask } from '../core/requests';
 import { stageWord } from '../core/stages';
@@ -52,7 +54,6 @@ import type { Detail } from '../core/details';
 import { checksOf, watchChecks } from '../core/checks';
 import { commitShown } from '../core/commits';
 import { planOf, watchPlan } from '../core/plan';
-import { problemCount } from '../core/problems';
 import {
   failingIn,
   failingWords,
@@ -1386,7 +1387,7 @@ const blank: Omit<OpenFile, 'path' | 'language'> = {
 
 /**
  * The panel under the views of a task: its terminals, what the project runs, its tests and its problems.
- * There is one for the task, whatever view is on show.
+ * There is one for the task, whatever view is on show. Each tab says after its name how things stand.
  */
 function BottomPanel(props: {
   task: Task;
@@ -1394,16 +1395,30 @@ function BottomPanel(props: {
   /** Which of its tabs is in front. Kept by the code view, so the task opens with the same one. */
   tab: () => BottomTab;
   setTab: (tab: BottomTab) => void;
+  /** What git says of the task's files: the Problems tab says which file is not committed. */
+  git: GitWatch;
 }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- the code view hands over its own signal, which never changes
   const { tab, setTab } = props;
-  const terminalVisible = () => props.shown && bottomOpen() && tab() === 'terminal';
+  // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
+  const taskId = props.task.info.id;
+  /** The task's agent by name, for the buttons that ask it something. Null for a task worked on by hand. */
+  const agentName = () => (isByHand(props.task) ? null : (agentOf(props.task)?.name ?? 'the agent'));
+  const canAsk = () => props.task.info.state === 'idle' || props.task.info.state === 'asleep';
+  /** The terminal beside the list of problems, as the user asked for it. */
+  const [sideBySide, setSideBySide] = createSignal(false);
+  const split = () => sideBySide() && tab() === 'problems';
+  /** Whether the terminals are in view: their own tab, or beside the problems. */
+  const terminalVisible = () => props.shown && bottomOpen() && (tab() === 'terminal' || split());
   // The task's shells: each has a tab of its own in the row below. The first one is
   // started the first time the terminal is opened; all of them live on in the core.
   // With the last one closed there is nothing to show, so the panel folds away.
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
-  const shells = watchShells(props.task.info.id, terminalVisible, () => setBottomOpen(false));
-  const shellOn = (key: number) => terminalVisible() && shells.current() === key;
+  const shells = watchShells(taskId, terminalVisible, () => setBottomOpen(false));
+  /** The shell's own tab is in front: it is the one shown, and its tab is pressed. */
+  const shellOn = (key: number) => props.shown && bottomOpen() && tab() === 'terminal' && shells.current() === key;
+  /** The shell is on screen, in its tab or beside the problems. */
+  const shellSeen = (key: number) => terminalVisible() && shells.current() === key;
   const pickShell = (key: number) => {
     if (shellOn(key)) setBottomOpen(false);
     else {
@@ -1426,6 +1441,17 @@ function BottomPanel(props: {
       close: () => shells.close(key),
       show: shellOn(key) ? undefined : () => pickShell(key),
     });
+  /** The shell shown beside the problems. */
+  const currentShell = () => shells.tabs.find((shell) => shell.key === shells.current()) ?? null;
+  /** Adds what the shell beside the problems printed last to the message, as its menu does. */
+  const attachSplit = () => {
+    const shell = currentShell();
+    if (!shell) return;
+    const name = shells.nameOf(shell);
+    const terminal = terminalsOf(taskId).find((one) => one.name === name);
+    if (terminal) attachOutput(taskId, terminal.name, terminal.read());
+    else attachTerminal(taskId);
+  };
   // The same for what the project runs: it is read when the tab is first opened.
   const [runUsed, setRunUsed] = createSignal(false);
   createEffect(() => {
@@ -1487,6 +1513,10 @@ function BottomPanel(props: {
                 title={shell.running ? `Running: ${shell.running}` : undefined}
                 onClick={() => pickShell(shell.key)}
               >
+                {/* A shell that runs a command has a dot where the others have the sign of a terminal. */}
+                <Show when={shell.running} fallback={<TerminalSign />}>
+                  <span class="bottom-dot busy" aria-hidden="true" />
+                </Show>
                 {shells.nameOf(shell)}
               </button>
               {/* With one shell and another tab in front, the row reads "Terminal, Run, Tests, Problems" and no more. */}
@@ -1505,44 +1535,98 @@ function BottomPanel(props: {
           )}
         </For>
         {/* Before the first shell there is still the tab that starts it. */}
-        <Show when={shells.tabs.length === 0}>{tabButton('terminal', 'Terminal')}</Show>
+        <Show when={shells.tabs.length === 0}>
+          {tabButton(
+            'terminal',
+            <>
+              <TerminalSign />
+              Terminal
+            </>,
+          )}
+        </Show>
         <button type="button" class="bottom-add" aria-label="New terminal" title="New terminal" onClick={addShell}>
           <Icon.Plus />
         </button>
+        <span class="bottom-rule" aria-hidden="true" />
         {tabButton(
           'run',
           <>
             Run
-            <Show when={runCount(props.task.info.id)}>
-              {(count) => (
-                <>
-                  {' '}
-                  <span class="bottom-count">
-                    {count().up} of {count().of}
-                  </span>
-                </>
-              )}
-            </Show>
+            <RunTabState taskId={taskId} />
           </>,
         )}
-        {/* The number is how many tests are failing, as far as the last runs know. */}
+        {/* How many tests are failing, as far as the last runs know, or that a run is under way. */}
         {tabButton(
           'tests',
-          (testsOf(props.task.info.id)?.failed ?? 0) > 0 ? `Tests ${testsOf(props.task.info.id)!.failed}` : 'Tests',
+          <>
+            Tests
+            <TestsTabState taskId={taskId} />
+          </>,
         )}
         {tabButton(
           'problems',
-          problemCount(props.task.info.id) > 0 ? `Problems ${problemCount(props.task.info.id)}` : 'Problems',
+          <>
+            Problems
+            <ProblemsTabState taskId={taskId} />
+          </>,
         )}
         <span class="grow" />
+        <Show when={bottomOpen() && tab() === 'problems'}>
+          <button
+            type="button"
+            class="btn tiny bottom-side"
+            aria-pressed={sideBySide()}
+            title="A terminal beside the list of problems"
+            onClick={() => setSideBySide(!sideBySide())}
+          >
+            <Icon.Split />
+            Side by side
+          </button>
+        </Show>
         <Show when={bottomOpen()}>
-          <button type="button" class="btn tiny" onClick={() => setBottomOpen(false)}>
+          <button type="button" class="btn tiny ghost bottom-hide" onClick={() => setBottomOpen(false)}>
             Hide
+            <FoldDownSign />
           </button>
         </Show>
       </div>
-      <div class="bottom-body" style={{ height: `${bottomHeight()}px`, display: bottomOpen() ? 'flex' : 'none' }}>
-        <div class="bottom-fill shells" style={{ display: tab() === 'terminal' ? 'flex' : 'none' }}>
+      <div
+        class="bottom-body"
+        classList={{ split: split() }}
+        style={{ height: `${bottomHeight()}px`, display: bottomOpen() ? 'flex' : 'none' }}
+      >
+        <div
+          class="bottom-fill shells"
+          style={{ display: tab() === 'terminal' || split() ? 'flex' : 'none' }}
+          role={split() ? 'region' : undefined}
+          aria-label={split() ? 'Terminal beside the problems' : undefined}
+        >
+          <Show when={split()}>
+            <div class="bottom-split-head">
+              <TerminalSign />
+              <strong class="bottom-split-name">{currentShell() ? shells.nameOf(currentShell()!) : 'Terminal'}</strong>
+              <span class="grow" />
+              <Show when={agentName()}>
+                <button
+                  type="button"
+                  class="btn tiny ghost"
+                  title="Adds what this terminal printed last to your message"
+                  onClick={attachSplit}
+                >
+                  Add the output to your message
+                </button>
+              </Show>
+              <button
+                type="button"
+                class="bottom-close"
+                aria-label="Close the split"
+                title="Close the split"
+                onClick={() => setSideBySide(false)}
+              >
+                <Icon.Close />
+              </button>
+            </div>
+          </Show>
           <Show when={shells.problem()}>
             <p class="banner danger flush" role="alert">
               {shells.problem()}
@@ -1571,8 +1655,8 @@ function BottomPanel(props: {
                 <Show when={shell.used}>
                   <div class="bottom-fill" style={{ display: shells.current() === shell.key ? 'flex' : 'none' }}>
                     <TerminalView
-                      taskId={props.task.info.id}
-                      visible={shellOn(shell.key)}
+                      taskId={taskId}
+                      visible={shellSeen(shell.key)}
                       shell={shell.termId}
                       onShell={(info) => shells.opened(shell.key, info)}
                       menu={() => shellMenu(shell.key)}
@@ -1586,23 +1670,28 @@ function BottomPanel(props: {
           </Suspense>
         </div>
         <Show when={runUsed()}>
-          <div class="bottom-fill scroll" style={{ display: tab() === 'run' ? 'flex' : 'none' }}>
+          <div class="bottom-fill run-fill" style={{ display: tab() === 'run' ? 'flex' : 'none' }}>
             <RunTab task={props.task} visible={props.shown && bottomOpen() && tab() === 'run'} />
           </div>
         </Show>
         <Show when={tab() === 'tests'}>
-          <div class="bottom-fill scroll">
+          <div class="bottom-fill tests-fill">
             <TestsTab
-              taskId={props.task.info.id}
-              onOpen={(path, line) => openInEditor(props.task.info.id, path, line)}
+              taskId={taskId}
+              onOpen={(path, line) => openInEditor(taskId, path, line)}
+              agentName={agentName}
+              canAsk={canAsk}
             />
           </div>
         </Show>
         <Show when={tab() === 'problems'}>
-          <div class="bottom-fill scroll">
+          <div class="bottom-fill problems-fill">
             <ProblemsTab
-              taskId={props.task.info.id}
-              onOpen={(path, line, column) => openInEditor(props.task.info.id, path, line, column)}
+              taskId={taskId}
+              onOpen={(path, line, column) => openInEditor(taskId, path, line, column)}
+              agentName={agentName}
+              canAsk={canAsk}
+              changed={(path) => props.git.state()?.files.some((file) => file.path === path) ?? false}
             />
           </div>
         </Show>
@@ -2929,7 +3018,9 @@ function CodeView(props: {
   // column, as it always did; with another view on show it stands under that view. Being one and
   // the same, a terminal shows after the move what it showed before it.
   let underCode: HTMLDivElement | undefined;
-  const panel = (<BottomPanel task={props.task} shown tab={bottomTab} setTab={pickBottomTab} />) as HTMLElement;
+  const panel = (
+    <BottomPanel task={props.task} shown tab={bottomTab} setTab={pickBottomTab} git={props.git} />
+  ) as HTMLElement;
   createEffect(() => {
     const place = props.shown ? underCode : props.under();
     if (place && panel.parentElement !== place) place.append(panel);

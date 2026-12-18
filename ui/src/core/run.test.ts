@@ -10,6 +10,7 @@ import {
   envSource,
   givenWords,
   readFrom,
+  runTabWords,
   shownServices,
   size,
 } from './run';
@@ -87,6 +88,15 @@ describe('the rows of the Run tab', () => {
     );
     expect(readFrom(run([service('db', { kind: 'docker' })], 'docker-compose.yml'))).toBe('docker-compose.yml');
     expect(readFrom(run([service('dev')]))).toBe('package.json');
+  });
+});
+
+describe('the label of the Run tab', () => {
+  it('says first what did not start, then what runs, and nothing while nothing runs', () => {
+    expect(runTabWords({ up: 1, of: 3, failed: 1 })).toEqual({ words: '1 failed', state: 'failed' });
+    expect(runTabWords({ up: 2, of: 3, failed: 0 })).toEqual({ words: '2 running', state: 'running' });
+    expect(runTabWords({ up: 0, of: 3, failed: 0 })).toBeNull();
+    expect(runTabWords(undefined)).toBeNull();
   });
 });
 

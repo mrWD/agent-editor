@@ -7,10 +7,24 @@ import { DEMO_FILE, DEMO_TEXT, expect, pullTemplate, test, unique, writeIn, type
 // Settings hold for the whole core: every test here has a core of its own, so no other test feels them.
 test.use({ freshCore: true });
 
-const openSettings = async (app: App) => {
-  await app.page.goto(`${app.core.url}/#/settings`);
+/** The sections of Settings, by the name each has in the list at the left, and the address of each. */
+const SECTIONS = {
+  Agents: 'agents',
+  'New tasks': 'new-tasks',
+  'Tool servers': 'tools',
+  Notifications: 'notifications',
+  Editor: 'editor',
+  Abbreviations: 'abbreviations',
+  Computer: 'computer',
+  About: 'about',
+} as const;
+type Section = keyof typeof SECTIONS;
+
+/** Opens Settings on one of its sections; Agents, the first, is what plain `#/settings` shows. */
+const openSettings = async (app: App, section: Section = 'Agents') => {
+  await app.page.goto(`${app.core.url}/#/settings${section === 'Agents' ? '' : `/${SECTIONS[section]}`}`);
   await expect(app.page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
-  await expect(app.page.getByRole('region', { name: 'Agents' })).toBeVisible();
+  await expect(app.page.getByRole('region', { name: section, exact: true })).toBeVisible();
 };
 
 /** The row of one agent in Settings. */
@@ -132,7 +146,7 @@ const shown = (page: Page): Promise<Shown[]> =>
 
 /** Turns notifications on in Settings; the stand-in browser says yes. */
 async function turnNotificationsOn(app: App) {
-  await openSettings(app);
+  await openSettings(app, 'Notifications');
   await switchOf(app, 'Notifications').click();
   await expect(switchOf(app, 'Notifications')).toHaveAttribute('aria-pressed', 'true');
 }
@@ -185,33 +199,121 @@ test.describe('Settings: the section', () => {
     await expect(agentRow(app, 'Claude').locator('code')).toContainText('-y @agentclientprotocol/claude-agent-acp');
     await expect(agentRow(app, 'Codex').locator('code')).toContainText('-y @agentclientprotocol/codex-acp');
     await expect(agentRow(app, 'Gemini').locator('code')).toContainText('-y @google/gemini-cli --acp');
-    await expect(app.page.getByLabel('A new task starts with')).toHaveValue('');
 
-    // The other parts are there, each with what it has at first.
-    for (const part of ['Notifications', 'The computer', 'The editor', 'About']) {
-      await expect(app.page.getByRole('region', { name: part, exact: true })).toBeVisible();
-    }
+    // A section at a time: each is a link in the list at the left, with an address of its own.
+    const sections = app.page.getByRole('navigation', { name: 'Settings sections' });
+    await expect(sections.getByRole('link')).toHaveText([
+      /^Agents\s*\d+$/,
+      'New tasks',
+      'Tool servers',
+      /^Notifications\s*Off$/,
+      'Editor',
+      'Abbreviations',
+      'Computer',
+      /^About\s*\d+\.\d+\.\d+$/,
+    ]);
+    await expect(sections.getByRole('link', { name: /^Agents/ })).toHaveAttribute('aria-current', 'page');
+    const open = async (section: Section) => {
+      await sections.getByRole('link', { name: new RegExp(`^${section}`) }).click();
+      await expect(app.page).toHaveURL(new RegExp(`#/settings/${SECTIONS[section]}$`));
+      await expect(sections.getByRole('link', { name: new RegExp(`^${section}`) })).toHaveAttribute(
+        'aria-current',
+        'page',
+      );
+      await expect(app.page.getByRole('region', { name: section, exact: true })).toBeVisible();
+      // The one on show is the only one.
+      await expect(app.page.getByRole('main').getByRole('region')).toHaveCount(1);
+    };
+
+    // Each with what it has at first.
+    await open('New tasks');
+    await expect(app.page.getByLabel('A new task starts with')).toHaveValue('');
+    await expect(switchOf(app, 'Format files on save in new projects')).toHaveAttribute('aria-pressed', 'true');
+    await open('Notifications');
     await expect(switchOf(app, 'Notifications')).toHaveAttribute('aria-pressed', 'false');
+    await open('Editor');
+    await expect(switchOf(app, 'Offer a rule after a correction')).toHaveAttribute('aria-pressed', 'true');
+    await open('Abbreviations');
+    await expect(switchOf(app, 'Offer abbreviations')).toHaveAttribute('aria-pressed', 'true');
+    await open('Computer');
     await expect(switchOf(app, 'Keep the computer awake while an agent works')).toHaveAttribute(
       'aria-pressed',
       'false',
     );
-    await expect(switchOf(app, 'Format files on save in new projects')).toHaveAttribute('aria-pressed', 'true');
-    await expect(switchOf(app, 'Offer a rule after a correction')).toHaveAttribute('aria-pressed', 'true');
+    await open('Tool servers');
 
-    // About: where the data lives, the version, and the daily budget's place.
+    // About: where the data lives and the version.
+    await open('About');
     const about = app.page.getByRole('region', { name: 'About' });
     const health = (await (await fetch(`${core.url}/api/health`)).json()) as { version: string };
     await expect(about).toContainText(core.dataDir);
     await expect(about).toContainText(`version ${health.version}`);
-    await about.getByRole('link', { name: 'Open Agents' }).click();
+
+    // A section has an address of its own: a reload stays in it. An address of none there is shows the first.
+    await app.page.reload();
+    await expect(app.page.getByRole('region', { name: 'About' })).toBeVisible();
+    await app.page.goto(`${app.core.url}/#/settings/nothing-of-that-name`);
+    await expect(app.page.getByRole('region', { name: 'Agents' })).toBeVisible();
+
+    // The daily budget and the rules have their place on Agents: the list at the left leads there.
+    await app.page.getByRole('link', { name: 'Open Agents' }).click();
     await expect(app.page).toHaveURL(/#\/agents$/);
     await expect(app.page.getByRole('textbox', { name: 'Daily budget, in dollars' })).toBeVisible();
+  });
 
-    // The section has an address of its own: a reload stays in it.
+  test('ST-16 the list of sections says how each stands; Agents says how each agent stands, and which tool servers agents get', async ({
+    app,
+    core,
+  }) => {
+    // A tool server whose key is still empty, and one that is turned off.
+    const server = { program: '', args: [], env: [], url: '', headers: [] };
+    await core.request('tools.save', {
+      ...server,
+      name: 'Sentry',
+      kind: 'stdio',
+      program: 'npx',
+      args: ['-y', '@sentry/mcp-server@latest'],
+      env: [['SENTRY_ACCESS_TOKEN', '']],
+      on: true,
+    });
+    await core.request('tools.save', {
+      ...server,
+      name: 'Wiki',
+      kind: 'http',
+      url: 'https://wiki.example.test/mcp',
+      on: false,
+    });
     await openSettings(app);
-    await app.page.reload();
-    await expect(app.page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
+    const sections = app.page.getByRole('navigation', { name: 'Settings sections' });
+    // The list says what wants a look: a server that is not filled in, as a dot with words for it.
+    await expect(sections.getByRole('link', { name: /^Tool servers/ })).toHaveAccessibleName(
+      'Tool servers 1 is not filled in 2',
+    );
+
+    // Each agent says how it stands, beside its command; the practice agent costs nothing.
+    await expect(agentRow(app, 'Practice agent').locator('.agent-set-state')).toHaveText('Costs nothing');
+    // The side says how an agent is started, and lists the servers agents get, with what is wrong with them.
+    const side = app.page.getByRole('complementary', { name: 'About agents' });
+    await expect(side).toContainText('How an agent is started');
+    await expect(side.getByRole('listitem').filter({ hasText: /^(Sentry|Wiki)/ })).toHaveText([
+      /^Sentry\s*Not filled in$/,
+      /^Wiki\s*Off$/,
+    ]);
+    await side.getByRole('link', { name: 'Open', exact: true }).click();
+    await expect(app.page).toHaveURL(/#\/settings\/tools$/);
+    await expect(app.page.getByRole('region', { name: 'Tool servers' })).toContainText('2 set up, 1 handed to agents');
+
+    // An agent whose program is not there says so where the others say how they work.
+    await openSettings(app);
+    await app.page.getByRole('button', { name: 'Add an agent' }).click();
+    const form = app.page.getByRole('form', { name: 'A new agent' });
+    await form.getByRole('textbox', { name: 'Name', exact: true }).fill('Ghost');
+    await form.getByRole('textbox', { name: 'Program' }).fill('/nonexistent/ae-e2e/ghost');
+    await form.getByRole('button', { name: 'Add the agent' }).click();
+    await expect(agentRow(app, 'Ghost').locator('.agent-set-state')).toHaveText('Not installed');
+    await expect(sections.getByRole('link', { name: /^Agents/ })).toHaveText(
+      `Agents${(await core.request<{ agents: unknown[] }>('settings.get')).agents.length}`,
+    );
   });
 
   test('ST-02 "Try it" says how an agent introduces itself, and what went wrong for a program that does not exist', async ({
@@ -317,10 +419,14 @@ test.describe('Settings: the section', () => {
     await mine.getByRole('button', { name: 'Try it' }).click();
     await expect(mine.getByRole('status')).toContainText('It started and calls itself Practice agent');
 
-    // It becomes the agent a new task starts with: Home has it picked.
+    // It becomes the agent a new task starts with: Home has it picked. Agents says so under its list.
+    await app.page.getByRole('link', { name: 'Change it in New tasks' }).click();
+    await expect(app.page.getByRole('region', { name: 'New tasks' })).toBeVisible();
     await app.page.getByLabel('A new task starts with').selectOption({ label: 'Second look' });
     await app.page.reload();
     await expect(app.page.getByLabel('A new task starts with')).toHaveValue('own-second-look');
+    await openSettings(app);
+    await expect(app.page.getByRole('region', { name: 'Agents' })).toContainText('A new task starts with Second look.');
     await app.goHome();
     await expect(app.page.getByLabel('Agent', { exact: true })).toHaveValue('own-second-look');
     const title = unique('Describe the limiter');
@@ -343,6 +449,7 @@ test.describe('Settings: the section', () => {
     await agentRow(app, 'Second look').getByRole('button', { name: 'Remove' }).click();
     await expect(agentRow(app, 'Second look')).toHaveCount(0);
     // With it gone, a new task starts with the first agent that is installed again.
+    await openSettings(app, 'New tasks');
     await expect(app.page.getByLabel('A new task starts with')).toHaveValue('');
     await app.goHome();
     await expect(app.page.getByLabel('Agent', { exact: true })).toHaveValue('mock');
@@ -372,12 +479,14 @@ test.describe('Settings: the section', () => {
     await app.letAgentEdit('Change the limit');
     const olderId = (await core.task(olderTask)).projectId;
 
-    await openSettings(app);
+    // Formatting is what new projects start with: it is under New tasks. The offer of a rule is the editor's.
+    await openSettings(app, 'New tasks');
     const format = switchOf(app, 'Format files on save in new projects');
     const offers = switchOf(app, 'Offer a rule after a correction');
     await format.click();
     await expect(format).toHaveAttribute('aria-pressed', 'false');
     await expect(format).toHaveText('Off');
+    await openSettings(app, 'Editor');
     await offers.click();
     await expect(offers).toHaveAttribute('aria-pressed', 'false');
 
@@ -403,9 +512,11 @@ test.describe('Settings: the section', () => {
     await expect(formatting('off')).toBeVisible();
 
     // Kept by the core: a reload shows both as they were left, and so does the core itself.
-    await openSettings(app);
+    await openSettings(app, 'New tasks');
     await app.page.reload();
     await expect(switchOf(app, 'Format files on save in new projects')).toHaveAttribute('aria-pressed', 'false');
+    await openSettings(app, 'Editor');
+    await app.page.reload();
     await expect(switchOf(app, 'Offer a rule after a correction')).toHaveAttribute('aria-pressed', 'false');
     const kept = await core.request<{ formatOnSave: boolean; ruleOffers: boolean }>('settings.get');
     expect([kept.formatOnSave, kept.ruleOffers]).toEqual([false, false]);
@@ -418,7 +529,7 @@ test.describe('Settings: the section', () => {
 
   test('ST-09 the key that takes a suggestion is chosen in Settings and kept by the core', async ({ app, core }) => {
     type Kept = { editor: { acceptWith: string } };
-    await openSettings(app);
+    await openSettings(app, 'Editor');
     const key = app.page.getByLabel('Accept a suggestion with');
     // As the editor comes: Tab.
     await expect(key).toHaveValue('tab');
@@ -441,7 +552,7 @@ test.describe('Settings: the section', () => {
     type Rule = { extensions: string[]; size: number; tabs: boolean };
     type Kept = { editor: { indent: { size: number; tabs: boolean; rules: Rule[] } } };
     const kept = async () => (await core.request<Kept>('settings.get')).editor.indent;
-    const editor = () => app.page.getByRole('region', { name: 'The editor' });
+    const editor = () => app.page.getByRole('region', { name: 'Editor' });
     const group = (name: string | RegExp) => editor().getByRole('group', { name });
     const widthOf = (row: Locator) => row.getByRole('textbox', { name: /^Width of the indentation of / });
     const kindOf = (row: Locator) => row.getByRole('combobox', { name: /^Indent .* with$/ });
@@ -458,7 +569,7 @@ test.describe('Settings: the section', () => {
     await expect(inUse).toHaveText('Indentation: 4 spaces');
 
     // What the editor comes with: four spaces, a rule of two spaces for the web, a rule of tabs for Go.
-    await openSettings(app);
+    await openSettings(app, 'Editor');
     const all = group('Indentation for all files');
     await expect(widthOf(all)).toHaveValue('4');
     await expect(kindOf(all)).toHaveValue('spaces');
@@ -515,7 +626,7 @@ test.describe('Settings: the section', () => {
     );
 
     // Kept by the core: a reload of Settings shows the same rows.
-    await openSettings(app);
+    await openSettings(app, 'Editor');
     await app.page.reload();
     await expect(widthOf(group('Indentation for all files'))).toHaveValue('3');
     await expect(kindOf(group('Indentation for java'))).toHaveValue('tabs');
@@ -567,14 +678,14 @@ test.describe('Settings: the section', () => {
     expect(tall).toBeGreaterThanOrEqual(-1);
 
     // Another place holds at once; what is no place is refused next to the row, and nothing changes.
-    await openSettings(app);
+    await openSettings(app, 'Editor');
     await expect(field()).toHaveValue('100');
     await field().fill('60');
     await field().press('Enter');
     await expect.poll(kept).toBe(60);
     await field().fill('wide');
     await field().press('Enter');
-    await expect(app.page.getByRole('region', { name: 'The editor' }).getByRole('alert')).toHaveText(
+    await expect(app.page.getByRole('region', { name: 'Editor' }).getByRole('alert')).toHaveText(
       'A whole number of characters from 20 to 400, or nothing for no line.',
     );
     expect(await kept()).toBe(60);
@@ -589,7 +700,7 @@ test.describe('Settings: the section', () => {
     await expect(line).toHaveCount(0);
 
     // An empty field says there is none; a number brings it back, and the core keeps it.
-    await openSettings(app);
+    await openSettings(app, 'Editor');
     await expect(field()).toHaveValue('');
     await field().fill('80');
     await field().press('Enter');
@@ -608,7 +719,7 @@ test.describe('Settings: the section', () => {
   }) => {
     type Kept = { editor: { foldImports: boolean } };
     const kept = async () => (await core.request<Kept>('settings.get')).editor.foldImports;
-    const editorPart = () => app.page.getByRole('region', { name: 'The editor' });
+    const editorPart = () => app.page.getByRole('region', { name: 'Editor' });
     const folded = app.editor.getByRole('button', { name: /lines? folded/ });
     const shop = await project();
     const code =
@@ -626,7 +737,7 @@ test.describe('Settings: the section', () => {
     await expect(folded).toHaveCount(0);
     expect(await kept()).toBe(false);
 
-    await openSettings(app);
+    await openSettings(app, 'Editor');
     await editorPart().getByRole('button', { name: 'Fold imports when a file opens: off' }).click();
     await expect(editorPart().getByRole('button', { name: 'Fold imports when a file opens: on' })).toBeVisible();
     await expect.poll(kept).toBe(true);
@@ -643,7 +754,7 @@ test.describe('Settings: the section', () => {
     await expect(app.editor).toContainText("from './c'");
 
     // The switch is kept: Settings read anew show it on. Turned off there, files open as they did before.
-    await openSettings(app);
+    await openSettings(app, 'Editor');
     await app.page.reload();
     await editorPart().getByRole('button', { name: 'Fold imports when a file opens: on' }).click();
     await expect.poll(kept).toBe(false);
@@ -661,13 +772,13 @@ test.describe('Settings: the section', () => {
       const { pinned, pinnedMost } = (await core.request<Kept>('settings.get')).editor;
       return [pinned, pinnedMost];
     };
-    const row = () => app.page.getByRole('region', { name: 'The editor' }).getByRole('group', { name: 'Pinned lines' });
+    const row = () => app.page.getByRole('region', { name: 'Editor' }).getByRole('group', { name: 'Pinned lines' });
     const most = () => row().getByLabel('Most pinned lines');
     const turned = (how: 'on' | 'off') =>
       row().getByRole('button', { name: `Pin the lines the code on screen belongs to: ${how}` });
 
     // As the editor comes: on, five lines at most.
-    await openSettings(app);
+    await openSettings(app, 'Editor');
     await expect(turned('on')).toBeVisible();
     await expect(most()).toHaveValue('5');
     expect(await kept()).toEqual([true, 5]);
@@ -705,7 +816,9 @@ test.describe('Settings: the section', () => {
     type Kept = { editor: { abbreviations: boolean } };
     const kept = async () => (await core.request<Kept>('settings.get')).editor.abbreviations;
     const turned = (how: 'on' | 'off') =>
-      app.page.getByRole('region', { name: 'The editor' }).getByRole('button', { name: `Offer abbreviations: ${how}` });
+      app.page
+        .getByRole('region', { name: 'Abbreviations' })
+        .getByRole('button', { name: `Offer abbreviations: ${how}` });
     const suggestions = app.page.locator('.cm-tooltip-autocomplete').getByRole('option');
     const shop = await project();
     shop.write('shop.py', 'class Shop:\n    pass\n');
@@ -722,7 +835,7 @@ test.describe('Settings: the section', () => {
     await expect(suggestions.first()).toContainText('def name(): …');
     await app.page.keyboard.press('Escape');
 
-    await openSettings(app);
+    await openSettings(app, 'Abbreviations');
     await turned('on').click();
     await expect(turned('off')).toBeVisible();
     await expect.poll(kept).toBe(false);
@@ -738,7 +851,7 @@ test.describe('Settings: the section', () => {
     await app.page.keyboard.press('Escape');
 
     // Kept by the core, and turned on again.
-    await openSettings(app);
+    await openSettings(app, 'Abbreviations');
     await app.page.reload();
     await turned('off').click();
     await expect.poll(kept).toBe(true);
@@ -752,7 +865,7 @@ test.describe('Settings: the section', () => {
     type Own = { typed: string; text: string; language: string | null };
     const kept = async () => (await core.request<{ editor: { snippets: Own[] } }>('settings.get')).editor.snippets;
     const own = () =>
-      app.page.getByRole('region', { name: 'The editor' }).getByRole('group', { name: 'Your own abbreviations' });
+      app.page.getByRole('region', { name: 'Abbreviations' }).getByRole('group', { name: 'Your own abbreviations' });
     const listed = () => own().getByRole('list', { name: 'The abbreviations you wrote' }).getByRole('listitem');
     const suggestions = app.page.locator('.cm-tooltip-autocomplete').getByRole('option');
     const lineOf = (number: number) => app.editor.locator('.cm-line').nth(number - 1);
@@ -770,7 +883,7 @@ test.describe('Settings: the section', () => {
     const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
 
     // None until one is written. A form without the letters or without the code says what is missing.
-    await openSettings(app);
+    await openSettings(app, 'Abbreviations');
     expect(await kept()).toEqual([]);
     await expect(listed()).toHaveCount(0);
     await own().getByRole('button', { name: 'Add an abbreviation' }).click();
@@ -824,7 +937,7 @@ test.describe('Settings: the section', () => {
     await app.page.keyboard.press('Escape');
 
     // Changed to every language, it is offered there too.
-    await openSettings(app);
+    await openSettings(app, 'Abbreviations');
     await own().getByRole('button', { name: 'Change each' }).click();
     const changing = own().getByRole('form', { name: 'The abbreviation being changed' });
     await expect(changing.getByLabel('Typed as')).toHaveValue('each');
@@ -843,7 +956,7 @@ test.describe('Settings: the section', () => {
     await app.page.keyboard.press('Escape');
 
     // Removed, it is gone from the list, from the core and from the suggestions; the list outlives a reload until then.
-    await openSettings(app);
+    await openSettings(app, 'Abbreviations');
     await app.page.reload();
     await expect(listed()).toHaveCount(1);
     await own().getByRole('button', { name: 'Remove each' }).click();
@@ -888,20 +1001,24 @@ test.describe('Settings: keeping the computer awake', () => {
     };
 
     const shop = await project();
-    await openSettings(app);
-    const computer = app.page.getByRole('region', { name: 'The computer' });
+    await openSettings(app, 'Computer');
+    const computer = app.page.getByRole('region', { name: 'Computer' });
     await expect(computer).toContainText(/Runs (caffeinate -i|systemd-inhibit) for as long as an agent is working/);
     const awake = switchOf(app, 'Keep the computer awake while an agent works');
     await awake.click();
     await expect(awake).toHaveAttribute('aria-pressed', 'true');
+    // The list of sections says so too.
+    await expect(
+      app.page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: /^Computer/ }),
+    ).toHaveText('ComputerKept awake');
     // On, with nobody working: no helper yet.
     await expect(computer.getByRole('status')).toHaveCount(0);
     expect(starts()).toEqual([]);
 
     await app.goHome();
     const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir, until: 'started' });
-    await openSettings(app);
-    await expect(app.page.getByRole('region', { name: 'The computer' }).getByRole('status')).toHaveText(
+    await openSettings(app, 'Computer');
+    await expect(app.page.getByRole('region', { name: 'Computer' }).getByRole('status')).toHaveText(
       'An agent is working: the computer is being kept awake right now.',
     );
     // The helper needs a moment between being started and noting itself.
@@ -911,7 +1028,7 @@ test.describe('Settings: keeping the computer awake', () => {
 
     // The turn ends: the helper is gone, and Settings says nothing about it any more.
     await turnIsOver(core, taskId);
-    await expect(app.page.getByRole('region', { name: 'The computer' }).getByRole('status')).toHaveCount(0);
+    await expect(app.page.getByRole('region', { name: 'Computer' }).getByRole('status')).toHaveCount(0);
     await expect.poll(() => runs(pid)).toBe(false);
     expect(starts()).toHaveLength(1);
   });
@@ -925,7 +1042,7 @@ test.describe('Notifications', () => {
     core,
   }) => {
     await standIn(app.page, 'denied');
-    await openSettings(app);
+    await openSettings(app, 'Notifications');
     const all = switchOf(app, 'Notifications');
     await expect(all).toHaveAttribute('aria-pressed', 'false');
     // The four kinds cannot be on while the whole is off.
@@ -1194,7 +1311,7 @@ test.describe('Notifications', () => {
       });
     });
 
-    await openSettings(app);
+    await openSettings(app, 'Notifications');
     const part = app.page.getByRole('region', { name: 'Notifications' });
     await expect(part).toContainText('The app shows them as notifications of the system, with its window closed too.');
     await switchOf(app, 'Notifications').click();

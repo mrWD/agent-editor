@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { foldFailed, foldParts, foldWords, keepRows, oneLine, rowsOf, tookWords, type Row } from './feed';
+import { foldFailed, foldParts, foldWords, gistOf, keepRows, oneLine, rowsOf, tookWords, type Row } from './feed';
 import type { FeedItem } from './store';
 
 let clock = 0;
@@ -30,12 +30,17 @@ const asked = (answered: boolean): FeedItem => ({
   at: at(),
 });
 
-/** The rows in a few signs: an entry by its kind (with `*` where the agent's name stands), a fold by what it holds. */
-const drawn = (rows: Row[]) =>
+/**
+ * The rows in a few signs: an entry by its kind (with `*` where the agent's name stands), a fold by
+ * what it holds, and a turn that is one line by what it opens to.
+ */
+const drawn = (rows: Row[]): string[] =>
   rows.map((row) =>
     row.kind === 'entry'
       ? `${row.entry.kind}${row.lead ? '*' : ''}`
-      : `[${row.entries.map((entry) => entry.kind).join(' ')}]${row.whole ? ' whole' : ''}${row.live ? ' live' : ''}`,
+      : row.kind === 'turn'
+        ? `turn(${drawn(row.rows).join(', ')})`
+        : `[${row.entries.map((entry) => entry.kind).join(' ')}]${row.whole ? ' whole' : ''}${row.live ? ' live' : ''}`,
   );
 
 describe('the conversation as it is read', () => {
@@ -69,7 +74,7 @@ describe('the conversation as it is read', () => {
     expect(drawn(rowsOf([user('Look'), thought('Hm'), agent('Here.')], false, false))).toEqual(['user', 'agent*']);
   });
 
-  it('folds a turn that was answered since down to what was asked and the last word', () => {
+  it('folds a turn that was answered since into one line, which opens on what was asked and the last word', () => {
     const feed = [
       user('First'),
       plan(),
@@ -82,23 +87,40 @@ describe('the conversation as it is read', () => {
       tool('execute', 'npm test'),
       agent('Green.'),
     ];
-    expect(drawn(rowsOf(feed, false, false))).toEqual([
-      'user',
-      '[plan tool agent permission tool] whole',
-      'agent*',
+    const rows = rowsOf(feed, false, false);
+    expect(drawn(rows)).toEqual([
+      'turn(user, [plan tool agent permission tool] whole, agent*)',
       'user',
       'tool',
       'agent*',
     ]);
+    // The line says what was asked and what the agent said last.
+    const turn = rows[0]!;
+    expect(turn.kind === 'turn' && [turn.asked.text, turn.answer?.text, turn.entries.length]).toEqual([
+      'First',
+      'Changed it.',
+      6,
+    ]);
+  });
+
+  it('leaves a turn without a message of the user as it was, and keeps out of a turn what the user did', () => {
+    const edit: FeedItem = { kind: 'edit', path: 'src/a.ts', at: at() };
+    const stopped: FeedItem = { kind: 'notice', text: 'You stopped this turn.', tone: 'muted', at: at() };
+    const edited: FeedItem = { kind: 'edit', path: 'src/b.ts', at: at() };
+    const feed = [edit, user('First'), tool('read', 'a', 'a'), edited, stopped, user('Second'), agent('Here.')];
+    const rows = rowsOf(feed, false, false);
+    // What the user did and what the editor said stand under the line of the turn, as they are.
+    expect(drawn(rows)).toEqual(['edit', 'turn(user, tool)', 'edit', 'notice', 'user', 'agent*']);
+    expect(rows[1]!.kind === 'turn' && rows[1]!.answer).toBeNull();
   });
 
   it('never folds what needs the user', () => {
     const notice: FeedItem = { kind: 'notice', text: 'The agent stopped', tone: 'danger', at: at() };
     const steps = [tool('read', 'a', 'a'), tool('read', 'b', 'b'), tool('read', 'c', 'c')];
     const feed = [user('First'), ...steps, asked(false), notice, user('Second')];
+    // The turn is one line all the same; what needs the user stands under it.
     expect(drawn(rowsOf(feed, false, false))).toEqual([
-      'user',
-      '[tool tool tool] whole',
+      'turn(user, [tool tool tool] whole)',
       'permission',
       'notice',
       'user',
@@ -141,6 +163,25 @@ describe('the conversation as it is read', () => {
     const more = keepRows(after, rowsOf([...grown, tool('execute', 'npm run build')], true, false));
     expect(more[3]).not.toBe(after[3]);
     expect(more[3]!.key).toBe(after[3]!.key);
+  });
+
+  it('keeps a turn that is one line while the next one grows, and what it opens to', () => {
+    const feed = [user('First'), tool('read', 'a', 'a'), agent('One.'), user('Second')];
+    const before = keepRows([], rowsOf(feed, true, false));
+    const after = keepRows(before, rowsOf([...feed, tool('read', 'b', 'b')], true, false));
+    expect(drawn(after)).toEqual(['turn(user, tool, agent*)', 'user', 'tool']);
+    expect(after[0]).toBe(before[0]);
+  });
+});
+
+describe('the first line of an answer', () => {
+  it('reads as words, without the marks of Markdown', () => {
+    expect(gistOf('## Done\n\nThe limit is five.')).toBe('Done');
+    expect(gistOf('\n- **Five** attempts in `rateLimit.ts`, see [the docs](https://x.dev).')).toBe(
+      'Five attempts in rateLimit.ts, see the docs.',
+    );
+    expect(gistOf('rate_limit_window is   kept')).toBe('rate_limit_window is kept');
+    expect(gistOf('')).toBe('');
   });
 });
 

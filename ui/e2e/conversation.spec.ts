@@ -19,7 +19,7 @@ test.describe('The conversation as it is read', () => {
     await expect(steps.locator('.fold-head')).toHaveAttribute('aria-expanded', 'false');
     await expect(app.thoughts).toHaveCount(0);
     // Two steps stand as they are, and one that was not done says so.
-    await expect(app.activities).toHaveText([/^Pr\s*ran\s*npm test$/, /^Pr\s*tried to run\s*npm run lint\s*not done$/]);
+    await expect(app.activities).toHaveText([/^ran\s*npm test$/, /^tried to run\s*npm run lint\s*not done$/]);
     // What the agent said along the way and its answer are both there, under its name once.
     await expect(app.conversation.getByRole('article')).toHaveCount(2);
     await expect(app.conversation.locator('.said-head')).toHaveCount(1);
@@ -49,7 +49,7 @@ test.describe('The conversation as it is read', () => {
     await expect(steps.locator('.activity')).toHaveCount(0);
   });
 
-  test('CV-03 a turn that was answered since is folded down to what was asked and the last word', async ({
+  test('CV-03 a turn that was answered since is one line that opens on what was asked, its work and its last word', async ({
     app,
     project,
   }) => {
@@ -57,15 +57,24 @@ test.describe('The conversation as it is read', () => {
     const first = unique('Look around the limiter');
     await app.createTask({ text: first, folder: (await project()).dir });
     await expect(app.conversation.getByRole('article')).toHaveCount(2);
-    await app.messageBox.fill('And what is the limit?');
-    await app.sendButton.click();
-    await app.turnEnds();
+    await app.say('And what is the limit?');
 
-    // Of the first turn: the message, one line for all the work, and the answer.
+    // The first turn is one line: what was asked, and the first line of what the agent said last.
+    const turn = app.turn(first);
+    await expect(turn).toHaveCount(1);
+    await expect(turn.locator('.turn-head')).toHaveAttribute('aria-expanded', 'false');
+    await expect(turn.locator('.turn-gist')).toHaveText(/^Practice agent: The limiter allows five attempts a minute/);
+    // Of the latest turn, its message and its answer are open.
+    await expect(app.messages).toHaveText(['And what is the limit?']);
+    await expect(app.conversation.getByRole('article')).toHaveCount(1);
+
+    // Pressed, it opens on the message, one line for all its work, and the last word.
+    await turn.locator('.turn-head').click();
+    await expect(turn.locator('.turn-head')).toHaveAttribute('aria-expanded', 'true');
+    await expect(app.messages).toHaveText([first, 'And what is the limit?']);
     const work = app.fold(/^Worked( for \d+\w*( \d+\w*)?)? · 5 steps, 1 message$/);
     await expect(work).toHaveCount(1);
     await expect(work.locator('.fold-head')).toContainText('1 not done');
-    await expect(app.messages).toHaveText([first, 'And what is the limit?']);
     // The word in the middle of the first turn went into the fold; its answer and the new one are open.
     await expect(app.conversation.getByText('Two places set a limit.')).toHaveCount(0);
     await expect(app.conversation.getByRole('article')).toHaveCount(2);
@@ -75,7 +84,14 @@ test.describe('The conversation as it is read', () => {
     await work.locator('.fold-head').click();
     await expect(work.getByText('Two places set a limit.')).toBeVisible();
     await expect(work.locator('.activity')).toHaveCount(5);
-    await expect(work.getByRole('heading', { name: 'Plan for this turn' })).toBeVisible();
+    await expect(work.getByRole('heading', { name: /^Plan for this turn/ })).toBeVisible();
+
+    // Pressed again, the turn is one line again, and stays so when the task is left and come back to.
+    await turn.locator('.turn-head').click();
+    await expect(app.messages).toHaveText(['And what is the limit?']);
+    await app.showView('Changes');
+    await app.showView('Code');
+    await expect(turn.locator('.turn-head')).toHaveAttribute('aria-expanded', 'false');
   });
 
   test('CV-04 "All steps" shows everything one under another, and the choice is kept', async ({ app, project }) => {
@@ -90,16 +106,129 @@ test.describe('The conversation as it is read', () => {
     // A long command is one line here too.
     await expect(app.conversation.getByRole('button', { name: /^cd src &&/ })).toHaveText('cd src && …');
 
+    // The plan of the turn is open with them.
+    await expect(app.conversation.locator('.plan .plan-entry')).toHaveText([
+      'Read the file the task is about',
+      'Say what was done',
+    ]);
+
     // Kept in the browser: after a reload the conversation is still unfolded.
     await app.page.reload();
     await expect(app.conversation).toBeVisible();
+    await expect(app.activities).toHaveCount(5);
+    await app.more();
     await expect(app.page.getByRole('button', { name: 'All steps', exact: true })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
-    await expect(app.activities).toHaveCount(5);
     await app.page.getByRole('button', { name: 'All steps', exact: true }).click();
     await expect(app.conversation.locator('.fold')).toHaveCount(1);
+  });
+});
+
+test.describe('The conversation as one quiet line', () => {
+  test('CV-09 the plan of a turn is one line that counts its steps, and opens on them', async ({ app, project }) => {
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: (await project()).dir });
+
+    const plan = app.conversation.locator('.feed > .plan');
+    const head = plan.getByRole('button', { name: /^Plan for this turn/ });
+    await expect(head).toHaveAttribute('aria-expanded', 'false');
+    await expect(head).toHaveText(/^Plan for this turn\s*\d of 2 done$/);
+    // Each step is a short bar; what each bar is and how it stands is read out with the line.
+    await expect(plan.locator('.plan-bar')).toHaveCount(2);
+    await expect(plan.getByRole('img')).toHaveAccessibleName(
+      /^Read the file the task is about: (done|now|to do)\. Say what was done: (done|now|to do)$/,
+    );
+    await expect(plan.locator('.plan-entry')).toHaveCount(0);
+
+    await head.click();
+    await expect(head).toHaveAttribute('aria-expanded', 'true');
+    await expect(plan.locator('.plan-entry')).toHaveText(['Read the file the task is about', 'Say what was done']);
+    await head.click();
+    await expect(plan.locator('.plan-entry')).toHaveCount(0);
+  });
+
+  test('CV-10 the foot says whose turn it is, and what waits for the user stands out', async ({ app, project }) => {
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: (await project()).dir });
+    const turn = app.conversation.locator('.turn-line');
+
+    // The agent's turn is over: it is the user's, said in a word and in a line.
+    await expect(turn.getByRole('status')).toHaveText('Your turn');
+    await expect(turn).toContainText('Practice agent finished this turn.');
+    // The chat says so in its row too: a mark after its name, read out with it.
+    await expect(
+      app.conversation
+        .getByRole('group', { name: 'Chats of this task' })
+        .getByRole('button', { name: 'Main chat your turn' }),
+    ).toBeVisible();
+    // The box says whom it writes to.
+    await expect(app.messageBox).toHaveAttribute(
+      'placeholder',
+      'Message Practice agent: ask a question or say what to do next',
+    );
+
+    // The agent asks: its question stands out on the line, and the foot says the user is waited for.
+    await app.askForEdit('Change the limit');
+    await expect(
+      app.conversation.locator('.needs-row').getByRole('heading', { name: /^Practice agent asks:/ }),
+    ).toBeVisible();
+    await expect(turn.getByRole('status')).toHaveText('Waiting for you');
+    await expect(turn).toContainText('Practice agent asked before going on. Answer above.');
+    await expect(turn.getByRole('button', { name: 'Stop this turn' })).toBeVisible();
+
+    await app.answer('Allow this edit');
+    await app.turnEnds();
+    await expect(turn.getByRole('status')).toHaveText('Your turn');
+    await expect(turn.getByRole('button', { name: 'Stop this turn' })).toHaveCount(0);
+  });
+
+  test('CV-11 the head is one line; "More" holds Look back, All steps and the team, and closes as a menu does', async ({
+    app,
+    project,
+  }) => {
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: (await project()).dir });
+
+    // The agent, its model, how full its context is and "More" stand on one line.
+    const middles = await Promise.all(
+      [
+        app.conversation.getByLabel('The agent of this task').or(app.conversation.locator('.agent-title')),
+        app.conversation.getByLabel('Model of Practice agent'),
+        app.conversation.getByRole('meter', { name: 'Context used' }),
+        app.conversation.getByRole('button', { name: 'More', exact: true }),
+      ].map(async (part) => {
+        const box = (await part.boundingBox())!;
+        return Math.round(box.y + box.height / 2);
+      }),
+    );
+    expect(Math.max(...middles) - Math.min(...middles), middles.join(', ')).toBeLessThanOrEqual(2);
+    await expect(app.conversation.getByRole('meter', { name: 'Context used' })).toHaveText(/^\d+%$/);
+    // Nothing of what "More" holds is out before it is opened.
+    for (const name of ['Look back', 'All steps', 'Solo']) {
+      await expect(app.conversation.getByRole('button', { name, exact: true })).toHaveCount(0);
+    }
+
+    await app.more();
+    const more = app.conversation.getByRole('region', { name: 'More of this conversation' });
+    for (const name of ['Look back', 'All steps', 'Solo']) {
+      await expect(more.getByRole('button', { name, exact: true })).toBeVisible();
+    }
+    // Escape closes it and gives the keyboard back to its button; so does a press anywhere else.
+    await app.page.keyboard.press('Escape');
+    await expect(more).toBeHidden();
+    await expect(app.conversation.getByRole('button', { name: 'More', exact: true })).toBeFocused();
+    await app.more();
+    await app.messageBox.click();
+    await expect(more).toBeHidden();
+
+    // A choice closes it, and the conversation shows what was chosen: here, what the agent thought.
+    await expect(app.thoughts).toHaveCount(0);
+    await app.inMore('All steps');
+    await expect(app.thoughts).toHaveCount(1);
+    await app.inMore('All steps');
+    await expect(app.thoughts).toHaveCount(0);
   });
 });
 
@@ -154,13 +283,15 @@ test.describe('A message on its way', () => {
     await expect(onItsWay).toContainText('On its way to Practice agent.');
     await expect(app.messageBox).toHaveValue('');
     await expect(app.conversation.getByText('finished this turn.')).toHaveCount(0);
+    await expect(app.conversation.locator('.turn-line').getByRole('status')).toHaveText('Sending');
     await expect.poll(() => held.length).toBe(1);
 
-    // The core takes it and says it itself: it stands there once, on its way no longer.
+    // The core takes it and says it itself: it stands there once, on its way no longer, and the turn
+    // before it is one line.
     held.shift()!.letThrough();
     await expect(onItsWay).toHaveCount(0);
-    await expect(bubbles).toHaveCount(2);
-    await expect(bubbles.last()).toHaveText('And what does it answer after that?');
+    await expect(app.asked).toHaveCount(2);
+    await expect(bubbles).toHaveText(['And what does it answer after that?']);
     await app.turnEnds();
 
     // A message the core refuses leaves nothing in the conversation, and its words are back in the box.
@@ -170,7 +301,8 @@ test.describe('A message on its way', () => {
     await expect.poll(() => held.length).toBe(1);
     held.shift()!.refuse('The agent is still working. Wait for it or stop the turn.');
     await expect(onItsWay).toHaveCount(0);
-    await expect(bubbles).toHaveCount(2);
+    await expect(app.asked).toHaveCount(2);
+    await expect(bubbles).toHaveText(['And what does it answer after that?']);
     await expect(app.messageBox).toHaveValue('One more thing');
     await expect(app.conversation.getByText('The agent is still working.')).toBeVisible();
   });

@@ -183,7 +183,7 @@ export function LoadChip(): JSX.Element {
         </p>
       </Show>
       <p class="load-foot">
-        <a href="#/settings" onClick={() => setOpen(false)}>
+        <a href="#/settings/computer" onClick={() => setOpen(false)}>
           Change the limit in Settings
         </a>
       </p>

@@ -15,7 +15,7 @@ test.describe('What survives the core', () => {
     const title = unique('Describe the limiter');
     await app.openHome();
     await app.createTask({ text: title, folder: shop.dir });
-    await expect(app.conversation.getByText('Paused', { exact: true })).toBeVisible();
+    await expect(app.conversation.getByText('Your turn', { exact: true })).toBeVisible();
     const lost = app.page.getByRole('status').filter({ hasText: 'The core is not answering.' });
     await expect(lost).toBeHidden();
 
@@ -55,9 +55,10 @@ test.describe('What survives the core', () => {
 
     // The conversation is there as it was; no agent runs.
     await expect(app.page.getByRole('heading', { level: 1, name: title })).toBeVisible();
-    await expect(app.messages).toHaveText([title, 'Change the limit']);
+    // The first turn is one line, with the first line of its answer; the latest stands open.
+    await expect(app.turn(title)).toContainText(`Practice agent: ${PLAIN_ANSWER}`);
+    await expect(app.messages).toHaveText(['Change the limit']);
     await expect(app.answers).toHaveText([
-      PLAIN_ANSWER,
       'Done. The limit now comes from config instead of a fixed 5. One file changed.',
     ]);
     await expect(app.conversation.getByText(`You answered “Allow this edit” to: Edit ${DEMO_FILE}.`)).toBeVisible();
@@ -91,7 +92,7 @@ test.describe('What survives the core', () => {
 
     // The next message starts a new agent, which is told what was said before.
     await app.stageRow('Your turn', title).getByRole('link', { name: title }).click();
-    await expect(app.answers).toHaveCount(2);
+    await expect(app.asked).toHaveCount(2);
     await app.say('Describe the limiter once more');
     await expect(
       app.conversation.getByText('The agent was started again and told what was said before.'),
@@ -104,7 +105,7 @@ test.describe('What survives the core', () => {
     await expect(told).toContainText(`Agent: ${PLAIN_ANSWER}`);
     await expect(told).toContainText('Now the user says: Describe the limiter once more');
     await expect(app.answers.last()).toHaveText(PLAIN_ANSWER);
-    await expect(app.conversation.getByText('Paused', { exact: true })).toBeVisible();
+    await expect(app.conversation.getByText('Your turn', { exact: true })).toBeVisible();
     expect((await core.task(taskId)).state).toBe('idle');
   });
 
@@ -161,7 +162,7 @@ test.describe('What survives the core', () => {
     // The container outlived the core; the dev script was the core's own child and went with it.
     await expect(db).toHaveText(address!);
     await expect(app.service('dev')).toContainText('stopped');
-    await expect(app.bottom.getByRole('button', { name: /^Run / })).toHaveText('Run 1 of 2');
+    await expect(app.bottom.getByRole('button', { name: /^Run / })).toHaveText('Run 1 running');
   });
 });
 

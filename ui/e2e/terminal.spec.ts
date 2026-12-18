@@ -369,7 +369,7 @@ test.describe('Several terminals in one task', () => {
     expect(await shellsOf(app, taskId)).toEqual([1, 2, 3]);
   });
 
-  test('TT-03 a shell is named after the command that runs in it, and closing it asks first', async ({
+  test('TT-03 BP-01 a shell is named after the command that runs in it, and closing it asks first', async ({
     app,
     project,
   }) => {
@@ -386,6 +386,10 @@ test.describe('Several terminals in one task', () => {
     await expect(shellTab(app, 'Terminal 2')).toHaveCount(0);
     // The other shell waits at its prompt and keeps its name.
     await expect(shellTab(app, 'Terminal')).toBeVisible();
+    // A dot says something runs in a shell; one at its prompt has the sign of a terminal.
+    await expect(shellTab(app, sleep).locator('.bottom-dot.busy')).toBeVisible();
+    await expect(shellTab(app, 'Terminal').locator('.bottom-dot')).toHaveCount(0);
+    await expect(shellTab(app, 'Terminal').locator('.bottom-sign')).toBeVisible();
 
     // Closing it asks first, and says what would be stopped.
     const question = app.bottom.getByRole('group', { name: 'Close this terminal?' });

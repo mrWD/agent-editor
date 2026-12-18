@@ -76,11 +76,16 @@ test.describe('An issue and a request in full', () => {
     const side = panel(app);
     await expect(side).toHaveAccessibleName('Details of issue #12');
     await expect(side.getByRole('heading', { level: 2 })).toHaveText('Login allows unlimited attempts');
-    await expect(side.locator('.detail-head .tag')).toHaveText('open');
+    // The head says what it is and opens it in the tracker; under the title, how it stands and who has it.
+    await expect(side.locator('.detail-head')).toContainText('Issue#12');
     await expect(side.getByRole('link', { name: 'Open in GitHub' })).toHaveAttribute(
       'href',
       `https://github.com/${shop.slug}/issues/12`,
     );
+    const standing = side.getByRole('region', { name: 'Where it stands' });
+    await expect(standing.locator('.detail-chip')).toHaveText('open');
+    await expect(standing).toContainText('Assigned to bob');
+    await expect(side.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
     await expect(side.locator('.detail-people')).toContainText('Opened by ann');
     await expect(side.locator('.detail-people')).toContainText('Assigned to bob');
     await expect(side.locator('.detail-labels .tag')).toHaveText(['auth', 'security']);
@@ -108,7 +113,8 @@ test.describe('An issue and a request in full', () => {
       'https://tracker.example.com/pixel.png',
     ]);
 
-    // What was written under it, oldest first.
+    // What was written under it, oldest first, on a tab of its own.
+    await side.getByRole('tab', { name: 'Comments 2' }).click();
     const notes = side.getByRole('region', { name: 'Comments' });
     await expect(notes.getByRole('heading')).toHaveText('2 comments');
     await expect(notes.getByRole('article')).toHaveText([
@@ -122,8 +128,10 @@ test.describe('An issue and a request in full', () => {
     await expect(side.getByRole('alert')).toContainText('Could not resolve to an Issue with the number of 13');
     await expect(side.getByRole('region', { name: 'Comments' })).toHaveCount(0);
 
-    // Come back to, the first is there at once from what was read before; Escape closes the panel.
+    // Come back to, the first is there at once from what was read before, on what it says; Escape closes the panel.
     await rows.filter({ hasText: '#12' }).getByRole('button', { name: 'Login allows unlimited attempts' }).click();
+    await expect(side.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
+    await side.getByRole('tab', { name: 'Comments 2' }).click();
     await expect(notes.getByRole('article')).toHaveCount(2);
     await app.page.keyboard.press('Escape');
     await expect(side).toHaveCount(0);
@@ -155,6 +163,7 @@ test.describe('An issue and a request in full', () => {
     // The same as on Issues: the description, the people, what was written under it. The way to the tracker is here.
     await expect(side.getByRole('heading', { level: 2 })).toHaveText('Login allows unlimited attempts');
     await expect(side.getByRole('region', { name: 'Description' })).toContainText('Five a minute is enough.');
+    await side.getByRole('tab', { name: 'Comments 2' }).click();
     await expect(side.getByRole('region', { name: 'Comments' }).getByRole('article')).toHaveCount(2);
     await expect(side.getByRole('link', { name: 'Open in GitHub' })).toHaveAttribute(
       'href',
@@ -304,16 +313,27 @@ test.describe('An issue and a request in full', () => {
     const side = requestPanel(app);
     await expect(side).toHaveAccessibleName('Details of request #128');
     await expect(side.getByRole('heading', { level: 2 })).toHaveText('Allow six attempts');
-    await expect(side.locator('.detail-head .tag')).toHaveText(['open', 'draft']);
-    // The head of the panel opens the request where it lives.
+    // The head of the panel says what it is, and opens the request where it lives.
+    await expect(side.locator('.detail-head')).toContainText('Pull request#128');
     await expect(side.getByRole('link', { name: 'Open in GitHub' })).toHaveAttribute(
       'href',
       `https://github.com/${shop.slug}/pull/128`,
     );
+    // Under the title, the task it comes from; then how it stands, as GitHub and this computer say, line by line.
+    await expect(side.locator('.detail-from')).toContainText(`From the task ${task.title}`);
+    const standing = side.getByRole('region', { name: 'Where it stands' });
+    await expect(standing.getByRole('heading', { level: 3 })).toHaveText('Ready to merge');
+    await expect(standing.locator('.detail-chip')).toHaveText('Ready');
+    await expect(standing.locator('.gate')).toHaveText([
+      /^✓\s*Checks\s*1 passed$/,
+      // Somebody else opened it: the user may approve it from here.
+      /^✓\s*Review\s*Not required\s*Approve$/,
+      /^✓\s*Conflicts\s*None$/,
+    ]);
 
-    // Four parts, a tab each. The first is what the request says.
+    // Four parts, a tab each, with what is in them counted. The first is what the request says.
     const tabs = side.getByRole('tablist', { name: 'Parts of the request' });
-    await expect(tabs.getByRole('tab')).toHaveText(['Overview', 'Comments 2', 'Changes', 'Checks']);
+    await expect(tabs.getByRole('tab')).toHaveText(['Overview', 'Comments 2', 'Changes 1', 'Checks']);
     await expect(tabs.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
     await expect(side.locator('.detail-branch')).toHaveText(`${task.branch} → main`);
     await expect(side.locator('.detail-people')).toContainText('Review asked of cy');
@@ -338,23 +358,19 @@ test.describe('An issue and a request in full', () => {
     await expect(file.locator('.diff-line.minus')).toHaveText('−  limit: 5,');
     await expect(file.locator('.diff-line.plus')).toHaveText('+  limit: 6,');
 
-    // What stands before its merge.
+    // The pipeline of its branch.
     await tabs.getByRole('tab', { name: 'Checks' }).click();
-    const checks = side.getByRole('region', { name: 'Checks' });
-    await expect(checks.locator('.gate')).toHaveText([
-      /^✓\s*Conflicts\s*None$/,
-      /^✓\s*Checks\s*1 passed$/,
-      /^✓\s*Review\s*Not required$/,
-    ]);
+    await expect(tabs.getByRole('tab', { name: 'Checks' })).toHaveAttribute('aria-selected', 'true');
+    await expect(side.getByRole('region', { name: 'Checks' })).toBeVisible();
 
-    // "Read again" asks the host anew; "Close" puts the panel away and leaves the card as it was.
+    // The arrow in the head asks the host anew; "Close" puts the panel away and leaves the card as it was.
     shop.setPullWhole(128, {
       number: 128,
       title: 'Allow six attempts, for now',
       state: 'OPEN',
       url: 'https://github.com/x/y/pull/128',
     });
-    await side.getByRole('button', { name: 'Read again' }).click();
+    await side.getByRole('button', { name: 'Read it again from GitHub' }).click();
     await expect(side.locator('.detail-title')).toHaveText('Allow six attempts, for now');
     await side.getByRole('button', { name: 'Close the request' }).click();
     await expect(side).toHaveCount(0);
@@ -432,5 +448,77 @@ test.describe('An issue and a request in full', () => {
     await row.getByRole('button', { name: 'Login allows unlimited attempts' }).click();
     await expect(panel(app)).toBeVisible();
     expect((await panel(app).boundingBox())!.x).toBeLessThan((await requestPanel(app).boundingBox())!.x);
+  });
+});
+
+test.describe('What a request waits for, at the head of its panel', () => {
+  // It takes a request out of draft and approves it: what `gh` was asked is this test's alone.
+  test.use({ freshCore: true });
+
+  test('ID-11 the head of a request says what it waits for, and clears it with its own buttons; the panel reads at 400 px', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github' });
+    shop.setPullTemplate(pullTemplate({ draft: true }));
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the draft'), folder: shop.dir });
+    const task = await app.core.task(taskId);
+    writeIn(task.cwd, DEMO_FILE, DEMO_TEXT.replace('limit: 5,', 'limit: 6,'));
+    await app.showView('Changes');
+    await app.git.getByRole('radio', { name: 'Push and open a pull request' }).check();
+    await app.git.getByLabel('Commit message').fill('A draft first');
+    await app.git.getByRole('button', { name: /^Commit \d+ files?/ }).click();
+    await expect(app.request.getByRole('link', { name: 'Open on GitHub' })).toBeVisible();
+
+    await app.request.getByRole('button', { name: 'Details', exact: true }).click();
+    const side = requestPanel(app);
+    await expect(side).toHaveAccessibleName('Details of request #128');
+    // First of all, in words, what it waits for; a line for each thing before its merge.
+    const standing = side.getByRole('region', { name: 'Where it stands' });
+    await expect(standing.locator('.detail-chip')).toHaveText('Draft');
+    await expect(standing.getByRole('heading', { level: 3 })).toHaveText('Waits for you to mark it as ready');
+    await expect(standing).toContainText('A draft cannot merge. Reviewers are told about it once it is ready.');
+    await expect(standing.locator('.gate .gate-title')).toHaveText(['Draft', 'Checks', 'Review', 'Conflicts']);
+
+    // Narrowed to 400 px, as it stands beside another panel: nothing in it is wider than it is.
+    const edge = app.page.getByRole('separator', { name: 'Drag to make the panel of the request wider or narrower' });
+    await edge.focus();
+    for (let step = 0; step < 5; step += 1) await app.page.keyboard.press('ArrowRight');
+    expect(Math.round((await side.boundingBox())!.width)).toBe(400);
+    const beyond = await side.evaluate((panel) =>
+      [...panel.querySelectorAll('.detail-head, .detail-scroll, .detail-status')].map(
+        (part) => part.scrollWidth - part.clientWidth,
+      ),
+    );
+    expect(beyond).toEqual([0, 0, 0]);
+
+    // The button on the line of the draft takes it out of draft; the head and the card hear of it.
+    await standing.getByRole('button', { name: 'Mark as ready' }).click();
+    await expect(standing.getByRole('heading', { level: 3 })).toHaveText('Ready to merge');
+    await expect(standing.locator('.gate .gate-title')).toHaveText(['Checks', 'Review', 'Conflicts']);
+    expect(app.core.calls('gh').filter((call) => call.startsWith('pr ready'))).toEqual([
+      `pr ready 128 -R ${shop.slug}`,
+    ]);
+    await expect(app.request.locator('.mr-chip')).toHaveCount(0);
+
+    // Somebody else opened it, so the user may approve it from the line of the review.
+    const review = standing.locator('.gate', { hasText: 'Review' });
+    await review.getByRole('button', { name: 'Approve' }).click();
+    await expect(review).toContainText('approved by e2e');
+    await expect(review.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+    expect(app.core.calls('gh')).toContain(`pr review 128 -R ${shop.slug} --approve`);
+
+    // Its checks fail on GitHub: read again, the head says so, and the line of the checks leads to the jobs.
+    shop.setPullOf(task.branch!, 128, pullTemplate({ checks: 'failed' }));
+    await side.getByRole('button', { name: 'Read it again from GitHub' }).click();
+    await expect(standing.getByRole('heading', { level: 3 })).toHaveText('1 check fails on GitHub');
+    const tabs = side.getByRole('tablist', { name: 'Parts of the request' });
+    await expect(tabs.getByRole('tab', { name: /^Checks/ })).toHaveAccessibleName('Checks 1 failed');
+    await standing.locator('.gate', { hasText: 'Checks' }).getByRole('button', { name: 'See the jobs' }).click();
+    await expect(tabs.getByRole('tab', { name: /^Checks/ })).toHaveAttribute('aria-selected', 'true');
+    await expect(side.getByRole('region', { name: 'Checks' })).toBeVisible();
+    await app.page.keyboard.press('Escape');
+    await expect(side).toHaveCount(0);
   });
 });

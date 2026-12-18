@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   beforeWords,
+  bigChange,
   commandWords,
   deltaWords,
+  differWords,
+  metricsTrouble,
+  numberShares,
+  shapeChanged,
+  tableWords,
+  wayWords,
+  type MetricRow,
+  type TableFile,
   metricsForAgent,
   numberWords,
   readMetrics,
@@ -218,5 +227,93 @@ describe('the numbers and the tables of a task', () => {
     });
     expect(written.text).toContain('Its columns:\n- id: 1 to 4, mean 2.5');
     expect(written.text).not.toContain('Before:');
+  });
+});
+
+describe('the cards of Metrics, and what is wrong in one sentence', () => {
+  const row = (change: Partial<MetricRow>): MetricRow => ({
+    name: 'error_rate',
+    base: 0.012,
+    task: 0.031,
+    verdict: 'worse',
+    ...change,
+  });
+
+  it('says a change in large, which way is good, and how long each bar is', () => {
+    expect(bigChange(row({}))).toEqual({ big: '+158%', small: '0.012 → 0.031' });
+    expect(bigChange(row({ base: 31200, task: 840, verdict: 'better' }))).toEqual({
+      big: '−97%',
+      small: '31,200 → 840',
+    });
+    expect(bigChange(row({ base: 0, task: 3 })).big).toBe('+3');
+    expect(bigChange(row({ base: null, verdict: null }))).toEqual({ big: '0.031', small: 'new: not in the base' });
+    expect(wayWords(row({}))).toBe('Lower is better');
+    expect(wayWords(row({ base: 1000, task: 37100, verdict: 'better' }))).toBe('Higher is better');
+    expect(wayWords(row({ verdict: 'changed' }))).toBe('Its name does not say which way is good');
+    expect(wayWords(row({ base: null, verdict: null }))).toBeNull();
+    expect(numberShares(row({ base: 40, task: -20 }))).toEqual({ base: 1, task: 0.5 });
+  });
+
+  it('counts what differs in a file of metrics', () => {
+    const file = {
+      path: 'reports/export_metrics.json',
+      change: 'modified' as const,
+      before: 'git' as const,
+      rows: [row({}), row({ verdict: 'better' }), row({ verdict: 'better' }), row({ verdict: 'changed' })],
+      same: 1,
+      unread: null,
+    };
+    expect(differWords(file)).toBe('4 numbers differ: 1 worse, 2 better, 1 changed, 1 the same');
+    expect(differWords({ ...file, rows: [row({ base: null, verdict: null })], same: 0 })).toBe(
+      '1 number differs: 1 on one side only',
+    );
+  });
+
+  it('tells a table that changed shape: a column gone, or holding text where it held numbers', () => {
+    const table: TableFile = {
+      path: 'reports/monthly_counts.csv',
+      change: 'modified',
+      base: { rows: 36, columns: 4, cut: false },
+      task: { rows: 48, columns: 4, cut: false },
+      columns: [
+        { name: 'month', base: stats({}), task: stats({}), change: null },
+        { name: 'revenue', base: stats({ numbers: true }), task: stats({ distinct: 48 }), change: 'changed' },
+        { name: 'avg_order', base: stats({ numbers: true }), task: null, change: 'removed' },
+        { name: 'refunds', base: null, task: stats({ numbers: true }), change: 'added' },
+      ],
+      names: [],
+      head: [],
+    };
+    expect(shapeChanged(table).map((one) => `${one.column.name} ${one.how}`)).toEqual([
+      'revenue now text',
+      'avg_order gone',
+    ]);
+    expect(tableWords(table)).toBe('12 more rows · 1 column gone, 1 now text, 1 new');
+    const state = readMetrics({
+      metrics: [
+        {
+          path: 'reports/export_metrics.json',
+          rows: [{ name: 'error_rate', base: 0.012, task: 0.031, verdict: 'worse' }],
+        },
+        {
+          path: 'reports/queue_metrics.json',
+          rows: [],
+          unread: { language: 'JSON', line: 7, column: 18, said: 'expected value', around: [[7, '"wait": NaN,']] },
+        },
+      ],
+      tables: [],
+    });
+    expect(state.metrics[1]!.unread).toEqual({
+      language: 'JSON',
+      line: 7,
+      column: 18,
+      said: 'expected value',
+      around: [{ line: 7, text: '"wait": NaN,' }],
+    });
+    expect(metricsTrouble({ ...state, tables: [table] })).toEqual([
+      { what: 'error_rate', how: 'got 158% worse' },
+      { what: 'queue_metrics.json', how: 'cannot be read' },
+      { what: 'monthly_counts.csv', how: 'changed shape' },
+    ]);
   });
 });

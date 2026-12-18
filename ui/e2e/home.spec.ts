@@ -81,21 +81,24 @@ test.describe('Home', () => {
     await expect(app.page.locator('.subbar').getByText(shop.name, { exact: true })).toBeVisible();
     await expect(app.conversation.getByText(title, { exact: true })).toBeVisible();
     await expect(app.answers).toHaveText([PLAIN_ANSWER]);
-    await expect(app.conversation.getByText('Paused', { exact: true })).toBeVisible();
+    await expect(app.conversation.getByText('Your turn', { exact: true })).toBeVisible();
 
     // The next answer is watched as it grows: it arrives word by word, not in one piece.
     await app.conversation.evaluate((pane) => {
       const lengths: number[] = [];
       (window as unknown as { answerLengths: number[] }).answerLengths = lengths;
       new MutationObserver(() => {
+        // The first turn is one line once the next message is taken: what is said after that is the new answer.
+        if (!pane.querySelector('.feed > .turn')) return;
         const said = pane.querySelectorAll('article p');
-        if (said.length < 2) return;
+        if (said.length === 0) return;
         const length = said[said.length - 1]!.textContent.length;
         if (lengths[lengths.length - 1] !== length) lengths.push(length);
       }).observe(pane, { subtree: true, childList: true, characterData: true });
     });
     await app.say('Say it once more');
-    await expect(app.answers).toHaveText([PLAIN_ANSWER, PLAIN_ANSWER]);
+    await expect(app.turn(title)).toContainText(`Practice agent: ${PLAIN_ANSWER}`);
+    await expect(app.answers).toHaveText([PLAIN_ANSWER]);
     const lengths = await app.page.evaluate(() => (window as unknown as { answerLengths: number[] }).answerLengths);
     expect(lengths.length).toBeGreaterThan(5);
     expect(lengths).toEqual([...lengths].sort((a, b) => a - b));

@@ -9,7 +9,7 @@ test.describe('Tool servers of the user’s own', () => {
   test('TS-01 TS-02 TS-03 a server is picked ready-made, filled in, turned off and removed; what is wrong is said', async ({
     app,
   }) => {
-    await app.page.goto(`${app.core.url}/#/settings`);
+    await app.page.goto(`${app.core.url}/#/settings/tools`);
     await expect(section(app)).toContainText('None yet. Pick one that is ready, or add your own.');
 
     // One that is ready opens the form filled in, and says what is left to give.

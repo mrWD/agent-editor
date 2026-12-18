@@ -40,7 +40,7 @@ test.describe('Agents: cost and the daily budget', () => {
     const title = unique('Describe the limiter');
     await app.createTask({ text: title, folder: shop.dir });
     // Inside the task the cost sits next to the agent's name.
-    await expect(app.conversation.getByText(/^Context \d+% · \$0\.25$/)).toBeVisible();
+    await expect(app.conversation.getByRole('meter', { name: 'Context used' })).toHaveText(/^\d+% · \$0\.25$/);
 
     await open(app, 'Agents');
     await expect(app.page.getByRole('heading', { level: 1 })).toContainText('$0.25 spent today');
@@ -325,7 +325,7 @@ test.describe('Coming back to a screen', () => {
       await visit('Automations', 'When a merge request is merged');
       await visit('Agents', 'Practice agent');
       await app.page.getByRole('link', { name: 'Settings' }).click();
-      await expect(app.page.getByRole('main')).toContainText('Where the data lives');
+      await expect(app.page.getByRole('main')).toContainText('Change it in New tasks');
     };
 
     // The first time each one has to read: that is where the words of an empty screen belong.

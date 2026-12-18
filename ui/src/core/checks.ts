@@ -23,8 +23,11 @@ export type Check = {
   stale?: boolean;
   /** The end of what the command printed. */
   tail?: string;
-  problems?: Omit<Problem, 'from'>[];
+  problems?: CheckProblem[];
 };
+
+/** A place a check's output names as wrong. For a run of tests, the test that failed there. */
+export type CheckProblem = Omit<Problem, 'from'> & { test?: string };
 
 /** The kinds of line about the site a task serves, which the core checks itself. */
 export type SiteKind = 'seo' | 'nojs' | 'indexing' | 'geo' | 'vitals';
@@ -169,4 +172,75 @@ export function siteScope(check: Check): string | null {
   }
   if (site.files.length === 0) return `${rule} This task has changed no file a page is made of.${here}`;
   return `${rule} This task changed ${site.files.join(', ')}.${here}`;
+}
+
+/** A file a file of tests covers that the task changed, as the core reads imports (`map.tested`). */
+export type Tested = {
+  path: string;
+  /** Where to open it: the first definition the task changed in it, else its first changed line. */
+  line: number;
+  /** The definitions in it the task changed. */
+  names: string[];
+  /** The task made the file. */
+  new: boolean;
+  /** 1: the file of tests imports it; 2: through a file it imports. */
+  steps: number;
+};
+
+/** The files a file of tests covers that the task changed. */
+export async function testedBy(taskId: string, path: string): Promise<Tested[]> {
+  return (await core.request<{ files: Tested[] }>('map.tested', { taskId, path })).files;
+}
+
+/** How a line of "Done when" stands, for the strip at the top and the mark beside it. */
+export type Standing = 'done' | 'bad' | 'busy' | 'you' | 'open';
+
+/** How a check that counts stands. A verdict from before the last change is no verdict. */
+export function standingOf(check: Check): Standing {
+  if (check.state === 'running') return 'busy';
+  if (check.stale || check.state === 'none') return 'open';
+  return check.state === 'passed' ? 'done' : 'bad';
+}
+
+/** Each line that counts toward "Done when", as it stands: the checks that are on, then the lines to confirm. */
+export function standings(known: Checks): Standing[] {
+  return [
+    ...known.checks.filter((check) => check.on).map(standingOf),
+    ...known.lines.map((line): Standing => (line.done ? 'done' : 'you')),
+  ];
+}
+
+/**
+ * The sentence at the top of the Checks view: how many lines are done, and what stands in the
+ * way. "2 failed: Lint is clean, Unit tests pass", "1 waits for your OK", "3 not run yet".
+ */
+export function standingWords(known: Checks): { done: string; failed: string | null; rest: string | null } {
+  const counted = known.checks.filter((check) => check.on);
+  const failed = counted.filter((check) => standingOf(check) === 'bad').map((check) => check.title);
+  const running = counted.filter((check) => check.state === 'running').length;
+  const waiting = known.lines.filter((line) => !line.done).length;
+  const old = counted.filter((check) => check.stale && check.state !== 'running').length;
+  const notRun = counted.filter((check) => check.state === 'none').length;
+  const rest = [
+    running > 0 && `${running} running`,
+    waiting > 0 && `${waiting} ${waiting === 1 ? 'waits' : 'wait'} for your OK`,
+    old > 0 && `${old} from before the last change`,
+    notRun > 0 && `${notRun} not run yet`,
+  ].filter(Boolean);
+  return {
+    done: `${known.done} of ${known.total} done`,
+    failed: failed.length > 0 ? `${failed.length} failed: ${failed.join(', ')}` : null,
+    rest: rest.length > 0 ? rest.join(' · ') : null,
+  };
+}
+
+/** When the newest run of a task's checks started. `null` when none was run. */
+export function lastRunAt(known: Checks): number | null {
+  const times = known.checks.map((check) => check.at ?? 0).filter((at) => at > 0);
+  return times.length > 0 ? Math.max(...times) : null;
+}
+
+/** "package.json, Cargo.toml": the files the project's own checks were found in. */
+export function foundIn(checks: Check[]): string {
+  return [...new Set(checks.map((check) => check.from))].join(', ');
 }

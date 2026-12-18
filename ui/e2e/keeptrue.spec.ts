@@ -15,9 +15,10 @@ import { FAST, openSpeed, setLoads, SLOW, TEA_PAGE } from './support/speedPages'
  */
 
 const doneWhen = (app: App) => app.page.getByRole('region', { name: 'Done when' });
+/** The line over the checks: how many lines are done, and "Run all". */
+const standing = (app: App) => app.page.getByRole('region', { name: 'How the checks stand' });
 /** A check among the lines of "Done when", by its title. */
-const row = (app: App, title: string) =>
-  doneWhen(app).locator('.check-list').first().locator('.check-row', { hasText: title });
+const row = (app: App, title: string) => doneWhen(app).locator('.check-row', { hasText: title });
 const keepIn = (panel: ReturnType<App['page']['locator']>) => panel.getByRole('region', { name: 'Keep it true' });
 const lineOf = (keep: ReturnType<typeof keepIn>) => keep.getByLabel('The line it adds to “Done when”');
 const pressKeep = (keep: ReturnType<typeof keepIn>) => keep.getByRole('button', { name: 'Keep it true' }).click();
@@ -25,7 +26,7 @@ const pressKeep = (keep: ReturnType<typeof keepIn>) => keep.getByRole('button', 
 const found = (app: App, title: string) => app.page.getByLabel(`Output of ${title}`);
 const runShown = (app: App) =>
   app.page
-    .locator('.center .diff-head')
+    .locator('.center .checks-head')
     .getByRole('button', { name: /^Run( again)?$/ })
     .click();
 
@@ -116,14 +117,11 @@ test.describe('What was found about the site of a task, kept true as a line of �
     await expect(output).toContainText('warning, new with this task: /new is a page robots may index');
     await expect(output).toContainText('fixed by this task: /broken answers 404');
     await expect(output).toContainText('FAILED: 2 new warnings on the site');
-    await expect(doneWhen(app)).toContainText('0 of 1');
+    await expect(standing(app)).toContainText('0 of 1 done');
     await picture(app, 'kt-01-line-does-not-hold');
 
     // What it found goes to the agent as what the editor found, not as what a command printed.
-    await app.page
-      .locator('.center .diff-head')
-      .getByRole('button', { name: /^Send to/ })
-      .click();
+    await app.page.locator('.center .checks-head').getByRole('button', { name: 'Ask agent to fix' }).click();
     await expect(app.messages.last()).toContainText(
       'The line of “Done when” “Indexing of the site” does not hold: `indexing: no new errors, no new warnings`. What the editor found when it looked at the site of this task:',
     );
@@ -138,7 +136,7 @@ test.describe('What was found about the site of a task, kept true as a line of �
     await app.page.getByRole('button', { name: 'Turn off for this task' }).click();
     await expect(app.page.getByRole('button', { name: 'Turn on for this task' })).toBeVisible();
     await expect(app.page.locator('.center .check-detail')).toContainText('It was turned off for this task.');
-    await expect(doneWhen(app).locator('.git-head')).toContainText('0 of 0');
+    await expect(standing(app)).toContainText('0 of 0 done');
     await app.page.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(row(app, 'Indexing of the site')).toHaveCount(0);
   });
@@ -195,7 +193,7 @@ test.describe('What was found about the site of a task, kept true as a line of �
     await app.showView('Checks');
     await expect(row(app, 'SEO of "/tea"')).toContainText('not run yet');
     await expect(row(app, '"/tea" without JavaScript')).toContainText('not run yet');
-    await doneWhen(app).getByRole('button', { name: 'Run all', exact: true }).click();
+    await standing(app).getByRole('button', { name: 'Run all', exact: true }).click();
 
     // The page as a reader sees it is the base's page: nothing new is wrong with it.
     await expect(row(app, 'SEO of "/tea"')).toContainText(/holds, looked in \d/);
@@ -488,13 +486,13 @@ test.describe('The set of checks of a project’s site', () => {
     await expect(app.page.locator('.center .check-detail')).toContainText(
       'A task of this project gets this line when it changes the frontend. This task has changed no file a page is made of.',
     );
-    await expect(doneWhen(app).locator('.git-head')).toContainText('0 of 0');
+    await expect(standing(app)).toContainText('0 of 0 done');
 
     // It changes a file a page is made of: the lines are on, and count.
     await app.letAgentEdit(unique('Change the limit'));
     await expect(row(app, 'Indexing of the site')).toContainText('not run yet');
     await expect(row(app, 'Speed of "/tea" on mobile')).toContainText('not run yet');
-    await expect(doneWhen(app).locator('.git-head')).toContainText('0 of 5');
+    await expect(standing(app)).toContainText('0 of 5 done');
     await expect(app.page.locator('.center .check-detail')).toContainText(
       'This task changed src/middleware/rateLimit.ts.',
     );
@@ -511,7 +509,7 @@ test.describe('The set of checks of a project’s site', () => {
     await row(app, 'Indexing of the site').click();
     await app.page.getByRole('button', { name: 'Turn on for this task' }).click();
     await expect(row(app, 'Indexing of the site')).toContainText('not run yet');
-    await expect(doneWhen(app).locator('.git-head')).toContainText('0 of 1');
+    await expect(standing(app)).toContainText('0 of 1 done');
   });
 });
 
