@@ -56,7 +56,7 @@ function keepConversations(core: Core, shop: Project) {
   );
 }
 
-const offer = (app: App) => app.page.getByRole('button', { name: 'Bring in a conversation from Claude Code' });
+const offer = (app: App) => app.page.getByRole('button', { name: 'Bring in from Claude Code' });
 const card = (app: App) => app.page.getByRole('region', { name: 'Bring in a conversation from Claude Code' });
 
 test.describe('A conversation of Claude Code', () => {

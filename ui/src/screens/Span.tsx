@@ -295,6 +295,8 @@ export function SpanCenter(props: {
   none: string;
   /** Said at the foot, before the count of files. */
   foot: string;
+  /** Whether the foot counts the files. Not where the head already does. */
+  counted?: boolean;
 }): JSX.Element {
   const openFile = (path: string, line?: number) => {
     go(taskHref(props.taskId, 'code'));
@@ -350,7 +352,8 @@ export function SpanCenter(props: {
       </div>
       <div class="statusline">
         <span>
-          {props.foot} {plural(props.span.files()?.length ?? 0, 'file')}
+          {props.foot}
+          {props.counted === false ? '' : ` ${plural(props.span.files()?.length ?? 0, 'file')}`}
         </span>
       </div>
     </section>

@@ -44,12 +44,15 @@ import { refreshRequests, requests, stageOfTask } from '../core/requests';
 import { stageWord } from '../core/stages';
 import { openInEditor, saveAll, setWork, workOf } from '../core/work';
 import { ChangesTabs, createSpan, SpanCenter, SpanFiles } from './Span';
+import { CommittedFiles } from './CommittedFiles';
 import { showCommit } from '../core/commits';
 import { barOf, changedFileItems, changeItems, commitItems, pressOwn } from '../menus/changes';
 import { showMenu } from '../menus/show';
 
 /** As many pushed commits as are listed without asking; more are one line until it is pressed. */
 const FEW_PUSHED = 3;
+/** As many commits of a branch as the core lists. With that many, the branch may have more. */
+const LISTED_COMMITS = 50;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
@@ -162,6 +165,8 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
   /** The pushed commits, under the request: a few are listed, many are one line until asked for. */
   const [pushedChoice, setPushedChoice] = createSignal<boolean | null>(null);
   const pushedOpen = () => pushedChoice() ?? pushed().length <= FEW_PUSHED;
+  /** The pushed commits in the line of the branch, on the second part: the newest few, or all of them. */
+  const [branchAll, setBranchAll] = createSignal(false);
   let column: HTMLElement | undefined;
 
   const files = createMemo<GitFile[]>((before) => steady(before, git()?.files ?? []), []);
@@ -319,13 +324,16 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
     }),
   );
 
-  const act = async (name: string, work: () => Promise<unknown>) => {
+  /** Does something. After it the view follows the change, or goes to `next` when that is asked and it went well. */
+  const act = async (name: string, work: () => Promise<unknown>, next?: ChangesTab) => {
     if (busy()) return;
     setBusy(name);
     setProblem(null);
     const from = tab();
+    let done = false;
     try {
       await work();
+      done = true;
     } catch (error) {
       setProblem(message(error));
     } finally {
@@ -338,21 +346,31 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
         void props.git.reload();
       }
       // Somebody who went to another part meanwhile is left where they went.
-      if (tab() === from) settle();
+      if (tab() === from) {
+        if (done && next && !left) setWork(taskId, { changes: next });
+        else settle();
+      }
     }
   };
 
-  /** Pushes the commits that wait. With `open`, a request is opened for them, said as the commits say it. */
-  const push = (open: boolean) =>
-    // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
-    act(open ? 'push-request' : 'push', async () => {
-      await gitPush(taskId);
-      if (!open) return;
-      const info = await getRequest(taskId, true);
-      if (!info.request)
-        await createRequest(taskId, info.defaults?.title ?? props.task.info.title, info.defaults?.body ?? '');
-      void refreshRequests();
-    });
+  /**
+   * Pushes the commits that wait. Then `open` opens a request for them, said as the commits say it;
+   * `show` shows the request they went to, in the third part.
+   */
+  const push = (then: 'stay' | 'open' | 'show') =>
+    act(
+      then === 'stay' ? 'push' : `push-${then}`,
+      // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
+      async () => {
+        await gitPush(taskId);
+        if (then !== 'open') return;
+        const info = await getRequest(taskId, true);
+        if (!info.request)
+          await createRequest(taskId, info.defaults?.title ?? props.task.info.title, info.defaults?.body ?? '');
+        void refreshRequests();
+      },
+      then === 'show' ? 'request' : undefined,
+    );
   const showPipeline = () => {
     setWork(taskId, { changes: 'request' });
     setTimeout(
@@ -553,6 +571,17 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
       `${where(hunk)} of ${path}`,
     );
   };
+  /**
+   * Shows one commit in place of the view. Back from it, the view opens on the part the commit was
+   * picked in: the view forgets its part when it is left, and is told it again here.
+   */
+  const openCommit = (hash: string) => {
+    const from = tab();
+    showCommit(taskId, hash);
+    queueMicrotask(() => {
+      if (workOf(taskId).changes === null) setWork(taskId, { changes: from });
+    });
+  };
   const commitMenu = (event: MouseEvent, made: GitCommit, newest: boolean) => {
     const row = event.currentTarget as Element;
     showMenu(
@@ -560,10 +589,45 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
       commitItems(
         made,
         { busy: Boolean(busy()), newest },
-        { show: () => showCommit(taskId, made.hash), pressOwn: () => pressOwn(row) },
+        { show: () => openCommit(made.hash), pressOwn: () => pressOwn(row) },
       ),
       made.subject,
     );
+  };
+
+  /** A pushed commit in the line of the branch: it is looked at and copied here; it is reverted under the request. */
+  const pushedMenu = (event: MouseEvent, made: GitCommit) =>
+    showMenu(
+      event,
+      commitItems(
+        made,
+        { busy: Boolean(busy()), newest: false },
+        { show: () => openCommit(made.hash), pressOwn: () => null },
+      ).filter((item) => item.group !== 'danger'),
+      made.subject,
+    );
+
+  // ----- the second part: what waits for a push -----
+  const one = () => ahead().length === 1;
+  /** The commits of the branch, in words: how many, and since what. */
+  const branchCount = () => {
+    const count = commits().length;
+    const many = count >= LISTED_COMMITS ? `${count} or more commits` : plural(count, 'commit');
+    return git()?.base ? `${many} since ${git()!.base}` : many;
+  };
+  /** The pushed commits listed in the line of the branch. */
+  const branchPushed = () => (branchAll() ? pushed() : pushed().slice(0, FEW_PUSHED));
+  /** What the commits that wait for a push add and take away, over all their files. */
+  const aheadLines = () =>
+    (span.files() ?? []).reduce(
+      (sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }),
+      { added: 0, removed: 0 },
+    );
+  /** What the middle compares, said at its foot. */
+  const aheadFoot = () => {
+    const what = one() ? 'What the commit that is not pushed changes' : 'What the commits that are not pushed change';
+    if (pushed().length > 0) return `${what}, compared with what is pushed.`;
+    return git()?.base ? `${what}, compared with where the branch left ${git()!.base}.` : `${what}.`;
   };
 
   // Other windows may change the same task; the core tells every one of them.
@@ -648,8 +712,8 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                 </button>
               </p>
             </Show>
-            {/* Without a remote, connecting one is offered on every part; with one, where the push is. */}
-            <Show when={!state().remote || tab() === 'ahead' || connecting()}>
+            {/* Without a remote, connecting one is offered on every part; with one, in the card of the push. */}
+            <Show when={!state().remote || (connecting() && tab() !== 'ahead')}>
               <RemoteBlock
                 taskId={taskId}
                 git={state()}
@@ -866,79 +930,192 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
             </div>
 
             <div class="git-tab" hidden={tab() !== 'ahead'}>
-              <section class="git-block">
-                <div class="git-head">
-                  <h2 class="pane-title grow">Committed</h2>
-                  <Show when={ahead().length > 0}>
-                    <span class="fine accent">{ahead().length} not pushed</span>
-                  </Show>
-                </div>
-                <Show when={ahead().length === 0}>
-                  <p class="fine">
-                    {pushed().length > 0
-                      ? 'Every commit is pushed.'
-                      : `No commits yet${state().base ? ` since ${state().base}` : ''}.`}
-                  </p>
-                </Show>
-                <For each={ahead()}>
-                  {(made, index) => (
-                    <div class="git-commit" onContextMenu={(event) => commitMenu(event, made, index() === 0)}>
-                      <div class="grow">
-                        <span class="subject">{made.subject}</span>
-                        <span class="git-commit-meta">
-                          <span class="mono">{made.short}</span>
-                          <span>
-                            {made.author}, {ago(made.at)}
-                          </span>
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        class="btn tiny ghost"
-                        disabled={Boolean(busy()) || index() !== 0}
-                        title={
-                          index() === 0
-                            ? 'Take the commit off the branch and keep its changes in the files'
-                            : 'Undo the commits above this one first'
-                        }
-                        onClick={() => act('undo', () => gitUndoCommit(taskId, made.hash))}
-                      >
-                        Undo
-                      </button>
+              {/* What waits for a push, and the push; under it the whole branch, and what the push sends. */}
+              <section class="committed-push" aria-labelledby={`push-${taskId}`}>
+                <Show
+                  when={ahead().length > 0}
+                  fallback={
+                    <div class="committed-words">
+                      <h2 id={`push-${taskId}`}>Nothing waits for a push</h2>
+                      <p>
+                        {pushed().length > 0
+                          ? 'Every commit is pushed.'
+                          : `No commits yet${state().base ? ` since ${state().base}` : ''}.`}
+                      </p>
                     </div>
-                  )}
-                </For>
-                <Show when={ahead().length > 0}>
+                  }
+                >
+                  <div class="committed-top">
+                    <span class="committed-badge">Not pushed</span>
+                    <Show when={one()}>
+                      <span class="mono fine">{ahead()[0]!.short}</span>
+                    </Show>
+                  </div>
+                  <div class="committed-words">
+                    <h2 id={`push-${taskId}`}>
+                      {plural(ahead().length, 'commit')} {one() ? 'waits' : 'wait'} for a push
+                    </h2>
+                    <p>
+                      {!canPush()
+                        ? `There is no remote to push ${one() ? 'it' : 'them'} to.`
+                        : `${one() ? 'It is' : 'They are'} not on ${state().remote} yet.` +
+                          (request() ? ` A push adds ${one() ? 'it' : 'them'} to ${requestName(request()!)}.` : '')}
+                    </p>
+                  </div>
                   <Show
                     when={canPush()}
                     fallback={
-                      <>
-                        <p class="fine">There is no remote to push them to.</p>
-                        <Show when={!connecting()}>
-                          <button type="button" class="btn tall" onClick={() => setConnecting(true)}>
+                      <Show when={!connecting()}>
+                        <div class="committed-actions">
+                          <button type="button" class="btn" onClick={() => setConnecting(true)}>
                             Connect a remote repository
                           </button>
-                        </Show>
-                      </>
+                        </div>
+                      </Show>
                     }
                   >
-                    <button
-                      type="button"
-                      class="btn primary tall"
-                      disabled={Boolean(busy())}
-                      onClick={() => void push(false)}
-                    >
-                      {busy() === 'push' ? 'Pushing' : 'Push'}
-                    </button>
-                    <Show when={host() && !request()}>
-                      <button type="button" class="btn tall" disabled={Boolean(busy())} onClick={() => void push(true)}>
-                        {busy() === 'push-request' ? 'Opening' : `Push and open a ${host()!.word}`}
+                    <div class="committed-actions">
+                      <button
+                        type="button"
+                        class="btn primary"
+                        disabled={Boolean(busy())}
+                        onClick={() => void push('stay')}
+                      >
+                        {busy() === 'push' ? 'Pushing' : 'Push'}
                       </button>
-                    </Show>
+                      <Show when={request()}>
+                        {(open) => (
+                          <button
+                            type="button"
+                            class="btn"
+                            disabled={Boolean(busy())}
+                            onClick={() => void push('show')}
+                          >
+                            {busy() === 'push-show' ? 'Pushing' : `Push, then open ${requestName(open())}`}
+                          </button>
+                        )}
+                      </Show>
+                      <Show when={host() && !request()}>
+                        <button type="button" class="btn" disabled={Boolean(busy())} onClick={() => void push('open')}>
+                          {busy() === 'push-open' ? 'Opening' : `Push and open a ${host()!.word}`}
+                        </button>
+                      </Show>
+                    </div>
                   </Show>
                 </Show>
+                {/* Where pushes go, and the way to change it. Without a remote it is offered on every part, above. */}
+                <Show when={state().remote && tab() === 'ahead'}>
+                  <RemoteBlock
+                    taskId={taskId}
+                    git={state()}
+                    open={connecting()}
+                    setOpen={setConnecting}
+                    onChanged={props.git.show}
+                  />
+                </Show>
               </section>
-              <SpanFiles span={span} title="What they change" none="Nothing waits for a push." />
+
+              <Show when={commits().length > 0}>
+                <section class="committed-block committed-branch" aria-labelledby={`branch-${taskId}`}>
+                  <h3 id={`branch-${taskId}`} class="committed-label">
+                    This branch <span>· {branchCount()}</span>
+                  </h3>
+                  <ol>
+                    <For each={ahead()}>
+                      {(made, index) => (
+                        <li class="git-commit" onContextMenu={(event) => commitMenu(event, made, index() === 0)}>
+                          <span class="committed-mark" role="img" aria-label="Not pushed" />
+                          <button
+                            type="button"
+                            class="committed-open"
+                            title={`Show what it changed: ${made.subject}`}
+                            onClick={() => openCommit(made.hash)}
+                          >
+                            <span class="subject">{made.subject}</span>
+                            <span class="git-commit-meta">
+                              <span class="mono">{made.short}</span>
+                              <span>
+                                {made.author}, {ago(made.at)}
+                                {made.files === undefined ? '' : ` · ${plural(made.files, 'file')}`}
+                              </span>
+                            </span>
+                          </button>
+                          {/* Only the newest can be taken off; the ones under it wait until it is. */}
+                          <Show when={index() === 0}>
+                            <button
+                              type="button"
+                              class="btn tiny"
+                              disabled={Boolean(busy())}
+                              title="Take the commit off the branch and keep its changes in the files"
+                              onClick={() => act('undo', () => gitUndoCommit(taskId, made.hash))}
+                            >
+                              Undo
+                            </button>
+                          </Show>
+                        </li>
+                      )}
+                    </For>
+                    <Show when={pushed().length > 0}>
+                      <li class="committed-split">
+                        <span class="committed-label">Pushed</span>
+                        <Show when={request()}>{(open) => <span class="fine">in {requestName(open())}</span>}</Show>
+                      </li>
+                      <For each={branchPushed()}>
+                        {(made) => (
+                          <li class="committed-pushed" onContextMenu={(event) => pushedMenu(event, made)}>
+                            <span class="committed-mark done" role="img" aria-label="Pushed">
+                              ✓
+                            </span>
+                            <button
+                              type="button"
+                              class="committed-open"
+                              title={`Show what it changed: ${made.subject}`}
+                              onClick={() => openCommit(made.hash)}
+                            >
+                              <span class="subject">{made.subject}</span>
+                              <span class="git-commit-meta">
+                                <span class="mono">{made.short}</span>
+                                <span>
+                                  {made.author}, {ago(made.at)}
+                                </span>
+                              </span>
+                            </button>
+                          </li>
+                        )}
+                      </For>
+                      <Show when={pushed().length > FEW_PUSHED}>
+                        <li class="committed-more">
+                          <button
+                            type="button"
+                            class="btn tiny ghost"
+                            aria-expanded={branchAll()}
+                            onClick={() => setBranchAll(!branchAll())}
+                          >
+                            {branchAll() ? 'Show fewer' : `Show ${pushed().length - FEW_PUSHED} more pushed`}
+                          </button>
+                        </li>
+                      </Show>
+                    </Show>
+                    <Show when={state().base && commits().length < LISTED_COMMITS}>
+                      <li class="committed-start">
+                        <span class="committed-mark start" aria-hidden="true" />
+                        <span class="fine">
+                          Started from <span class="mono">{state().base}</span>
+                        </span>
+                      </li>
+                    </Show>
+                  </ol>
+                </section>
+              </Show>
+
+              <Show when={ahead().length > 0}>
+                <CommittedFiles
+                  taskId={taskId}
+                  span={span}
+                  title={one() ? 'What it changes' : 'What they change'}
+                  none={one() ? 'This commit changes no file.' : 'These commits change no file.'}
+                />
+              </Show>
             </div>
 
             <div class="git-tab" hidden={tab() !== 'request'}>
@@ -1041,11 +1218,25 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                   title="Committed, not pushed"
                   beside={
                     <Show when={ahead().length > 0}>
-                      <span class="fine">{plural(ahead().length, 'commit')}</span>
+                      <span class="fine">
+                        {plural(ahead().length, 'commit')}
+                        {span.files() ? ` · ${plural(span.files()!.length, 'file')}` : ''}
+                      </span>
+                      <Show when={aheadLines().added + aheadLines().removed > 0}>
+                        <span class="mono small">
+                          <Show when={aheadLines().added > 0}>
+                            <span class="plus">+{aheadLines().added}</span>{' '}
+                          </Show>
+                          <Show when={aheadLines().removed > 0}>
+                            <span class="minus">−{aheadLines().removed}</span>
+                          </Show>
+                        </span>
+                      </Show>
                     </Show>
                   }
                   none={ahead().length === 0 ? 'Nothing waits for a push.' : 'These commits change no file.'}
-                  foot="What the commits that are not pushed change."
+                  foot={aheadFoot()}
+                  counted={false}
                 />
               </Show>
             }

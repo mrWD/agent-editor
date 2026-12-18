@@ -327,3 +327,247 @@ export function layoutFlow(flow: Flow, more: (node: FlowNode) => number = () => 
   if (goesBack) width += 16;
   return { width, height, boxes, lines };
 }
+
+// ----- the flow by file: a column for each file its steps name -----
+
+/** How many steps follow each node on its longest way out. A loop counts as an end. */
+function depthsOf(flow: Flow): (id: string) => number {
+  const depths = new Map<string, number>();
+  const depth = (id: string, seen: Set<string>): number => {
+    const known = depths.get(id);
+    if (known !== undefined) return known;
+    if (seen.has(id)) return 0;
+    seen.add(id);
+    const out = flow.arrows.filter((arrow) => arrow.from === id);
+    const value = Math.max(0, ...out.map((arrow) => 1 + depth(arrow.to, seen)));
+    seen.delete(id);
+    depths.set(id, value);
+    return value;
+  };
+  return (id) => depth(id, new Set());
+}
+
+/**
+ * The main path of a flow: from the first step, each time the way out with the most steps after
+ * it, as the chart draws it down its first column. Of equally long ways the one written last is
+ * taken: "no" is usually written after "yes". The ids, in order.
+ */
+export function mainPath(flow: Flow): string[] {
+  if (flow.nodes.length === 0) return [];
+  const depth = depthsOf(flow);
+  const path: string[] = [];
+  let at: string | undefined = flow.nodes[0].id;
+  while (at && !path.includes(at)) {
+    path.push(at);
+    let next: FlowArrow | undefined;
+    for (const arrow of flow.arrows.filter((one) => one.from === at)) {
+      if (!next || depth(arrow.to) >= depth(next.to)) next = arrow;
+    }
+    at = next?.to;
+  }
+  return path;
+}
+
+/** A column of the chart by file: `key` is the file's path, or '' for steps that name no place. */
+export type FlowColumn = { key: string; x: number; w: number };
+/** A step of the chart by file: where it stands, its column, and its number on the main path (null off it). */
+export type ColumnBox = FlowNode & {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  column: number;
+  number: number | null;
+};
+export type ColumnLayout = {
+  width: number;
+  height: number;
+  columns: FlowColumn[];
+  boxes: ColumnBox[];
+  lines: FlowLine[];
+};
+
+/** The sizes of the chart by file: a column holds steps 168 wide with 10 around them; under its head the steps start. */
+const STEP_W = 168;
+const COLUMN_PAD = 10;
+const COLUMN_SPACE = 8;
+const HEAD_ROOM = 64;
+const STEP_ROW_GAP = 30;
+
+/** How tall a step is: its text, about 22 letters a line and three lines at most, and one line under it. */
+export function stepHeight(node: FlowNode): number {
+  const lines = Math.min(3, Math.max(1, Math.ceil(node.text.length / 22)));
+  return 36 + 17 * lines;
+}
+
+/**
+ * Lays a flow out by file, as the design draws it: a column for each file the steps name, in the
+ * order the main path meets them, with the steps that name no place in a column of their own on
+ * the left. Step by step from the start, the main path first: a step stands under the one it
+ * comes from in the same file, and on the same row in another file unless a step stands between,
+ * each on the first free row of its column.
+ * `columnOf` is the key of a node's column: its file, or null.
+ */
+export function layoutFlowColumns(
+  flow: Flow,
+  columnOf: (node: FlowNode) => string | null,
+  heightOf: (node: FlowNode) => number = stepHeight,
+): ColumnLayout {
+  const byId = new Map(flow.nodes.map((node) => [node.id, node]));
+  const main = mainPath(flow);
+  const keyOf = (id: string) => columnOf(byId.get(id)!) ?? '';
+  const keys: string[] = [];
+  if (flow.nodes.some((node) => columnOf(node) === null)) keys.push('');
+  for (const id of [...main, ...flow.nodes.map((node) => node.id)]) {
+    const key = keyOf(id);
+    if (!keys.includes(key)) keys.push(key);
+  }
+  const columnIndex = (id: string) => keys.indexOf(keyOf(id));
+
+  // Rows: the main path first, then each step off it, from the steps it comes from.
+  const rows = new Map<string, number>();
+  const taken = new Set<string>();
+  const free = (column: number, row: number) => !taken.has(`${column},${row}`);
+  const put = (id: string, want: number) => {
+    const column = columnIndex(id);
+    let row = want;
+    while (!free(column, row)) row++;
+    rows.set(id, row);
+    taken.add(`${column},${row}`);
+  };
+  /** The row a step wants after `from`: the next one in the same column, the same one across, unless a step stands between. */
+  const after = (from: string, to: string) => {
+    const a = columnIndex(from);
+    const b = columnIndex(to);
+    const row = rows.get(from)!;
+    if (a === b) return row + 1;
+    const [low, high] = a < b ? [a, b] : [b, a];
+    for (let column = low + 1; column < high; column++) if (!free(column, row)) return row + 1;
+    return row;
+  };
+  // Step by step from the start, the way along the main path first at each step.
+  const onMain = (arrow: FlowArrow) =>
+    main.indexOf(arrow.to) === main.indexOf(arrow.from) + 1 && main.includes(arrow.from);
+  put(flow.nodes[0].id, 0);
+  const queue = [flow.nodes[0].id];
+  while (queue.length > 0) {
+    const from = queue.shift()!;
+    const out = flow.arrows.filter((one) => one.from === from);
+    for (const arrow of [...out.filter(onMain), ...out.filter((one) => !onMain(one))]) {
+      if (rows.has(arrow.to) || !byId.has(arrow.to)) continue;
+      put(arrow.to, after(from, arrow.to));
+      queue.push(arrow.to);
+    }
+  }
+  // A node no arrow reaches cannot come out of `parseFlow`; give it a place all the same.
+  for (const node of flow.nodes) if (!rows.has(node.id)) put(node.id, Math.max(0, ...rows.values()) + 1);
+
+  const heights = new Map(flow.nodes.map((node) => [node.id, heightOf(node)]));
+  const rowHeights: number[] = [];
+  for (const node of flow.nodes) {
+    const row = rows.get(node.id)!;
+    rowHeights[row] = Math.max(rowHeights[row] ?? 0, heights.get(node.id)!);
+  }
+  const tops: number[] = [];
+  let y = HEAD_ROOM;
+  for (let row = 0; row < rowHeights.length; row++) {
+    tops[row] = y;
+    y += (rowHeights[row] ?? 0) + STEP_ROW_GAP;
+  }
+  const columnWidth = STEP_W + 2 * COLUMN_PAD;
+  const columns: FlowColumn[] = keys.map((key, index) => ({
+    key,
+    x: index * (columnWidth + COLUMN_SPACE),
+    w: columnWidth,
+  }));
+  const numbers = new Map(main.map((id, index) => [id, index + 1]));
+  const boxes: ColumnBox[] = flow.nodes.map((node) => {
+    const column = columnIndex(node.id);
+    return {
+      ...node,
+      column,
+      number: numbers.get(node.id) ?? null,
+      x: columns[column].x + COLUMN_PAD,
+      y: tops[rows.get(node.id)!],
+      w: STEP_W,
+      h: heights.get(node.id)!,
+    };
+  });
+  const box = new Map(boxes.map((entry) => [entry.id, entry]));
+  const width = columns.length * columnWidth + (columns.length - 1) * COLUMN_SPACE;
+  const height = y - STEP_ROW_GAP + 16;
+
+  const lines: FlowLine[] = [];
+  for (const arrow of flow.arrows) {
+    const from = box.get(arrow.from);
+    const to = box.get(arrow.to);
+    if (!from || !to) continue;
+    const a = { column: from.column, row: rows.get(from.id)! };
+    const b = { column: to.column, row: rows.get(to.id)! };
+    const fromMid = { x: from.x + from.w / 2, y: from.y + from.h / 2 };
+    const toMidY = to.y + to.h / 2;
+    const right = b.column > a.column;
+    const into = right ? to.x - HEAD : to.x + to.w + HEAD;
+    let d: string;
+    let lx: number;
+    let ly: number;
+    if (b.row === a.row && b.column !== a.column) {
+      // Across, on the same row. Going back, the label stands over the middle of the line.
+      d = `M ${right ? from.x + from.w : from.x} ${fromMid.y} H ${into}`;
+      ly = fromMid.y - 18;
+      if (!right) {
+        lines.push({ d, label: arrow.label, lx: (from.x + to.x + to.w) / 2, ly, anchor: 'middle' });
+        continue;
+      }
+      lx = from.x + from.w + 6;
+    } else if (b.column === a.column && b.row > a.row) {
+      const between = [...rows.entries()].some(
+        ([id, row]) => row > a.row && row < b.row && box.get(id)!.column === a.column,
+      );
+      if (between) {
+        // Down past other steps of the column: along its right side, into the side of the target.
+        const lane = from.x + from.w + COLUMN_PAD - 3;
+        d = `M ${from.x + from.w} ${fromMid.y} H ${lane} V ${toMidY} H ${to.x + to.w + HEAD}`;
+        lx = from.x + from.w + 2;
+        ly = fromMid.y - 18;
+      } else {
+        d = `M ${fromMid.x} ${from.y + from.h} V ${to.y - HEAD}`;
+        lx = fromMid.x + 8;
+        ly = from.y + from.h + 4;
+      }
+    } else if (b.row > a.row) {
+      const [low, high] = a.column < b.column ? [a.column, b.column] : [b.column, a.column];
+      const standsAt = (column: number, row: number) =>
+        [...rows.entries()].some(([id, at]) => at === row && box.get(id)!.column === column);
+      const range = (from: number, to: number) => Array.from({ length: Math.max(0, to - from) }, (_, i) => from + i);
+      // Down out of the step and across into the target's side, unless a step stands in the way:
+      // under it in its column, or between the two on the target's row.
+      const downFirst =
+        !range(a.row + 1, b.row + 1).some((row) => standsAt(a.column, row)) &&
+        !range(low + 1, high).some((column) => standsAt(column, b.row));
+      if (downFirst) {
+        d = `M ${fromMid.x} ${from.y + from.h} V ${toMidY} H ${into}`;
+        lx = fromMid.x + 8;
+        ly = from.y + from.h + 6;
+      } else {
+        // Out of the side, along the row to the space beside the target's column, down, and in.
+        const gap = right ? to.x - COLUMN_PAD - COLUMN_SPACE / 2 : to.x + to.w + COLUMN_PAD + COLUMN_SPACE / 2;
+        d = `M ${right ? from.x + from.w : from.x} ${fromMid.y} H ${gap} V ${toMidY} H ${into}`;
+        lx = right ? from.x + from.w + 6 : (from.x + gap) / 2;
+        ly = fromMid.y - 18;
+        if (!right) {
+          lines.push({ d, label: arrow.label, lx, ly, anchor: 'middle' });
+          continue;
+        }
+      }
+    } else {
+      // Back up: out of the right side, up, and into the target's side.
+      const lane = Math.max(from.x + from.w, to.x + to.w) + COLUMN_PAD - 3;
+      d = `M ${from.x + from.w} ${fromMid.y} H ${lane} V ${toMidY} H ${to.x + to.w + HEAD}`;
+      lx = from.x + from.w + 2;
+      ly = fromMid.y - 18;
+    }
+    lines.push({ d, label: arrow.label, lx, ly, anchor: 'start' });
+  }
+  return { width, height, columns, boxes, lines };
+}

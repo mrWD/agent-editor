@@ -1,6 +1,7 @@
 import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { expect, pullTemplate, readIn, test, writeIn, type App, type Project } from './support/fixtures';
+import { issueTask, withPull } from './support/issueTasks';
 
 const ISSUES = [
   { number: 12, title: 'Login allows unlimited attempts', body: 'Five a minute is enough.', labels: ['auth'] },
@@ -31,34 +32,43 @@ test.describe('Issues', () => {
     await expect(section).toContainText(`GitHub ${shop.slug} · 2 open`);
     const rows = section.locator('.issue-row');
     await expect(rows).toHaveCount(2);
-    await expect(rows.nth(0)).toContainText('#12Login allows unlimited attemptsauthopenNo task yet');
-    await expect(rows.nth(1)).toContainText('#13Orders need paginationopenNo task yet');
-    await expect(rows.nth(0).getByRole('link', { name: '#12' })).toHaveAttribute(
-      'href',
-      `https://github.com/${shop.slug}/issues/12`,
-    );
+    await expect(rows.nth(0)).toContainText('#12Login allows unlimited attemptsauth');
+    await expect(rows.nth(0)).toContainText('No oneNo task yet');
+    await expect(rows.nth(1)).toContainText('#13Orders need pagination');
+    // The key is a button that opens the issue at the right; pressed again, it closes it.
+    const key = rows.nth(0).getByRole('button', { name: 'Open issue #12 at the right' });
+    await expect(key).toHaveAttribute('aria-pressed', 'false');
+    await key.click();
+    await expect(key).toHaveAttribute('aria-pressed', 'true');
+    const side = app.page.getByRole('complementary', { name: /^Details of issue / });
+    await expect(side.getByRole('heading', { level: 2 })).toHaveText('Login allows unlimited attempts');
+    await key.click();
+    await expect(side).toHaveCount(0);
+    await expect(key).toHaveAttribute('aria-pressed', 'false');
     // It was the stand-in that was asked, with the project's own address.
     expect(app.core.calls('gh')).toContainEqual(expect.stringContaining(`issue list -R ${shop.slug} --state open`));
 
     // Start a task for one issue, then come back.
-    await rows.nth(0).getByRole('button', { name: 'Start in editor' }).click();
+    await rows.nth(0).getByRole('button', { name: 'Start', exact: true }).click();
     await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
     await app.turnEnds();
     const taskId = app.taskId();
     await app.page.getByRole('link', { name: 'Issues', exact: true }).click();
     await expect(rows.nth(0)).toContainText('your turn');
-    await expect(rows.nth(0).getByRole('link', { name: 'Open in editor' })).toHaveAttribute(
-      'href',
-      `#/task/${taskId}/code`,
-    );
-    await expect(rows.nth(0).getByRole('button', { name: 'Start in editor' })).toHaveCount(0);
+    await expect(rows.nth(0).getByRole('link', { name: 'Open task' })).toHaveAttribute('href', `#/task/${taskId}/code`);
+    await expect(rows.nth(0).getByRole('button', { name: 'Start', exact: true })).toHaveCount(0);
 
+    // A filter is pressed to narrow the list, and pressed again to show every open issue.
     const filter = app.page.getByRole('group', { name: 'Which issues to show' });
-    await filter.getByRole('button', { name: 'Without a task' }).click();
-    await expect(filter.getByRole('button', { name: 'Without a task' })).toHaveAttribute('aria-pressed', 'true');
+    const free = filter.getByRole('button', { name: /^Without a task/ });
+    // It counts the issues of every list without a task: other projects of the core have some too.
+    await expect(free).toHaveText(/^Without a task\s*\d+$/);
+    await free.click();
+    await expect(free).toHaveAttribute('aria-pressed', 'true');
     await expect(rows).toHaveCount(1);
     await expect(rows).toContainText('#13Orders need pagination');
-    await filter.getByRole('button', { name: 'Open', exact: true }).click();
+    await free.click();
+    await expect(free).toHaveAttribute('aria-pressed', 'false');
     await expect(rows).toHaveCount(2);
   });
 
@@ -70,7 +80,7 @@ test.describe('Issues', () => {
     const projectId = await app.addProject(shop.dir);
     await openIssues(app);
     const rows = sectionOf(app, shop).locator('.issue-row');
-    await rows.filter({ hasText: '#12' }).getByRole('button', { name: 'Start in editor' }).click();
+    await rows.filter({ hasText: '#12' }).getByRole('button', { name: 'Start', exact: true }).click();
     await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
     await app.turnEnds();
     const taskId = app.taskId();
@@ -86,17 +96,17 @@ test.describe('Issues', () => {
     await expect(app.thoughts.first()).toContainText('Five a minute is enough.');
 
     // The issue stands next to the task's name, as a button that reads it here at the side (ID-10),
-    // and in the task's row on Home, over the project the task is in.
+    // and on the task's card on Home, as a button that opens it at the right.
     const chip = app.page
       .locator('.subbar')
       .getByRole('button', { name: 'Read #12 here: Login allows unlimited attempts' });
     await expect(chip).toHaveText('#12');
     await app.goHome();
-    const row = app
-      .stage('Your turn')
-      .locator('.stage-row', { has: app.page.locator(`a[href="#/task/${taskId}/code"]`) });
-    await expect(row.first()).toContainText(`#12${shop.name}Login allows unlimited attempts`);
-    await expect(row.first().locator('.project-cell .issue-of')).toHaveText('#12');
+    const card = app
+      .stageRow('Your turn', 'Login allows unlimited attempts')
+      .filter({ has: app.page.locator(`a[href="#/task/${taskId}/code"]`) });
+    await expect(card).toContainText(shop.name);
+    await expect(card.getByRole('button', { name: 'Open issue #12 at the right' })).toHaveText('#12');
 
     // The same issue cannot be started twice. The screen offers no button; the core refuses as well.
     await expect(app.core.request('issues.start', { projectId, key: '#12', agentId: 'mock' })).rejects.toThrow(
@@ -112,12 +122,12 @@ test.describe('Issues', () => {
     await openIssues(app);
     const tabs = app.page.getByRole('group', { name: 'Which list to show' });
     // All of them at first: both projects are listed, one under the other.
-    await expect(tabs.getByRole('button', { name: 'All', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(tabs.getByRole('button', { name: /^All open/ })).toHaveAttribute('aria-pressed', 'true');
     await expect(sectionOf(app, shop).locator('.issue-row')).toHaveCount(2);
     await expect(sectionOf(app, notes).locator('.issue-row')).toHaveCount(1);
 
     // The tab of a project says how many issues it has, and leaves that project alone on show.
-    const ofNotes = tabs.getByRole('button', { name: new RegExp(`^${notes.name}\\s*1$`) });
+    const ofNotes = tabs.getByRole('button', { name: new RegExp(`^${notes.name} GitHub\\s*1$`) });
     await ofNotes.click();
     await expect(ofNotes).toHaveAttribute('aria-pressed', 'true');
     await expect(sectionOf(app, notes).locator('.issue-row')).toHaveText([/#4Notes lose their order/]);
@@ -128,7 +138,7 @@ test.describe('Issues', () => {
     await openIssues(app);
     await expect(ofNotes).toHaveAttribute('aria-pressed', 'true');
     await expect(sectionOf(app, shop)).toHaveCount(0);
-    await tabs.getByRole('button', { name: 'All', exact: true }).click();
+    await tabs.getByRole('button', { name: /^All open/ }).click();
     await expect(sectionOf(app, shop).locator('.issue-row')).toHaveCount(2);
   });
 
@@ -148,7 +158,7 @@ test.describe('Issues', () => {
     await openIssues(app);
     const section = sectionOf(app, shop);
     const rows = section.locator('.issue-row');
-    const keys = rows.locator('.issue-key');
+    const keys = rows.getByRole('button', { name: /^Open issue / });
     await expect(keys).toHaveText(['#12', '#13', '#7', '#20']);
     await expect(section).toContainText('· 4 open');
 
@@ -230,7 +240,7 @@ test.describe('Issues', () => {
     const row = sectionOf(app, shop).locator('.issue-row').filter({ hasText: '#12' });
 
     // Before the task starts, the request is found and the user is asked which way to go.
-    await row.getByRole('button', { name: 'Start in editor' }).click();
+    await row.getByRole('button', { name: 'Start', exact: true }).click();
     const ask = app.page.getByRole('dialog', { name: '#12 has work under way' });
     await expect(ask).toContainText('A request for it is open in this repository.');
     await expect(ask).toContainText('Allow six attempts');
@@ -243,7 +253,7 @@ test.describe('Issues', () => {
     await expect(row).toContainText('No task yet');
 
     // Asked to go on, the task works on the branch of the request, with what was pushed there.
-    await row.getByRole('button', { name: 'Start in editor' }).click();
+    await row.getByRole('button', { name: 'Start', exact: true }).click();
     await ask.getByRole('button', { name: 'Go on with PR #128' }).click();
     await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
     await app.turnEnds();
@@ -296,7 +306,7 @@ test.describe('Issues', () => {
     const row = sectionOf(app, shop).locator('.issue-row').filter({ hasText: '#12' });
 
     // The task is started on a branch of its own, though the issue has a request.
-    await row.getByRole('button', { name: 'Start in editor' }).click();
+    await row.getByRole('button', { name: 'Start', exact: true }).click();
     await app.page.getByRole('dialog').getByRole('button', { name: 'Start on a new branch' }).click();
     await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
     await app.turnEnds();
@@ -306,7 +316,7 @@ test.describe('Issues', () => {
 
     // In the list the row of the task has the issue's request, to read: nothing of the task's own to show yet.
     await app.page.getByRole('link', { name: 'Issues', exact: true }).click();
-    await row.getByRole('button', { name: 'PR #128' }).click();
+    await row.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
     const side = app.page.getByRole('complementary', { name: /^Details of request / });
     await expect(side.getByRole('heading', { level: 2 })).toHaveText('Allow six attempts');
     // A request no task is on has what it says and what was written under it; its changes are the host's to show.
@@ -315,7 +325,7 @@ test.describe('Issues', () => {
     await expect(side).toHaveCount(0);
 
     // In the task's Changes the same request is said, with the way to read it and the way to go over to it.
-    await row.getByRole('link', { name: 'Open in editor' }).click();
+    await row.getByRole('link', { name: 'Open task' }).click();
     await app.showView('Changes');
     await app.showChanges('Pushed');
     const other = app.request.getByRole('group', { name: 'PR #128 of the issue' });
@@ -349,7 +359,7 @@ test.describe('Issues', () => {
     await app.addProject(shop.dir);
     await openIssues(app);
     const row = sectionOf(app, shop).locator('.issue-row').filter({ hasText: '#13' });
-    await row.getByRole('button', { name: 'Start in editor' }).click();
+    await row.getByRole('button', { name: 'Start', exact: true }).click();
     await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
     await app.turnEnds();
     const task = await app.core.task(app.taskId());
@@ -372,7 +382,7 @@ test.describe('Issues', () => {
     await expect(app.request).toContainText('Number 128 · open');
     // The row now has the task's own request, and nothing to create.
     await app.page.getByRole('link', { name: 'Issues', exact: true }).click();
-    await expect(row.getByRole('button', { name: 'PR #128' })).toBeVisible();
+    await expect(row.getByRole('button', { name: 'Open pull request #128 at the right' })).toBeVisible();
     await expect(row.getByRole('link', { name: 'Create PR' })).toHaveCount(0);
   });
 
@@ -388,6 +398,8 @@ test.describe('Issues', () => {
     await expect(section).toContainText('Nothing to list.');
     // Linear says how to connect it where it is: a link that opens Linear's page of keys, and a box for the key.
     const linear = app.page.getByRole('region', { name: 'Linear' });
+    await expect(linear).toHaveCount(0);
+    await app.page.getByRole('button', { name: 'Show how to connect Linear' }).click();
     await expect(linear).toContainText('Connect Linear to see the issues assigned to you.');
     await expect(linear.getByRole('link', { name: 'Open Linear' })).toHaveAttribute(
       'href',
@@ -412,5 +424,133 @@ test.describe('Issues', () => {
     await section.getByRole('button', { name: 'Use the code host' }).click();
     await expect(section).toContainText('No tracker');
     await expect(section.getByRole('button', { name: 'Use a Linear team' })).toBeVisible();
+  });
+});
+
+test.describe('Issues as a list and as a board, with the issue and the request at the right', () => {
+  test.use({ freshCore: true });
+
+  const THREE = [...ISSUES, { number: 14, title: 'Password policy cannot be edited', labels: ['security'] }];
+
+  /** A project of three issues: #12 in work with pull request 128, #13 in work without one, #14 nobody's. */
+  async function threeIssues(app: App, project: (options: object) => Promise<Project>) {
+    const shop = await project({ remote: 'github', issues: THREE });
+    const projectId = await app.addProject(shop.dir);
+    const withRequest = await issueTask(app, projectId, '#12');
+    withPull(shop, withRequest, 128, pullTemplate({ checks: 'passed' }));
+    const inWork = await issueTask(app, projectId, '#13');
+    await openIssues(app);
+    return { shop, withRequest, inWork };
+  }
+
+  test('N-25 the list or the board: no task yet, in work, has a request; the choice is kept', async ({
+    app,
+    project,
+  }) => {
+    const { shop, withRequest } = await threeIssues(app, project);
+    const shownAs = app.page.getByRole('group', { name: 'Show the issues as' });
+    await expect(shownAs.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(sectionOf(app, shop).locator('.issue-row')).toHaveCount(3);
+    await expect(app.page.locator('.issues-sum')).toHaveText('All open · 3 issues · 2 have a task');
+
+    await shownAs.getByRole('button', { name: 'Board' }).click();
+    await expect(app.page.locator('.issues-col-title')).toHaveText(['No task yet 1', 'In work 1', 'Has a request 1']);
+    const free = app.stage('No task yet');
+    await expect(free).toContainText('Password policy cannot be edited');
+    await expect(free.getByRole('button', { name: 'Start', exact: true })).toBeEnabled();
+    await expect(app.stage('In work').getByRole('article', { name: 'Orders need pagination' })).toContainText(
+      'your turn',
+    );
+    const requested = app.stage('Has a request').getByRole('article', { name: 'Login allows unlimited attempts' });
+    await expect(requested.getByRole('button', { name: 'Open issue #12 at the right' })).toHaveText('Issue#12');
+    await expect(requested.getByRole('button', { name: 'Open pull request #128 at the right' })).toHaveText('PR #128');
+    await expect(requested.getByRole('link', { name: 'Open task' })).toHaveAttribute(
+      'href',
+      `#/task/${withRequest.id}/code`,
+    );
+
+    // Kept across a reload; the list is one press away.
+    await app.page.reload();
+    await expect(shownAs.getByRole('button', { name: 'Board' })).toHaveAttribute('aria-pressed', 'true');
+    await shownAs.getByRole('button', { name: 'List' }).click();
+    await expect(sectionOf(app, shop).locator('.issue-row')).toHaveCount(3);
+  });
+
+  test('N-26 an issue and its request open side by side, the issue first, and the sources fold to a rail meanwhile', async ({
+    app,
+    project,
+  }) => {
+    const { shop } = await threeIssues(app, project);
+    const rows = sectionOf(app, shop).locator('.issue-row');
+    const row = rows.filter({ hasText: '#12' });
+    const issuePanel = app.page.getByRole('complementary', { name: /^Details of issue / });
+    const requestPanel = app.page.getByRole('complementary', { name: /^Details of request / });
+    const sources = app.page.getByRole('complementary', { name: 'Sources and filters' });
+    const rail = app.page.getByRole('navigation', { name: 'Sources, folded' });
+    // Every row has the button of its issue; the one whose task has a request, a button for that too.
+    await expect(rows.getByRole('button', { name: /^Open issue / })).toHaveText(['#12', '#13', '#14']);
+    await expect(rows.getByRole('button', { name: /^Open pull request / })).toHaveText(['PR #128']);
+    await expect(sources).toBeVisible();
+
+    await row.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
+    await row.getByRole('button', { name: 'Open issue #12 at the right' }).click();
+    await expect(issuePanel.getByRole('heading', { level: 2 })).toHaveText('Login allows unlimited attempts');
+    await expect(requestPanel.getByRole('heading', { level: 2 })).toHaveText('TITLE');
+    expect((await issuePanel.boundingBox())!.x).toBeLessThan((await requestPanel.boundingBox())!.x);
+    await expect(row.getByRole('button', { name: 'Open issue #12 at the right' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    // The sources are a rail of their own meanwhile; "Unfold" brings them back.
+    await expect(sources).toHaveCount(0);
+    await expect(rail.getByRole('button', { name: /^All open/ })).toHaveAttribute('aria-pressed', 'true');
+    await app.page.getByRole('button', { name: 'Unfold', exact: true }).click();
+    await expect(sources).toBeVisible();
+
+    // Another issue takes the place of the open one; the same key again closes it.
+    await rows.filter({ hasText: '#14' }).getByRole('button', { name: 'Open issue #14 at the right' }).click();
+    await expect(issuePanel.getByRole('heading', { level: 2 })).toHaveText('Password policy cannot be edited');
+    await expect(row.getByRole('button', { name: 'Open issue #12 at the right' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    await rows.filter({ hasText: '#14' }).getByRole('button', { name: 'Open issue #14 at the right' }).click();
+    await expect(issuePanel).toHaveCount(0);
+    await expect(requestPanel).toBeVisible();
+    await app.page.keyboard.press('Escape');
+    await expect(requestPanel).toHaveCount(0);
+    await expect(sources).toBeVisible();
+
+    // On the board the cards have the same buttons, and the column of issues without a task folds while they are open.
+    await app.page.getByRole('group', { name: 'Show the issues as' }).getByRole('button', { name: 'Board' }).click();
+    const card = app.stage('Has a request').getByRole('article', { name: 'Login allows unlimited attempts' });
+    await card.getByRole('button', { name: 'Open issue #12 at the right' }).click();
+    await card.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
+    await expect(issuePanel).toBeVisible();
+    await expect(requestPanel).toBeVisible();
+    expect((await issuePanel.boundingBox())!.x).toBeLessThan((await requestPanel.boundingBox())!.x);
+    await app.page.getByRole('button', { name: 'Unfold No task yet: 1 issue' }).click();
+    await expect(app.stage('No task yet')).toContainText('Password policy cannot be edited');
+    await issuePanel.getByRole('button', { name: 'Close the issue' }).click();
+    await expect(issuePanel).toHaveCount(0);
+    await expect(requestPanel).toBeVisible();
+  });
+
+  test('N-27 "Has a request" leaves the issues whose task has a request', async ({ app, project }) => {
+    const { shop } = await threeIssues(app, project);
+    const rows = sectionOf(app, shop).locator('.issue-row');
+    const filter = app.page.getByRole('group', { name: 'Which issues to show' });
+    const requested = filter.getByRole('button', { name: /^Has a request/ });
+    await expect(requested).toHaveText(/Has a request\s*1$/);
+    await requested.click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText('Login allows unlimited attempts');
+    // One filter at a time: "Without a task" takes its place.
+    await filter.getByRole('button', { name: /^Without a task/ }).click();
+    await expect(requested).toHaveAttribute('aria-pressed', 'false');
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText('Password policy cannot be edited');
+    await filter.getByRole('button', { name: /^Without a task/ }).click();
+    await expect(rows).toHaveCount(3);
   });
 });

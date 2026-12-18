@@ -33,8 +33,9 @@ import { createSpeed, SpeedMarks, SpeedPanel, type SpeedFrame } from '../compone
 import { ScreenRequests } from '../components/ScreenRequests';
 import { core } from '../core/client';
 import { MAX_PICTURES } from '../core/pictures';
-import { readRequests, type PageRequest } from '../core/screen';
+import { isFailed, keepSame, readRequests, type PageRequest } from '../core/screen';
 import { seoBadge } from '../core/seo';
+import { speedBadge } from '../core/vitals';
 import {
   BEZEL,
   cornerRadius,
@@ -72,7 +73,7 @@ import {
   type ThemeReport,
 } from '../core/preview';
 import { addDrawing, parentAsked, pointedOf, setLive, setPicked, setShooter } from '../core/previewState';
-import { agentOf, runStart, runState, type RunState, type Task } from '../core/store';
+import { agentOf, isByHand, runStart, runState, type RunState, type Task } from '../core/store';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -169,10 +170,11 @@ const ReloadIcon = () => (
     <path d="M13 2.5v3h-3" />
   </svg>
 );
-const PickIcon = () => (
+/** An icon of the tools on the rail: drawn in lines, as wide as a word under it needs. */
+const Glyph = (props: { children: JSX.Element }) => (
   <svg
-    width="14"
-    height="14"
+    width="16"
+    height="16"
     viewBox="0 0 16 16"
     fill="none"
     stroke="currentColor"
@@ -181,13 +183,13 @@ const PickIcon = () => (
     stroke-linejoin="round"
     aria-hidden="true"
   >
-    <path d="M3 3l4.2 10 1.5-4.3L13 7.2 3 3z" />
+    {props.children}
   </svg>
 );
-const ShotIcon = () => (
+const Caret = () => (
   <svg
-    width="14"
-    height="14"
+    width="12"
+    height="12"
     viewBox="0 0 16 16"
     fill="none"
     stroke="currentColor"
@@ -196,25 +198,12 @@ const ShotIcon = () => (
     stroke-linejoin="round"
     aria-hidden="true"
   >
-    <rect x="2" y="4" width="12" height="9" rx="2" />
-    <circle cx="8" cy="8.5" r="2.2" />
+    <path d="M4 6l4 4 4-4" />
   </svg>
 );
-const DrawIcon = () => (
-  <svg
-    width="14"
-    height="14"
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.5"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M3 13l1-3.5L10.5 3l2.5 2.5L6.5 12 3 13z" />
-  </svg>
-);
+
+/** The panels the tools open under the frames, one at a time. */
+type Drawer = 'requests' | 'seo' | 'speed';
 
 /**
  * The Preview view of a task: the running app in several frames side by side,
@@ -355,6 +344,25 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     );
   };
   const [widthProblem, setWidthProblem] = createSignal<string | null>(null);
+  /** Whether the widths are open under their button, to be turned on and off, and added. */
+  const [widthsOpen, setWidthsOpen] = createSignal(false);
+  let widthsMenu: HTMLDivElement | undefined;
+  let widthsButton: HTMLButtonElement | undefined;
+  // A press anywhere else closes the widths. A press in a page is not heard here: the window gives
+  // its focus to the frame instead.
+  createEffect(() => {
+    if (!widthsOpen()) return;
+    const away = (event: PointerEvent) => {
+      if (!widthsMenu?.contains(event.target as Node)) setWidthsOpen(false);
+    };
+    const leave = () => setWidthsOpen(false);
+    document.addEventListener('pointerdown', away, true);
+    window.addEventListener('blur', leave);
+    onCleanup(() => {
+      document.removeEventListener('pointerdown', away, true);
+      window.removeEventListener('blur', leave);
+    });
+  });
   const [starting, setStarting] = createSignal<string | null>(null);
   /**
    * Whether there are numbers to look at: the project keeps a file of metrics, or the task touched a
@@ -576,31 +584,43 @@ export function PreviewView(props: { task: Task }): JSX.Element {
 
   // ----- what the page asks its services for -----
 
-  /** The width whose page is asked what it requested. `null` while nobody looks. */
-  const [asking, setAsking] = createSignal<number | null>(null);
+  /** Whether the list of what the page asked for is open under the frames. */
+  const [requestsOpen, setRequestsOpen] = createKept(`task:${taskId}:preview.requests`, false);
+  /**
+   * The width whose page is asked what it requested: the narrowest one on show that answers. The page
+   * notes its requests from the moment it loads, so it is asked whether the list is open or not: the
+   * button counts what failed before anyone looks.
+   */
+  const asking = createMemo(() =>
+    webOn() && pageUrl() ? (shown().find((one) => frames[String(one)]?.ready) ?? null) : null,
+  );
   const [requested, setRequested] = createSignal<{ list: PageRequest[]; full: boolean }>({
     list: [],
     full: false,
   });
-  let askAgain: ReturnType<typeof setInterval> | undefined;
-  const stopAsking = () => {
-    clearInterval(askAgain);
-    setAsking(null);
+  // Another frame is asked, or none: what the last one said is not of the page that is asked now.
+  createEffect(on(asking, () => setRequested({ list: [], full: false }), { defer: true }));
+  const askPage = () => {
+    const width = asking();
+    if (width !== null) post(width, { type: 'requests' });
   };
-  /** The page is asked now and again while the list is on show: a screen goes on asking as it is used. */
-  const startAsking = () => {
-    const width = shown().find((one) => frames[String(one)]?.ready) ?? shown()[0];
-    if (width === undefined) return;
-    setRequested({ list: [], full: false });
-    setAsking(width);
-    post(width, { type: 'requests' });
-    clearInterval(askAgain);
-    askAgain = setInterval(() => {
-      const now = asking();
-      if (now !== null) post(now, { type: 'requests' });
-    }, 700);
+  // Often while the list is open, now and then while it is closed: a screen goes on asking as it is used.
+  let askTicks = 0;
+  const askTimer = setInterval(() => {
+    askTicks += 1;
+    if (requestsOpen() || askTicks % 3 === 0) askPage();
+  }, 700);
+  onCleanup(() => clearInterval(askTimer));
+  // At once when the list opens, and when a page that can be asked loads.
+  createEffect(on([asking, requestsOpen, () => frames[String(asking())]?.loads], () => askPage()));
+  const failedCount = () => requested().list.filter(isFailed).length;
+  /** What the Requests button is called: how many the page sent, and how many of them failed. */
+  const requestsLabel = () => {
+    const sent = requested().list.length;
+    if (asking() === null || sent === 0) return 'Requests';
+    // The number shown comes first, as it stands after the word: what failed, else how many were sent.
+    return failedCount() > 0 ? `Requests, ${failedCount()} failed of ${sent}` : `Requests, ${sent} sent`;
   };
-  onCleanup(() => clearInterval(askAgain));
 
   // ----- what a search robot makes of the page -----
 
@@ -640,6 +660,35 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       : [];
   /** The page that is measured: the one the frame the SEO check reads is on. */
   const speed = createSpeed({ taskId, origin, path: () => seoFrame()?.path ?? null, frames: speedFrames });
+
+  // ----- the panels under the frames -----
+
+  /** The panel open under the frames. The tools on the rail open one each; another closes it. */
+  const drawer = (): Drawer | null =>
+    requestsOpen() ? 'requests' : seo.open() ? 'seo' : speed.open() ? 'speed' : null;
+  const showDrawer = (which: Drawer | null) => {
+    setRequestsOpen(which === 'requests');
+    seo.setOpen(which === 'seo');
+    speed.setOpen(which === 'speed');
+  };
+  const toggleDrawer = (which: Drawer) => showDrawer(drawer() === which ? null : which);
+  // Panels that were open side by side before there was one place for them: the first one stays.
+  showDrawer(drawer());
+  const seoLabel = () => {
+    const found = seo.result();
+    if (!found) return 'SEO';
+    const { count } = seoBadge(found);
+    return count > 0 ? `SEO, ${count} to fix` : 'SEO, nothing to fix';
+  };
+  const speedLabel = () => {
+    const badge = speedBadge(speed.result());
+    const said = !badge
+      ? 'Speed'
+      : badge.count > 0
+        ? `Speed, ${badge.count} of ${badge.of} ${badge.of === 1 ? 'number' : 'numbers'} not good`
+        : `Speed, ${badge.of === 1 ? 'the number' : `all ${badge.of} numbers`} good`;
+    return speed.going() ? `${said}, measuring` : said;
+  };
 
   const onMessage = (event: MessageEvent) => {
     const data = event.data as { source?: string; type?: string; [key: string]: unknown } | null;
@@ -690,7 +739,13 @@ export function PreviewView(props: { task: Task }): JSX.Element {
         break;
       case 'requests':
         // Only the frame that was asked is listened to: every width asks its services for the same.
-        if (width === asking()) setRequested({ list: readRequests(data.list), full: data.full === true });
+        if (width === asking()) {
+          const full = data.full === true;
+          setRequested((before) => {
+            const list = keepSame(before.list, readRequests(data.list));
+            return list === before.list && full === before.full ? before : { list, full };
+          });
+        }
         break;
       case 'problem':
         // Our script failed at something inside the page. Worth a line for whoever looks into it.
@@ -910,10 +965,12 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     return lastShot()?.text ?? shotWords(shown(), shotRoom(), MAX_PICTURES);
   };
 
+  /** How to use the tool that is taken up, said while it is. The rail names the tools otherwise. */
   const hint = () => {
-    if (tool() === 'pick') return 'Click anything in the page. The pick is marked on every width.';
-    if (tool() === 'draw') return 'Draw on the page of one width. The drawing goes along with your next message.';
-    return 'Pick an element or draw on the page to talk about it.';
+    if (tool() === 'pick') return 'Click anything in the page. The pick is marked on every width. Esc puts it down.';
+    if (tool() === 'draw')
+      return 'Draw on the page of one width. The drawing goes along with your next message. Esc puts it down.';
+    return null;
   };
 
   /** What stands in the place of the page when no app is running: how to start one. */
@@ -1082,6 +1139,22 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     );
   }
 
+  /** What the button of the widths says: the widths on show, the first few of them. */
+  const widthsWords = () => {
+    const list = shown();
+    if (list.length === 0) return 'No width';
+    return list.length <= 3 ? list.join(' · ') : `${list.slice(0, 2).join(' · ')} +${list.length - 2}`;
+  };
+  /** Whether the app answers at its address, as the frames found: a dot beside the address says so. */
+  const answers = (): 'up' | 'down' | null => {
+    if (!webOn() || !pageUrl()) return null;
+    const states = shown().map((width) => frames[String(width)]);
+    if (states.some((one) => one?.problem === 'unreachable')) return 'down';
+    return states.some((one) => one?.ready) ? 'up' : null;
+  };
+  const agentName = () => (isByHand(props.task) ? null : (agentOf(props.task)?.name ?? 'the agent'));
+  const canAsk = () => props.task.info.state === 'idle' || props.task.info.state === 'asleep';
+
   return (
     <section class="center preview" aria-label="Preview">
       <Deploys taskId={taskId} />
@@ -1173,110 +1246,20 @@ export function PreviewView(props: { task: Task }): JSX.Element {
             </For>
           </div>
         </Show>
-        <Show when={webOn() && loaded()}>
-          <div class="preview-widths" role="group" aria-label="Widths">
-            <span class="fine">Widths</span>
-            <For each={PRESET_WIDTHS}>
-              {(width) => (
-                <button
-                  type="button"
-                  class="preview-chip mono"
-                  aria-pressed={isShown(width)}
-                  title={`${deviceName(width)}, ${width} pixels wide`}
-                  onClick={() => toggleWidth(width)}
-                >
-                  {width}
-                </button>
-              )}
-            </For>
-            <For each={settings.custom}>
-              {(width) => (
-                <span class="preview-chip custom" classList={{ on: isShown(width) }}>
-                  <button
-                    type="button"
-                    class="mono"
-                    aria-pressed={isShown(width)}
-                    title={`Your width, ${width} pixels`}
-                    onClick={() => toggleWidth(width)}
-                  >
-                    {width}
-                  </button>
-                  <button type="button" aria-label={`Remove your width ${width}`} onClick={() => removeCustom(width)}>
-                    <Icon.Close />
-                  </button>
-                </span>
-              )}
-            </For>
-            <Show
-              when={adding()}
-              fallback={
-                <button
-                  type="button"
-                  class="preview-chip add"
-                  onClick={() => {
-                    setAdding(true);
-                    queueMicrotask(() => widthInput?.focus());
-                  }}
-                >
-                  <Icon.Plus />
-                  Add width
-                </button>
-              }
-            >
-              <form
-                class="preview-add"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  addWidth(widthInput?.value ?? '');
-                }}
-              >
-                <input
-                  ref={widthInput}
-                  class="mono"
-                  type="text"
-                  inputmode="numeric"
-                  aria-label="Your width in pixels"
-                  placeholder="414"
-                  onKeyDown={(event) => {
-                    if (event.key === 'Escape') {
-                      setAdding(false);
-                      setWidthProblem(null);
-                    }
-                  }}
-                />
-                <button type="submit" class="btn tiny">
-                  Add
-                </button>
-              </form>
-            </Show>
-          </div>
-          <div class="preview-all">
-            <span class="fine">Theme for all</span>
-            <div class="switcher" role="group" aria-label="Theme for all">
-              <button
-                type="button"
-                aria-pressed={settings.theme === 'light'}
-                onClick={() => update({ theme: 'light' })}
-              >
-                <Sun />
-                Light
-              </button>
-              <button type="button" aria-pressed={settings.theme === 'dark'} onClick={() => update({ theme: 'dark' })}>
-                <Moon />
-                Dark
-              </button>
-            </div>
-          </div>
-          <span class="grow" />
-          <Show when={pageUrl() && shown().length > 0}>
-            <span class="fine">{scaleLabel(layout().scale)}</span>
-          </Show>
-        </Show>
         <Show when={loaded() && !isData()}>
-          <Show when={!webOn()}>
-            <span class="grow" />
-          </Show>
+          <span class="grow" />
           <span class="preview-address">
+            <Show when={answers()}>
+              {(state) => (
+                <span
+                  class="preview-answers"
+                  data-state={state()}
+                  role="img"
+                  aria-label={state() === 'up' ? 'The app answers' : 'Nothing answers at this address'}
+                  title={state() === 'up' ? 'The app answers at this address' : 'Nothing answers at this address'}
+                />
+              )}
+            </Show>
             <input
               class="mono"
               type="text"
@@ -1312,117 +1295,143 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               <ReloadIcon />
             </button>
           </span>
+          <span class="grow" />
+          <Show when={webOn()}>
+            {/* The widths open under their button: each is a frame of its own, turned on and off there. */}
+            <div
+              class="preview-widths-menu"
+              ref={widthsMenu}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape' || !widthsOpen()) return;
+                setWidthsOpen(false);
+                widthsButton?.focus();
+              }}
+            >
+              <button
+                ref={widthsButton}
+                type="button"
+                class="btn small preview-widths-button"
+                aria-haspopup="true"
+                aria-expanded={widthsOpen()}
+                aria-label={`Widths ${widthsWords()}`}
+                title="The widths the page is shown at, each in a frame of its own"
+                onClick={() => setWidthsOpen(!widthsOpen())}
+              >
+                <span class="mono">{widthsWords()}</span>
+                <Caret />
+              </button>
+              <Show when={widthsOpen()}>
+                <div class="preview-widths-pop">
+                  <div class="preview-widths" role="group" aria-label="Widths">
+                    <For each={PRESET_WIDTHS}>
+                      {(width) => (
+                        <button
+                          type="button"
+                          class="preview-chip mono"
+                          aria-pressed={isShown(width)}
+                          title={`${deviceName(width)}, ${width} pixels wide`}
+                          onClick={() => toggleWidth(width)}
+                        >
+                          {width}
+                        </button>
+                      )}
+                    </For>
+                    <For each={settings.custom}>
+                      {(width) => (
+                        <span class="preview-chip custom" classList={{ on: isShown(width) }}>
+                          <button
+                            type="button"
+                            class="mono"
+                            aria-pressed={isShown(width)}
+                            title={`Your width, ${width} pixels`}
+                            onClick={() => toggleWidth(width)}
+                          >
+                            {width}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Remove your width ${width}`}
+                            onClick={() => removeCustom(width)}
+                          >
+                            <Icon.Close />
+                          </button>
+                        </span>
+                      )}
+                    </For>
+                    <Show
+                      when={adding()}
+                      fallback={
+                        <button
+                          type="button"
+                          class="preview-chip add"
+                          onClick={() => {
+                            setAdding(true);
+                            queueMicrotask(() => widthInput?.focus());
+                          }}
+                        >
+                          <Icon.Plus />
+                          Add width
+                        </button>
+                      }
+                    >
+                      <form
+                        class="preview-add"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          addWidth(widthInput?.value ?? '');
+                        }}
+                      >
+                        <input
+                          ref={widthInput}
+                          class="mono"
+                          type="text"
+                          inputmode="numeric"
+                          aria-label="Your width in pixels"
+                          placeholder="414"
+                          onKeyDown={(event) => {
+                            if (event.key === 'Escape') {
+                              // Only the width being typed is let go: the widths stay open.
+                              event.stopPropagation();
+                              setAdding(false);
+                              setWidthProblem(null);
+                            }
+                          }}
+                        />
+                        <button type="submit" class="btn tiny">
+                          Add
+                        </button>
+                      </form>
+                    </Show>
+                  </div>
+                  <p class="fine">
+                    Each width is a frame of its own, side by side. A dashed one is yours, and goes with its cross.
+                  </p>
+                </div>
+              </Show>
+            </div>
+            <div class="switcher preview-theme-all" role="group" aria-label="Theme for all">
+              <button
+                type="button"
+                aria-pressed={settings.theme === 'light'}
+                aria-label="Light"
+                title="Light, in every frame that does not have its own theme"
+                onClick={() => update({ theme: 'light' })}
+              >
+                <Sun />
+              </button>
+              <button
+                type="button"
+                aria-pressed={settings.theme === 'dark'}
+                aria-label="Dark"
+                title="Dark, in every frame that does not have its own theme"
+                onClick={() => update({ theme: 'dark' })}
+              >
+                <Moon />
+              </button>
+            </div>
+          </Show>
         </Show>
       </div>
-      <Show when={webOn() && loaded()}>
-        <div class="preview-bar tools">
-          <div class="switcher" role="group" aria-label="Tools">
-            <button
-              type="button"
-              aria-pressed={tool() === 'pick'}
-              disabled={!pageUrl()}
-              onClick={() => setTool(tool() === 'pick' ? 'none' : 'pick')}
-            >
-              <PickIcon />
-              Pick an element
-            </button>
-            <button
-              type="button"
-              aria-pressed={tool() === 'draw'}
-              disabled={!pageUrl()}
-              onClick={() => setTool(tool() === 'draw' ? 'none' : 'draw')}
-            >
-              <DrawIcon />
-              Draw on the page
-            </button>
-            <button
-              type="button"
-              aria-pressed={asking() !== null}
-              disabled={!pageUrl()}
-              title="What the page asks its services for: every request it makes, on one line of time"
-              onClick={() => (asking() === null ? startAsking() : stopAsking())}
-            >
-              Requests
-              <Show when={asking() !== null && requested().list.length > 0}>
-                <span class="count">{requested().list.length}</span>
-              </Show>
-            </button>
-            <button
-              type="button"
-              aria-pressed={seo.open()}
-              disabled={!pageUrl()}
-              title="What a search robot finds wrong with the page on show, and what it does not get of it without JavaScript"
-              onClick={() => seo.setOpen(!seo.open())}
-            >
-              SEO
-              {/* Always there and always as wide, so the frames below do not move when the page has been checked. */}
-              <span
-                class="count seo-count"
-                classList={{ bad: seoBadge(seo.result()).bad, none: seoBadge(seo.result()).count === 0 }}
-              >
-                {seo.result() ? seoBadge(seo.result()).count : '–'}
-              </span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={speed.open()}
-              aria-busy={speed.going() !== null}
-              disabled={!pageUrl()}
-              title="How fast the page on show loads in a real browser: when its largest thing is drawn, what moves, how long scripts hold it up"
-              onClick={() => speed.setOpen(!speed.open())}
-            >
-              Speed
-            </button>
-            <button
-              type="button"
-              disabled={
-                !pageUrl() || shotRefused() !== null || shooting() || shotPlan(shown(), shotRoom()).take.length === 0
-              }
-              aria-busy={shooting()}
-              title={shotRefused() ?? shotWords(shown(), shotRoom(), MAX_PICTURES)}
-              onClick={() => void shoot()}
-            >
-              <ShotIcon />
-              {shooting() ? 'Taking a screenshot' : 'Screenshot'}
-            </button>
-          </div>
-          <span class="fine grow">{hint()}</span>
-          <span
-            class="fine preview-shot-line"
-            classList={{ failed: lastShot()?.failed === true && !shooting() && !shotRefused() }}
-            role="status"
-            aria-label="About the screenshot"
-          >
-            {shotLine()}
-          </span>
-        </div>
-      </Show>
-      <Show when={webOn() && loaded() && asking() !== null}>
-        <ScreenRequests
-          taskId={taskId}
-          list={requested().list}
-          full={requested().full}
-          relay={origin()}
-          app={address()}
-          page={frames[String(asking())]?.path ?? '/'}
-          onAnew={() => {
-            const width = asking();
-            if (width === null) return;
-            setRequested({ list: [], full: false });
-            reload(width, false);
-          }}
-        />
-      </Show>
-      <Show when={webOn() && loaded() && pageUrl() && seo.open()}>
-        <SeoPanel seo={seo} taskId={taskId} cwd={props.task.info.cwd} origin={origin()} />
-      </Show>
-      <Show when={webOn() && loaded() && pageUrl() && speed.open()}>
-        <SpeedPanel speed={speed} taskId={taskId} cwd={props.task.info.cwd} />
-      </Show>
-      <Show when={webOn() && pageUrl()}>
-        {/* The same page of the base, while there is a base to set this one against. Nobody sees it. */}
-        <seo.BaseFrame />
-      </Show>
       <Show when={!isData() && (widthProblem() ?? problem())}>
         <p class="banner danger flush" role="alert">
           <span class="grow">{widthProblem() ?? problem()}</span>
@@ -1457,65 +1466,251 @@ export function PreviewView(props: { task: Task }): JSX.Element {
         {(about) => <NotThere taskId={taskId} about={about()} onThere={nowThere[about().kind]} />}
       </Show>
 
-      <div class="preview-stage" hidden={isData()}>
-        <Show when={loaded()} fallback={<p class="bottom-note">Reading the preview of this task</p>}>
-          <Show when={!isData()}>
-            {/* What is on show stands side by side: the page first, then each device in a column of its own. */}
-            <div class="preview-panes">
-              <Show when={webOn()}>
-                <div class="preview-pane web" ref={watchStage}>
-                  <Switch>
-                    <Match when={!address()}>
-                      <NothingRuns />
-                    </Match>
-                    <Match when={!pageUrl()}>
-                      <Show when={!problem()}>
-                        <p class="bottom-note">Opening the preview</p>
-                      </Show>
-                    </Match>
-                    <Match when={shown().length === 0}>
-                      <div class="center-note">
-                        <h2>No width is chosen</h2>
-                        <p>Pick a width above to see the page.</p>
-                      </div>
-                    </Match>
-                    <Match when={true}>
-                      <div class="preview-frames">
-                        <For each={shown()}>{(width) => <Frame width={width} />}</For>
-                      </div>
-                    </Match>
-                  </Switch>
-                </div>
+      <Show when={webOn() && pageUrl()}>
+        {/* The same page of the base, while there is a base to set this one against. Nobody sees it. */}
+        <seo.BaseFrame />
+      </Show>
+      <div class="preview-app" hidden={isData()}>
+        <Show when={webOn() && loaded()}>
+          {/* The tools of the page, down the left: each says what it knows in a number. */}
+          <div class="preview-rail" role="group" aria-label="Tools">
+            <button
+              type="button"
+              class="rail-tool"
+              aria-pressed={tool() === 'pick'}
+              aria-label="Pick an element"
+              title="Pick an element of the page to talk about it"
+              disabled={!pageUrl()}
+              onClick={() => setTool(tool() === 'pick' ? 'none' : 'pick')}
+            >
+              <Glyph>
+                <path d="M3.5 2.5l8.5 4.2-3.8 1.3-1.3 3.8z" />
+              </Glyph>
+              Pick
+            </button>
+            <button
+              type="button"
+              class="rail-tool"
+              aria-pressed={tool() === 'draw'}
+              aria-label="Draw on the page"
+              title="Draw on the page of one width: the drawing goes along with your next message"
+              disabled={!pageUrl()}
+              onClick={() => setTool(tool() === 'draw' ? 'none' : 'draw')}
+            >
+              <Glyph>
+                <path d="M10.5 2.5l3 3L6 13H3v-3z" />
+              </Glyph>
+              Draw
+            </button>
+            <span class="rail-gap" aria-hidden="true" />
+            <button
+              type="button"
+              class="rail-tool"
+              aria-pressed={drawer() === 'requests'}
+              aria-label={requestsLabel()}
+              title="What the page asks its services for: every request it makes, on one line of time"
+              disabled={!pageUrl()}
+              onClick={() => toggleDrawer('requests')}
+            >
+              <Glyph>
+                <path d="M5 13V3M2.5 5.5L5 3l2.5 2.5M11 3v10M8.5 10.5L11 13l2.5-2.5" />
+              </Glyph>
+              Requests{' '}
+              <Show when={asking() !== null && requested().list.length > 0}>
+                <span class="rail-count" classList={{ bad: failedCount() > 0 }} aria-hidden="true">
+                  {failedCount() > 0 ? failedCount() : requested().list.length}
+                </span>
               </Show>
-              <For each={devicesOn()}>
-                {(device) => (
-                  <div
-                    class="preview-pane"
-                    role="group"
-                    aria-label={device === 'ios' ? 'iOS simulator' : 'Android emulator'}
-                  >
-                    <DeviceView
-                      taskId={taskId}
-                      kind={device}
-                      address={address()}
-                      reloads={deviceReloads()}
-                      shows={deviceShows()[device]}
-                      onShows={(shows) => setDeviceShows({ ...deviceShows(), [device]: shows })}
-                    >
-                      {/* How to start the app is said once, by the page beside; alone, a device says it itself. */}
-                      <Show when={webOn()} fallback={<NothingRuns />}>
-                        <div class="center-note">
-                          <h2>{device === 'ios' ? 'iOS simulator' : 'Android emulator'}</h2>
-                          <p>Nothing is running yet. It opens the app here once one runs.</p>
-                        </div>
-                      </Show>
-                    </DeviceView>
-                  </div>
-                )}
-              </For>
+            </button>
+            {/* The number of SEO is always there, hidden at none: it is read the same way whether shown or not. */}
+            <button
+              type="button"
+              class="rail-tool"
+              aria-pressed={drawer() === 'seo'}
+              aria-label={seoLabel()}
+              title="What a search robot finds wrong with the page on show, and what it does not get of it without JavaScript"
+              disabled={!pageUrl()}
+              onClick={() => toggleDrawer('seo')}
+            >
+              <Glyph>
+                <circle cx="7" cy="7" r="4.5" />
+                <path d="M10.5 10.5L14 14" />
+              </Glyph>
+              SEO{' '}
+              <span
+                class="rail-count count"
+                classList={{
+                  warn: !seoBadge(seo.result()).bad,
+                  bad: seoBadge(seo.result()).bad,
+                  none: seoBadge(seo.result()).count === 0,
+                }}
+                aria-hidden="true"
+              >
+                {seo.result() ? seoBadge(seo.result()).count : '–'}
+              </span>
+            </button>
+            <button
+              type="button"
+              class="rail-tool"
+              aria-pressed={drawer() === 'speed'}
+              aria-busy={speed.going() !== null}
+              aria-label={speedLabel()}
+              title="How fast the page on show loads in a real browser: when its largest thing is drawn, what moves, how long scripts hold it up"
+              disabled={!pageUrl()}
+              onClick={() => toggleDrawer('speed')}
+            >
+              <Glyph>
+                <path d="M2.5 11.5a5.5 5.5 0 1 1 11 0" />
+                <path d="M8 11.5l2.5-3" />
+              </Glyph>
+              Speed{' '}
+              <Show when={speed.going()}>
+                <span class="rail-busy" aria-hidden="true" />
+              </Show>
+              <Show when={!speed.going() && (speedBadge(speed.result())?.count ?? 0) > 0}>
+                <span
+                  class="rail-count"
+                  classList={{ warn: !speedBadge(speed.result())!.poor, bad: speedBadge(speed.result())!.poor }}
+                  aria-hidden="true"
+                >
+                  {speedBadge(speed.result())!.count}
+                </span>
+              </Show>
+            </button>
+            <span class="rail-gap" aria-hidden="true" />
+            <button
+              type="button"
+              class="rail-tool"
+              disabled={
+                !pageUrl() || shotRefused() !== null || shooting() || shotPlan(shown(), shotRoom()).take.length === 0
+              }
+              aria-busy={shooting()}
+              title={shotRefused() ?? shotWords(shown(), shotRoom(), MAX_PICTURES)}
+              onClick={() => void shoot()}
+            >
+              <Glyph>
+                <rect x="2" y="4.5" width="12" height="9" rx="1.5" />
+                <circle cx="8" cy="9" r="2.3" />
+                <path d="M5.5 4.5l1-2h3l1 2" />
+              </Glyph>
+              Screenshot
+            </button>
+          </div>
+        </Show>
+        <div class="preview-main">
+          <Show when={webOn() && loaded()}>
+            <div class="preview-tool-line">
+              <Show when={hint()}>{(said) => <span class="fine on">{said()}</span>}</Show>
+              <span
+                class="fine preview-shot-line"
+                classList={{ failed: lastShot()?.failed === true && !shooting() && !shotRefused() }}
+                role="status"
+                aria-label="About the screenshot"
+              >
+                {shotLine()}
+              </span>
             </div>
           </Show>
-        </Show>
+          <div class="preview-stage">
+            <Show when={loaded()} fallback={<p class="bottom-note">Reading the preview of this task</p>}>
+              <Show when={!isData()}>
+                {/* What is on show stands side by side: the page first, then each device in a column of its own. */}
+                <div class="preview-panes">
+                  <Show when={webOn()}>
+                    <div class="preview-pane web" ref={watchStage}>
+                      <Switch>
+                        <Match when={!address()}>
+                          <NothingRuns />
+                        </Match>
+                        <Match when={!pageUrl()}>
+                          <Show when={!problem()}>
+                            <p class="bottom-note">Opening the preview</p>
+                          </Show>
+                        </Match>
+                        <Match when={shown().length === 0}>
+                          <div class="center-note">
+                            <h2>No width is chosen</h2>
+                            <p>Pick a width above to see the page.</p>
+                          </div>
+                        </Match>
+                        <Match when={true}>
+                          <div class="preview-frames">
+                            <For each={shown()}>{(width) => <Frame width={width} />}</For>
+                          </div>
+                        </Match>
+                      </Switch>
+                    </div>
+                  </Show>
+                  <For each={devicesOn()}>
+                    {(device) => (
+                      <div
+                        class="preview-pane"
+                        role="group"
+                        aria-label={device === 'ios' ? 'iOS simulator' : 'Android emulator'}
+                      >
+                        <DeviceView
+                          taskId={taskId}
+                          kind={device}
+                          address={address()}
+                          reloads={deviceReloads()}
+                          shows={deviceShows()[device]}
+                          onShows={(shows) => setDeviceShows({ ...deviceShows(), [device]: shows })}
+                        >
+                          {/* How to start the app is said once, by the page beside; alone, a device says it itself. */}
+                          <Show when={webOn()} fallback={<NothingRuns />}>
+                            <div class="center-note">
+                              <h2>{device === 'ios' ? 'iOS simulator' : 'Android emulator'}</h2>
+                              <p>Nothing is running yet. It opens the app here once one runs.</p>
+                            </div>
+                          </Show>
+                        </DeviceView>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </Show>
+          </div>
+          <Show when={webOn() && loaded() && pageUrl() && drawer()}>
+            <div class="preview-drawer">
+              {/* One cross for the panel on show, in the corner of its head: the panels keep their own heads. */}
+              <button
+                type="button"
+                class="icon-button preview-drawer-close"
+                aria-label={`Close ${drawer() === 'requests' ? 'requests' : drawer() === 'seo' ? 'SEO' : 'Speed'}`}
+                onClick={() => showDrawer(null)}
+              >
+                <Icon.Close />
+              </button>
+              <Switch>
+                <Match when={drawer() === 'requests'}>
+                  <ScreenRequests
+                    taskId={taskId}
+                    list={requested().list}
+                    full={requested().full}
+                    relay={origin()}
+                    app={address()}
+                    page={asking() === null ? '/' : (frames[String(asking())]?.path ?? '/')}
+                    agentName={agentName()}
+                    canAsk={canAsk()}
+                    onAnew={() => {
+                      const width = asking();
+                      if (width === null) return;
+                      setRequested({ list: [], full: false });
+                      reload(width, false);
+                    }}
+                  />
+                </Match>
+                <Match when={drawer() === 'seo'}>
+                  <SeoPanel seo={seo} taskId={taskId} cwd={props.task.info.cwd} origin={origin()} />
+                </Match>
+                <Match when={drawer() === 'speed'}>
+                  <SpeedPanel speed={speed} taskId={taskId} cwd={props.task.info.cwd} />
+                </Match>
+              </Switch>
+            </div>
+          </Show>
+        </div>
       </div>
       <Show when={webOn() && pageUrl() && shown().length > 0}>
         <div class="statusline">
@@ -1529,6 +1724,8 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               : 'Reloads when the code changes.'}
           </span>
           <Show when={reloadedAt()}>{(at) => <span>Reloaded at {clock(at())} after a change.</span>}</Show>
+          <span class="grow" />
+          <span>{scaleLabel(layout().scale)}</span>
         </div>
       </Show>
     </section>

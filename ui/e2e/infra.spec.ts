@@ -57,7 +57,7 @@ async function openInfra(app: App, shop: Project, change: (folder: string) => vo
 }
 
 test.describe('The infrastructure a task changes', () => {
-  test('IN-01 IN-02 IN-03 the changes to a Terraform file, a manifest and a Dockerfile are read tool by tool, the dangerous ones are marked, and they go to the agent', async ({
+  test('IN-01 IN-02 IN-03 IN-12 the changes to a Terraform file, a manifest and a Dockerfile are read tool by tool, the dangerous ones are marked, and they go to the agent', async ({
     app,
     project,
   }) => {
@@ -83,13 +83,18 @@ test.describe('The infrastructure a task changes', () => {
     });
 
     const changes = view.getByRole('region', { name: 'What this task changes in the infrastructure' });
-    await expect(changes.getByRole('heading', { level: 2 })).toHaveText(/^Infrastructure\s*3 changed$/);
+    await expect(changes.getByRole('heading', { level: 2 })).toHaveText('3 files changed · 3 to look at twice');
     await expect(changes).toContainText(
       'The project has Terraform, 1 file · Kubernetes, 1 file · Helm, 2 files · Dockerfiles, 1 file · Compose, 1 file.',
     );
-    await expect(changes.locator('.db-head .tag')).toHaveText('3 to look at twice');
-    // Grouped by tool, in the same order every time.
-    await expect(changes.getByRole('heading', { level: 3 })).toHaveText(['Terraform', 'Kubernetes', 'Dockerfiles']);
+    // Grouped by tool, in the same order every time. Helm is there for its check alone.
+    await expect(changes.getByRole('heading', { level: 3 })).toHaveText([
+      'Terraform',
+      'Kubernetes',
+      'Helm',
+      'Dockerfiles',
+    ]);
+    await expect(changes.getByRole('region', { name: 'Helm' })).toContainText('This task touched none of its files.');
 
     const terraform = changes.getByRole('region', { name: 'Terraform' });
     await expect(terraform.locator('.db-file')).toHaveText(/^infra\/main\.tf\s*changed$/);
@@ -99,6 +104,11 @@ test.describe('The infrastructure a task changes', () => {
       /^Adds resource aws_sqs_queue\.mail$/,
     ]);
     await expect(terraform.locator('.db-steps > li.danger')).toHaveCount(2);
+    // Each change is marked by what it does; what deserves a second look most of all.
+    const marks = terraform.locator('.db-steps > li').getByRole('img');
+    await expect(marks.nth(0)).toHaveAccessibleName('Look twice');
+    await expect(marks.nth(1)).toHaveAccessibleName('Look twice');
+    await expect(marks.nth(2)).toHaveAccessibleName('Added');
 
     const kubernetes = changes.getByRole('region', { name: 'Kubernetes' });
     await expect(kubernetes.locator('.db-steps > li')).toHaveText([
@@ -140,13 +150,14 @@ test.describe('The infrastructure a task changes', () => {
     await expect(changes.getByRole('heading', { level: 3 })).toHaveText([
       'Terraform',
       'Kubernetes',
+      'Helm',
       'Dockerfiles',
       'Compose',
     ]);
-    await expect(changes.locator('.db-head .tag')).toHaveText(/ to look at twice$/);
+    await expect(changes.getByRole('heading', { level: 2 })).toHaveText(/^4 files changed · \d+ to look at twice$/);
   });
 
-  test('IN-10 all the infrastructure of the project is listed as it stands, next to what the task changes in it', async ({
+  test('IN-10 IN-12 all the infrastructure of the project is listed as it stands, next to what the task changes in it', async ({
     app,
     project,
   }) => {
@@ -159,7 +170,7 @@ test.describe('The infrastructure a task changes', () => {
     await expect(scope.getByRole('button')).toHaveText(['Changed 0', 'All 6']);
     await expect(scope.getByRole('button', { name: /^All/ })).toHaveAttribute('aria-pressed', 'true');
     const all = view.getByRole('region', { name: 'The infrastructure of this project' });
-    await expect(all.getByRole('heading', { level: 2 })).toHaveText(/^Infrastructure\s*6 files$/);
+    await expect(all.getByRole('heading', { level: 2 })).toHaveText('6 files of infrastructure');
     await expect(all).toContainText('Every file is read as it stands in the folder of the task');
     await expect(all.getByRole('heading', { level: 3 })).toHaveText([
       'Terraform',
@@ -189,15 +200,17 @@ test.describe('The infrastructure a task changes', () => {
       /^image\s*base node:18-alpine$/,
       /^ports\s*exposes 3000$/,
     ]);
-    await expect(all.locator('.db-head .tag')).toHaveCount(0);
+    await expect(all.getByRole('heading', { level: 2 })).not.toContainText('look at twice');
 
-    // Only what the task changed, as asked: nothing yet.
+    // Only what the task changed, as asked: nothing yet. The tools with checks are still there for them.
     await scope.getByRole('button', { name: /^Changed/ }).click();
     const changes = view.getByRole('region', { name: 'What this task changes in the infrastructure' });
     await expect(changes.getByRole('heading', { level: 2 })).toHaveText(
-      /^Infrastructure\s*This task has touched none of it$/,
+      'This task has touched none of the infrastructure',
     );
-    await expect(changes.getByRole('heading', { level: 3 })).toHaveCount(0);
+    await expect(changes.getByRole('heading', { level: 3 })).toHaveText(['Terraform', 'Helm']);
+    await expect(changes.locator('.infra-file')).toHaveCount(0);
+    await expect(changes).toContainText('6 not touched: All shows them.');
     await expect(all).toHaveCount(0);
 
     // The task moves the image to another base and has it run as root. Looked at again, the view
@@ -206,7 +219,7 @@ test.describe('The infrastructure a task changes', () => {
     await app.showView('Code');
     await app.showView('Preview');
     await expect(scope.getByRole('button')).toHaveText(['Changed 1', 'All 6']);
-    await expect(changes.getByRole('heading', { level: 3 })).toHaveText(['Dockerfiles']);
+    await expect(changes.getByRole('heading', { level: 3 })).toHaveText(['Terraform', 'Helm', 'Dockerfiles']);
     await expect(changes.locator('.db-steps > li')).toHaveText([/^image\s*base node:20-alpine, was node:18-alpine$/]);
 
     // All of it again: the file the task touched says so, and is read as it stands now.
@@ -217,7 +230,7 @@ test.describe('The infrastructure a task changes', () => {
       /^ports\s*exposes 3000$/,
       /^Runs as root\s*Whatever gets hold of the process is root in the container\.$/,
     ]);
-    await expect(all.locator('.db-head .tag')).toHaveText('1 to look at twice');
+    await expect(all.getByRole('heading', { level: 2 })).toHaveText('6 files of infrastructure · 1 to look at twice');
     await expect(all.getByRole('region', { name: 'Terraform' }).locator('.db-file .tag')).toHaveCount(0);
 
     // It goes to the agent as what the project has, not as what the task did.
@@ -233,7 +246,7 @@ test.describe('The infrastructure a task changes', () => {
     expect(app.core.calls('helm').length).toBe(before.helm);
   });
 
-  test('IN-04 a check runs only when it is pressed, with a stand-in for the tool, and its output goes to the agent', async ({
+  test('IN-04 IN-11 a check runs only when it is pressed, with a stand-in for the tool, and its output goes to the agent', async ({
     app,
     project,
   }) => {
@@ -244,13 +257,15 @@ test.describe('The infrastructure a task changes', () => {
       writeIn(folder, 'deploy/shop/values.yaml', "image:\n  tag: '1.5'\n");
       writeIn(folder, 'infra/broken.tf', 'resorce "x" "y" {}\n');
     });
-    const checks = view.getByRole('region', { name: 'Checks of the infrastructure' });
-    await expect(checks).toContainText('nothing is ever applied');
-    // The folders the task touched come first.
-    await expect(checks.locator('.infra-check > .db-file')).toHaveText([
-      /^terraform validate\s*in infra\s*changed by this task\s*Run$/,
-      /^terraform plan\s*in infra\s*changed by this task\s*Run$/,
-      /^helm template\s*in deploy\/shop\s*changed by this task\s*Run$/,
+    // The checks of a tool stand with it.
+    const checks = view;
+    await expect(checks).toContainText('nothing here is ever applied');
+    await expect(view.getByRole('list', { name: 'Checks of Terraform' }).locator('.infra-check-row')).toHaveText([
+      /^terraform validate\s*in infra\s*changed by this task\s*Not run yet\s*Run$/,
+      /^terraform plan\s*in infra\s*changed by this task\s*Not run yet\s*Run$/,
+    ]);
+    await expect(view.getByRole('list', { name: 'Checks of Helm' }).locator('.infra-check-row')).toHaveText([
+      /^helm template\s*in deploy\/shop\s*changed by this task\s*Not run yet\s*Run$/,
     ]);
     await expect(checks).toContainText('This folder was never set up: run terraform init in it first.');
     expect(app.core.calls('terraform').length).toBe(before.terraform);
@@ -287,6 +302,13 @@ test.describe('The infrastructure a task changes', () => {
     await expect(planned.getByLabel('What terraform plan in infra printed')).toContainText(
       'Plan: 1 to add, 1 to change, 1 to destroy.',
     );
+    // What the plan found is said on its row, and its output folds away.
+    const planRow = view.locator('.infra-check-row').filter({ hasText: 'terraform plan' });
+    await expect(planRow).toContainText(/1 to add · 1 to change · 1 to destroy\s*just now\s*Run again\s*Hide output$/);
+    await planRow.getByRole('button', { name: 'Output of terraform plan in infra' }).click();
+    await expect(planned).toHaveCount(0);
+    await planRow.getByRole('button', { name: 'Output of terraform plan in infra' }).click();
+    await expect(planned.locator('.tag')).toHaveText('Ended well');
     expect(app.core.calls('terraform').slice(before.terraform)).toEqual([
       'validate -no-color',
       'plan -lock=false -refresh=false -input=false -no-color',
@@ -304,7 +326,7 @@ test.describe('The infrastructure a task changes', () => {
     withInfra(shop);
     // The stand-in takes its time over a plan in a folder that holds slow.tf.
     const { view } = await openInfra(app, shop, (folder) => writeIn(folder, 'infra/slow.tf', '# slow\n'));
-    const checks = view.getByRole('region', { name: 'Checks of the infrastructure' });
+    const checks = view.getByRole('list', { name: 'Checks of Terraform' });
     await checks.getByRole('button', { name: 'Run terraform plan in infra' }).click();
     const planned = checks.getByRole('region', { name: 'The run of terraform plan in infra' });
     await expect(planned.locator('.tag')).toHaveText('Running');
@@ -312,12 +334,12 @@ test.describe('The infrastructure a task changes', () => {
       timeout: 30_000,
     });
     await checks.getByRole('button', { name: 'Stop terraform plan in infra' }).click();
-    await expect(checks.getByRole('button', { name: 'Run terraform plan in infra' })).toBeEnabled();
+    await expect(checks.getByRole('button', { name: 'Run again terraform plan in infra' })).toBeEnabled();
     await expect(planned.locator('.tag')).toHaveText('Stopped');
     await expect(planned.getByLabel('What terraform plan in infra printed')).toContainText('Plan: 1 to add');
   });
 
-  test('IN-06 Infra is offered only for a project that has infrastructure files, and is there once it has one', async ({
+  test('IN-06 IN-12 Infra is offered only for a project that has infrastructure files, and is there once it has one', async ({
     app,
     project,
   }) => {
@@ -341,13 +363,14 @@ test.describe('The infrastructure a task changes', () => {
     await expect(infra).toBeVisible();
     await infra.click();
     const changes = app.page.getByRole('region', { name: 'What this task changes in the infrastructure' });
-    await expect(changes.getByRole('heading', { level: 2 })).toHaveText(/^Infrastructure\s*1 new$/);
+    await expect(changes.getByRole('heading', { level: 2 })).toHaveText('1 new file');
     await expect(changes.locator('.db-file')).toHaveText(/^Dockerfile\s*new$/);
     await expect(changes.locator('.db-steps > li')).toHaveText([
       /^image\s*base python:3\.12-slim$/,
       /^ports\s*exposes 8000$/,
     ]);
     // No Terraform and no chart: there is nothing to check by hand.
-    await expect(app.page.getByRole('region', { name: 'Checks of the infrastructure' })).toHaveCount(0);
+    await expect(app.page.getByRole('list', { name: /^Checks of/ })).toHaveCount(0);
+    await expect(changes).toContainText('No Terraform, Kubernetes, Helm, Compose or CI files in this project.');
   });
 });

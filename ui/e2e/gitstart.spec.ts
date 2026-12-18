@@ -119,7 +119,7 @@ test.describe('Starting git and connecting a remote', () => {
     expect(committed).not.toContain('.env');
     // What that commit brought is shown, though the branch left no other.
     await app.showChanges('Committed');
-    await expect(app.git).toContainText('What they change');
+    await expect(app.git).toContainText('What it changes');
     await expect(app.git.locator('.git-tab:not([hidden])')).toContainText('README.md');
     await expect(app.git).not.toContainText('is not known');
 
@@ -197,7 +197,7 @@ test.describe('Starting git and connecting a remote', () => {
     await expect(app.git.getByText('this project has no remote')).toBeVisible();
     await app.commit('Start');
     await app.showChanges('Committed');
-    await expect(app.git).toContainText('There is no remote to push them to.');
+    await expect(app.git).toContainText('There is no remote to push it to.');
     // The dead end is a way on now.
     await app.git.getByRole('button', { name: 'Connect a remote repository' }).last().click();
     const address = page.getByRole('textbox', { name: 'Address of the repository' });
@@ -233,7 +233,7 @@ test.describe('Starting git and connecting a remote', () => {
     await expect(page.getByRole('complementary', { name: /^What was done in this task/ })).toContainText(
       'connected the remote',
     );
-    await expect(app.git).toContainText('1 not pushed');
+    await expect(app.git).toContainText('1 commit waits for a push');
 
     // The first push of the new branch goes through the button that was always there.
     await app.git.getByRole('button', { name: 'Push', exact: true }).click();

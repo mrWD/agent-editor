@@ -31,6 +31,8 @@ pub struct Example {
     pub danger: Option<&'static str>,
     /// Whether the task wrote or changed it.
     pub new: bool,
+    /// The line of the README its block starts on, from 1: the first line inside the fence.
+    pub line: usize,
 }
 
 /// Why a script reaches outside the project, when it does.
@@ -125,12 +127,12 @@ pub fn examples(readme: &str, base: Option<&str>) -> Vec<Example> {
 fn read(readme: &str) -> Vec<Example> {
     let mut found: Vec<Example> = Vec::new();
     let mut heading = String::new();
-    // The fence a block was opened with, its language, and its lines so far.
-    let mut open: Option<(String, String, Vec<&str>)> = None;
-    for line in readme.lines() {
+    // The fence a block was opened with, its language, the line it starts on and its lines so far.
+    let mut open: Option<(String, String, usize, Vec<&str>)> = None;
+    for (at, line) in readme.lines().enumerate() {
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
-        if let Some((fence, lang, block)) = &mut open {
+        if let Some((fence, lang, first, block)) = &mut open {
             if indent <= 3
                 && trimmed.starts_with(fence.as_str())
                 && trimmed.trim_end().chars().all(|l| fence.starts_with(l))
@@ -152,6 +154,7 @@ fn read(readme: &str) -> Vec<Example> {
                         danger: danger_of(&script),
                         script,
                         new: false,
+                        line: *first,
                     });
                 }
                 open = None;
@@ -164,7 +167,7 @@ fn read(readme: &str) -> Vec<Example> {
         if indent <= 3 && fence.len() >= 3 && (fence.chars().all(|l| l == '`') || fence.chars().all(|l| l == '~')) {
             let lang = trimmed[fence.len()..].split_whitespace().next().unwrap_or_default().to_lowercase();
             let lang = lang.trim_start_matches('{').trim_start_matches('.').trim_end_matches('}').to_string();
-            open = Some((fence, lang, Vec::new()));
+            open = Some((fence, lang, at + 2, Vec::new()));
         } else if let Some(title) = trimmed.strip_prefix('#') {
             heading = title.trim_start_matches('#').trim().trim_end_matches('#').trim().to_string();
         }
@@ -202,6 +205,8 @@ mod tests {
             "a block in another language, one without a `$`, and one with nothing to run are no examples"
         );
         assert!(found.iter().all(|one| one.id.len() == 8 && !one.new));
+        // Each knows where it stands in the README: the first line inside its fence.
+        assert_eq!(found.iter().map(|one| one.line).collect::<Vec<_>>(), [8, 16, 23, 31, 49]);
         assert_eq!(
             found[1].id,
             examples("```sh\n# all of them\nshop orders --count\n```\n", None)[0].id,

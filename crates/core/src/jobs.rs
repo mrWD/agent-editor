@@ -666,6 +666,20 @@ fn handle(
             Ok(json!({ "termId": info.term_id, "command": line, "here": here }))
         }
         "jobs.state" => Ok(run_state(terminals, task_id, &purpose(text(params, "id")?), &place.secrets)),
+        "jobs.runs" => {
+            let mut runs = serde_json::Map::new();
+            for purpose in terminals.purposes(task_id, "job:") {
+                let mut state = run_state(terminals, task_id, &purpose, &place.secrets);
+                // The command line it was started with, as the one that runs or the last that ended says.
+                let command = match terminals.find(task_id, &purpose) {
+                    Some(info) => Some(info.title),
+                    None => terminals.last_run(task_id, &purpose).map(|last| last.command),
+                };
+                state["command"] = json!(command.map(|line| runner::env::scrub(&line, &place.secrets)));
+                runs.insert(purpose["job:".len()..].to_string(), state);
+            }
+            Ok(json!({ "runs": runs }))
+        }
         "jobs.stop" => {
             if let Some(info) = terminals.find(task_id, &purpose(text(params, "id")?)) {
                 terminals.stop(info.term_id)?;
@@ -685,6 +699,9 @@ fn handle(
 /// - `jobs.run { taskId, id, args?, kwargs?, here? }` starts a job in a terminal of the task. With
 ///   `here`, a job of a queue is not put on its queue: the function itself is called in the terminal.
 /// - `jobs.state { taskId, id }` says whether it still runs, how it ended and what it printed.
+/// - `jobs.runs { taskId }` says the same of every job of the task that runs now or ran and ended
+///   by itself, by its id, each with the command line it was started with (`command`): how every
+///   job of the list stands, in one answer.
 /// - `jobs.stop { taskId, id }` stops it.
 ///
 /// They read many files, so they run off the event loop.

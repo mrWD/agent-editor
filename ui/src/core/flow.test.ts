@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asksFlowOf, flowRequest, layoutFlow, parseFlow, type Flow } from './flow';
+import { asksFlowOf, flowRequest, layoutFlow, layoutFlowColumns, mainPath, parseFlow, type Flow } from './flow';
 
 /** The flow of the design, as the practice agent answers it. */
 const ANSWER = [
@@ -173,5 +173,90 @@ describe('laying a flow out', () => {
     // Out of the question's right corner, up a lane beyond every box, into the first step's side.
     expect(back.d).toBe(`M ${b.x + b.w} ${b.y + b.h / 2} H ${layout.width - 20} V ${a.y + a.h / 2} H ${a.x + a.w + 5}`);
     expect(layout.width).toBeGreaterThan(b.x + b.w + 20);
+  });
+});
+
+/** The flow of the Map's design: Save, from the button to the server's answer, across four files and the backend. */
+const SAVE = [
+  '```flow',
+  'step a: Press Edit on Password policy @ src/settings/SecuritySection.tsx:42',
+  'step b: Fill the form, press Save @ src/settings/PasswordPolicyModal.tsx:64',
+  'ask c: validate: max at least min? @ src/settings/PasswordPolicyModal.tsx:31',
+  'step d: Show the error, keep it open @ src/settings/PasswordPolicyModal.tsx:70',
+  'step e: Send the policy to the API @ src/entities/company/api.ts:41',
+  'step f: Send it to the server @ src/shared/http/client.ts:18',
+  'ask g: Server accepts the policy? @ backend/routers/companies.py:57',
+  'step h: Put the 422 errors on the fields @ src/settings/PasswordPolicyModal.tsx:88',
+  'step i: Close it, show the new policy @ src/settings/PasswordPolicyModal.tsx:76',
+  'a -> b',
+  'b -> c',
+  'c -> e: yes',
+  'c -> d: no',
+  'e -> f',
+  'f -> g',
+  'g -> i: 200',
+  'g -> h: 422',
+  '```',
+].join('\n');
+
+describe('laying a flow out by file', () => {
+  it('follows the longest way, and of equal ones the one written last', () => {
+    expect(mainPath(flowOf(SAVE))).toEqual(['a', 'b', 'c', 'e', 'f', 'g', 'h']);
+    expect(mainPath(flowOf(ANSWER))).toEqual(['a', 'b', 'd']);
+  });
+
+  it('puts each file in a column and the main path across them, as the design draws it', () => {
+    const flow = flowOf(SAVE);
+    const layout = layoutFlowColumns(flow, (node) => node.path);
+    expect(layout.columns.map((column) => [column.key, column.x])).toEqual([
+      ['src/settings/SecuritySection.tsx', 0],
+      ['src/settings/PasswordPolicyModal.tsx', 196],
+      ['src/entities/company/api.ts', 392],
+      ['src/shared/http/client.ts', 588],
+      ['backend/routers/companies.py', 784],
+    ]);
+    const at = (id: string) => layout.boxes.find((box) => box.id === id)!;
+    // Numbered along the main path; the steps off it have no number.
+    expect(layout.boxes.map((box) => [box.id, box.number])).toEqual([
+      ['a', 1],
+      ['b', 2],
+      ['c', 3],
+      ['d', null],
+      ['e', 4],
+      ['f', 5],
+      ['g', 6],
+      ['h', 7],
+      ['i', null],
+    ]);
+    // Across to the next file on the same row; down within a file.
+    expect(at('b').y).toBe(at('a').y);
+    expect(at('c').y).toBeGreaterThan(at('b').y);
+    expect([at('e').y, at('f').y, at('g').y]).toEqual([at('c').y, at('c').y, at('c').y]);
+    // Off the path: under the question in its own column; then the answers of the server, back in the modal, below.
+    expect(at('d').column).toBe(1);
+    expect(at('d').y).toBeGreaterThan(at('c').y);
+    expect(at('h').column).toBe(1);
+    expect(at('h').y).toBeGreaterThan(at('d').y);
+    expect(at('i').y).toBeGreaterThan(at('h').y);
+    // From the server's question down and back across into the side of the modal's step.
+    const back = layout.lines.find((line) => line.label === '422')!;
+    expect(back.d).toBe(
+      `M ${at('g').x + at('g').w / 2} ${at('g').y + at('g').h} V ${at('h').y + at('h').h / 2} H ${at('h').x + at('h').w + 5}`,
+    );
+    // Straight across on the main path.
+    expect(layout.lines.find((line) => line.label === 'yes')!.d).toBe(
+      `M ${at('c').x + at('c').w} ${at('c').y + at('c').h / 2} H ${at('e').x - 5}`,
+    );
+    expect(layout.width).toBe(5 * 188 + 4 * 8);
+  });
+
+  it('gives the steps that name no place a column of their own on the left', () => {
+    const layout = layoutFlowColumns(flowOf(ANSWER), (node) => node.path);
+    expect(layout.columns.map((column) => column.key)).toEqual(['', 'src/middleware/rateLimit.ts']);
+    const at = (id: string) => layout.boxes.find((box) => box.id === id)!;
+    expect([at('a').column, at('b').column, at('c').column, at('d').column]).toEqual([0, 1, 1, 0]);
+    expect(at('b').y).toBe(at('a').y);
+    expect(at('d').y).toBeGreaterThan(at('a').y);
+    expect(at('c').y).toBe(at('d').y);
   });
 });

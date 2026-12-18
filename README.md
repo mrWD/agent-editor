@@ -133,15 +133,21 @@ scripts/sonar-local.sh
 - **GitHub and GitLab** are reached through their own tools, `gh` and `glab`.
   Sign in once with `gh auth login` or `glab auth login`; the core never sees a
   token. Which one a project uses is read from the address of its git remote.
-- **Linear** needs a personal API key, pasted in the Issues section, and a team
-  key per project.
-- **An issue or a request in full.** On the Issues screen an issue in work
-  opens three ways: "Open in editor" goes to its task (the agent, the code,
-  the changes and the preview), its title opens the issue in a panel at the
-  side, and the name of its request ("PR #128",
-  "MR !48") opens the request in a panel of its own. Both panels can be open
-  at once, beside the list: the issue first, its request after it. An issue
-  nobody works on has "Start in editor" in place of "Open in editor". Each has in its head a button that opens it in
+- **Linear** needs a personal API key, pasted in its card on the Issues screen
+  ("Connect" beside Linear among the sources at the left, or in the line over
+  the board), and a team key per project.
+- **An issue or a request in full.** On Home and on Issues every card and row
+  that has an issue has a button with the tracker's mark and its key ("#12",
+  "APP-6226"), and one whose task has a request a button with its name ("PR
+  #128", "MR !48"). Each opens it in a panel at the right; pressed again, it
+  closes it, and it shows as pressed while its panel is open. Both panels can
+  be open at once, beside the list: the issue first, its request after it,
+  whichever was opened first. Another issue takes the place of the open one,
+  and so does another request; × or Escape closes one and leaves the other.
+  When the window is too narrow for both, only the newest stays. On Issues
+  the title of an issue opens it at the right as well, "Open task" goes to its
+  task (the agent, the code, the changes and the preview), and an issue
+  nobody works on has "Start" in its place. Each panel has in its head a button that opens it in
   the browser. The panel of an issue shows the description, who wrote it and
   who has it, the labels, what is attached, and what was written under it,
   oldest first. The panel of a request has a tab for each part: what it
@@ -161,8 +167,8 @@ scripts/sonar-local.sh
   when what comes back is a picture. Nothing is written: no comment is added
   from here.
 - **Docker** is used by the Run tab when a project has a compose file.
-- **Sentry** is connected from its card at the head of the Issues screen, which
-  says the steps: a personal token made in Sentry with Read for Project, Issue
+- **Sentry** is connected from its card on the Issues screen ("Connect" beside
+  Sentry among the sources, or in the line over the board), which says the steps: a personal token made in Sentry with Read for Project, Issue
   & Event and Organization is pasted there, and the organization is found by it
   (it can be named as well, by its name or by the address of any page of it,
   and so can the address of your own Sentry, if it is not sentry.io). Where the
@@ -191,7 +197,7 @@ scripts/sonar-local.sh
   environments and deployments (review apps). Preview shows them as links at
   its head.
 
-The first time, an agent can do this for you: **Set up with an agent** on the
+The first time, an agent can do this for you: **Set up with an agent** at the head of the
 home screen starts Claude or Codex with what you say your team uses (for
 example "Linear team APP, our own GitLab at gitlab.example.com"). It follows
 [docs/AGENT-SETUP.md](docs/AGENT-SETUP.md) through the editor's own tools:
@@ -390,7 +396,12 @@ things to look at, next to Web and the two devices.
   A person waits for a screen, not for a request. **Requests**, among the
   tools of the page in Preview, lists every request the page made with
   `fetch` or `XMLHttpRequest` on one line of time, with how many were on
-  their way at once, and keeps the requests of one service as a set. Such a
+  their way at once, and keeps the requests of one service as a set. Its
+  button counts the requests that failed before the list is open. A request
+  that failed shows the start of what came back, and has **Ask <agent> to
+  fix** (the request, what it was sent with and what came back go to the
+  agent) and **Copy as curl** (to where the app really runs, with the
+  headers and body the page sent). Such a
   set is sent the way the page sent it, so many requests together, and the
   time of the whole screen stands beside the time of each request. When the
   screen takes as long as all its requests one after another, the service is
@@ -466,6 +477,17 @@ things to look at, next to Web and the two devices.
   right there. What the queue would do for it, such as retries and delays,
   does not happen then, and the run says that it went past the queue. That
   line too can be replaced by the project.
+  The jobs are listed by kind, each with what it takes and how its last run
+  went ("Ended well · 48.2 s"), and each has a **Run** of its own: it runs the
+  job again the way it ran last, with the same arguments, through the queue or
+  past it. A job that takes something it was never given is not run blind: its
+  form opens and says what it takes. Under the list, **The queue** says whether
+  the worker and the broker (Redis, RabbitMQ and the like) among what the task
+  runs are up, and starts the ones that are not, as the Run tab does. The run
+  on show is a console: how it ended and how long it took, how many lines said
+  WARNING or ERROR (those lines marked), the command line, what it printed,
+  when it started and ended, **Copy**; **Open in the editor** goes to where
+  the job is written.
 
 An answer, the rows of a query, a trial and a run can each be **shown to the
 agent**: the text goes along with your next message, with what you say is
@@ -619,12 +641,21 @@ changed something, and all of it otherwise.
 **Show it to the agent** puts the whole reading that is on show before the
 agent with your next message.
 
-Under the reading are the checks, for the folders the task touched first:
+The view is laid out by tool. On top, how many files the task touched and how
+many of their changes to look at twice; every change is a row with its mark
+(added, changed, taken away, or "!" for what deserves a second look) and, for
+the last, why. At the foot, what the project has, how many of its files the
+task left alone, and which tools it has no file of.
+
+The checks stand with their tool, for the folders the task touched first:
 `terraform validate` and `terraform plan -lock=false -refresh=false
 -input=false` for each folder of Terraform files, `helm template` for each
-chart. A check runs only when you press it, in a terminal of the task, and
-only when its tool is on this computer; its output is shown as it comes and
-can be shown to the agent. Nothing here ever applies, installs or upgrades
+chart. A tool with checks and no file on show is listed for its checks. A
+check runs only when you press it, in a terminal of the task, and only when
+its tool is on this computer. Its row says how it last ran and what it found
+("1 to add · 1 to change · 0 to destroy" of a plan, read from what it
+printed) and when; its output opens under it as it comes, folds away with
+**Output**, and can be shown to the agent. Nothing here ever applies, installs or upgrades
 anything. A plan is asked not to lock or refresh the state, but a provider
 may still want the credentials of its cloud: they are the ones of the task's
 environment, as for anything else the task runs.
@@ -721,8 +752,9 @@ nothing is sent, and no mail client is asked.
 
 A task that works on a site changes how search robots see it, and nobody
 looks: a title goes missing, a page that used to arrive whole now builds
-itself in the browser. In Preview, under **App** and **Web**, the tools have
-one more button, **SEO**, with the number of findings of the page on show.
+itself in the browser. In Preview, under **App** and **Web**, the rail of
+tools down the left has one more button, **SEO**, with the number of
+findings of the page on show; its list opens under the frames.
 It works on the task's own service on this computer, never on the published
 site, and it asks no model: everything is read off the HTML of the page and
 off the answers of the addresses the page names. The page is checked when it
@@ -967,9 +999,10 @@ what the task has cost so far.
 How fast a page loads is one of the things a search engine ranks it by, and
 a task changes it without anybody looking: a picture loses its sizes, a
 script lands in the head, a banner comes late and pushes the text down. In
-Preview, under **App** and **Web**, the tools have a button **Speed** beside
-SEO. It opens a panel with **Measure**, which loads the page on show for
-real, several times, and says what the browser itself reported:
+Preview, under **App** and **Web**, the rail of tools has a button **Speed**
+under SEO, with how many of the three numbers Google ranks by are not good.
+It opens a panel under the frames with **Measure**, which loads the page on
+show for real, several times, and says what the browser itself reported:
 
 - **LCP**: when the largest thing on the first screen was drawn, and which
   element that is;
@@ -1289,6 +1322,30 @@ asked for twice.
 **Show it to the agent** puts the list of differences, or an example with
 how it ended and what it printed, before the agent with your next message.
 
+The view is laid out as **What users get**, **README examples** and **Before
+it goes out**. Over them stand the package's name, version and kind, read from
+its manifest (`package.json`, `Cargo.toml`, `pyproject.toml` or `go.mod`), and
+its files one press away: the manifest opens at its version, the changelog at
+its newest entry, and the README. Each name that is handed out opens where it
+is defined; one that was taken away says the line it was on in the base.
+**Run all** runs the examples one after another, leaving the ones that reach
+outside the project for you to press twice; a failed example says the line of
+the README it stands on and **Ask agent to fix it** sends it with what it
+printed.
+
+**Before it goes out** says the version that tells the users what the task
+does to them (what is taken away raises the first number, or the second
+before 1.0; what is changed or added, the second), and whether the task wrote
+in the changelog. For an npm package with a name and a version, **See what
+goes in the package** runs `npm pack --dry-run`, and **Try it in a fresh
+project** packs it into a temporary folder, installs it into a new project
+there and loads it as its users would, printing what it hands out (its
+dependencies are fetched from the registry, nothing is installed in the
+project). For a Rust crate they are `cargo package --list --allow-dirty` and
+`cargo package --allow-dirty`. Nothing here publishes. **Ask agent to raise it
+to … and write the changelog** sends the agent what the task changes for the
+package's users.
+
 ## What goes with a message
 
 Under the conversation, **Attach** opens a menu of everything a message can
@@ -1401,7 +1458,7 @@ an edge it opens to the other side of the pointer.
 | Plan: the ground                       | Add a step, Add a question, Add a note · Tidy up                                                                                                                                                                                                  |
 | Changes: a file                        | Show its changes, Open in the editor · Leave it out of the commit or Put it into the commit · the two paths · Revert…                                                                                                                             |
 | Changes: a change, a line of it        | Open in the editor (at this line) · Leave this change out of the commit or Put it in · Copy the line · Ask the agent about this line · Revert this change…                                                                                        |
-| Changes: a commit                      | Show what it changed · Copy its hash, Copy its subject · Undo (not pushed) or Revert… (pushed)                                                                                                                                                    |
+| Changes: a commit                      | Show what it changed · Copy its hash, Copy its subject · Undo (not pushed) or Revert… (pushed, under the request)                                                                                                                                 |
 | A task: Home, the rail, the dock, any link to it | Open, Open its changes · Stop this turn · Copy the title, Copy the name of its branch · what Home offers for its stage: Archive, Clean up, or Merge and finish (on Home)                                                                |
 | A project: the rail, the dock          | Show only its tasks on Home · Put into a folder… · Copy the path of its folder                                                                                                                                                                    |
 | Issues: an issue                       | Read it here, Open it in the tracker · Start a task on it · Copy its key, Copy its title, Copy the link                                                                                                                                           |
@@ -1440,6 +1497,44 @@ is a place for the caret, as in other code editors.
 
 What a page shown in Preview does on a right click is that page's business: it
 is the user's own app in a frame, and the editor does not reach into it.
+
+## Home and Issues
+
+**Home** shows every task as a board or as a list ("Board" / "List" at its
+head; the choice is kept in the browser). The board has four columns, by
+what a task needs from you:
+
+- **Needs you**: an agent asks before it acts (answered right on the card),
+  the checks of its request failed ("Ask agent to fix" tells the agent which
+  jobs failed, as far as the pipeline says), jobs of its pipeline wait for a
+  person, or the agent finished and it is your turn ("Reply", "Archive").
+- **Working**: an agent is at it ("Stop this turn"); under "Waits for others"
+  the ones whose checks run on the host; under "By hand" the ones nobody but
+  you works on.
+- **Ready to merge**: its request passed its checks and nothing stands in its
+  way ("Merge and finish", or "Merge and finish all N" for the column).
+- **Done today**: what was merged from the editor and archived today, with
+  the time of the merge ("Earlier this week: N more" shows the rest of the
+  week), and what is merged but not cleaned up yet ("Clean up").
+
+A card says how the task stands, its name (which opens it), its project and
+agent, the buttons of its issue and its request, where it stands (the
+agent's last words, the checks, the step of its plan) and what can be done.
+Columns with the fewest tasks fold into a narrow rail when room is short; a
+rail opens again when pressed. The list has the same groups, a row per task.
+The project switch, "Set up with an agent" and "Bring in from Claude Code"
+are at the head, the new task under it.
+
+**Issues** is a list with the sources at its left, or a board. The list has
+every source with its count (each project with its tracker, the issues
+assigned to you in Linear, Sentry's errors), where Linear and Sentry are
+connected, the filters "Without a task" and "Has a request", and when it
+last synced. Each issue is a row: its key (a button that opens it at the
+right), its name and labels, who has it, its task and that task's request,
+and "Start" or "Open task". The board has three columns: no task yet (with
+the agent a task starts with), in work, and has a request, each issue a card
+with the buttons of its issue and request. While a preview is open the
+sources fold into a rail, and on the board the first column does.
 
 ## Where it stands
 
@@ -1744,9 +1839,16 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
 - **M4, git.** The Changes view, in three parts along the path of a change,
   picked at the head of its column, each with how much it holds. "Not
   committed": what differs from the last commit, ticks on files and on single
-  changes, the commit, "add to the last commit". "Committed": the commits
-  that are not pushed, with Undo, and the push, alone or with a request
-  opened for it. The third is called "Pushed" until there is a request and
+  changes, the commit, "add to the last commit". "Committed": a card that
+  says how many commits wait for a push and where they go ("It is not on
+  origin yet. A push adds it to PR #128."), with "Push", "Push, then open PR
+  #128" (or "Push and open a pull request" before there is one) and where
+  pushes go, with "Change"; under it the whole branch newest first, what
+  waits with an open mark and Undo on the newest, what is pushed with a tick,
+  each commit with its hash, author, time and how many files it changed, and
+  a press on one shows that commit; then "What it changes", as a list or as
+  a tree of folders that fold and say how many of their files changed (the
+  choice is kept). The third is called "Pushed" until there is a request and
   by the request's name after ("PR #128", "MR !48"): the request and what
   stands before its merge, the pipeline, and the pushed commits with Revert
   (what was written under the request is in its panel, behind "Details"). The middle shows what the part on show
@@ -1824,7 +1926,13 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
 - **M7, Preview and Map.** Preview shows the running app at several widths at
   once, in light and dark, lets you pick an element or draw on the page, and
   sends that to the agent in words. A screenshot of each width goes into the
-  message (it needs Chrome, Chromium or Edge on this computer). The page,
+  message (it needs Chrome, Chromium or Edge on this computer). The tools of
+  the page stand in a rail down the left: Pick, Draw, Requests, SEO, Speed
+  and Screenshot, each with the number it knows (requests that failed,
+  findings of SEO, numbers of Speed that are not good). Requests, SEO and
+  Speed open their panel under the frames, one at a time. The widths open
+  under one button in the bar ("320 · 768"), beside the address and the
+  theme for all. The page,
   the iOS simulator and the Android emulator are one tab, "App": each is
   turned on by itself and what is on stands side by side, the page at its
   widths and each device in a column of its own, to compare them. Each of
@@ -1847,9 +1955,27 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   tab is left. An `.apk` is started by the name Gradle notes beside it
   (`output-metadata.json`); one without that note is installed and left for
   you to open. A build that lies elsewhere can be named by its path.
-  Map shows the files the task changed, what
-  they define, who needs them and what they call, and draws a flow the agent
-  describes.
+  Map shows the files the task changed and the code around them in four
+  tabs. Modules puts each folder in a box with its files, what each defines
+  and the lines git counts as added and taken out; Dependencies shows who
+  imports the centred file, with what they take from it and on which line,
+  and what it needs, two steps out; Calls shows who calls the centred
+  function, with the lines of code around each call, and what it calls; Flow
+  draws the path of one action the agent describes, with a column for each
+  file its steps name and the steps of the main path numbered. The same marks
+  stand everywhere: changed in this task; a test that failed in the task's
+  checks names a line here (its runner's stack is read, and a file whose tests
+  fail is marked too); lines you wrote that are not committed yet (git's
+  working tree, and the review marks for who wrote them); another project or
+  a package; the number of a stop on the path of the flow. A step is checked
+  against the code: the definition its line is in, the tests that fail there,
+  whether its file was written after the flow was drawn, and whether it is a
+  file of another open project, which is shown but not opened. Picking a box
+  shows what it is with buttons to open it at its line, centre the map on it
+  (any function, changed or not), show who calls it, open the failing tests,
+  and ask an agent to explain or fix it; the ▾ asks another agent in a new
+  chat. A call over HTTP to another project is not drawn: the map cannot tie
+  it to that project's route exactly.
 - **M8, the sections.** Issues from GitHub, GitLab or a Linear team; "Start"
   turns one into a task, and in the task the key of its issue opens the
   issue at the side of the editor. An issue that has a request open in the
@@ -1873,8 +1999,8 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   open in the system's browser, a window that remembers its size and place, a
   menu, one running copy at a time. Not signed, no auto-update.
 
-A conversation begun in Claude Code can be gone on with here: "Bring in a
-conversation from Claude Code" on the home screen lists the conversations
+A conversation begun in Claude Code can be gone on with here: "Bring in from
+Claude Code" at the head of the home screen lists the conversations
 Claude Code had in a project's folder (read from its own files under
 `~/.claude`, which are never changed) and makes a task of one, with its words
 and tool calls, in the folder it worked in. The task sleeps; the next message

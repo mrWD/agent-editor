@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  absentWords,
   allForAgent,
   byTool,
   changeWords,
   checkForAgent,
+  checkSummary,
   dangers,
   fileCount,
   folderWords,
@@ -11,8 +13,12 @@ import {
   infraForAgent,
   infraScope,
   stepLine,
+  stepMark,
+  touchedWords,
+  untouchedCount,
   type InfraCheck,
   type InfraFile,
+  type InfraState,
   type InfraStep,
   type InfraWhole,
 } from './infra';
@@ -227,5 +233,67 @@ describe('a check of the infrastructure', () => {
     expect(stopped.title).toBe('terraform plan in infra was stopped');
     expect(stopped.text).toContain('(it printed nothing)');
     expect(stopped.text).toContain('It was stopped by hand.');
+  });
+});
+
+describe('the head and the foot of the view', () => {
+  const touched = (...changes: InfraFile['change'][]): InfraFile[] =>
+    changes.map((change, at) => ({ path: `f${at}`, tool: 'terraform', change, steps: [] }));
+
+  it('says how many files the task touched, and how', () => {
+    expect(touchedWords([])).toBeNull();
+    expect(touchedWords(touched('modified'))).toBe('1 file changed');
+    expect(touchedWords(touched('modified', 'modified', 'modified'))).toBe('3 files changed');
+    expect(touchedWords(touched('added'))).toBe('1 new file');
+    expect(touchedWords(touched('added', 'added'))).toBe('2 new files');
+    expect(touchedWords(touched('deleted'))).toBe('1 file removed');
+    expect(touchedWords(touched('modified', 'added', 'modified'))).toBe('3 files: 2 changed, 1 new');
+  });
+
+  it('says which tools the project has no file of, and how many files the task left alone', () => {
+    expect(
+      absentWords([
+        { kind: 'terraform', files: 2 },
+        { kind: 'compose', files: 1 },
+      ]),
+    ).toBe('No Kubernetes, Helm, Docker or CI files in this project');
+    expect(absentWords(TOOLS_ALL)).toBeNull();
+    expect(absentWords(TOOLS_ALL.slice(1))).toBe('No Terraform files in this project');
+    expect(untouchedCount([{ kind: 'terraform', files: 4 }], touched('modified', 'deleted'))).toBe(3);
+  });
+});
+
+const TOOLS_ALL: InfraState['tools'] = (['terraform', 'kubernetes', 'helm', 'docker', 'compose', 'ci'] as const).map(
+  (kind) => ({ kind, files: 1 }),
+);
+
+describe('a step and a check, short', () => {
+  it('are marked by what the step does', () => {
+    expect(stepMark(step('Adds resource `a.b`'))).toEqual({ sign: '+', label: 'Added' });
+    expect(stepMark(step('Removes resource `a.b`', { danger: 'Terraform destroys it' }))).toEqual({
+      sign: '!',
+      label: 'Look twice',
+    });
+    expect(stepMark(step('Removes job `lint`'))).toEqual({ sign: '−', label: 'Taken away' });
+    expect(stepMark(step('Changes resource `a.b`: `size`'))).toEqual({ sign: '~', label: 'Changed' });
+    expect(stepMark({ text: '4, was 2', field: 'replicas', danger: null })).toEqual({ sign: '~', label: 'Changed' });
+    // Of a file as it stands, what is in it is simply there; what deserves a second look still says so.
+    expect(stepMark(step('Resource `a.b`'), true)).toEqual({ sign: '·', label: 'In the file' });
+    expect(stepMark(step('Runs as `root`', { danger: 'It is root' }), true)).toEqual({
+      sign: '!',
+      label: 'Look twice',
+    });
+  });
+
+  it('says what a plan or a validation found, from what it printed', () => {
+    const ran = (output: string, exit: number | null = 0, running = false) => ({ output, exit, running });
+    expect(checkSummary(ran('...\nPlan: 1 to add, 2 to change, 0 to destroy.\n'))).toBe(
+      '1 to add · 2 to change · 0 to destroy',
+    );
+    expect(checkSummary(ran('No changes. Your infrastructure matches the configuration.'))).toBe('No changes');
+    expect(checkSummary(ran('Success! The configuration is valid.\n'))).toBe('Valid');
+    expect(checkSummary(ran('Success! The configuration is valid.\n', 1))).toBeNull();
+    expect(checkSummary(ran('Error: Unsupported block type', 1))).toBeNull();
+    expect(checkSummary(null)).toBeNull();
   });
 });

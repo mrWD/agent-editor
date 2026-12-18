@@ -253,10 +253,11 @@ export function Onboarding(): JSX.Element {
           press: true,
         },
         {
-          target: 'section.issues-linear',
+          // Linear among the sources of the list, or in the line over the board.
+          target: '.issues-connect-line.host-linear, .issues-strip-one.host-linear',
           route: '#/issues',
           title: 'The issues assigned to you',
-          text: 'They are read from Linear each time you open this page. “Start” turns one into a task: its title names the task, and its text is the first message to the agent.',
+          text: 'Linear is one of the sources here: they are read from it each time you open this page. “Start” turns one into a task: its title names the task, and its text is the first message to the agent.',
         },
         {
           target: '.header-nav a[href="#/"]',

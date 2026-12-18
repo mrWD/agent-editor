@@ -102,7 +102,7 @@ test.describe('The first run', () => {
     await app.page.locator('.header-nav a[href="#/issues"]').click();
     await app.page.waitForURL(/#\/issues$/);
     await expect(hint(app)).toContainText('The issues assigned to you');
-    await expectRingAround(app, 'section.issues-linear');
+    await expectRingAround(app, '.issues-connect-line.host-linear');
 
     // Back and Next move between the hints, and between their pages.
     await hint(app).getByRole('button', { name: 'Back' }).click();

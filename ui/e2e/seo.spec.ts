@@ -53,6 +53,7 @@ test.describe('The SEO of a page in the Preview', () => {
     await expect(findings.nth(3).locator('code', { hasText: /^alt$/ })).toBeVisible();
 
     // The check goes by the frame that is open: without the phone, the tablet's page is read.
+    await preview.openWidths();
     await preview.chip(320).click();
     await expect(seo.read).toContainText('on tablet 768.');
     await expect(seo.count).toHaveText('5');

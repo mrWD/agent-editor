@@ -188,10 +188,10 @@ test.describe('Automations', () => {
     await expect(own).toContainText(`Ran just now: Started “${what}” in ${shop.name}`, { timeout: 20_000 });
     // What it started is a task like any other.
     await app.goHome();
-    await expect(app.page.locator('.stage-row', { hasText: what })).toBeVisible();
+    await expect(app.homeTasks.filter({ hasText: what })).toBeVisible();
     // It does not start a second one the same day.
     await app.page.waitForTimeout(4000);
-    await expect(app.page.locator('.stage-row', { hasText: what })).toHaveCount(1);
+    await expect(app.homeTasks.filter({ hasText: what })).toHaveCount(1);
   });
 });
 
@@ -315,12 +315,13 @@ test.describe('Coming back to a screen', () => {
     await app.openHome();
     await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
     const sections = app.page.getByRole('navigation', { name: 'Sections' });
-    const visit = async (name: string, shows: string | RegExp) => {
+    const visit = async (name: string, shows: string | RegExp, where = app.page.getByRole('main')) => {
       await sections.getByRole('link', { name }).click();
-      await expect(app.page.getByRole('main')).toContainText(shows);
+      await expect(where).toContainText(shows);
     };
     const all = async () => {
-      await visit('Issues', 'Synced');
+      // Issues says when it synced at the foot of its sources, beside the list.
+      await visit('Issues', 'Synced', app.page.getByRole('complementary', { name: 'Sources and filters' }));
       await visit('Health', /missing|Nothing is missing/i);
       await visit('Automations', 'When a merge request is merged');
       await visit('Agents', 'Practice agent');

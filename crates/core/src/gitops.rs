@@ -394,6 +394,8 @@ pub struct Commit {
     /// When it was made, in milliseconds.
     pub at: u64,
     pub pushed: bool,
+    /// How many files it changed, as the commit itself shows them (a merge: against its first parent).
+    pub files: usize,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -483,7 +485,19 @@ fn commits(root: &Path, base: Option<&str>) -> Result<Vec<Commit>> {
         None => "HEAD".to_string(),
     };
     let most = format!("--max-count={LISTED_COMMITS}");
-    let text = git(root, &["log", &most, "--format=%H%x1f%h%x1f%s%x1f%an%x1f%at", &range])?;
+    // Each commit starts with a mark of its own and its fields on one line, then the files it changed, one a line.
+    let text = git(
+        root,
+        &[
+            "log",
+            &most,
+            "--name-only",
+            "--no-renames",
+            "--diff-merges=first-parent",
+            "--format=%x1e%H%x1f%h%x1f%s%x1f%an%x1f%at",
+            &range,
+        ],
+    )?;
 
     // A commit is pushed when the branch on the remote already has it.
     let branch = current_branch(root);
@@ -496,9 +510,10 @@ fn commits(root: &Path, base: Option<&str>) -> Result<Vec<Commit>> {
     });
 
     Ok(text
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.split('\x1f');
+        .split('\x1e')
+        .filter_map(|record| {
+            let mut lines = record.lines();
+            let mut parts = lines.next()?.split('\x1f');
             let hash = parts.next()?.to_string();
             Some(Commit {
                 pushed: not_pushed.as_ref().is_some_and(|set| !set.contains(&hash)),
@@ -506,7 +521,9 @@ fn commits(root: &Path, base: Option<&str>) -> Result<Vec<Commit>> {
                 short: parts.next()?.to_string(),
                 subject: parts.next()?.to_string(),
                 author: parts.next()?.to_string(),
-                at: parts.next()?.parse::<u64>().ok()? * 1000,
+                at: parts.next()?.trim().parse::<u64>().ok()? * 1000,
+                // A path with a line break in it is written quoted, on one line.
+                files: lines.filter(|line| !line.trim().is_empty()).count(),
             })
         })
         .collect())
@@ -1425,6 +1442,31 @@ mod tests {
         assert_eq!((state.not_pushed, state.remote.as_deref()), (1, Some("origin")));
         std::fs::remove_dir_all(dir).unwrap();
         std::fs::remove_dir_all(bare).unwrap();
+    }
+
+    #[test]
+    fn counts_the_files_each_commit_changed() {
+        let dir = repo("files");
+        edit(&dir);
+        let two =
+            [Pick { path: "src/long.txt".into(), changes: None }, Pick { path: "gone.txt".into(), changes: None }];
+        commit(&dir, "Two files", &two, false).unwrap();
+        commit(&dir, "One file", &[Pick { path: "new file.txt".into(), changes: None }], false).unwrap();
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "Nothing"]).unwrap();
+        // A merge counts what it brings in, against the branch it was merged into.
+        git(&dir, &["checkout", "-q", "-b", "side", "main"]).unwrap();
+        std::fs::write(dir.join("side.txt"), "from the side\n").unwrap();
+        git(&dir, &["add", "side.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "Side"]).unwrap();
+        git(&dir, &["checkout", "-q", "task/one"]).unwrap();
+        git(&dir, &["merge", "-q", "--no-ff", "-m", "Merge side", "side"]).unwrap();
+
+        let state = state(&dir, Some("main")).unwrap();
+        // Made within the same second, they may come in any order.
+        let mut counted: Vec<_> = state.commits.iter().map(|c| (c.subject.as_str(), c.files)).collect();
+        counted.sort();
+        assert_eq!(counted, vec![("Merge side", 1), ("Nothing", 0), ("One file", 1), ("Side", 1), ("Two files", 2)]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

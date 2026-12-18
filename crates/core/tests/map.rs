@@ -82,11 +82,22 @@ async fn the_map_shows_what_the_agent_changed_and_the_files_around_it() {
             "path": DEMO,
             "changed": true,
             "language": "TypeScript",
-            "defs": [{ "name": "loginLimiter", "kind": "const", "line": 1, "changed": true }],
-            "tests": 0
+            "defs": [{ "name": "loginLimiter", "kind": "const", "line": 1, "end": 4, "changed": true, "yours": false, "failing": [] }],
+            "tests": 0,
+            // The agent's change: git counts its lines; it is not the user's, and no check has failed.
+            "new": false,
+            "added": 1,
+            "removed": 1,
+            "yours": false,
+            "failing": [],
+            "covering": []
         })
     );
-    assert_eq!(map["tree"][0]["defs"], json!([{ "name": "app", "kind": "const", "line": 4, "changed": false }]));
+    assert_eq!(
+        map["tree"][0]["defs"],
+        json!([{ "name": "app", "kind": "const", "line": 4, "end": 4, "changed": false, "yours": false, "failing": [] }])
+    );
+    assert_eq!((map["commits"].as_bool(), map["failing"].clone()), (Some(true), json!([])));
 
     // Dependencies: who needs the changed file.
     assert_eq!(
@@ -157,11 +168,15 @@ async fn commits_of_the_branch_new_files_and_unknown_languages_all_count() {
         ]
     );
     // Markdown is listed without details; nothing is made up about it.
+    let readme = &map["tree"][0];
     assert_eq!(
-        map["tree"][0],
-        json!({ "path": "README.md", "changed": true, "language": null, "defs": [], "tests": 0 })
+        (&readme["path"], &readme["language"], &readme["defs"], &readme["tests"]),
+        (&json!("README.md"), &Value::Null, &json!([]), &json!(0))
     );
-    assert_eq!(map["tree"][4]["defs"], json!([{ "name": "report", "kind": "function", "line": 3, "changed": true }]));
+    let report = &map["tree"][4];
+    assert_eq!((&report["defs"][0]["name"], &report["defs"][0]["changed"]), (&json!("report"), &json!(true)));
+    // New and not yet known to git: all its lines are counted as added.
+    assert_eq!((&report["new"], &report["added"], &report["removed"]), (&json!(true), &json!(4), &json!(0)));
     // Only files the map can read can be its centre.
     let centers: Vec<&str> = map["centers"].as_array().unwrap().iter().map(|c| c["label"].as_str().unwrap()).collect();
     assert_eq!(centers, vec!["rateLimit.ts", "loginLimiter", "format.py", "line", "report.py", "report"]);
@@ -271,4 +286,104 @@ async fn the_practice_agent_draws_a_flow_and_explains_without_editing() {
     assert!(!seen.iter().any(|e| is(e, "permission_request")), "a question about a change is not a request for one");
     assert!(answer_text(&seen).contains("Nothing was changed."));
     assert_eq!(std::fs::read_to_string(manager.cwd(&id).unwrap().join(DEMO)).unwrap(), before);
+}
+
+/// Waits until no check of the task is running.
+#[cfg(unix)]
+async fn checks_settled(manager: &ae_core::tasks::Manager, id: &str) {
+    for _ in 0..600 {
+        if manager.checks_state(id).unwrap()["running"] == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the checks did not end");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_map_marks_failing_tests_lines_of_the_user_not_committed_and_the_places_of_a_flow() {
+    let sandbox = Sandbox::new("map-marks");
+    let state = AppState::new(sandbox.manager());
+    let manager = &state.manager;
+    let folder = git_project(&sandbox);
+    with_neighbours(&folder);
+    // Tests whose runner names a line of the limiter on the way to the test that failed.
+    let test_file = "src/middleware/rateLimit.test.ts";
+    let script = format!(
+        "printf ' FAIL  {test_file} > limiter > blocks the sixth\\nAssertionError: expected 200 to be 429\\n ❯ {DEMO}:2:3\\n ❯ {test_file}:4:22\\n'; exit 1"
+    );
+    std::fs::write(folder.join("package.json"), json!({ "scripts": { "test": script } }).to_string()).unwrap();
+    git(&folder, &["add", "."]);
+    git(&folder, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "Scripts"]);
+    let project = manager.add_project(&folder.to_string_lossy(), None).unwrap();
+    let id = task_with_an_allowed_edit(&state, &project.id, "Change the limit").await;
+    let cwd = manager.cwd(&id).unwrap();
+    std::fs::write(
+        cwd.join(test_file),
+        "import { loginLimiter } from './rateLimit';\n\ntest('x', () => {\n  loginLimiter;\n});\n",
+    )
+    .unwrap();
+    // The user saves a line of app.ts from the editor: theirs, and not committed.
+    let app = "import { loginLimiter } from './middleware/rateLimit';\nimport { limits } from './limits/config';\n\nexport const app = { loginLimiter, limits, by: 'hand' };\n";
+    dispatch(&state, "files.write", &json!({ "taskId": id, "path": "src/app.ts", "text": app })).await.unwrap();
+
+    // The tests fail; once their run ends after the last change, the map knows where.
+    let mut map = Value::Null;
+    for _ in 0..40 {
+        manager.checks_run(&id, Some("test")).unwrap();
+        checks_settled(manager, &id).await;
+        map = dispatch(&state, "map.get", &json!({ "taskId": id })).await.unwrap();
+        if !map["failing"].as_array().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        map["failing"],
+        json!([{
+            "test": "limiter > blocks the sixth",
+            "message": "AssertionError: expected 200 to be 429",
+            "path": test_file,
+            "line": 4,
+            "check": "test",
+            "checkTitle": "Unit tests pass"
+        }])
+    );
+    let file = |path: &str| map["tree"].as_array().unwrap().iter().find(|f| f["path"] == path).unwrap().clone();
+    assert_eq!((file(DEMO)["failing"].clone(), file(DEMO)["defs"][0]["failing"].clone()), (json!([0]), json!([0])));
+    assert_eq!(file(test_file)["failing"], json!([0]));
+    // The user's line of app.ts, on the file and on the definition it is in.
+    assert_eq!(
+        (file("src/app.ts")["yours"].clone(), file("src/app.ts")["defs"][0]["yours"].clone()),
+        (json!(true), json!(true))
+    );
+    assert_eq!(file(DEMO)["yours"], false);
+    // Centred on the limiter: its box in Calls fails; the box of app.ts in Dependencies is the user's.
+    let map =
+        dispatch(&state, "map.get", &json!({ "taskId": id, "center": { "path": DEMO, "symbol": "loginLimiter" } }))
+            .await
+            .unwrap();
+    let calls = map["calls"]["nodes"].as_array().unwrap();
+    assert_eq!(calls.iter().find(|n| n["label"] == "loginLimiter").unwrap()["failing"], json!([0]));
+    let deps = map["deps"]["nodes"].as_array().unwrap();
+    let importer = deps.iter().find(|n| n["label"] == "app.ts").unwrap();
+    assert_eq!((&importer["yours"], &importer["names"]), (&json!(true), &json!(["loginLimiter"])));
+    assert_eq!(importer["via"], json!({ "path": "src/app.ts", "line": 1 }));
+
+    // The places a flow names: the definition, whether the task changed it, and what fails there.
+    let steps = dispatch(
+        &state,
+        "map.steps",
+        &json!({ "taskId": id, "steps": [{ "path": DEMO, "line": 2 }, { "path": "src/gone.ts", "line": 1 }], "since": 0 }),
+    )
+    .await
+    .unwrap();
+    let first = &steps["steps"][0];
+    assert_eq!(
+        (&first["here"], &first["def"]["name"], &first["changed"], &first["failing"], &first["since"]),
+        (&json!(true), &json!("loginLimiter"), &json!(true), &json!([0]), &json!(false))
+    );
+    assert_eq!((&steps["steps"][1]["here"], &steps["steps"][1]["project"]), (&json!(false), &Value::Null));
+    assert_eq!(steps["failing"][0]["test"], "limiter > blocks the sixth");
 }

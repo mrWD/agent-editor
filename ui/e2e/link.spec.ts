@@ -41,7 +41,7 @@ test.describe('The link to the core', () => {
     await expect(app.conversation.getByText('Waiting for you', { exact: true })).toBeVisible();
     await expect(app.conversation.getByText('Practice agent asked before going on. Answer above.')).toBeVisible();
     await app.goHome();
-    await expect(app.page.getByRole('heading', { level: 1 })).toHaveText('One thing needs you');
+    await expect(app.columnCount('Needs you')).toHaveText('Needs you 1');
     await expect(app.page.getByRole('article').filter({ hasText: title })).toContainText(
       'Practice agent asks before it acts',
     );
@@ -65,22 +65,20 @@ test.describe('The link to the core', () => {
     const shop = await project();
     const projectId = await app.addProject(shop.dir);
     await app.openHome();
-    await expect(app.page.getByRole('heading', { level: 1 })).toHaveText('No tasks yet');
+    await expect(app.page.locator('.home-count')).toHaveText('None yet');
 
     // A task is made elsewhere while every event to this page is lost.
     losing = true;
     const title = unique('Describe the limiter');
     const made = await core.request<{ id: string }>('tasks.create', { projectId, agentId: 'mock', text: title });
     await expect.poll(async () => (await core.task(made.id)).state).toBe('idle');
-    await expect(app.page.getByRole('heading', { level: 1 })).toHaveText('No tasks yet');
+    await expect(app.page.locator('.home-count')).toHaveText('None yet');
     await expect(app.page.getByRole('main').getByRole('link', { name: title })).toHaveCount(0);
 
     // The core notices that this page fell behind and tells it so. The page asks for everything again.
     losing = false;
     toPage!.send(JSON.stringify({ event: 'resync', data: {} }));
     await expect(app.stageRow('Your turn', title)).toContainText('The limiter allows five attempts a minute');
-    await expect(app.page.getByRole('heading', { level: 1 })).toHaveText(
-      'Nothing needs you, one thing waits for your next word',
-    );
+    await expect(app.columnCount('Needs you')).toHaveText('Needs you 1');
   });
 });

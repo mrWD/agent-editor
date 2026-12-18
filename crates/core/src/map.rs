@@ -20,6 +20,18 @@
 //! `map.tested` with `{ taskId, path }` reads imports the same way for the
 //! Checks view: which files a file of tests covers that the task changed.
 //!
+//! `map.steps` with `{ taskId, steps: [{ path, line }], since }` tells what the
+//! map knows of the places the steps of a drawn flow name: the definition the
+//! line is in, whether the task changed it, whether a test fails there, whether
+//! the file was written after `since`, and whether it is a file of another
+//! open project.
+//!
+//! Beside what the task changed, a map carries what else is known exactly:
+//! how many lines git says each file gained and lost, the lines the user wrote
+//! that are not committed yet (git's working tree, and the review marks for
+//! who wrote them), and the tests that failed in the task's checks, joined to
+//! the files and definitions their runner's output names.
+//!
 //! Like `changes` and `review`, everything here blocks. Call it from `spawn_blocking`.
 
 mod go;
@@ -83,17 +95,24 @@ pub struct Center {
     pub line: u32,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TreeDef {
     pub name: String,
     /// A plain word: "function", "const", "class", "route" and so on.
     pub kind: &'static str,
     pub line: u32,
+    /// Its last line.
+    pub end: u32,
     pub changed: bool,
+    /// The user wrote lines of it that are not committed yet.
+    pub yours: bool,
+    /// The tests that fail inside it, as their runner's output names its lines: places in
+    /// [`CodeMap::failing`].
+    pub failing: Vec<usize>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TreeFile {
     pub path: String,
@@ -103,10 +122,36 @@ pub struct TreeFile {
     pub language: Option<&'static str>,
     pub defs: Vec<TreeDef>,
     pub tests: usize,
+    /// The task made the file: all of it is the task's.
+    pub new: bool,
+    /// How many lines the task added to it and took out of it, as git counts them. `None` when
+    /// git does not count them; a new file git does not know yet has its lines counted.
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+    /// The user wrote lines of it that are not committed yet.
+    pub yours: bool,
+    /// The tests that fail in it: a test of this file, or one whose runner names a line of it.
+    pub failing: Vec<usize>,
+    /// Failing tests of a file of tests that imports it, which name no line of it.
+    pub covering: Vec<usize>,
+}
+
+/// A line in a file.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Place {
+    pub path: String,
+    pub line: u32,
+}
+
+/// A line of code as the file has it, for showing a call where it is made.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CodeLine {
+    pub line: u32,
+    pub text: String,
 }
 
 /// One box of a picture.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
     pub id: String,
@@ -123,6 +168,25 @@ pub struct Node {
     pub layer: i32,
     /// A sentence for the tooltip and for screen readers.
     pub title: String,
+    /// For something a file defines: its kind, as a plain word.
+    pub def_kind: Option<&'static str>,
+    /// The task made its file.
+    pub new: bool,
+    /// For a file: the lines git counts as added and taken out.
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+    /// The user wrote lines of it that are not committed yet.
+    pub yours: bool,
+    /// The tests that fail in it (see [`TreeFile::failing`]).
+    pub failing: Vec<usize>,
+    /// For a file: failing tests of a file of tests that imports it.
+    pub covering: Vec<usize>,
+    /// Dependencies: what the file that imports takes from the other, by name.
+    pub names: Vec<String>,
+    /// Where it is tied to the box it is drawn beside: the line of the import, or of the call.
+    pub via: Option<Place>,
+    /// Calls: the lines around the call, as the file has them now.
+    pub code: Vec<CodeLine>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -149,6 +213,97 @@ pub struct CodeMap {
     pub calls: Graph,
     /// Plain sentences about what the map could not cover.
     pub notes: Vec<String>,
+    /// The tests that fail in the task's checks. Files, definitions and boxes name them by place in this list.
+    pub failing: Vec<Failing>,
+    /// The packages from outside the project the changed files import, with what they take.
+    pub packages: Vec<PackageUse>,
+    /// Whether git can tell what is committed: without it nothing is marked as not committed.
+    pub commits: bool,
+}
+
+/// A test that failed in one of the task's checks.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Failing {
+    pub test: String,
+    /// The first line its runner printed about what went wrong.
+    pub message: String,
+    /// Where it failed in its file of tests, or the first place of the project the runner named.
+    pub path: String,
+    pub line: u32,
+    /// The check it failed in: its id and its title.
+    pub check: String,
+    pub check_title: String,
+    /// Every place of the project the runner named for it, the stack included.
+    #[serde(skip)]
+    pub places: Vec<(String, u32)>,
+}
+
+/// A package from outside the project that changed files import.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PackageUse {
+    pub name: String,
+    /// What they take from it, by name, in the order first met.
+    pub names: Vec<String>,
+    /// The changed files that import it.
+    pub users: Vec<String>,
+    /// The first line that imports it.
+    pub via: Place,
+}
+
+/// What is known of a task beside what it changed: the facts that make the marks of a map.
+#[derive(Debug, Default)]
+pub struct Known {
+    /// The lines not committed yet: what `git diff HEAD` shows, and all of each file git does
+    /// not know. `None` without git, where nothing is committed.
+    pub uncommitted: Option<Changed>,
+    /// The lines the user wrote, by file, as the review marks hold them.
+    pub yours: HashMap<String, Vec<(u32, u32)>>,
+    /// How many lines git says each file gained and lost.
+    pub counts: Option<Counts>,
+    pub failing: Vec<Failing>,
+}
+
+impl Known {
+    /// Whether the user wrote any of these lines of `path` and they are not committed yet.
+    fn yours(&self, path: &str, from: u32, to: u32) -> bool {
+        let Some(uncommitted) = self.uncommitted.as_ref().and_then(|all| all.get(path)) else { return false };
+        self.yours.get(path).is_some_and(|runs| {
+            runs.iter().any(|(first, last)| {
+                let (start, end) = ((*first).max(from), (*last).min(to));
+                start <= end && uncommitted.touch(start, end)
+            })
+        })
+    }
+
+    /// The failing tests that name a line of `path` from `from` to `to`.
+    fn failing_in(&self, path: &str, from: u32, to: u32) -> Vec<usize> {
+        let at = |test: &Failing| test.places.iter().any(|(file, line)| file == path && (from..=to).contains(line));
+        self.failing.iter().enumerate().filter(|(_, test)| at(test)).map(|(index, _)| index).collect()
+    }
+}
+
+/// What the map knows of a place a step of a flow names.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StepFacts {
+    /// The path from the task's folder, or from the other project's, with forward slashes.
+    pub path: String,
+    /// It is a file of the task's folder.
+    pub here: bool,
+    /// The other open project it is a file of, by name.
+    pub project: Option<String>,
+    /// The definition the line is in: the innermost one.
+    pub def: Option<TreeDef>,
+    /// The task changed the line, or the definition it is in.
+    pub changed: bool,
+    pub new: bool,
+    /// The user wrote lines of it that are not committed yet.
+    pub yours: bool,
+    /// The file was written after the flow was drawn.
+    pub since: bool,
+    /// Failing tests that name a line of it (of its definition, when it is in one).
+    pub failing: Vec<usize>,
 }
 
 /// A file a file of tests covers that the task changed.
@@ -202,6 +357,9 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
         .args(args)
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
+        // The map only reads: it does not take the lock a `git status` may take to refresh the
+        // index, which would make a commit of the user's at the same moment fail.
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
         .output()
         .context("Could not run git. Is it installed?")?;
@@ -311,6 +469,20 @@ fn changed_and_counted(root: &Path, remembered_base: Option<&str>) -> Result<(Ch
     Ok((changed, count_patch(&patch)))
 }
 
+/// The lines of a working tree that are not committed: what differs from the last commit, and
+/// all of every file git does not know yet.
+fn uncommitted_in_git(root: &Path) -> Result<Changed> {
+    let patch = git(root, &["diff", "HEAD", "--no-color", "--no-ext-diff", "--no-renames", "-U0", "--"])?;
+    let mut changed = parse_patch(&patch);
+    let status = git(root, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"])?;
+    for entry in status.split('\0') {
+        if let Some(path) = entry.strip_prefix("?? ") {
+            changed.insert(path.to_string(), Lines::All);
+        }
+    }
+    Ok(changed)
+}
+
 impl Manager {
     /// What a task changed in a folder without git: the files and lines the review marks hold.
     fn changed_by_marks(&self, task_id: &str) -> Result<Changed> {
@@ -334,20 +506,69 @@ impl Manager {
     /// `{ "path": ..., "symbol": ... }`. Without it, or when it is no longer
     /// there, the map picks the first changed function.
     pub fn map_of(&self, task_id: &str, wanted: Option<&Value>) -> Result<Value> {
-        let (root, changed) = self.task_changes(task_id)?;
+        let (root, changed, known) = self.task_known(task_id)?;
         let wanted = wanted.and_then(|value| {
             let path = value.get("path")?.as_str()?;
             Some((path, value.get("symbol").and_then(Value::as_str)))
         });
-        Ok(json!(build(&root, &changed, wanted)))
+        Ok(json!(build_known(&root, &changed, wanted, &known)))
     }
 
-    /// The folder of a task, and what it changed there.
-    fn task_changes(&self, task_id: &str) -> Result<(PathBuf, Changed)> {
-        self.task_changes_counted(task_id).map(|(root, changed, _)| (root, changed))
+    /// What a task changed, and what else is known of it that makes the marks of a map.
+    fn task_known(&self, task_id: &str) -> Result<(PathBuf, Changed, Known)> {
+        let (root, changed, counts) = self.task_changes_counted(task_id)?;
+        let task = self.store().task(task_id)?;
+        let uncommitted = match &task.branch {
+            Some(_) if gitops::head_commit(&root).is_some() => uncommitted_in_git(&root).ok(),
+            _ => None,
+        };
+        let mut yours = HashMap::new();
+        for path in uncommitted.iter().flat_map(|all| all.keys()) {
+            let Ok(review) = self.review_of(task_id, path) else { continue };
+            let runs: Vec<(u32, u32)> = review
+                .runs
+                .iter()
+                .filter(|run| run.who == crate::marks::Author::You)
+                .map(|run| (run.from as u32, run.to as u32))
+                .collect();
+            if !runs.is_empty() {
+                yours.insert(path.clone(), runs);
+            }
+        }
+        let failing = self
+            .failing_tests(task_id)
+            .into_iter()
+            .map(|(check, check_title, failed)| Failing {
+                test: failed.problem.test.unwrap_or_default(),
+                message: failed.problem.message,
+                path: failed.problem.path,
+                line: failed.problem.line as u32,
+                check,
+                check_title,
+                places: failed.places.into_iter().map(|(path, line)| (path, line as u32)).collect(),
+            })
+            .collect();
+        Ok((root, changed, Known { uncommitted, yours, counts, failing }))
     }
 
-    /// The same, with how many lines git says each file gained and lost. `None` without git to ask.
+    /// What the map knows of the places the steps of a flow name (see [`StepFacts`]). `since` is
+    /// when the flow was drawn, in milliseconds since 1970.
+    pub fn map_steps(&self, task_id: &str, steps: &[(String, u32)], since: u64) -> Result<Value> {
+        let (root, changed, known) = self.task_known(task_id)?;
+        let task = self.store().task(task_id)?;
+        let others: Vec<(String, PathBuf)> = self
+            .store()
+            .projects()?
+            .into_iter()
+            .filter(|project| project.id != task.project_id)
+            .map(|project| (project.name, PathBuf::from(project.path)))
+            .collect();
+        let facts = steps_of(&root, &changed, &known, &others, steps, since);
+        Ok(json!({ "steps": facts, "failing": known.failing }))
+    }
+
+    /// The folder of a task, what it changed there, and how many lines git says each file gained
+    /// and lost (`None` without git to ask).
     fn task_changes_counted(&self, task_id: &str) -> Result<(PathBuf, Changed, Option<Counts>)> {
         let task = self.store().task(task_id)?;
         let root = PathBuf::from(&task.cwd);
@@ -583,7 +804,7 @@ enum Bound {
 }
 
 /// Something a file needs in order to work.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Need {
     File(String),
     Package(String),
@@ -596,6 +817,8 @@ enum Need {
 struct Scope {
     names: HashMap<String, Bound>,
     needs: Vec<(Need, u32)>,
+    /// What the file takes from each thing it needs, by name, in the order they are written.
+    took: HashMap<Need, Vec<String>>,
 }
 
 impl Scope {
@@ -603,6 +826,23 @@ impl Scope {
         if !self.needs.iter().any(|(known, _)| *known == need) {
             self.needs.push((need, line));
         }
+    }
+
+    fn take(&mut self, need: Need, name: &str) {
+        let names = self.took.entry(need).or_default();
+        if !name.is_empty() && !names.iter().any(|known| known == name) {
+            names.push(name.to_string());
+        }
+    }
+
+    /// What the file takes from `need`, by name.
+    fn took(&self, need: &Need) -> Vec<String> {
+        self.took.get(need).cloned().unwrap_or_default()
+    }
+
+    /// The line that asks for `need`.
+    fn line_of(&self, need: &Need) -> Option<u32> {
+        self.needs.iter().find(|(known, _)| known == need).map(|(_, line)| *line)
     }
 
     fn needs_file(&self, path: &str) -> bool {
@@ -675,7 +915,15 @@ struct Project<'a> {
     facts: HashMap<String, Option<Arc<Facts>>>,
     scopes: HashMap<String, Arc<Scope>>,
     go_folders: HashMap<String, Arc<Vec<String>>>,
+    /// The lines of files whose code is shown, read once per map.
+    texts: HashMap<String, Option<Arc<Vec<String>>>>,
 }
+
+/// How many lines around a call are shown: one before it, the call, and two after.
+const CODE_BEFORE: u32 = 1;
+const CODE_AFTER: u32 = 2;
+/// A line of code longer than this is cut.
+const CODE_WIDTH: usize = 160;
 
 impl<'a> Project<'a> {
     fn new(root: &'a Path) -> Self {
@@ -685,7 +933,43 @@ impl<'a> Project<'a> {
             facts: HashMap::new(),
             scopes: HashMap::new(),
             go_folders: HashMap::new(),
+            texts: HashMap::new(),
         }
+    }
+
+    /// The lines of a file as it is now. `None` when it cannot be read as text.
+    fn lines(&mut self, path: &str) -> Option<Arc<Vec<String>>> {
+        if let Some(known) = self.texts.get(path) {
+            return known.clone();
+        }
+        let full = self.root.join(path);
+        let text =
+            std::fs::metadata(&full).ok().filter(|meta| meta.is_file()).and_then(|meta| read_text(&full, meta.len()));
+        let lines = text.map(|text| Arc::new(text.lines().map(str::to_string).collect::<Vec<_>>()));
+        self.texts.insert(path.to_string(), lines.clone());
+        lines
+    }
+
+    /// The lines around `line` of a file, as written there, with the indent they share taken off.
+    fn code_around(&mut self, path: &str, line: u32) -> Vec<CodeLine> {
+        let Some(lines) = self.lines(path) else { return vec![] };
+        let last = lines.len() as u32;
+        if line == 0 || line > last {
+            return vec![];
+        }
+        let (from, to) = (line.saturating_sub(CODE_BEFORE).max(1), (line + CODE_AFTER).min(last));
+        let picked: Vec<(u32, &str)> = (from..=to).map(|at| (at, lines[at as usize - 1].trim_end())).collect();
+        let indent = |text: &str| text.len() - text.trim_start().len();
+        let shared =
+            picked.iter().filter(|(_, text)| !text.trim().is_empty()).map(|(_, text)| indent(text)).min().unwrap_or(0);
+        picked
+            .into_iter()
+            .map(|(at, text)| {
+                let text = text.get(shared..).unwrap_or(text.trim_start());
+                let cut: String = text.chars().take(CODE_WIDTH).collect();
+                CodeLine { line: at, text: if cut.len() < text.len() { format!("{cut}…") } else { cut } }
+            })
+            .collect()
     }
 
     fn facts(&mut self, path: &str) -> Option<Arc<Facts>> {
@@ -737,13 +1021,20 @@ impl<'a> Project<'a> {
         spec: &str,
         line: u32,
     ) {
+        // The name a binding takes, as the other file calls it. A default or a whole module: as it is called here.
+        let taken = |item: Option<&str>| match (binding, item) {
+            (_, Some(item)) if item != "default" && item != "*" => item.to_string(),
+            (Some(binding), _) => binding.local.clone(),
+            (None, _) => String::new(),
+        };
         let bound = match target {
             Target::File { path, item } => {
-                if path != own {
-                    scope.need(Need::File(path.clone()), line);
-                }
                 // JavaScript says which name it wants in the import itself; the others say it in the path.
                 let wanted = if lang == Lang::Js { binding.and_then(|b| b.item.clone()) } else { item };
+                if path != own {
+                    scope.need(Need::File(path.clone()), line);
+                    scope.take(Need::File(path.clone()), &taken(wanted.as_deref()));
+                }
                 match wanted {
                     Some(item) => Bound::Item(path, item),
                     None => Bound::Module(path),
@@ -752,6 +1043,7 @@ impl<'a> Project<'a> {
             Target::Folder(folder) => Bound::Folder(folder),
             Target::Package(name) => {
                 scope.need(Need::Package(name.clone()), line);
+                scope.take(Need::Package(name.clone()), &taken(binding.and_then(|b| b.item.as_deref())));
                 Bound::Package(name)
             }
             Target::Builtin => Bound::Builtin,
@@ -824,17 +1116,18 @@ impl<'a> Project<'a> {
             let found = match scope.names.get(first).cloned() {
                 Some(Bound::Folder(folder)) => {
                     let line = folder_lines.get(&folder).copied().unwrap_or(used.line);
-                    second.and_then(|name| self.go_definer(&folder, name, None)).map(|file| (file, line))
+                    second.and_then(|name| Some((self.go_definer(&folder, name, None)?, line, name)))
                 }
                 Some(_) => None,
                 // A name of the package wins over a name of the language: a package may have its own `max`.
                 None if facts.def(first).is_none() => {
-                    self.go_definer(&own_folder, first, Some(path)).map(|file| (file, used.line))
+                    self.go_definer(&own_folder, first, Some(path)).map(|file| (file, used.line, first))
                 }
                 None => None,
             };
-            if let Some((file, line)) = found {
-                scope.need(Need::File(file), line);
+            if let Some((file, line, name)) = found {
+                scope.need(Need::File(file.clone()), line);
+                scope.take(Need::File(file), name);
             }
         }
     }
@@ -981,7 +1274,9 @@ impl<'a> Project<'a> {
             name: def.name.clone(),
             kind: def.kind,
             line: def.line,
+            end: def.end,
             changed: lines.is_some_and(|lines| lines.touch(def.line, def.end)),
+            ..TreeDef::default()
         });
         TreeFile {
             path: path.to_string(),
@@ -990,7 +1285,115 @@ impl<'a> Project<'a> {
             language: facts.as_ref().and_then(|_| Lang::of(path)).map(|(_, name)| name),
             defs: defs.collect(),
             tests: facts.as_ref().map_or(0, |facts| facts.tests),
+            ..TreeFile::default()
         }
+    }
+
+    // ----- the marks -----
+
+    /// For each file a failing test's file of tests imports, those tests, by place in `known.failing`.
+    fn covered(&mut self, known: &Known) -> HashMap<String, Vec<usize>> {
+        let mut covered: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, test) in known.failing.iter().enumerate() {
+            let scope = self.scope(&test.path);
+            for (need, _) in &scope.needs {
+                if let Need::File(file) = need {
+                    covered.entry(file.clone()).or_default().push(index);
+                }
+            }
+        }
+        covered
+    }
+
+    /// How many lines a file gained and lost: as git counts them, or, for a new file git does
+    /// not know yet, all of its lines.
+    fn counted(&mut self, path: &str, changed: &Changed, known: &Known) -> (Option<u32>, Option<u32>) {
+        if let Some((added, removed)) = known.counts.as_ref().and_then(|counts| counts.get(path)) {
+            return (Some(*added), Some(*removed));
+        }
+        if matches!(changed.get(path), Some(Lines::All))
+            && let Some(lines) = self.lines(path)
+        {
+            return (Some(lines.len() as u32), Some(0));
+        }
+        (None, None)
+    }
+
+    /// Puts on each file, definition and box what is known of it beside the change.
+    fn mark(&mut self, map: &mut CodeMap, changed: &Changed, known: &Known) {
+        let covered = self.covered(known);
+        let covering = |path: &str, failing: &[usize]| -> Vec<usize> {
+            let list = covered.get(path).map(Vec::as_slice).unwrap_or_default();
+            list.iter().copied().filter(|index| !failing.contains(index)).collect()
+        };
+        for file in &mut map.tree {
+            let path = file.path.clone();
+            file.new = matches!(changed.get(&path), Some(Lines::All));
+            (file.added, file.removed) = if file.changed { self.counted(&path, changed, known) } else { (None, None) };
+            file.yours = known.yours(&path, 1, u32::MAX);
+            file.failing = known.failing_in(&path, 1, u32::MAX);
+            file.covering = covering(&path, &file.failing);
+            for def in &mut file.defs {
+                def.yours = known.yours(&path, def.line, def.end);
+                def.failing = known.failing_in(&path, def.line, def.end);
+            }
+        }
+        for graph in [&mut map.deps, &mut map.calls] {
+            for node in &mut graph.nodes {
+                let Some(path) = node.path.clone() else { continue };
+                match node.kind {
+                    "file" => {
+                        node.new = matches!(changed.get(&path), Some(Lines::All));
+                        (node.added, node.removed) =
+                            if node.changed { self.counted(&path, changed, known) } else { (None, None) };
+                        node.yours = known.yours(&path, 1, u32::MAX);
+                        node.failing = known.failing_in(&path, 1, u32::MAX);
+                        node.covering = covering(&path, &node.failing);
+                    }
+                    "function" => {
+                        let name = node.id.rsplit_once('#').map(|(_, name)| name.to_string()).unwrap_or_default();
+                        let Some(def) = self.facts(&path).and_then(|facts| facts.def(&name).cloned()) else { continue };
+                        node.new = matches!(changed.get(&path), Some(Lines::All));
+                        node.yours = known.yours(&path, def.line, def.end);
+                        node.failing = known.failing_in(&path, def.line, def.end);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// The packages the changed files import, each with what they take from it and who.
+    fn packages(&mut self, files: &[String]) -> Vec<PackageUse> {
+        let mut found: Vec<PackageUse> = Vec::new();
+        for path in files {
+            let scope = self.scope(path);
+            for (need, line) in &scope.needs {
+                let Need::Package(name) = need else { continue };
+                let index = match found.iter().position(|known| known.name == *name) {
+                    Some(index) => index,
+                    None => {
+                        found.push(PackageUse {
+                            name: name.clone(),
+                            names: vec![],
+                            users: vec![],
+                            via: Place { path: path.clone(), line: *line },
+                        });
+                        found.len() - 1
+                    }
+                };
+                let entry = &mut found[index];
+                for taken in scope.took(need) {
+                    if !entry.names.contains(&taken) {
+                        entry.names.push(taken);
+                    }
+                }
+                if !entry.users.contains(path) {
+                    entry.users.push(path.clone());
+                }
+            }
+        }
+        found
     }
 
     /// Everything the centre can be: each changed file the map can read, and each definition changed in it.
@@ -1032,12 +1435,13 @@ impl<'a> Project<'a> {
             changed: changed.contains_key(path),
             layer,
             title: path.to_string(),
+            ..Node::default()
         }
     }
 
     /// The box for something `from` needs. `line` is where `from` asks for it.
     fn need_node(&self, need: &Need, layer: i32, from: &str, line: u32, changed: &Changed) -> Node {
-        match need {
+        let mut node = match need {
             Need::File(path) => self.file_node(path, layer, changed),
             Need::Package(name) => Node {
                 id: format!("package:{name}"),
@@ -1051,6 +1455,7 @@ impl<'a> Project<'a> {
                     "{name}, a package from outside the project. {} imports it on line {line}.",
                     base_name(from)
                 ),
+                ..Node::default()
             },
             Need::Other(spec) => Node {
                 id: format!("other:{spec}"),
@@ -1061,8 +1466,11 @@ impl<'a> Project<'a> {
                 changed: false,
                 layer,
                 title: format!("{} imports this on line {line}. The map cannot tell where it leads.", base_name(from)),
+                ..Node::default()
             },
-        }
+        };
+        node.via = Some(Place { path: from.to_string(), line });
+        node
     }
 
     /// What the centre's file needs, two steps out, and which files need it.
@@ -1072,8 +1480,14 @@ impl<'a> Project<'a> {
         let middle = graph.add(self.file_node(file, 0, changed));
 
         let users = importers.get(file).map(Vec::as_slice).unwrap_or_default();
+        let wanted = Need::File(file.to_string());
         for user in users.iter().take(MAX_BEFORE) {
-            let id = graph.add(self.file_node(user, -1, changed));
+            let mut node = self.file_node(user, -1, changed);
+            // What the file that imports the centre takes from it, and the line it does so on.
+            let scope = self.scope(user);
+            node.names = scope.took(&wanted);
+            node.via = scope.line_of(&wanted).map(|line| Place { path: user.clone(), line });
+            let id = graph.add(node);
             graph.edge(&id, &middle);
         }
         graph.hidden += users.len().saturating_sub(MAX_BEFORE);
@@ -1081,7 +1495,9 @@ impl<'a> Project<'a> {
         let scope = self.scope(file);
         let mut first_step = Vec::new();
         for (need, line) in scope.needs.iter().take(MAX_AFTER) {
-            let id = graph.add(self.need_node(need, 1, file, *line, changed));
+            let mut node = self.need_node(need, 1, file, *line, changed);
+            node.names = scope.took(need);
+            let id = graph.add(node);
             graph.edge(&middle, &id);
             if let Need::File(path) = need {
                 first_step.push((path.clone(), id));
@@ -1094,7 +1510,8 @@ impl<'a> Project<'a> {
             let scope = self.scope(&parent);
             let mut shown = 0;
             for (need, line) in &scope.needs {
-                let node = self.need_node(need, 2, &parent, *line, changed);
+                let mut node = self.need_node(need, 2, &parent, *line, changed);
+                node.names = scope.took(need);
                 match graph.layer_of(&node.id) {
                     // Two files of the first step may need the same thing.
                     Some(2) => graph.edge(&parent_id, &node.id),
@@ -1125,6 +1542,8 @@ impl<'a> Project<'a> {
             changed: changed.get(path).is_some_and(|lines| lines.touch(def.line, def.end)),
             layer,
             title: format!("{} {} in {path}, line {}", def.kind, def.name, def.line),
+            def_kind: Some(def.kind),
+            ..Node::default()
         }
     }
 
@@ -1135,7 +1554,8 @@ impl<'a> Project<'a> {
         let mut groups: [Vec<Used>; 3] = Default::default();
         for used in &def.uses {
             let root = used.chain.split([':', '.']).next().unwrap_or_default();
-            match self.meaning(path, def.owner(), &used.chain) {
+            // Which group the box goes in, and the box.
+            let (group, mut node, target) = match self.meaning(path, def.owner(), &used.chain) {
                 Meaning::Def { path: file, name } => {
                     if file == path && name == def.name {
                         continue;
@@ -1146,14 +1566,20 @@ impl<'a> Project<'a> {
                     if is_a_type && !used.call {
                         continue;
                     }
-                    groups[0].push((self.def_node(&file, &target, layer, None, changed), Some((file, target))));
+                    (0, self.def_node(&file, &target, layer, None, changed), Some((file, target)))
                 }
                 Meaning::File(file) if used.call => {
                     let mut node = self.file_node(&file, layer, changed);
-                    node.title = format!("{} is called on line {} of {}. It leads into {file}.", used.chain, used.line, base_name(path));
-                    groups[0].push((node, None));
+                    node.title = format!(
+                        "{} is called on line {} of {}. It leads into {file}.",
+                        used.chain,
+                        used.line,
+                        base_name(path)
+                    );
+                    (0, node, None)
                 }
-                Meaning::Package(name) if used.call => groups[1].push((
+                Meaning::Package(name) if used.call => (
+                    1,
                     Node {
                         id: format!("call:{}", used.chain),
                         label: format!("{}()", used.chain),
@@ -1162,11 +1588,18 @@ impl<'a> Project<'a> {
                         line: Some(used.line),
                         changed: false,
                         layer,
-                        title: format!("{}() comes from {name}, a package from outside the project. It is called on line {} of {}.", used.chain, used.line, base_name(path)),
+                        title: format!(
+                            "{}() comes from {name}, a package from outside the project. It is called on line {} of {}.",
+                            used.chain,
+                            used.line,
+                            base_name(path)
+                        ),
+                        ..Node::default()
                     },
                     None,
-                )),
-                Meaning::Unknown if used.call && !used.chain.starts_with('.') && !builtin(lang, root) => groups[2].push((
+                ),
+                Meaning::Unknown if used.call && !used.chain.starts_with('.') && !builtin(lang, root) => (
+                    2,
                     Node {
                         id: format!("call:{}", used.chain),
                         label: format!("{}()", used.chain),
@@ -1175,12 +1608,22 @@ impl<'a> Project<'a> {
                         line: Some(used.line),
                         changed: false,
                         layer,
-                        title: format!("{}() is called on line {} of {}. The map cannot tell where it is defined.", used.chain, used.line, base_name(path)),
+                        title: format!(
+                            "{}() is called on line {} of {}. The map cannot tell where it is defined.",
+                            used.chain,
+                            used.line,
+                            base_name(path)
+                        ),
+                        ..Node::default()
                     },
                     None,
-                )),
-                _ => {}
-            }
+                ),
+                _ => continue,
+            };
+            // Where the call is, and the lines around it.
+            node.via = Some(Place { path: path.to_string(), line: used.line });
+            node.code = self.code_around(path, used.line);
+            groups[group].push((node, target));
         }
         let mut seen = BTreeSet::new();
         groups.into_iter().flatten().filter(|(node, _)| seen.insert(node.id.clone())).collect()
@@ -1221,7 +1664,10 @@ impl<'a> Project<'a> {
                 }
                 let hit = def.uses.iter().find(|used| self.names_it(&place, def.owner(), used, file, target));
                 if let Some(used) = hit {
-                    found.push(self.def_node(&place, def, -1, Some(used.line), changed));
+                    let mut node = self.def_node(&place, def, -1, Some(used.line), changed);
+                    node.via = Some(Place { path: place.clone(), line: used.line });
+                    node.code = self.code_around(&place, used.line);
+                    found.push(node);
                 }
             }
             // Code that runs when the file loads, and tests: the file itself is the user.
@@ -1229,6 +1675,8 @@ impl<'a> Project<'a> {
                 let mut node = self.file_node(&place, -1, changed);
                 node.line = Some(used.line);
                 node.title = format!("{place} uses {} on line {}", target.name, used.line);
+                node.via = Some(Place { path: place.clone(), line: used.line });
+                node.code = self.code_around(&place, used.line);
                 found.push(node);
             }
         }
@@ -1354,6 +1802,16 @@ impl Graph {
 /// Makes the map of the project in `root`, given what the task changed.
 /// `wanted` is the centre asked for: a path and, for one definition, its name.
 pub fn build(root: &Path, changed: &Changed, wanted: Option<(&str, Option<&str>)>) -> CodeMap {
+    build_known(root, changed, wanted, &Known::default())
+}
+
+/// Whether a path the interface sent stays inside the project: no `..`, nothing absolute.
+fn inside(path: &str) -> bool {
+    !path.is_empty() && Path::new(path).components().all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
+/// The same, with the marks of what else is known.
+pub fn build_known(root: &Path, changed: &Changed, wanted: Option<(&str, Option<&str>)>, known: &Known) -> CodeMap {
     let mut project = Project::new(root);
     let mut notes = Vec::new();
 
@@ -1365,6 +1823,35 @@ pub fn build(root: &Path, changed: &Changed, wanted: Option<(&str, Option<&str>)
     }
     let readable: Vec<String> = files.iter().filter(|path| project.facts(path).is_some()).cloned().collect();
 
+    // The centre: the one asked for, else the first changed function. Any file the map reads may be
+    // asked for, and anything it defines, though only what the task changed is offered.
+    let (mut centers, start) = project.centers(&readable, changed);
+    let asked = wanted.and_then(|(path, symbol)| {
+        if let Some(index) = centers.iter().position(|center| center.path == path && center.symbol.as_deref() == symbol)
+        {
+            return Some(index);
+        }
+        if !inside(path) {
+            return None;
+        }
+        let facts = project.facts(path)?;
+        let center = match symbol {
+            Some(name) => {
+                let def = facts.def(name)?;
+                Center {
+                    path: path.to_string(),
+                    symbol: Some(name.to_string()),
+                    label: name.to_string(),
+                    line: def.line,
+                }
+            }
+            None => Center { path: path.to_string(), symbol: None, label: base_name(path).to_string(), line: 1 },
+        };
+        centers.push(center);
+        Some(centers.len() - 1)
+    });
+    let center = asked.or(start).map(|index| centers[index].clone());
+
     // The near neighbours: what the changed files import, and what imports them.
     let mut tree_files: BTreeSet<String> = files.iter().cloned().collect();
     for path in &readable {
@@ -1374,7 +1861,11 @@ pub fn build(root: &Path, changed: &Changed, wanted: Option<(&str, Option<&str>)
             }
         }
     }
-    let mut importers = project.importers(&readable, &mut notes);
+    let mut targets = readable.clone();
+    if let Some(center) = center.as_ref().filter(|center| !readable.contains(&center.path)) {
+        targets.push(center.path.clone());
+    }
+    let mut importers = project.importers(&targets, &mut notes);
     for (target, list) in importers.iter_mut() {
         if list.len() > MAX_IMPORTERS {
             notes.push(format!(
@@ -1384,23 +1875,135 @@ pub fn build(root: &Path, changed: &Changed, wanted: Option<(&str, Option<&str>)
             ));
             list.truncate(MAX_IMPORTERS);
         }
-        tree_files.extend(list.iter().cloned());
+        // A centre the task did not change is drawn around; its neighbours are not the task's.
+        if readable.contains(target) {
+            tree_files.extend(list.iter().cloned());
+        }
     }
     if tree_files.len() > MAX_TREE {
         notes.push(format!("The tree lists the first {MAX_TREE} of {} files.", tree_files.len()));
     }
     let tree: Vec<TreeFile> = tree_files.iter().take(MAX_TREE).map(|path| project.tree_file(path, changed)).collect();
 
-    let (centers, start) = project.centers(&readable, changed);
-    let asked = wanted.and_then(|(path, symbol)| {
-        centers.iter().position(|center| center.path == path && center.symbol.as_deref() == symbol)
-    });
-    let center = asked.or(start).map(|index| centers[index].clone());
     let (deps, calls) = match &center {
         Some(center) => (project.dependencies(center, changed, &importers), project.calls(center, changed, &importers)),
         None => (Graph::default(), Graph::default()),
     };
-    CodeMap { center, centers, tree, deps, calls, notes }
+    let packages = project.packages(&readable);
+    let mut map = CodeMap {
+        center,
+        centers,
+        tree,
+        deps,
+        calls,
+        notes,
+        failing: known.failing.clone(),
+        packages,
+        commits: known.uncommitted.is_some(),
+    };
+    project.mark(&mut map, changed, known);
+    map
+}
+
+/// Where a path a step of a flow names lies: in the task's folder (`None`), or in another project, by
+/// its name and the path inside it. `Err` when it is nowhere the map knows.
+fn place_of_step(root: &Path, others: &[(String, PathBuf)], named: &str) -> Result<(Option<String>, String), ()> {
+    let named = named.trim().trim_start_matches("./");
+    let tidy = |path: &Path| -> Option<PathBuf> {
+        let mut out = PathBuf::new();
+        for part in path.components() {
+            match part {
+                std::path::Component::ParentDir => {
+                    if !out.pop() {
+                        return None;
+                    }
+                }
+                std::path::Component::CurDir => {}
+                other => out.push(other.as_os_str()),
+            }
+        }
+        Some(out)
+    };
+    let slashes =
+        |path: &Path| path.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+    let full = if Path::new(named).is_absolute() { PathBuf::from(named) } else { root.join(named) };
+    let Some(full) = tidy(&full) else { return Err(()) };
+    if let Ok(rest) = full.strip_prefix(root)
+        && full.is_file()
+    {
+        return Ok((None, slashes(rest)));
+    }
+    for (name, folder) in others {
+        if let Ok(rest) = full.strip_prefix(folder)
+            && full.is_file()
+        {
+            return Ok((Some(name.clone()), slashes(rest)));
+        }
+    }
+    // "backend/routers/companies.py": a path that starts with the folder of another project.
+    if !Path::new(named).is_absolute()
+        && let Some((first, rest)) = named.split_once('/')
+        && inside(rest)
+    {
+        for (name, folder) in others {
+            if folder.file_name().is_some_and(|own| own.to_string_lossy() == first) && folder.join(rest).is_file() {
+                return Ok((Some(name.clone()), rest.to_string()));
+            }
+        }
+    }
+    Err(())
+}
+
+/// What the map knows of the places the steps of a flow name (see [`StepFacts`]). `others` are the
+/// other open projects, by name and folder; `since` is when the flow was drawn.
+pub fn steps_of(
+    root: &Path,
+    changed: &Changed,
+    known: &Known,
+    others: &[(String, PathBuf)],
+    steps: &[(String, u32)],
+    since: u64,
+) -> Vec<StepFacts> {
+    let mut project = Project::new(root);
+    steps
+        .iter()
+        .map(|(named, line)| {
+            let Ok((other, path)) = place_of_step(root, others, named) else {
+                return StepFacts { path: named.clone(), ..StepFacts::default() };
+            };
+            if other.is_some() {
+                return StepFacts { path, project: other, ..StepFacts::default() };
+            }
+            // The innermost definition the line is in.
+            let def = project.facts(&path).and_then(|facts| {
+                let around = facts.defs.iter().filter(|def| def.line <= *line && *line <= def.end);
+                around.min_by_key(|def| def.end - def.line).map(|def| TreeDef {
+                    name: def.name.clone(),
+                    kind: def.kind,
+                    line: def.line,
+                    end: def.end,
+                    ..TreeDef::default()
+                })
+            });
+            let (from, to) = def.as_ref().map_or((*line, *line), |def| (def.line, def.end));
+            let written = std::fs::metadata(root.join(&path))
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|time| time.as_millis() as u64);
+            StepFacts {
+                changed: changed.get(&path).is_some_and(|lines| lines.touch(from, to)),
+                new: matches!(changed.get(&path), Some(Lines::All)),
+                yours: known.yours(&path, from, to),
+                since: since > 0 && written.is_some_and(|written| written > since),
+                failing: known.failing_in(&path, from, to),
+                here: true,
+                def,
+                project: None,
+                path,
+            }
+        })
+        .collect()
 }
 
 /// The files a file of tests covers that the task changed: what it imports, and what those
@@ -1702,6 +2305,222 @@ mod tests {
         assert!(layer(&map.calls, 2).is_empty());
         // The route uses `login`, which stands at the centre too: no arrow runs inside the column.
         assert!(!arrows(&map.calls).iter().any(|arrow| arrow == "POST /login -> login()"));
+    }
+
+    /// A test that failed, as the checks tell of it.
+    fn failing(test: &str, path: &str, line: u32, places: &[(&str, u32)]) -> Failing {
+        Failing {
+            test: test.into(),
+            message: "It failed".into(),
+            path: path.into(),
+            line,
+            check: "test".into(),
+            check_title: "Unit tests pass".into(),
+            places: places.iter().map(|(path, line)| (path.to_string(), *line)).collect(),
+        }
+    }
+
+    #[test]
+    fn marks_join_failing_tests_lines_not_committed_and_counts_to_files_definitions_and_boxes() {
+        let tree = shop("marks");
+        let mut changed = all(&["src/middleware/rateLimit.ts", "tests/rateLimit.test.ts"]);
+        changed.insert("src/routes/auth.ts".into(), Lines::Some(vec![(16, 16)]));
+        let known = Known {
+            // The user wrote the route's line and has not committed it; the limiter is committed.
+            uncommitted: Some([("src/routes/auth.ts".to_string(), Lines::Some(vec![(16, 16)]))].into()),
+            yours: [("src/routes/auth.ts".to_string(), vec![(16, 16)])].into(),
+            counts: Some([("src/routes/auth.ts".to_string(), (1, 0))].into()),
+            failing: vec![
+                // Its stack goes through the limiter's line 7.
+                failing(
+                    "blocks the sixth",
+                    "tests/rateLimit.test.ts",
+                    5,
+                    &[("src/middleware/rateLimit.ts", 7), ("tests/rateLimit.test.ts", 5)],
+                ),
+                // This one names only its file of tests, which imports the limiter.
+                failing("opens again", "tests/rateLimit.test.ts", 6, &[("tests/rateLimit.test.ts", 6)]),
+            ],
+        };
+        let map = build_known(&tree.0, &changed, Some(("src/middleware/rateLimit.ts", Some("loginLimiter"))), &known);
+        assert!(map.commits);
+        assert_eq!(map.failing.len(), 2);
+        let file = |path: &str| map.tree.iter().find(|file| file.path == path).unwrap();
+
+        // The limiter: new, all its ten lines counted, one test fails in it and the other covers it.
+        let limiter = file("src/middleware/rateLimit.ts");
+        assert_eq!((limiter.new, limiter.added, limiter.removed, limiter.yours), (true, Some(10), Some(0), false));
+        assert_eq!((limiter.failing.clone(), limiter.covering.clone()), (vec![0], vec![1]));
+        assert_eq!(limiter.defs[0].failing, vec![0]);
+        // The route: git's count, and the user's line not committed, on the file and on the route alone.
+        let route = file("src/routes/auth.ts");
+        assert_eq!((route.new, route.added, route.removed, route.yours), (false, Some(1), Some(0), true));
+        let yours: Vec<(&str, bool)> = route.defs.iter().map(|def| (def.name.as_str(), def.yours)).collect();
+        assert_eq!(yours, [("router", false), ("login", false), ("logout", false), ("POST /login", true)]);
+        assert!(route.failing.is_empty() && route.covering.is_empty());
+        assert_eq!(file("tests/rateLimit.test.ts").failing, vec![0, 1]);
+        // Not changed: no counts.
+        assert_eq!(file("src/services/users.ts").added, None);
+
+        // Calls: the box at the centre fails; the route that uses it says where, with the code there.
+        let calls = &map.calls;
+        assert_eq!(node(calls, "loginLimiter").failing, vec![0]);
+        assert!(node(calls, "loginLimiter").new);
+        let user = node(calls, "POST /login");
+        assert_eq!(user.via, Some(Place { path: "src/routes/auth.ts".into(), line: 16 }));
+        let code: Vec<(u32, &str)> = user.code.iter().map(|line| (line.line, line.text.as_str())).collect();
+        assert_eq!(code, [(15, ""), (16, "router.post('/login', loginLimiter, login);")]);
+        assert_eq!((user.def_kind, user.yours), (Some("route"), true));
+        // A call out of the centre: the line that makes it, with the indent the lines share taken off.
+        let status = node(calls, "res.status()");
+        assert_eq!(status.via, Some(Place { path: "src/middleware/rateLimit.ts".into(), line: 7 }));
+        let code: Vec<&str> = status.code.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(
+            code,
+            ["handler: (req, res) => {", "  res.status(429);", "  res.json({ error: 'Too many attempts' });", "},"]
+        );
+        // The file of tests is a caller as a whole, and its tests fail.
+        assert_eq!(node(calls, "rateLimit.test.ts").failing, vec![0, 1]);
+
+        // Dependencies around the limiter's file: what each importer takes, on which line.
+        let map = build_known(&tree.0, &changed, Some(("src/middleware/rateLimit.ts", None)), &known);
+        let deps = &map.deps;
+        let route = node(deps, "auth.ts");
+        assert_eq!(route.names, vec!["loginLimiter"]);
+        assert_eq!(route.via, Some(Place { path: "src/routes/auth.ts".into(), line: 2 }));
+        assert!(route.yours && !route.new);
+        let middle = node(deps, "rateLimit.ts");
+        assert_eq!((middle.failing.clone(), middle.covering.clone(), middle.added), (vec![0], vec![1], Some(10)));
+        let package = node(deps, "express-rate-limit");
+        // A default import is taken by the name it gets here.
+        assert_eq!(package.names, vec!["rateLimit"]);
+        assert_eq!(package.via, Some(Place { path: "src/middleware/rateLimit.ts".into(), line: 1 }));
+
+        // Centred on the route: what it takes from each file it needs.
+        let map = build_known(&tree.0, &changed, Some(("src/routes/auth.ts", None)), &known);
+        assert_eq!(node(&map.deps, "users.ts").names, vec!["findUser", "checkPassword"]);
+        assert_eq!(node(&map.deps, "users.ts").via, Some(Place { path: "src/routes/auth.ts".into(), line: 3 }));
+        assert_eq!(node(&map.deps, "express").names, vec!["Router"]);
+
+        // The packages the changed files import, with what they take and who.
+        let packages: Vec<String> = map
+            .packages
+            .iter()
+            .map(|package| format!("{} {:?} {:?} {}", package.name, package.names, package.users, package.via.line))
+            .collect();
+        assert_eq!(
+            packages,
+            [
+                "express-rate-limit [\"rateLimit\"] [\"src/middleware/rateLimit.ts\"] 1",
+                "express [\"Router\"] [\"src/routes/auth.ts\"] 1",
+                "vitest [\"test\", \"expect\"] [\"tests/rateLimit.test.ts\"] 1",
+            ]
+        );
+
+        // Without git nothing is marked as not committed; without checks nothing fails.
+        let map = build(&tree.0, &changed, None);
+        assert!(!map.commits && map.failing.is_empty());
+        assert!(map.tree.iter().all(|file| !file.yours && file.failing.is_empty() && file.covering.is_empty()));
+    }
+
+    #[test]
+    fn a_centre_the_task_did_not_change_is_drawn_when_asked_for() {
+        let tree = shop("unchanged-centre");
+        let changed = lines("src/routes/auth.ts", &[(16, 16)]);
+        let map = build(&tree.0, &changed, Some(("src/services/users.ts", Some("findUser"))));
+        let center = map.center.clone().unwrap();
+        assert_eq!((center.label.as_str(), center.line), ("findUser", 4));
+        // It is offered as a centre from now on, after the ones the task changed.
+        assert_eq!(map.centers.last(), Some(&center));
+        assert_eq!(layer(&map.calls, -1), vec!["login()"]);
+        assert!(!node(&map.calls, "findUser()").changed);
+        // Its neighbours are not the task's: the tree still lists what the task changed and its own.
+        assert!(!map.tree.iter().any(|file| file.path.starts_with("tests/")));
+
+        // A path out of the project is not read.
+        let map = build(&tree.0, &changed, Some(("../marks/src/a.ts", None)));
+        assert_eq!(map.center.and_then(|center| center.symbol), Some("POST /login".to_string()));
+    }
+
+    #[test]
+    fn the_steps_of_a_flow_get_their_definition_marks_and_project() {
+        let tree = shop("steps");
+        let backend = Tree::new("steps-backend", &[("routers/companies.py", "def update(policy):\n    return 422\n")]);
+        let folder = backend.0.file_name().unwrap().to_string_lossy().into_owned();
+        let others = vec![("backend".to_string(), backend.0.clone())];
+        let mut changed = all(&["src/middleware/rateLimit.ts"]);
+        changed.insert("src/routes/auth.ts".into(), Lines::Some(vec![(16, 16)]));
+        let known = Known {
+            failing: vec![failing("blocks", "tests/rateLimit.test.ts", 5, &[("src/middleware/rateLimit.ts", 7)])],
+            ..Known::default()
+        };
+        let absolute = backend.0.join("routers/companies.py").to_string_lossy().into_owned();
+        let steps = [
+            ("./src/middleware/rateLimit.ts".to_string(), 5),
+            ("src/routes/auth.ts".to_string(), 8),
+            ("src/routes/auth.ts".to_string(), 3),
+            (format!("{folder}/routers/companies.py"), 2),
+            (absolute, 1),
+            ("src/gone.ts".to_string(), 1),
+        ];
+        let an_hour_ago =
+            (SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64) - 3_600_000;
+        let facts = steps_of(&tree.0, &changed, &known, &others, &steps, an_hour_ago);
+        let brief: Vec<String> = facts
+            .iter()
+            .map(|step| {
+                format!(
+                    "{} here={} project={:?} def={:?} changed={} new={} since={} failing={:?}",
+                    step.path,
+                    step.here,
+                    step.project,
+                    step.def.as_ref().map(|def| format!("{} {} {}-{}", def.kind, def.name, def.line, def.end)),
+                    step.changed,
+                    step.new,
+                    step.since,
+                    step.failing
+                )
+            })
+            .collect();
+        assert_eq!(
+            brief,
+            [
+                // Inside the limiter, where a test fails; the file was written after the flow was drawn.
+                "src/middleware/rateLimit.ts here=true project=None def=Some(\"const loginLimiter 3-10\") changed=true new=true since=true failing=[0]",
+                // Inside `login`, which the task did not change.
+                "src/routes/auth.ts here=true project=None def=Some(\"function login 7-10\") changed=false new=false since=true failing=[]",
+                // An import line is in no definition.
+                "src/routes/auth.ts here=true project=None def=None changed=false new=false since=true failing=[]",
+                // Another open project, named by its folder or by a full path: no more is said of it.
+                "routers/companies.py here=false project=Some(\"backend\") def=None changed=false new=false since=false failing=[]",
+                "routers/companies.py here=false project=Some(\"backend\") def=None changed=false new=false since=false failing=[]",
+                // Nowhere the map knows.
+                "src/gone.ts here=false project=None def=None changed=false new=false since=false failing=[]",
+            ]
+        );
+        // Drawn after the files were written: nothing changed since.
+        let later = an_hour_ago + 7_200_000;
+        assert!(steps_of(&tree.0, &changed, &known, &others, &steps[..1], later).iter().all(|step| !step.since));
+    }
+
+    #[test]
+    fn what_is_not_committed_is_read_from_git() {
+        let tree = Tree::new("uncommitted", &[("a.ts", "one\ntwo\nthree\n")]);
+        let run = |args: &[&str]| git(&tree.0, args).unwrap();
+        run(&["init", "-q"]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"]);
+        std::fs::write(tree.0.join("a.ts"), "one\nTWO\nthree\n").unwrap();
+        std::fs::create_dir_all(tree.0.join("src")).unwrap();
+        std::fs::write(tree.0.join("src/new.ts"), "x\n").unwrap();
+        let found = uncommitted_in_git(&tree.0).unwrap();
+        assert_eq!(found.get("a.ts"), Some(&Lines::Some(vec![(2, 2)])));
+        assert_eq!(found.get("src/new.ts"), Some(&Lines::All));
+        assert_eq!(found.len(), 2);
+        let known =
+            Known { uncommitted: Some(found), yours: [("a.ts".to_string(), vec![(1, 2)])].into(), ..Known::default() };
+        // The user wrote lines 1 and 2; only line 2 is not committed.
+        assert!(known.yours("a.ts", 2, 2) && !known.yours("a.ts", 1, 1) && !known.yours("src/new.ts", 1, 1));
     }
 
     #[test]

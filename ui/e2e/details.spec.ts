@@ -146,7 +146,7 @@ test.describe('An issue and a request in full', () => {
     await app.addProject(shop.dir);
     await app.page.goto(`${app.core.url}/#/issues`);
     const rows = sectionOf(app, shop).locator('.issue-row');
-    await rows.filter({ hasText: '#12' }).getByRole('button', { name: 'Start in editor' }).click();
+    await rows.filter({ hasText: '#12' }).getByRole('button', { name: 'Start', exact: true }).click();
     await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
     await app.turnEnds();
 
@@ -233,18 +233,15 @@ test.describe('An issue and a request in full', () => {
     await app.page.goto(`${app.core.url}/#/issues`);
     const row = sectionOf(app, shop).locator('.issue-row').filter({ hasText: '#12' });
     await row.getByRole('button', { name: 'Login allows unlimited attempts' }).click();
-    await panel(app).getByRole('button', { name: 'Start in editor' }).click();
+    await panel(app).getByRole('button', { name: 'Start a task' }).click();
     await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
     await app.turnEnds();
     const taskId = app.taskId();
 
     await app.page.goto(`${app.core.url}/#/issues`);
     await row.getByRole('button', { name: 'Login allows unlimited attempts' }).click();
-    await expect(panel(app).getByRole('link', { name: 'Open in editor' })).toHaveAttribute(
-      'href',
-      `#/task/${taskId}/code`,
-    );
-    await expect(panel(app).getByRole('button', { name: 'Start in editor' })).toHaveCount(0);
+    await expect(panel(app).getByRole('link', { name: 'Open task' })).toHaveAttribute('href', `#/task/${taskId}/code`);
+    await expect(panel(app).getByRole('button', { name: 'Start a task' })).toHaveCount(0);
   });
 
   test('a panel that is open while a task is started on its issue leads to that task and offers no second one', async ({
@@ -256,16 +253,13 @@ test.describe('An issue and a request in full', () => {
     await app.page.goto(`${app.core.url}/#/issues`);
     const row = sectionOf(app, shop).locator('.issue-row').filter({ hasText: '#13' });
     await row.getByRole('button', { name: 'Orders need pagination' }).click();
-    await expect(panel(app).getByRole('button', { name: 'Start in editor' })).toBeVisible();
+    await expect(panel(app).getByRole('button', { name: 'Start a task' })).toBeVisible();
 
     // The task is started from somewhere else: the list hears of it, and so does the panel opened before.
     const task = await app.core.request<{ id: string }>('issues.start', { projectId, key: '#13', agentId: 'mock' });
-    await expect(row.getByRole('link', { name: 'Open in editor' })).toBeVisible();
-    await expect(panel(app).getByRole('link', { name: 'Open in editor' })).toHaveAttribute(
-      'href',
-      `#/task/${task.id}/code`,
-    );
-    await expect(panel(app).getByRole('button', { name: 'Start in editor' })).toHaveCount(0);
+    await expect(row.getByRole('link', { name: 'Open task' })).toBeVisible();
+    await expect(panel(app).getByRole('link', { name: 'Open task' })).toHaveAttribute('href', `#/task/${task.id}/code`);
+    await expect(panel(app).getByRole('button', { name: 'Start a task' })).toHaveCount(0);
   });
 
   test('ID-05 "Details" on the card of a pull request opens it whole, with what the reviewers said of it', async ({
@@ -388,8 +382,8 @@ test.describe('An issue and a request in full', () => {
     await app.page.goto(`${app.core.url}/#/issues`);
     const row = sectionOf(app, shop).locator('.issue-row').filter({ hasText: '#12' });
     // An issue nobody works on has no request to show.
-    await expect(row.getByRole('button', { name: /^PR #/ })).toHaveCount(0);
-    await row.getByRole('button', { name: 'Start in editor' }).click();
+    await expect(row.getByRole('button', { name: /^Open pull request/ })).toHaveCount(0);
+    await row.getByRole('button', { name: 'Start', exact: true }).click();
     await app.turnEnds();
     const task = await app.core.task(app.taskId());
     writeIn(task.cwd, DEMO_FILE, DEMO_TEXT.replace('limit: 5,', 'limit: 6,'));
@@ -401,10 +395,10 @@ test.describe('An issue and a request in full', () => {
 
     await app.page.goto(`${app.core.url}/#/issues`);
     // Its code: the task, as before.
-    await expect(row.getByRole('link', { name: 'Open in editor' })).toHaveAttribute('href', `#/task/${task.id}/code`);
+    await expect(row.getByRole('link', { name: 'Open task' })).toHaveAttribute('href', `#/task/${task.id}/code`);
     // Itself, and its request: two panels, side by side, both open at once.
     await row.getByRole('button', { name: 'Login allows unlimited attempts' }).click();
-    await row.getByRole('button', { name: 'PR #128' }).click();
+    await row.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
     await expect(panel(app)).toHaveAccessibleName('Details of issue #12');
     await expect(requestPanel(app)).toHaveAccessibleName('Details of request #128');
     // The issue stands first and its request after it.
@@ -426,21 +420,21 @@ test.describe('An issue and a request in full', () => {
       name: 'Drag to make the panel of the issue wider or narrower',
     });
     const widthOf = async (side: ReturnType<typeof panel>) => Math.round((await side.boundingBox())!.width);
-    expect(await widthOf(panel(app))).toBe(480);
-    expect(await widthOf(requestPanel(app))).toBe(480);
+    expect(await widthOf(panel(app))).toBe(420);
+    expect(await widthOf(requestPanel(app))).toBe(420);
     await issueEdge.focus();
     await app.page.keyboard.press('ArrowRight');
     await app.page.keyboard.press('ArrowRight');
-    expect(await widthOf(panel(app))).toBe(448);
-    expect(await widthOf(requestPanel(app))).toBe(480);
+    expect(await widthOf(panel(app))).toBe(388);
+    expect(await widthOf(requestPanel(app))).toBe(420);
     await issueEdge.dblclick();
-    expect(await widthOf(panel(app))).toBe(480);
+    expect(await widthOf(panel(app))).toBe(420);
 
     // Escape closes the one opened last; the other stays. Each closes by its own button too.
     await app.page.keyboard.press('Escape');
     await expect(requestPanel(app)).toHaveCount(0);
     await expect(panel(app)).toBeVisible();
-    await row.getByRole('button', { name: 'PR #128' }).click();
+    await row.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
     await panel(app).getByRole('button', { name: 'Close the issue' }).click();
     await expect(panel(app)).toHaveCount(0);
     await expect(requestPanel(app)).toBeVisible();
@@ -455,7 +449,7 @@ test.describe('What a request waits for, at the head of its panel', () => {
   // It takes a request out of draft and approves it: what `gh` was asked is this test's alone.
   test.use({ freshCore: true });
 
-  test('ID-11 the head of a request says what it waits for, and clears it with its own buttons; the panel reads at 400 px', async ({
+  test('ID-11 the head of a request says what it waits for, and clears it with its own buttons; the panel reads under 400 px', async ({
     app,
     project,
   }) => {
@@ -481,11 +475,11 @@ test.describe('What a request waits for, at the head of its panel', () => {
     await expect(standing).toContainText('A draft cannot merge. Reviewers are told about it once it is ready.');
     await expect(standing.locator('.gate .gate-title')).toHaveText(['Draft', 'Checks', 'Review', 'Conflicts']);
 
-    // Narrowed to 400 px, as it stands beside another panel: nothing in it is wider than it is.
+    // Narrowed under 400 px, as it stands beside another panel: nothing in it is wider than it is.
     const edge = app.page.getByRole('separator', { name: 'Drag to make the panel of the request wider or narrower' });
     await edge.focus();
-    for (let step = 0; step < 5; step += 1) await app.page.keyboard.press('ArrowRight');
-    expect(Math.round((await side.boundingBox())!.width)).toBe(400);
+    for (let step = 0; step < 2; step += 1) await app.page.keyboard.press('ArrowRight');
+    expect(Math.round((await side.boundingBox())!.width)).toBe(388);
     const beyond = await side.evaluate((panel) =>
       [...panel.querySelectorAll('.detail-head, .detail-scroll, .detail-status')].map(
         (part) => part.scrollWidth - part.clientWidth,

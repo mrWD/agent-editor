@@ -113,6 +113,66 @@ export function changeWords(files: InfraFile[]): string {
   return said || 'This task has touched none of it';
 }
 
+/** The tools in the order the core shows them. */
+export const TOOLS: InfraTool[] = ['terraform', 'kubernetes', 'helm', 'docker', 'compose', 'ci'];
+
+const files = (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`;
+
+/**
+ * "3 files changed", "1 new file", "3 files: 2 changed, 1 new": the files a task touched, as the head
+ * of the view says them. `null` for none.
+ */
+export function touchedWords(touched: InfraFile[]): string | null {
+  if (touched.length === 0) return null;
+  const count = (change: InfraFile['change']) => touched.filter((one) => one.change === change).length;
+  const [changed, added, removed] = [count('modified'), count('added'), count('deleted')];
+  if (changed === touched.length) return `${files(changed)} changed`;
+  if (added === touched.length) return added === 1 ? '1 new file' : `${added} new files`;
+  if (removed === touched.length) return `${files(removed)} removed`;
+  return `${files(touched.length)}: ${changeWords(touched)}`;
+}
+
+/** The tools the project has no file of, in words: "No Helm or CI files in this project". `null` when it has all. */
+export function absentWords(tools: InfraState['tools']): string | null {
+  const absent = TOOLS.filter((tool) => !tools.some((one) => one.kind === tool)).map((tool) =>
+    tool === 'docker' ? 'Docker' : toolWord[tool],
+  );
+  if (absent.length === 0) return null;
+  const listed = absent.length === 1 ? absent[0] : `${absent.slice(0, -1).join(', ')} or ${absent[absent.length - 1]}`;
+  return `No ${listed} files in this project`;
+}
+
+/** How many infrastructure files of the project the task left alone. */
+export function untouchedCount(tools: InfraState['tools'], touched: InfraFile[]): number {
+  return Math.max(0, fileCount(tools) - touched.filter((one) => one.change !== 'deleted').length);
+}
+
+/**
+ * The mark in front of a step: what deserves a second look, what is added, what is taken away, what
+ * changes. Of a file read as it stands (`asItStands`) nothing is added or changed: what is in it is.
+ */
+export function stepMark(step: InfraStep, asItStands = false): { sign: string; label: string } {
+  if (step.danger) return { sign: '!', label: 'Look twice' };
+  if (asItStands) return { sign: '·', label: 'In the file' };
+  if (/^(Adds|Takes) /.test(step.text)) return { sign: '+', label: 'Added' };
+  if (/^(Removes|Moves) /.test(step.text) || /^No longer /.test(step.text)) return { sign: '−', label: 'Taken away' };
+  return { sign: '~', label: 'Changed' };
+}
+
+/**
+ * What a check found, short, read from what it printed: "1 to add · 1 to change · 0 to destroy" of a
+ * plan, "No changes", "Valid". `null` when it printed none of that.
+ */
+export function checkSummary(run: Pick<JobRun, 'output' | 'running' | 'exit'> | null): string | null {
+  const output = run?.output ?? '';
+  const plan = /Plan: (\d+) to add, (\d+) to change, (\d+) to destroy/.exec(output);
+  if (plan) return `${plan[1]} to add · ${plan[2]} to change · ${plan[3]} to destroy`;
+  if (run?.running) return null;
+  if (/No changes\. (Your infrastructure matches|Infrastructure is up-to-date)/.test(output)) return 'No changes';
+  if (run?.exit === 0 && /The configuration is valid/.test(output)) return 'Valid';
+  return null;
+}
+
 /** How many steps of some files deserve a second look. */
 export function dangers(files: { steps: InfraStep[] }[]): number {
   return files.reduce((sum, one) => sum + one.steps.filter((step) => step.danger !== null).length, 0);

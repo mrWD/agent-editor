@@ -693,6 +693,574 @@ textarea::placeholder {
   color: var(--text-2);
 }
 
+/* ---------- Home · B · Board and list ----------
+   Every task in one of four columns, by what it needs: "Needs you", "Working", "Ready to merge",
+   "Merged". The same four are the groups of the list. A card says how the task stands, its name,
+   where it is from, the buttons of its issue and its request, where it stands, and what to do. */
+
+.page.home {
+  padding: 20px 24px;
+}
+.home-inner {
+  container-type: inline-size;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+/* Beside the previews: the head says less, and the new task gives its room to what is typed. */
+@container (max-width: 760px) {
+  .home-wide {
+    display: none;
+  }
+  .home .new-task label.title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .home .new-task .what {
+    flex-basis: 100%;
+    padding-left: 0;
+  }
+}
+.home-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.home-title {
+  font-family: var(--display);
+  font-weight: 600;
+  font-size: 22px;
+  line-height: 32px;
+}
+.home-count {
+  color: var(--text-3);
+  font-size: 13px;
+}
+.home-top .switcher {
+  flex-wrap: nowrap;
+}
+.home-top .switcher select {
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.home-top .switcher select.picked {
+  background: var(--pressed);
+  color: var(--text);
+}
+/* The new task stands on one line, as a box to type in with what goes with it at its right. */
+.home .new-task {
+  padding: 6px 6px 6px 14px;
+  border-color: var(--line-strong);
+  border-radius: 10px;
+}
+.home .new-task label.title {
+  font-family: var(--sans);
+  font-size: 14px;
+}
+.home .new-task .what {
+  border-color: transparent;
+  background: transparent;
+  font-size: 14px;
+}
+.home .new-task .what:focus-visible {
+  outline-offset: 0;
+}
+.home-empty {
+  padding: 28px 4px;
+  color: var(--text-2);
+}
+
+/* How a task stands: a word in the tone of what it needs, with the same mark the columns have. */
+.home-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  max-width: 100%;
+  padding: 2px 9px 2px 7px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.home-status-mark {
+  flex: none;
+}
+.home-status.tone-accent {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+.home-status.tone-red {
+  background: var(--red-bg);
+  color: var(--red);
+}
+.home-status.tone-green {
+  background: var(--green-bg);
+  color: var(--green);
+}
+.home-status.tone-blue {
+  padding-left: 0;
+  color: var(--codex);
+}
+.home-status.tone-quiet {
+  padding-left: 0;
+  color: var(--text-2);
+}
+.home-age {
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.home-task-name {
+  min-width: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  text-decoration: none;
+}
+a.home-task-name:hover {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+.home-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.home-who-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.home-who .race-tag {
+  font-size: 11px;
+  line-height: 16px;
+}
+.home-where {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+/* The issue and the request of a task: real buttons, with where each lives and its key. Pressed while
+   its preview is open at the right; pressed again, the preview closes. */
+.open-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 8px 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.open-chip:hover {
+  border-color: var(--text-3);
+  color: var(--text);
+}
+.open-chip[aria-pressed='true'] {
+  border-color: var(--text-2);
+  background: var(--pressed);
+  box-shadow: inset 0 0 0 1px var(--text-2);
+  color: var(--text);
+}
+.open-chip-key {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.open-chip-word {
+  font-family: var(--sans);
+}
+.host-mark {
+  flex: none;
+}
+
+.home-bar {
+  display: flex;
+  gap: 2px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+}
+.home-bar-part {
+  min-width: 4px;
+  border-radius: 2px;
+}
+.home-bar-part.part-green {
+  background: var(--green);
+}
+.home-bar-part.part-red {
+  background: var(--red);
+}
+.home-bar-part.part-blue {
+  background: var(--codex);
+}
+.home-bar-part.part-blue-soft {
+  background: color-mix(in srgb, var(--codex) 45%, transparent);
+}
+.home-bar-part.part-empty {
+  background: var(--pressed);
+}
+.home-bar-words {
+  color: var(--text-3);
+  font-size: 12px;
+}
+.home-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* The board: four columns side by side, as tall as the room under the new task. */
+.home-board {
+  flex: 1 0 auto;
+  min-height: 320px;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+}
+.home-col {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--ground-deep);
+}
+.home-col-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 4px;
+}
+.home-col-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.home-col-title .count,
+.home-rail .count {
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: var(--raised);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+.home-col.col-needs .home-col-title .count,
+.home-group.col-needs .home-col-title .count {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.home-col-mark {
+  display: inline-flex;
+  color: var(--text-3);
+}
+.home-col-mark.col-needs {
+  color: var(--accent);
+}
+.home-col-mark.col-working {
+  color: var(--codex);
+}
+.home-col-mark.col-ready {
+  color: var(--green);
+}
+.home-col-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+.home-col-empty,
+.home-col-note {
+  margin: 0;
+  padding: 2px 6px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 18px;
+}
+.home-sub {
+  margin: 6px 4px 0;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.home-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.home-col.col-needs .home-card {
+  border-color: var(--line-strong);
+  background: var(--raised);
+}
+.home-col.col-merged .home-card {
+  border-color: var(--line-soft);
+  background: transparent;
+}
+.home-col.col-merged .home-card .home-task-name {
+  color: var(--text-2);
+  font-weight: 500;
+}
+.home-earlier {
+  align-self: flex-start;
+}
+.home-row.finished .home-task-name {
+  color: var(--text-2);
+  font-weight: 500;
+}
+.home-row.finished .home-none {
+  font-size: 12px;
+}
+.home-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+}
+.home-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.home-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.home-card .home-where {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.home-card-do {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+.home-card-do:empty {
+  display: none;
+}
+/* A column with little in it, where room is short: a rail with its name standing up. A press opens it. */
+.home-col.folded {
+  flex: 0 0 40px;
+  padding: 0;
+}
+.home-rail {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text);
+}
+.home-rail:hover {
+  background: var(--veil-2);
+}
+.home-rail > svg {
+  color: var(--text-3);
+}
+.home-rail-name {
+  writing-mode: vertical-rl;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* The list: the four one under another, a row for each task, in columns that line up from group to group. */
+.home-list {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.home-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.home-group .home-col-head {
+  min-height: 24px;
+}
+.home-group .home-col-note {
+  padding: 0;
+  margin-left: 4px;
+}
+.home-group .home-sub {
+  margin: 4px 4px 0;
+}
+.home-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.home-group.col-needs .home-rows {
+  border-color: var(--line-strong);
+  background: var(--raised);
+}
+.home-group.col-merged .home-rows {
+  border-color: var(--line-soft);
+  background: transparent;
+}
+.home-row {
+  display: grid;
+  grid-template-columns:
+    148px minmax(150px, 1fr) minmax(0, 1.4fr) 92px 112px 116px 104px 64px
+    196px;
+  align-items: center;
+  column-gap: 14px;
+  min-height: 46px;
+  padding: 0 12px;
+}
+.home-rows > .home-row + .home-row {
+  border-top: 1px solid var(--line);
+}
+.home-list-head {
+  min-height: 16px;
+  margin-bottom: -6px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.home-row.home-list-head .home-where,
+.home-row.home-list-head .home-row-project,
+.home-row.home-list-head .home-who {
+  color: var(--text-3);
+  font-size: 11px;
+}
+.home-row-name {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.home-row .home-task-name,
+.home-row .home-where,
+.home-row-sub,
+.home-row-project {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-row-sub {
+  display: none;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+.home-row-project {
+  color: var(--text-2);
+  font-size: 13px;
+}
+.home-row .home-who {
+  color: var(--text-2);
+  font-size: 13px;
+}
+.home-row .home-age {
+  text-align: right;
+}
+.home-row-link {
+  min-width: 0;
+  display: flex;
+}
+.home-none {
+  color: var(--text-3);
+}
+.home-row-do {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+.home-group.col-merged .home-task-name {
+  color: var(--text-2);
+  font-weight: 500;
+}
+/* Beside the previews, or in a narrow window: the mark of how it stands, the name over where it stands,
+   the issue, the request and what to do. The words of the status are still there to be read aloud. */
+@container (max-width: 1080px) {
+  .home-row {
+    grid-template-columns: 18px minmax(0, 1fr) 88px 88px 132px;
+    column-gap: 10px;
+    min-height: 54px;
+  }
+  .home-row-do {
+    flex-wrap: wrap;
+    padding: 6px 0;
+  }
+  .home-row > .home-where,
+  .home-row > .home-row-project,
+  .home-row > .home-who,
+  .home-row > .home-age {
+    display: none;
+  }
+  .home-row .home-status {
+    padding: 0;
+    background: transparent;
+  }
+  .home-row .home-status-words {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .home-row-sub {
+    display: block;
+  }
+}
+
 /* ---------- Task: sub bar and columns ---------- */
 
 .subbar {
@@ -4736,6 +5304,597 @@ button.issue-chip[aria-expanded='true'] {
   font-family: var(--mono);
 }
 
+/* ---------- Issues · A as the list, C as the board ----------
+   The list has the sources at its left, folded to a rail while the previews are open; each issue is
+   a row: its key (a button that opens it at the right), its name, who has it, its task, what to do.
+   The board has three columns: no task yet, in work, has a request. */
+
+.issues-screen {
+  min-width: 0;
+}
+.issues-a {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.issues-side {
+  flex: 0 0 248px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 16px 10px 14px;
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+}
+.issues-side-title {
+  padding: 0 8px 8px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.issues-side-title + .issues-sources {
+  margin-bottom: 4px;
+}
+.issues-sources + .issues-side-title,
+.issues-connects + .issues-side-title {
+  padding-top: 20px;
+}
+.issues-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.issues-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+}
+.issues-source:hover {
+  color: var(--text);
+}
+.issues-source[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--text);
+}
+.issues-source-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.issues-source-from {
+  flex: none;
+  color: var(--text-3);
+  font-size: 11px;
+}
+.issues-source .count {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.issues-connects {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px 0;
+  border-top: 1px solid var(--line-soft);
+}
+.issues-connect-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.issues-connect-note {
+  margin: 0 0 4px 21px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+.issues-side-foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 12px 8px 0;
+  border-top: 1px solid var(--line);
+}
+.issues-synced {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.issues-synced .soft {
+  flex: 1 1 auto;
+  font-size: 12px;
+}
+/* While the previews are open: a rail of the sources, each with its count. */
+.issues-side.folded {
+  flex-basis: 52px;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 0 12px;
+}
+.issues-rail-source {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 40px;
+  padding: 6px 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+}
+.issues-rail-source:hover {
+  color: var(--text);
+}
+.issues-rail-source[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--text);
+}
+.issues-rail-source .count {
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+.issues-unfold {
+  margin-bottom: 4px;
+}
+
+.page.issues-main {
+  padding: 20px 28px;
+}
+.issues-inner {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.issues-head,
+.issues-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.issues-title {
+  font-family: var(--display);
+  font-weight: 600;
+  font-size: 22px;
+  line-height: 32px;
+}
+.issues-sum {
+  color: var(--text-3);
+  font-size: 13px;
+}
+.issues-waits {
+  color: var(--accent);
+  font-weight: 500;
+}
+.issues-folded-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.issues-sentry-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.issues-sentry-card[hidden] {
+  display: none;
+}
+.issues-sentry-card > section {
+  align-self: stretch;
+}
+
+/* The list: one table, a group for each source, the columns lined up from group to group. */
+.issues-table {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+}
+.issues-row {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1.6fr) 128px minmax(0, 1fr) 230px;
+  align-items: center;
+  column-gap: 14px;
+  min-height: 58px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.issues-row.waits {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.issues-row[data-group]::before {
+  grid-column: 1 / -1;
+  margin: 4px 0 6px;
+}
+.issues-table-head .issues-who {
+  color: var(--text-3);
+  font-size: 11px;
+}
+.issues-table-head {
+  min-height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.issues-group {
+  display: flex;
+  flex-direction: column;
+}
+.issues-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 16px 12px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.issues-group-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.issues-table .stage-row.plain {
+  padding: 12px;
+  border-top: 0;
+}
+.issues-table > .stage {
+  margin-top: 16px;
+}
+.issues-key {
+  min-width: 0;
+  display: flex;
+}
+.issues-what,
+.issues-task {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.issues-name-line {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.issues-name-line .name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.issues-name-line .tag {
+  flex: none;
+  line-height: 18px;
+}
+.issues-sub {
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.issues-sub .issue-state {
+  color: var(--text-3);
+}
+.issues-who {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.issues-who.nobody,
+.issues-task.where-stopped {
+  color: var(--text-3);
+  font-size: 13px;
+}
+.issue-task {
+  min-width: 0;
+  font-size: 13px;
+  white-space: nowrap;
+}
+/* The agent's name gives way first; the stage is read whole. */
+.issue-task-agent {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+}
+.issue-task-stage {
+  flex: none;
+  color: var(--text-2);
+  font-weight: 500;
+}
+.issues-task > .issue-task {
+  overflow: hidden;
+}
+.issue-task-stage.stage-needs,
+.issue-task-stage.stage-turn {
+  color: var(--accent);
+}
+.issue-task-stage.stage-ready {
+  color: var(--green);
+}
+.issue-task-stage.stage-running {
+  color: var(--codex);
+}
+.issues-do {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}
+.issue-start svg {
+  flex: none;
+}
+/* Beside the previews: the key, the issue with its task under it, and what to do. Who has it is left out. */
+@container (max-width: 820px) {
+  .issues-row {
+    grid-template-columns: 92px minmax(0, 1fr) 132px;
+    grid-template-areas:
+      'key what do'
+      'key task do';
+    column-gap: 10px;
+    row-gap: 4px;
+  }
+  .issues-row[data-group] {
+    grid-template-areas:
+      'group group group'
+      'key what do'
+      'key task do';
+  }
+  .issues-row[data-group]::before {
+    grid-area: group;
+  }
+  .issues-row > .issues-key {
+    grid-area: key;
+  }
+  .issues-row > .issues-what {
+    grid-area: what;
+  }
+  .issues-row > .issues-task {
+    grid-area: task;
+    flex-direction: row;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .issues-row > .issues-do {
+    grid-area: do;
+  }
+  .issues-row > .issues-task > .issue-task {
+    flex: none;
+  }
+  .issues-row > .issues-who,
+  .issues-table-head > .issues-task,
+  .issues-row .issues-name-line .tag,
+  .issues-row .issue-task-agent {
+    display: none;
+  }
+}
+
+/* The board: what is connected over it, then three columns. */
+.page.issues-board-page {
+  padding: 0 28px 20px;
+}
+.issues-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  min-height: 38px;
+  margin: 0 -28px;
+  padding: 0 28px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.issues-strip-one {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.issues-strip-one strong {
+  font-weight: 500;
+}
+.issues-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--text-3);
+  border-radius: 50%;
+}
+.issues-dot.on {
+  border-color: var(--green);
+  background: var(--green);
+}
+.issues-board-page .issues-head {
+  margin-top: 8px;
+}
+.issues-board {
+  flex: 1 0 auto;
+  min-height: 360px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 16px;
+}
+.issues-board.folded {
+  grid-template-columns: 40px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+.issues-col {
+  container-type: inline-size;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.issues-col.folded {
+  border-color: var(--line-soft);
+  background: var(--ground-deep);
+}
+.issues-col-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-height: 54px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.issues-col-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.issues-col-title .count {
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+.issues-col-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+.issues-col-body > .home-sub {
+  margin: 4px 2px 0;
+}
+.issues-col-foot {
+  margin-top: auto;
+}
+.issues-col .stage {
+  border: 0;
+  background: transparent;
+}
+.issues-col .stage-head {
+  padding: 10px 2px 6px;
+}
+.issues-col .stage-row {
+  padding: 8px 2px;
+}
+.issues-free {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 2px 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.issues-free .issue-place {
+  display: none;
+}
+.issues-more {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  font-size: 12px;
+}
+.issues-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+}
+.issues-card.waits {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+}
+.issues-card-from {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.issues-card-name {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.issues-card-name:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+.issues-card-task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.issues-card-said {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ground-deep);
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.issues-card-said > span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+/* A narrow column: the agent is its chip, and the stage says the rest. */
+@container (max-width: 300px) {
+  .issues-card .issue-task-agent {
+    display: none;
+  }
+}
+
 /* ---------- Merge request card ---------- */
 
 .git-mr-card {
@@ -5188,6 +6347,293 @@ button.issue-chip[aria-expanded='true'] {
 }
 .git-tab[hidden] {
   display: none;
+}
+
+/* ---------- Changes, Committed: what waits for a push, the line of the branch, what the push sends ---------- */
+
+.committed-push,
+.committed-block {
+  --committed-badge-bg: rgba(245, 181, 68, 0.16);
+  --committed-line: var(--line-strong);
+  --committed-done-bg: var(--green-bg);
+}
+:root[data-theme='light'] .committed-push,
+:root[data-theme='light'] .committed-block {
+  --committed-badge-bg: rgba(143, 78, 0, 0.1);
+}
+/* The card of the push: what waits, the push, and where it goes. */
+.committed-push {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--raised);
+}
+.committed-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.committed-badge {
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--committed-badge-bg);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.committed-words {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.committed-words h2 {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+}
+.committed-words p {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+.committed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.committed-push .git-remote {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+/* The address wraps where it must; the button to change it stays at the end of the line. */
+.committed-push .git-remote-line {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.committed-push .git-remote-line .grow {
+  min-width: 0;
+  padding-top: 3px;
+  line-height: 18px;
+}
+.committed-push .git-remote-line .mono {
+  color: var(--text-2);
+  word-break: break-all;
+}
+.committed-push .git-remote-line > .btn {
+  flex: none;
+}
+/* The line of the branch and what the push sends: boxes of their own under the card. */
+.committed-block {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 14px 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.committed-label {
+  margin: 0;
+  color: var(--text-3);
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.committed-label span {
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.committed-block > .committed-label {
+  padding: 10px 0 4px;
+}
+/* One commit a row, with a mark on a line down the side: open for what waits, ticked for what is pushed. */
+.committed-branch ol {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.committed-branch ol::before {
+  content: '';
+  position: absolute;
+  top: 18px;
+  bottom: 18px;
+  left: 8.5px;
+  width: 1px;
+  background: var(--committed-line);
+}
+.committed-branch li {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 0;
+  border-radius: 0;
+}
+.committed-mark {
+  flex: 0 0 18px;
+  height: 18px;
+  margin-top: 1px;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--accent);
+  border-radius: 50%;
+  background: var(--panel);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+.committed-mark.done {
+  border: 0;
+  background: var(--committed-done-bg);
+  color: var(--green);
+}
+.committed-mark.start {
+  border-color: var(--line-dashed);
+}
+.committed-open {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+.committed-open .subject {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.committed-open:hover .subject {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.committed-pushed .committed-open .subject {
+  color: var(--text-2);
+  font-weight: 400;
+}
+.committed-branch .git-commit .mono {
+  color: var(--text-2);
+}
+.committed-branch .committed-split {
+  align-items: center;
+  padding: 8px 0 6px 28px;
+}
+.committed-split::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.committed-branch .committed-more {
+  padding: 2px 0 2px 22px;
+}
+.committed-branch .committed-start {
+  align-items: center;
+}
+/* What the push sends, as a list or as a tree of folders. */
+.committed-files {
+  padding: 4px 6px 6px;
+  gap: 0;
+}
+.committed-files-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px 4px 8px;
+}
+.committed-files .switcher button {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.committed-files .fine {
+  padding: 4px 8px;
+}
+.committed-files .git-file {
+  padding: 0;
+}
+.committed-files .git-file-name,
+.committed-folder {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+.committed-files .git-file-name:hover,
+.committed-folder:hover {
+  background: var(--veil-2);
+}
+.committed-files .path {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+/* A long path gives up its folders first: the name of the file stays. */
+.committed-files .folders {
+  flex: 0 1000 auto;
+  min-width: 1ch;
+  overflow: hidden;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+}
+.committed-files .name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.committed-files .git-file-meta {
+  flex: none;
+  flex-wrap: nowrap;
+  margin-left: auto;
+}
+.committed-files .room {
+  flex: 0 0 12px;
+}
+.committed-folder {
+  display: flex;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  text-align: left;
+}
+.committed-folder > svg {
+  flex: 0 0 12px;
+  color: var(--text-3);
+}
+.committed-folder .name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.committed-folder .fine {
+  flex: none;
+  padding: 0;
+  font-family: var(--sans);
 }
 .away-row {
   display: flex;
@@ -5722,12 +7168,61 @@ body.tree-dragging .tree-actions {
 
 /* ---------- Map ---------- */
 
-.map-head {
+/* Map B, "Tree with marks": a head line that says what the task changed, what fails and what is
+   not committed; the centre, the switch for files the task did not change, and four tabs; the
+   picture with a panel beside it for what is picked; the path of the flow at the foot. The marks
+   are the same everywhere: a dot for a change, "!" for a check that fails, a ring for what the
+   user changed and has not committed, a dashed edge for another project or a package, and a
+   number for a stop on the path. */
+.map {
+  --map-changed: var(--codex);
+  --map-yours: var(--accent);
+  --map-fail: var(--red);
+  --map-fail-bg: var(--red-bg);
+  --map-fail-edge: color-mix(in srgb, var(--red) 45%, transparent);
+  --map-box: var(--raised);
+  --map-quiet-box: var(--panel);
+  --map-column: color-mix(in srgb, var(--ground-deep) 60%, var(--panel));
+  container-type: inline-size;
+}
+
+.map-top {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
-  padding: 8px 12px;
+  padding: 14px 16px 10px;
+}
+.map-title {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+.map-title h2 {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.map-title-fail {
+  color: var(--map-fail);
+  font-weight: 500;
+}
+.map-title-soft {
+  color: var(--text-2);
+  font-weight: 400;
+}
+.map-top-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.map-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--line-soft);
   border-bottom: 1px solid var(--line-soft);
 }
 /* Drawn as a button; the list that does the work lies over it, unseen. */
@@ -5768,146 +7263,543 @@ body.tree-dragging .tree-actions {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.map-legend {
+.map-check {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 8px;
+  font-size: 13px;
   color: var(--text-2);
 }
-.map-key {
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
+.map-check input {
+  accent-color: var(--accent);
 }
-.map-key.changed {
-  border: 1px solid var(--green);
-  background: rgba(91, 208, 138, 0.12);
+.map-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
-.map-key.package {
-  border: 1px dashed var(--text-3);
+.map-tabs [role='tab'] {
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
 }
-/* In a narrow card the words of a button wrap; they never push the card wider. */
-.btn.map-ask {
-  height: auto;
-  min-height: 28px;
-  padding: 3px 12px;
-  white-space: normal;
-  text-align: left;
+.map-tabs [role='tab']:hover {
+  color: var(--text);
+}
+.map-tabs [role='tab'][aria-selected='true'] {
+  background: var(--pressed);
+  color: var(--text);
+  font-weight: 500;
 }
 
-/* The room for a scroll bar is kept even when there is none, so a picture that
-   grows taller does not make its own card narrower and change again. */
+/* The picture and the panel beside it. The room for a scroll bar is kept even when there is none,
+   so a picture that grows taller does not make its own column narrower and change again. */
 .map-body {
   flex: 1 1 0;
   min-height: 0;
-  padding: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  align-items: start;
+  gap: 16px;
+  padding: 16px;
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
-/* A card is at least as wide as the pictures the design draws, and wraps to a new row before it gets narrower. */
-.map-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(504px, 100%), 1fr));
-  gap: 12px;
-}
-.map-card {
+.map-main {
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
 }
-.map-card-head {
+.map-side {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 10px;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
 }
-.map-card-head h2 {
-  font-family: var(--display);
-  font-weight: 600;
-  font-size: 15px;
-}
-.map-card-head span {
-  font-size: 12px;
-  color: var(--text-3);
+/* In a narrow view the panel goes under the picture. */
+@container (max-width: 760px) {
+  .map-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .map-note {
   max-width: 60ch;
   font-size: 13px;
   color: var(--text-2);
 }
+.map-kicker {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
 
-/* The tree */
-.map-tree,
-.map-branch {
-  margin: 0;
-  padding: 0;
-  list-style: none;
+/* The marks */
+.map-dot,
+.map-ring {
+  flex: none;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.map-dot {
+  background: var(--map-changed);
+}
+.map-ring {
+  border: 1.5px solid var(--map-yours);
+}
+.map-fail-sign {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--map-fail-bg);
+  color: var(--map-fail);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+.map-dash {
+  flex: none;
+  display: inline-block;
+  width: 14px;
+  height: 10px;
+  border: 1px dashed var(--line-dashed);
+  border-radius: 2px;
+}
+.map-no {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text);
+  color: var(--ground);
+  font: 700 10px/1 var(--sans);
+}
+.map-no.failing {
+  background: var(--map-fail);
+}
+.map-ask-sign {
+  flex: none;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin: 0 3px;
+  border: 1.5px solid currentColor;
+  transform: rotate(45deg);
+}
+.map-grey-sign {
+  flex: none;
+  display: inline-block;
+  width: 14px;
+  height: 10px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--map-quiet-box);
+}
+.map-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+/* Modules: a box for each folder, side by side as long as there is room. */
+.map-modules {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
-.map-tree {
-  font-family: var(--mono);
-  font-size: 12.5px;
+.map-mods {
+  columns: 320px;
+  column-gap: 16px;
 }
-.map-branch {
-  margin-left: 5px;
-  padding-left: 14px;
-  border-left: 1px solid var(--line-strong);
+.map-mod {
+  break-inside: avoid;
+  margin-bottom: 16px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
 }
-.map-folder {
+.map-mod.other {
+  border: 1px dashed var(--line-dashed);
+  background: transparent;
+}
+.map-mod-head {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.map-mod-head .fine {
+  margin-left: auto;
+  white-space: nowrap;
 }
 .map-folder-name {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 13px;
   font-weight: 500;
   overflow-wrap: anywhere;
 }
+.map-mod-files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .map-file-row {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  column-gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.map-file-row.failing {
+  border-color: var(--map-fail-edge);
+  background: var(--map-fail-bg);
+}
+.map-file-row.picked {
+  box-shadow: 0 0 0 1.5px var(--text-2);
+}
+.map-file-mark {
+  display: flex;
+  justify-content: center;
+  padding-top: 5px;
+}
+.map-file-row.failing .map-file-mark {
+  padding-top: 2px;
+}
+.map-file-body {
+  min-width: 0;
+}
+.map-file-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 10px;
+  gap: 4px 8px;
 }
 .map-file {
-  padding: 1px 8px;
-  border: 1px solid transparent;
-  border-radius: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
   background: transparent;
   color: var(--text);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: left;
   overflow-wrap: anywhere;
 }
 .map-file:hover {
-  border-color: var(--line-strong);
+  text-decoration: underline;
 }
-.map-file.changed {
-  border-color: var(--green);
-  background: rgba(91, 208, 138, 0.12);
+.map-file-row.grey .map-file {
+  color: var(--text-2);
+  font-weight: 400;
+}
+.map-file-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-left: auto;
+}
+.map-tag.yours {
+  color: var(--text-2);
 }
 .map-defs {
-  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-top: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 18px;
   color: var(--text-2);
-  overflow-wrap: anywhere;
 }
 .map-def {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 0;
   border: 0;
+  border-radius: 4px;
   background: transparent;
   color: inherit;
   text-align: left;
   overflow-wrap: anywhere;
 }
-.map-def:hover {
+.map-def i {
+  font-style: normal;
+  color: var(--text-3);
+}
+.map-def:hover,
+.map-def[aria-pressed='true'] {
   color: var(--text);
 }
+.map-def[aria-pressed='true'] {
+  text-decoration: underline;
+}
 .map-def.more {
+  color: var(--text-3);
+}
+.map-file-fails {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--map-fail);
+}
+.map-file-fails.quiet {
+  color: var(--text-2);
+}
+.map-pkg-use {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.map-pkg-use .mono {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+/* The panel of what is picked, and the marks under it */
+.map-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.map-pick.empty {
+  padding: 14px 16px;
+}
+.map-pick-title {
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.map-pick-where {
+  margin-top: -6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.map-pick-marks,
+.map-marks ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.map-pick-marks li,
+.map-marks li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.map-pick-marks li[data-mark='fail'] {
+  color: var(--map-fail);
+}
+.map-pick-marks li > :first-child,
+.map-marks li > :first-child {
+  margin: 0 3px;
+}
+.map-fail-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--map-fail-edge);
+  border-radius: 8px;
+  background: var(--map-fail-bg);
+}
+.map-fail-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--map-fail);
+  overflow-wrap: anywhere;
+}
+.map-fail-where {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.map-fail-message {
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.map-pick-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.map-pick-say {
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.map-pick-names,
+.map-pick-text {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.map-pick-text {
+  font-family: var(--sans);
+  color: var(--text-2);
+}
+.map-code {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ground-deep);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 18px;
+  overflow-x: auto;
+}
+.map-code-line {
+  display: flex;
+  gap: 10px;
+  padding: 0 10px;
+  white-space: pre;
+}
+.map-code-line.here {
+  background: var(--veil-3);
+}
+.map-code-no {
+  flex: none;
+  min-width: 18px;
+  color: var(--text-3);
+  text-align: right;
+}
+.map-pick-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.btn.map-wide {
+  justify-content: flex-start;
+  width: 100%;
+  height: auto;
+  min-height: 28px;
+  padding: 4px 12px;
+  white-space: normal;
+  text-align: left;
+}
+.map-split.wide {
+  display: flex;
+}
+.map-split.wide .btn:first-child {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  height: auto;
+  min-height: 28px;
+  white-space: normal;
+  text-align: left;
+}
+.map-split .split-more:not(.primary) {
+  border-left-color: var(--line-strong);
+}
+.map-pick-foot {
+  margin-top: 4px;
+}
+.map-marks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 4px;
+}
+.map-marks li {
+  font-size: 12px;
+}
+.map-marks-grey {
+  padding-left: 26px;
+}
+
+/* The path of the flow, at the foot */
+.map-path {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--line-soft);
+}
+.map-path ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.map-path li {
+  display: inline-flex;
+  align-items: center;
+}
+.map-path-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.map-path-stop:hover {
+  color: var(--text);
+}
+.map-path-stop .mono {
+  font-size: 11.5px;
+}
+.map-path-stop.failing,
+.map-path-fail {
+  color: var(--map-fail);
+}
+.map-path-arrow {
+  padding: 0 6px 0 2px;
+  font-family: var(--mono);
+  font-size: 11.5px;
   color: var(--text-3);
 }
 
@@ -5937,7 +7829,7 @@ body.tree-dragging .tree-actions {
   overflow: visible;
   fill: none;
   stroke: var(--text-3);
-  stroke-width: 2;
+  stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
   pointer-events: none;
@@ -5946,43 +7838,114 @@ body.tree-dragging .tree-actions {
   fill: var(--text-3);
   stroke: none;
 }
+.map-col-head {
+  position: absolute;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+/* A box of Dependencies or Calls: its name, where it is, how it is tied in, and its marks. */
 .map-node {
   position: absolute;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   justify-content: center;
-  padding: 4px 8px;
+  gap: 1px;
+  padding: 8px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--raised);
-  color: var(--text);
-  font-family: var(--mono);
-  font-size: 12px;
-  text-align: center;
+  border-radius: 10px;
+  background: var(--map-box);
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 16px;
+  text-align: left;
 }
-.map-node span {
+.map-node:hover {
+  border-color: var(--text-3);
+}
+.map-node.grey {
+  border-color: var(--line);
+  background: var(--map-quiet-box);
+}
+.map-node.package {
+  border: 1px dashed var(--line-dashed);
+  background: transparent;
+}
+.map-node.failing {
+  border-color: var(--map-fail-edge);
+  background: color-mix(in srgb, var(--map-fail-bg) 60%, var(--map-box));
+}
+.map-node.picked {
+  box-shadow:
+    0 0 0 2px var(--ground),
+    0 0 0 3.5px var(--text-2);
+}
+.map-node > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.map-node:hover {
-  border-color: var(--text-2);
+.map-node-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
 }
-.map-node.changed {
-  border-color: var(--green);
-  background: rgba(91, 208, 138, 0.12);
+/* What follows the name stands at the right edge. */
+.map-node-label {
+  min-width: 0;
+  margin-right: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.map-node.package {
-  border: 1px dashed var(--text-3);
-  background: transparent;
+.map-node-where {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-3);
+}
+.map-node-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.map-node-line.marks {
+  color: var(--map-fail);
+}
+.map-node:not(.failing) .map-node-line.marks {
+  color: var(--text-2);
+}
+.map-node-defs {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+}
+.map-node-def {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 .map-stage.movable .map-node,
 .map-stage.movable .map-step {
   cursor: inherit;
 }
 
-/* The flow chart */
+/* The flow chart, as the Plan view draws it too */
 .map-step {
   position: absolute;
   display: flex;
@@ -6044,6 +8007,124 @@ button.map-step:hover {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* The flow by file: a column for each file, its steps in it, numbered along the main path. */
+.map-fcol {
+  position: absolute;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--map-column);
+}
+.map-fcol.other {
+  border: 1px dashed var(--line-dashed);
+  background: transparent;
+}
+.map-fcol.loose {
+  border-style: dashed;
+  background: transparent;
+}
+.map-fcol-folder {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 14px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.map-fcol-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.map-fchart .map-step {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 4px;
+  padding: 9px 10px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--map-box);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 17px;
+  text-align: left;
+}
+.map-fchart .map-step.changed,
+.map-fchart .map-step.ask {
+  border-color: var(--line-strong);
+  background: var(--map-box);
+  font-weight: 400;
+}
+.map-fchart .map-step.failing {
+  border-color: var(--map-fail-edge);
+  background: color-mix(in srgb, var(--map-fail-bg) 60%, var(--map-box));
+}
+.map-fchart .map-step.other {
+  border: 1px dashed var(--line-dashed);
+  background: var(--ground);
+}
+.map-fchart .map-step.off {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--text-2);
+}
+.map-fchart .map-step.picked {
+  box-shadow:
+    0 0 0 2px var(--ground),
+    0 0 0 3.5px var(--text-2);
+}
+.map-fchart .map-step > .map-no {
+  position: absolute;
+  left: -8px;
+  top: -8px;
+}
+.map-fchart .map-step-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  overflow: hidden;
+}
+.map-fchart .map-diamond {
+  position: static;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 4px 2px 0;
+  border: 1.5px solid currentColor;
+  background: transparent;
+  clip-path: none;
+  transform: rotate(45deg);
+}
+.map-step-where {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.map-fchart .map-step.failing .map-step-where {
+  color: var(--map-fail);
+}
+.map-fchart .map-flow-label {
+  font-size: 11px;
+  line-height: 14px;
 }
 
 /* ---------- Checks ---------- */
@@ -6997,9 +9078,6 @@ button.map-step:hover {
 a.deploy-name:hover {
   text-decoration: underline;
 }
-.preview-bar.tools {
-  gap: 8px 14px;
-}
 /* The kinds this project has nothing for stand behind one button at the end of the kinds. */
 .preview-bar .switcher .more-kinds {
   display: inline-flex;
@@ -7039,19 +9117,11 @@ a.deploy-name:hover {
 .preview-bar .switcher button:disabled {
   opacity: 0.55;
 }
-.preview-widths,
-.preview-all {
+.preview-widths {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-}
-.preview-widths > .fine,
-.preview-all > .fine {
-  margin-right: 4px;
-}
-.preview-all {
-  gap: 6px;
 }
 .preview-chip {
   display: inline-flex;
@@ -7125,15 +9195,19 @@ a.deploy-name:hover {
   font-size: 12px;
 }
 .preview-address {
+  flex: 0 1 420px;
+  min-width: 200px;
   display: flex;
   align-items: center;
   gap: 2px;
   padding: 0 2px 0 0;
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel);
 }
 .preview-address input {
-  width: 22ch;
+  flex: 1 1 0;
+  min-width: 0;
   height: 28px;
   padding: 0 4px 0 10px;
   border: 0;
@@ -7199,57 +9273,634 @@ a.deploy-name:hover {
   display: none;
 }
 
-/* ---------- Preview of a package: what it hands out, and the examples of its README ---------- */
+/* ---------- Preview, App: the tools down the left, their panels under the frames ---------- */
 
-.package-part {
+.preview-app {
+  --rail-width: 72px;
+  --drawer-height: 42%;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+}
+.preview-app[hidden] {
+  display: none;
+}
+.preview-rail {
+  flex: 0 0 var(--rail-width);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 0;
+  border-right: 1px solid var(--line-soft);
+  overflow-y: auto;
 }
-.package-part + .package-part {
-  margin-top: 8px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line-soft);
+.rail-tool {
+  position: relative;
+  flex: none;
+  width: 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 0 5px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 14px;
 }
-.package-says {
-  max-width: 90ch;
+.rail-tool:hover:not(:disabled) {
+  background: var(--veil-2);
+  color: var(--text);
 }
-.package-changes,
-.package-examples {
+.rail-tool[aria-pressed='true'] {
+  background: var(--pressed);
+  color: var(--text);
+}
+.rail-tool:disabled {
+  opacity: 0.5;
+}
+.rail-gap {
+  flex: none;
+  width: 32px;
+  height: 1px;
+  margin: 6px 0;
+  background: var(--line);
+}
+/* The number a tool knows, on the corner of its icon: red for what failed, the accent for what to look at. */
+.rail-count {
+  position: absolute;
+  top: 3px;
+  left: 36px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 99px;
+  background: var(--line-strong);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
+.rail-count.warn {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.rail-count.bad {
+  background: var(--red);
+  color: var(--ground);
+}
+.rail-count.none {
+  display: none;
+}
+/* A measurement on its way: a dot that breathes where the number will be. */
+.rail-busy {
+  position: absolute;
+  top: 6px;
+  left: 40px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: rail-busy 1.2s ease-in-out infinite;
+}
+@keyframes rail-busy {
+  50% {
+    opacity: 0.3;
+  }
+}
+.preview-main {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.preview-tool-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 16px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--ground-deep);
+}
+.preview-tool-line .on {
+  color: var(--text);
+}
+.preview-shot-line.failed {
+  color: var(--red);
+}
+.preview-main .preview-stage {
+  padding-top: 12px;
+}
+/* What the address answers, in a dot before it. */
+.preview-answers {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-left: 10px;
+  border-radius: 50%;
+  background: var(--green);
+}
+.preview-answers[data-state='down'] {
+  background: var(--red);
+}
+.preview-answers + input {
+  padding-left: 8px;
+}
+/* The ring of a typed address goes round the whole field, dot and button with it. */
+.preview-address input:focus-visible {
+  outline: none;
+}
+.preview-address:has(input:focus-visible) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+/* The widths, under their button. */
+.preview-widths-menu {
+  position: relative;
+}
+.preview-widths-button {
+  gap: 6px;
+  color: var(--text);
+}
+.preview-widths-button svg {
+  color: var(--text-3);
+}
+.preview-widths-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: 300px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+.preview-widths-pop .preview-widths {
+  gap: 6px;
+}
+.preview-widths-pop > .fine {
+  margin: 0;
+}
+.preview-theme-all button {
+  padding: 0 8px;
+}
+/* The panel a tool opens, from below the frames: one at a time, as high as the room it is given. */
+.preview-drawer {
+  position: relative;
+  flex: 0 0 var(--drawer-height);
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line-strong);
+  background: var(--panel);
+}
+.preview-drawer > section {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+  padding: 0 12px 10px 20px;
+  border-bottom: 0;
+  overflow-y: auto;
+}
+.preview-drawer .db-head,
+.preview-drawer .screen-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  min-height: 42px;
+  /* Room for the cross in the corner. */
+  padding: 6px 36px 6px 0;
+  background: var(--panel);
+}
+.preview-drawer-close {
+  position: absolute;
+  top: 7px;
+  right: 10px;
+  z-index: 2;
+  width: 28px;
+  height: 28px;
+}
+.screen-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.screen-sum {
+  font-size: 13px;
+}
+.screen-requests .screen-list li {
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.screen-requests .screen-row {
+  min-height: 26px;
+  padding: 0 8px;
+  grid-template-columns: 52px minmax(120px, 2fr) minmax(80px, 3fr) 72px 84px;
+}
+.screen-requests li.failed {
+  border-color: color-mix(in srgb, var(--red) 35%, transparent);
+  background: var(--red-bg);
+}
+.screen-requests li.failed .screen-path {
+  color: var(--text);
+}
+/* The answer's code as plain words; one that failed in a pill of its colour. */
+.screen-requests .screen-row .tag {
+  justify-self: start;
+  border-color: transparent;
+  background: transparent;
+}
+.screen-requests li.failed .screen-row .tag {
+  border-color: color-mix(in srgb, var(--red) 35%, transparent);
+  background: var(--red-bg);
+}
+.screen-requests .screen-line {
+  height: 6px;
+  border-radius: 3px;
+}
+.screen-requests .screen-bar {
+  border-radius: 3px;
+  background: var(--line-dashed);
+}
+.screen-requests .screen-bar.failed {
+  background: var(--red);
+}
+.screen-requests .screen-bar.waiting {
+  background: var(--accent);
+}
+.screen-earlier {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  padding: 0 8px 0 68px;
+}
+.screen-failed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 8px 10px 68px;
+}
+.screen-failed > p {
+  margin: 0;
+}
+.screen-answer {
+  max-height: 120px;
+  margin: 0;
+  overflow: auto;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.screen-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ---------- Preview of a package: what it hands out, and the examples of its README ---------- */
+
+/* Package A2, "Jumps and commands": what the package is and its files one press away; what users get,
+   each name one press from its definition; the examples of the README; and before it goes out, the
+   version, the changelog, what goes into the package and the agent asked to write the rest. */
+.package {
+  --package-bad: var(--red);
+  --package-bad-bg: rgba(255, 122, 122, 0.13);
+  --package-bad-row: rgba(255, 122, 122, 0.05);
+  --package-look: var(--accent);
+  --package-look-bg: rgba(245, 181, 68, 0.15);
+  --package-new: var(--green);
+  --package-new-bg: rgba(91, 208, 138, 0.13);
+}
+:root[data-theme='light'] .package {
+  --package-bad-bg: rgba(179, 38, 47, 0.1);
+  --package-bad-row: rgba(179, 38, 47, 0.04);
+  --package-look-bg: rgba(143, 78, 0, 0.1);
+  --package-new-bg: rgba(19, 107, 56, 0.1);
+}
+.package-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 0 28px 28px;
+  overflow-y: auto;
+}
+.package-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 -28px;
+  padding: 8px 28px;
+  border-bottom: 1px solid var(--line);
+  background: var(--ground);
+}
+.package-is .mono {
+  font-size: 12.5px;
+}
+.package-jump {
+  font-family: var(--mono);
+  color: var(--text);
+}
+.package-part {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.package-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.package-title {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 16px;
+  font-weight: 600;
+}
+.package-says {
+  max-width: 90ch;
+  font-size: 12.5px;
+}
+.package-read {
+  max-width: 100ch;
+  margin: -4px 0 0;
+}
+.package-counts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+.package-counts > span + span::before {
+  content: '·';
+  margin-right: 6px;
+  color: var(--text-3);
+}
+.package-counts [data-level='breaking'],
+.package-counts [data-tone='bad'] {
+  color: var(--package-bad);
+  font-weight: 600;
+}
+.package-counts [data-level='careful'] {
+  color: var(--package-look);
+}
+.package-counts [data-tone='good'] {
+  color: var(--package-new);
+}
+.package-box {
   margin: 0;
   padding: 0;
   list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
 }
-.package-changes li {
+.package-change {
+  display: grid;
+  grid-template-columns: 18px minmax(160px, 250px) minmax(0, 1fr) auto;
+  column-gap: 16px;
+  align-items: start;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+}
+.package-change:first-child,
+.package-example:first-child {
+  border-top: 0;
+}
+.package-change[data-level='breaking'] {
+  background: var(--package-bad-row);
+}
+.package-mark {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+}
+.package-mark[data-level='breaking'],
+.package-pill[data-level='breaking'] {
+  background: var(--package-bad-bg);
+  color: var(--package-bad);
+}
+.package-mark[data-level='careful'],
+.package-pill[data-level='careful'] {
+  background: var(--package-look-bg);
+  color: var(--package-look);
+}
+.package-mark[data-level='safe'],
+.package-pill[data-level='safe'] {
+  background: var(--package-new-bg);
+  color: var(--package-new);
+}
+.package-pill {
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.package-pill[data-level='written'] {
+  background: var(--pressed);
+  color: var(--text-2);
+}
+.package-who {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
+.package-who-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
 .package-name {
   color: var(--text);
+  font-size: 13px;
   font-weight: 600;
 }
-/* A signature, on one line that breaks where it must; the one that is no more is struck through. */
+.link-button.package-name {
+  text-underline-offset: 4px;
+}
+/* The two states of a signature, base over task, each on one line cut where it must. */
+.package-signs {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: 12.5px;
+  line-height: 20px;
+}
+.package-side {
+  font-size: 11px;
+  color: var(--text-3);
+}
 .package-sign {
   margin: 0;
-  font-size: 12px;
-  color: var(--text-2);
-  overflow-wrap: anywhere;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .package-sign.old {
   color: var(--text-3);
   text-decoration: line-through;
 }
+.package-gone {
+  color: var(--package-bad);
+}
+.package-where {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 11.5px;
+  line-height: 22px;
+  color: var(--text-2);
+}
+.package-where .fine {
+  line-height: 14px;
+}
 .package-example {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+}
+.package-example > .fine {
+  margin: 0;
+}
+.package-example-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 28px;
+}
+/* The commands of an example, as a reader pastes them: each line behind a $. */
+.package-script {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-height: 200px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow: auto;
+}
+.package-script::before {
+  content: '$ ';
+  color: var(--text-3);
+}
+.package-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.package-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.package-state[data-tone='good'] {
+  color: var(--package-new);
+}
+.package-state[data-tone='good'] .package-dot {
+  background: var(--package-new);
+}
+.package-state[data-tone='bad'] {
+  color: var(--package-bad);
+}
+.package-state[data-tone='bad'] .package-dot {
+  background: var(--package-bad);
+}
+.package-run {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
-.package-script {
-  max-height: 200px;
+.package-run-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.package-out {
+  max-height: 260px;
+  padding: 8px 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+.package-out-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+}
+.package-out-box > .fine {
+  margin: 0;
+}
+.package-command {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.package-command-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.package-command-line {
+  max-width: 60ch;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.package-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 10px;
 }
 .btn.danger {
   border-color: var(--red);
@@ -7879,7 +10530,7 @@ button.api-change-op:hover {
   flex-direction: column;
   gap: 2px;
 }
-.screen-list li {
+.screen-row {
   display: grid;
   grid-template-columns: 52px minmax(120px, 2fr) minmax(80px, 3fr) 72px 76px;
   align-items: center;
@@ -7916,15 +10567,6 @@ button.api-change-op:hover {
   white-space: nowrap;
 }
 
-/* The number on the SEO button keeps its room whatever it says: 7, 12, or nothing yet. */
-.switcher .seo-count {
-  display: inline-block;
-  min-width: 2ch;
-  text-align: left;
-}
-.switcher .seo-count.none {
-  color: var(--text-3);
-}
 /* What a search robot finds wrong with the page on show */
 .seo {
   /* What stands in a row here is laid out by the room the list has, not the window. */
@@ -8883,27 +11525,220 @@ button.api-change-op:hover {
 
 /* ---------- Preview of a service: its background jobs ---------- */
 
-.jobs .api-row .fine {
+/* Jobs A, "List and console": the jobs by kind on the left, each with its own Run, the queue under
+   them; the job on show with its arguments, its two ways to run, and the console of its last run. */
+.jobs {
+  --jobs-warn: var(--accent);
+  --jobs-warn-bg: rgba(245, 181, 68, 0.1);
+  --jobs-done-bg: var(--green-bg);
+  --jobs-console: var(--ground-deep);
+}
+:root[data-theme='light'] .jobs {
+  --jobs-warn-bg: rgba(143, 78, 0, 0.08);
+}
+.jobs-list {
+  gap: 0;
+  padding: 12px;
+  background: var(--panel);
+}
+.jobs-list > .field {
+  margin-bottom: 6px;
+}
+.jobs-parts {
+  flex: 1 1 0 !important;
+  min-height: 0;
+  overflow-y: auto;
+}
+.jobs-parts ul {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: visible;
+}
+.jobs-kicker {
+  margin: 0;
+  padding: 14px 10px 6px;
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.jobs-parts > .jobs-kicker:first-child {
+  padding-top: 4px;
+}
+.jobs-kicker .count {
+  margin-left: 2px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.jobs-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.jobs-row:hover {
+  background: var(--veil-2);
+}
+.jobs-row[aria-current='true'] {
+  border-color: var(--line-strong);
+  background: var(--raised);
+}
+.jobs-pick {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 4px 8px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+.jobs-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.jobs-name .mono {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.jobs-name .tag {
+  margin-left: auto;
+}
+.jobs-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.jobs-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.jobs-takes-short {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Run, at the end of every row: a job runs again from the list as it ran last. */
+.jobs-go {
   flex: none;
 }
+.jobs-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.jobs-dot[data-tone='none'] {
+  width: 3px;
+  height: 3px;
+}
+.jobs-dot[data-tone='good'] {
+  background: var(--green);
+}
+.jobs-dot[data-tone='bad'] {
+  background: var(--red);
+}
+.jobs-dot[data-tone='plain'] {
+  background: var(--accent);
+}
+.jobs-queue {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--ground);
+}
+.jobs-queue .jobs-kicker {
+  padding: 0;
+}
+.jobs-queue .fine {
+  margin: 0;
+  line-height: 17px;
+}
+.jobs-queue .btn {
+  align-self: flex-start;
+}
+.jobs-services {
+  flex: none !important;
+  overflow: visible !important;
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+.jobs-services li {
+  display: contents;
+}
+.jobs-services [data-tone='bad'] {
+  color: var(--red);
+}
+.jobs-one {
+  gap: 0;
+  padding: 20px 28px;
+}
+.jobs-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.jobs-head .api-title {
+  flex: 1 1 0;
+  min-width: 0;
+  align-items: center;
+  margin: 0;
+}
+.jobs-head .api-title > .mono {
+  font-family: var(--mono);
+  font-size: 18px;
+  font-weight: 500;
+}
 .jobs-where {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 6px 0 0;
   font-size: 12px;
   overflow-wrap: anywhere;
 }
 .jobs-takes {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-}
-.jobs .api-one > .field {
-  height: 32px;
-  font-size: 12px;
 }
 .jobs-setup {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  margin-top: 14px;
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -8911,6 +11746,186 @@ button.api-change-op:hover {
 .jobs-setup .field {
   height: 30px;
   font-size: 12px;
+}
+.jobs-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 20px;
+}
+.jobs-field {
+  flex: 1 1 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.jobs-field.jobs-named {
+  flex: 0 1 240px;
+}
+.jobs-field .api-label {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-2);
+}
+.jobs-field .field {
+  height: 32px;
+  font-size: 12.5px;
+}
+.jobs-one > .fine {
+  margin: 8px 0 0;
+}
+.jobs-wanting {
+  color: var(--accent);
+}
+.jobs-one > .api-send {
+  margin-top: 16px;
+}
+/* The two ways a job of a queue runs, side by side, each with what it means under it. */
+.jobs-ways {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 16px;
+  margin-top: 16px;
+}
+.jobs-way {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.jobs-way .fine {
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+}
+.jobs-way .jobs-dot {
+  display: inline-block;
+  vertical-align: 1px;
+}
+.jobs-run {
+  flex: 1 0 260px;
+  min-height: 0;
+  gap: 0;
+  margin-top: 20px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--jobs-console);
+  overflow: hidden;
+}
+.jobs-run-head {
+  flex: none;
+  gap: 10px;
+  min-height: 46px;
+  padding: 6px 12px 6px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--panel);
+}
+/* How the run stands, said in strong words rather than in a tag. */
+.jobs-run-head .tag[data-tone] {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.jobs-took {
+  margin-left: -6px;
+  font-weight: 600;
+}
+.jobs-mark {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--veil-3);
+  color: var(--text-2);
+}
+.jobs-mark[data-tone='good'] {
+  background: var(--green-bg);
+  color: var(--green);
+}
+.jobs-mark[data-tone='good']::before {
+  content: '✓';
+}
+.jobs-mark[data-tone='bad'] {
+  background: var(--red-bg);
+  color: var(--red);
+}
+.jobs-mark[data-tone='bad']::before {
+  content: '✕';
+}
+.jobs-mark[data-running='true']::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.jobs-count[data-mark='warn'] {
+  color: var(--jobs-warn);
+}
+.jobs-count[data-mark='bad'] {
+  color: var(--red);
+}
+.jobs-command {
+  flex: none;
+  margin: 0;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+}
+.jobs-nothing {
+  margin: 0;
+  padding: 12px 14px;
+}
+.jobs-printed {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 10px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+  line-height: 21px;
+}
+.jobs-line {
+  display: block;
+  padding: 0 14px;
+  min-height: 21px;
+  color: var(--text-2);
+}
+.jobs-line[data-mark='warn'] {
+  background: var(--jobs-warn-bg);
+  color: var(--jobs-warn);
+}
+.jobs-line[data-mark='bad'] {
+  background: var(--red-bg);
+  color: var(--red);
+}
+.jobs-run-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 0 12px 0 14px;
+  border-top: 1px solid var(--line-soft);
+}
+.jobs-fact + .jobs-fact::before {
+  content: '·';
+  margin-right: 10px;
 }
 
 /* ---------- Preview of a project's emails ---------- */
@@ -9229,20 +12244,169 @@ button.api-change-op:hover {
 
 /* ---------- Preview of a project's infrastructure ---------- */
 
-.infra-tool {
+/* Infra A, "By tool": how many files and how many to look at twice on top; each tool with its checks
+   and its files, every change on a row with its mark and, for what deserves a second look, why; what
+   the project has and has not at the foot. */
+.infra {
+  --infra-warn: var(--accent);
+  --infra-warn-bg: rgba(245, 181, 68, 0.07);
+  --infra-warn-line: rgba(245, 181, 68, 0.3);
+  --infra-warn-mark: rgba(245, 181, 68, 0.18);
+}
+:root[data-theme='light'] .infra {
+  --infra-warn-bg: rgba(143, 78, 0, 0.05);
+  --infra-warn-line: rgba(143, 78, 0, 0.3);
+  --infra-warn-mark: rgba(143, 78, 0, 0.12);
+}
+.infra-part {
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 6px;
+}
+.infra-head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--line);
+}
+.infra-says {
+  flex: 1 1 360px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.infra-says .fine {
+  margin: 0;
+}
+.infra-title {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 24px;
+}
+.infra-twice {
+  color: var(--infra-warn);
+}
+.infra-dot {
+  color: var(--text-3);
+  font-weight: 400;
 }
 /* What is listed: the files the task touched, or all of the project. As wide as its two words. */
 .infra-scope {
-  align-self: flex-start;
   flex-wrap: nowrap;
 }
 .infra-scope .count {
   margin-left: 0;
   color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.infra-main {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 18px 24px;
+  overflow-y: auto;
+}
+.infra-tool {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.infra-tool-name {
+  margin: 0;
+  padding: 0 12px;
+  font-family: var(--sans);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 30px;
+}
+.infra-tool > .fine {
+  margin: 0;
+  padding: 0 12px;
+}
+.infra-file {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.infra-file > .db-file {
+  min-height: 26px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.infra-file > .fine {
+  margin: 0;
+  padding: 0 12px 0 44px;
+}
+/* Every change on a row: its mark, what it does, and why it deserves a second look when it does. */
+.infra-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  list-style: none;
+}
+.infra-steps li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) minmax(0, 380px);
+  column-gap: 14px;
+  align-items: start;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  line-height: 20px;
+}
+.infra-steps li.danger {
+  margin-left: 0;
+  padding-left: 12px;
+  border: 1px solid var(--infra-warn-line);
+  background: var(--infra-warn-bg);
+}
+.infra-step {
+  min-width: 0;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.infra-why {
+  font-size: 12.5px;
+  line-height: 18px;
+  padding-top: 1px;
+}
+.infra-mark {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  box-sizing: border-box;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text-3);
+}
+.infra-mark[data-mark]::before {
+  content: attr(data-mark);
+}
+.infra-mark[data-mark='!'] {
+  border: 0;
+  background: var(--infra-warn-mark);
+  color: var(--infra-warn);
+  font-weight: 700;
 }
 /* The field of a deploy a step is about: it reads as the first word of the step. */
 .infra-field {
@@ -9251,10 +12415,81 @@ button.api-change-op:hover {
   line-height: 18px;
   color: var(--text-2);
 }
+/* The checks of a tool, right under its name: how each last ran, what it found, and its buttons. */
+.infra-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .infra-check {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.infra-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+.infra-check-row .infra-mark {
+  margin-top: 0;
+}
+.infra-check-row .infra-mark[data-tone='good'] {
+  border: 0;
+  background: var(--green-bg);
+  color: var(--green);
+}
+.infra-check-row .infra-mark[data-tone='good']::before {
+  content: '✓';
+}
+.infra-check-row .infra-mark[data-tone='bad'] {
+  border: 0;
+  background: var(--red-bg);
+  color: var(--red);
+}
+.infra-check-row .infra-mark[data-tone='bad']::before {
+  content: '✕';
+}
+.infra-check-row .infra-mark[data-tone='running']::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.infra-check-name {
+  font-weight: 500;
+}
+.infra-found {
+  color: var(--text-2);
+}
+.infra-check-note {
+  margin: 0;
+  padding: 0 12px 0 38px;
+}
+.infra-run {
+  margin: 0 12px 6px 38px;
+}
+.infra-foot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 40px;
+  padding: 6px 24px;
+  border-top: 1px solid var(--line);
+}
+.infra-foot > span:not(.grow) + span:not(.grow)::before {
+  content: '·';
+  margin-right: 10px;
 }
 
 /* A text of the Preview that goes along with the next message: an answer, rows, an output. */

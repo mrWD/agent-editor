@@ -493,6 +493,17 @@ export function speedMarks(result: SpeedResult | null): Mark[] {
   });
 }
 
+/**
+ * The number on the Speed button: how many of the three numbers Google ranks by are not good in
+ * the last measurement of the page on show, and whether one of them is poor. `null` before one.
+ */
+export function speedBadge(result: SpeedResult | null): { count: number; of: number; poor: boolean } | null {
+  if (!result) return null;
+  const marks = speedMarks(result);
+  const bad = marks.filter((mark) => mark.rating !== 'good');
+  return { count: bad.length, of: marks.length, poor: bad.some((mark) => mark.rating === 'poor') };
+}
+
 /** The profile a frame's marks are taken from: a phone's width shows the phone's numbers. */
 export const profileForWidth = (width: number): ProfileId => (width < 768 ? 'mobile' : 'desktop');
 

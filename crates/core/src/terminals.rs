@@ -917,6 +917,26 @@ impl Terminals {
         self.infos(task_id, false).into_iter().find(|info| info.purpose == purpose)
     }
 
+    /// The purposes that start with `start` of what a task runs now or ran last and saw end by
+    /// itself, each once, in order: what there is to ask about with [`Terminals::find`] and
+    /// [`Terminals::last_run`].
+    pub fn purposes(&self, task_id: &str, start: &str) -> Vec<String> {
+        let mut found: std::collections::BTreeSet<String> = self
+            .infos(task_id, false)
+            .into_iter()
+            .map(|info| info.purpose)
+            .filter(|purpose| purpose.starts_with(start))
+            .collect();
+        let ended = self.ended.lock().unwrap();
+        found.extend(
+            ended
+                .keys()
+                .filter(|(task, purpose)| task == task_id && purpose.starts_with(start))
+                .map(|(_, p)| p.clone()),
+        );
+        found.into_iter().collect()
+    }
+
     /// The address a running command said it serves on.
     pub fn address(&self, term_id: u32) -> Option<String> {
         self.get(term_id).ok()?.address.lock().unwrap().clone()
@@ -1140,6 +1160,26 @@ mod tests {
         };
         assert!(all.starts_with("line 0\r\nline 1\r\n") && all.ends_with("line 39999\r\n"));
         let _ = std::fs::remove_file(record);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_purposes_of_what_a_task_runs_and_ran_are_listed_by_their_start() {
+        let terminals = Arc::new(Terminals::new());
+        let cwd = std::env::temp_dir();
+        terminals.run("task", &cwd, "exit 2", "job:a", &[]).unwrap();
+        let going = terminals.run("task", &cwd, "sleep 30", "job:b", &[]).unwrap();
+        terminals.run("other", &cwd, "exit 0", "job:c", &[]).unwrap();
+        terminals.run("task", &cwd, "exit 0", "infra:d", &[]).unwrap();
+        let started = Instant::now();
+        while terminals.last_exit("task", "job:a").is_none() || terminals.last_exit("task", "infra:d").is_none() {
+            assert!(started.elapsed() < Duration::from_secs(20), "they never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // One that runs and one that ended, of this task alone and with this start alone.
+        assert_eq!(terminals.purposes("task", "job:"), ["job:a", "job:b"]);
+        assert_eq!(terminals.purposes("task", "infra:"), ["infra:d"]);
+        terminals.close(going.term_id).unwrap();
     }
 
     #[cfg(unix)]
