@@ -251,6 +251,17 @@ files git is told to ignore are read as well. The copy of the base has no
 environment of its own: a command that needs one (a virtual environment,
 data that is not in git) has to make it, or be told where it is.
 
+Each number that differs stands on a card of its own, the worse ones first:
+by how much it changed, from what to what, and the two sides as bars. A file
+of metrics that does not read is not passed over: the view says where its
+reader stopped ("Not JSON at line 7, column 18"), with the lines around that
+place and a press that opens the file there. A table has a card for its rows
+and one for each column that differs; the columns that are gone or now hold
+text where they held numbers stand together under **The shape changed**.
+What is wrong of all this (a number that got worse, a file that does not
+read, a table that changed its shape) is said in one sentence over the view,
+and each has **Ask agent to look**.
+
 **Show it to the agent** puts the numbers of a file, or a table with the
 columns that differ, before the agent with your next message.
 
@@ -529,6 +540,14 @@ own first, so a package the task added is seen in the size. The copy is
 removed when the task is finished for good. **Show it to the agent** puts a
 table before the agent with your next message.
 
+What is wrong is said first, in one sentence over the view: a build that
+fails on a side, a benchmark that takes more time on the task. A build that
+fails shows the last lines it printed, each `file:line` in them a press away
+from Code, and **Ask agent to fix** gives the agent of the task the end of
+the output. The benchmarks stand as bars, each row to its own scale, with
+"1.4× slower" or "37× faster" in large; a slower one comes first, with **Ask
+agent to look**.
+
 ## Infrastructure in Preview
 
 A change to a Terraform file or a manifest does nothing a page or a request
@@ -662,8 +681,12 @@ styles in a file of their own, and both are taken out; pictures without an
 alt, where nothing stands once pictures are held back; pictures named by a
 path of this computer; nothing said of the dark, so every client decides by
 itself. The first three break a message for a reader and are marked.
-**Show it to the agent** puts all of that before the agent with your next
-message.
+
+Two presses lead out of the view. **Open the template** opens the file the
+email is made from in Code. **Ask agent to change it** opens the task's
+conversation with the template and all that is said of it going along with
+your next message, and the box ready for what to change: the editor writes
+nothing into the box itself.
 
 Dark here is the message's own dark, what its styles say for a reader whose
 system is dark. A mail client that darkens messages by itself is not
@@ -770,7 +793,7 @@ sitemap is a finding of that walk.
 
 A search robot does not see one page, it sees a site: it reads robots.txt,
 takes the sitemap, and follows the links. Checks has, under the lines of
-"Done when", **The site this task serves**, and in it **Indexing**. It is
+"Done when", under **Not counted**, **Indexing**. It is
 no line of "Done when". **Go through the site** walks the task's own
 service the way a robot does: from the first page and from the sitemap,
 every address once, with no script run. It asks no model. The walk runs
@@ -1358,7 +1381,7 @@ an edge it opens to the other side of the pointer.
 | A task: Home, the rail, the dock, any link to it | Open, Open its changes · Stop this turn · Copy the title, Copy the name of its branch · what Home offers for its stage: Archive, Clean up, or Merge and finish (on Home)                                                                |
 | A project: the rail, the dock          | Show only its tasks on Home · Put into a folder… · Copy the path of its folder                                                                                                                                                                    |
 | Issues: an issue                       | Read it here, Open it in the tracker · Start a task on it · Copy its key, Copy its title, Copy the link                                                                                                                                           |
-| Checks: a check                        | Show what it printed · Run or Stop, Turn off for this project · Copy the command · Send to the agent (a failed one) · Remove (one of your own)                                                                                                    |
+| Checks: a check                        | Show what it printed · Run or Stop, Turn off for this project · Copy the command · Ask agent to fix (a failed one) · Remove (one of your own)                                                                                                     |
 | Checks: a line of "Done when"          | Show it · Yes, this is done or Not done after all · Copy the line · Remove                                                                                                                                                                        |
 | Map: a file, a definition, a box       | Open the file · the two paths                                                                                                                                                                                                                     |
 | Health: a finding                      | Start a task that fixes it · Ignore · Copy what is missing                                                                                                                                                                                        |
@@ -1473,15 +1496,23 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   is folded away loses nothing: the agent goes on working, the tree keeps
   its open folders, a message half typed is still in its box. Which sides
   are folded is kept in the browser with the sizes.
-  The conversation is folded the way it is read. A turn that was answered
-  since shows what was asked and the agent's last word, with all the work
-  between as one line ("Worked for 1h 6m · 100 steps, 28 messages") that
-  opens when pressed. The latest turn shows what the agent says along the
-  way, with each run of three steps or more as one line ("Ran 8 commands,
-  read 3 files"); while the agent works, the line says what it is at. A
-  long command is its first line until it is pressed. What the agent
-  thought is inside the folds. A question that waits for you is never
-  folded. **All steps** in the head shows everything one under another.
+  The conversation is folded the way it is read, as one quiet line down
+  its side: each row has a mark there, your messages, the agent's words and
+  each kind of step. A turn that was answered since is one line, what was
+  asked and the first line of the agent's last word; pressed, it opens on
+  the message, the answer, and all the work between as one line ("Worked
+  for 1h 6m · 100 steps, 28 messages") that opens in its turn. The latest
+  turn shows what the agent says along the way, larger than anything around
+  it, with each run of three steps or more as one line ("Ran 8 commands,
+  read 3 files") and the plan of the turn as one line that counts its
+  steps; while the agent works, the line says what it is at. A long command
+  is its first line until it is pressed. What the agent thought is inside
+  the folds. A question that waits for you is never folded, and stands out
+  in the colour of your turn. Over the box to type in a word says whose
+  turn it is: Your turn, Working, Waiting for you, Asleep. The head is one
+  line, the agent, its model and how full its context is; **More** (⋯)
+  there holds Look back, **All steps**, which shows everything one under
+  another, and a team.
   Answers in Markdown are shown as meant. A file the agent names opens in the
   editor at the line it names, whether it is named in backticks or linked,
   from the task's folder or by its full path; a file outside the task's
