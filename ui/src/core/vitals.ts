@@ -60,6 +60,41 @@ export type Shifted = {
   times: number;
   /** How far it went in its largest move, in pixels: to the right and down. */
   moved: [number, number];
+  /** When that move was, in milliseconds since the page was asked for. */
+  at: number;
+};
+
+/** A request of one load on the line of time, by the page's own clock. */
+export type LineRequest = {
+  /** Its address, without the service's own: `/hero.png`. Another site's stays whole. */
+  name: string;
+  kind: string;
+  start: number;
+  end: number;
+  bytes: number;
+  status: number;
+  failed: boolean;
+  /** Against the loads of the base: no load of the base asked for it, or one did. `null` without a base. */
+  against: 'new' | 'before' | null;
+};
+
+/** One load on a line of time: what it asked for and when, when it was drawn, moved and held up. */
+export type Timeline = {
+  firstPaint: number | null;
+  largest: number | null;
+  /** Where the line ends: the last thing on it. */
+  end: number;
+  /** The earliest first. */
+  requests: LineRequest[];
+  /** Requests the page's own clock did not name, so they are not on the line. */
+  untimed: number;
+  /** Requests past the most the core lays on a line. */
+  more: number;
+  shifts: { time: number; value: number }[];
+  tasks: { start: number; duration: number }[];
+  /** The blocking time and the shift of this load alone. */
+  blocking: number | null;
+  shift: number | null;
 };
 
 export type Weight = { requests: number; bytes: number; kinds: { kind: string; requests: number; bytes: number }[] };
@@ -81,6 +116,8 @@ export type SpeedBase = {
   from: 'here' | 'api' | null;
   weight: Weight | null;
   largest: Largest | null;
+  /** The base's middle load: its moments, without its requests. */
+  timeline: Timeline | null;
 };
 
 export type Profile = { id: ProfileId; name: string; says: string };
@@ -111,6 +148,8 @@ export type SpeedResult = {
   fixed: Cause[];
   notes: string[];
   base: SpeedBase;
+  /** The middle load by its largest paint on a line of time. `null` from a core that did not lay one. */
+  timeline: Timeline | null;
 };
 
 /** What a measurement that runs is doing. */
@@ -251,6 +290,46 @@ function readCauses(raw: unknown): Cause[] {
   });
 }
 
+function readTimeline(raw: unknown): Timeline | null {
+  const data = record(raw);
+  if (!data || !Array.isArray(data.requests)) return null;
+  const time = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : null);
+  return {
+    firstPaint: time(data.firstPaint),
+    largest: time(data.largest),
+    end: number(data.end),
+    requests: list(data.requests).flatMap((one) => {
+      const request = record(one);
+      if (!request || !text(request.name)) return [];
+      const start = Math.max(0, number(request.start));
+      return [
+        {
+          name: text(request.name, 2000),
+          kind: text(request.kind, 20) || 'other',
+          start,
+          end: Math.max(start, number(request.end)),
+          bytes: count(request.bytes),
+          status: count(request.status),
+          failed: request.failed === true,
+          against: request.against === 'new' || request.against === 'before' ? request.against : null,
+        } satisfies LineRequest,
+      ];
+    }),
+    untimed: count(data.untimed),
+    more: count(data.more),
+    shifts: list(data.shifts).flatMap((one) => {
+      const shift = record(one);
+      return shift ? [{ time: number(shift.time), value: number(shift.value) }] : [];
+    }),
+    tasks: list(data.tasks).flatMap((one) => {
+      const task = record(one);
+      return task ? [{ start: number(task.start), duration: number(task.duration) }] : [];
+    }),
+    blocking: time(data.blocking),
+    shift: time(data.shift),
+  };
+}
+
 function readProfile(raw: unknown): Profile {
   const data = record(raw) ?? {};
   const id = profileId(data.id);
@@ -289,6 +368,7 @@ export function readSpeed(raw: unknown): SpeedResult | null {
           sum: number(shifted.sum),
           times: count(shifted.times),
           moved: [Math.round(number(moved[0])), Math.round(number(moved[1]))] as [number, number],
+          at: number(shifted.at),
         },
       ];
     }),
@@ -312,7 +392,9 @@ export function readSpeed(raw: unknown): SpeedResult | null {
       from: base.from === 'here' || base.from === 'api' ? base.from : null,
       weight: readWeight(base.weight),
       largest: readLargest(base.largest),
+      timeline: readTimeline(base.timeline),
     },
+    timeline: readTimeline(data.timeline),
   };
 }
 
@@ -386,13 +468,36 @@ export function spanWords(id: MetricId, min: number, max: number): string {
   return lowUnit && lowUnit === highUnit ? `${low.split(' ')[0]}–${high}` : `${low}–${high}`;
 }
 
-/** What each number is called for short, and what it means, said with its value. */
-export const METRIC_WORDS: Record<MetricId, { short: string; said: (value: string) => string }> = {
-  lcp: { short: 'LCP', said: (value) => `The largest thing on the first screen was drawn after ${value}` },
-  cls: { short: 'CLS', said: (value) => `What moved by itself while the page loaded comes to ${value}` },
-  tbt: { short: 'TBT', said: (value) => `Scripts kept the page from answering for ${value}` },
-  fcp: { short: 'FCP', said: (value) => `The first text or picture was drawn after ${value}` },
-  ttfb: { short: 'TTFB', said: (value) => `The first byte of the page came after ${value}` },
+/**
+ * What each number is called for short, and what it means: said with its value, and as the words
+ * that stand under the value on its tile.
+ */
+export const METRIC_WORDS: Record<MetricId, { short: string; said: (value: string) => string; what: string }> = {
+  lcp: {
+    short: 'LCP',
+    said: (value) => `The largest thing on the first screen was drawn after ${value}`,
+    what: 'until the largest thing on the first screen was drawn',
+  },
+  cls: {
+    short: 'CLS',
+    said: (value) => `What moved by itself while the page loaded comes to ${value}`,
+    what: 'of what moved by itself while the page loaded',
+  },
+  tbt: {
+    short: 'TBT',
+    said: (value) => `Scripts kept the page from answering for ${value}`,
+    what: 'for which scripts kept the page from answering',
+  },
+  fcp: {
+    short: 'FCP',
+    said: (value) => `The first text or picture was drawn after ${value}`,
+    what: 'until the first text or picture was drawn',
+  },
+  ttfb: {
+    short: 'TTFB',
+    said: (value) => `The first byte of the page came after ${value}`,
+    what: 'until the first byte of the page came',
+  },
 };
 
 /** Google's thresholds, as the core has them: good up to the first, poor above the second. */
@@ -845,3 +950,215 @@ export function taskFromSpeed(
   ];
   return { title, text: lines.join('\n') };
 }
+
+// ---------- the measurement at a glance ----------
+
+/** "5 loads in Chrome, in turns with the base": how the numbers on show were made, in a few words. */
+export function briefLine(result: SpeedResult): string {
+  const turns = result.base.state === 'compared' ? ', in turns with the base' : '';
+  const stopped = result.stopped || result.broke ? `, of the ${result.asked} asked for` : '';
+  return `${many(result.loads, 'load', 'loads')}${stopped} in ${result.browser}${turns}`;
+}
+
+/** What stands first in the panel: the number that most wants looking at, and what is known of it. */
+export type Finding = {
+  /** `bad` for a poor number, `needs` for one that needs work or is worse than the base allows. */
+  tone: 'good' | 'needs' | 'bad';
+  title: string;
+  text: string;
+};
+
+/** How much a number wants looking at: its rating, and a little more when it is worse than the base allows. */
+const urgency = (metric: Measured) =>
+  (metric.rating === 'poor' ? 2 : metric.rating === 'needs' ? 1 : 0) + (metric.against?.over ? 0.5 : 0);
+
+/**
+ * The moment the page moved most: the elements that moved in the same shift as the one that
+ * moved most, as the load in the middle by its shift saw them.
+ */
+export function shiftMoment(shifted: Shifted[]): { at: number; moved: Shifted[] } | null {
+  const first = shifted[0];
+  if (!first) return null;
+  return { at: first.at, moved: shifted.filter((one) => one.at === first.at) };
+}
+
+/** "At 2.3 s 3 things moved 75 pixels down": the moment the page moved most, in a line. */
+function shiftTitle(result: SpeedResult, value: string): string {
+  const moment = shiftMoment(result.shifted);
+  if (!moment) return `What moved by itself comes to ${value}`;
+  const [first] = moment.moved;
+  const when = `At ${timeWords(moment.at)}`;
+  if (moment.moved.length === 1) {
+    const name = first.element ? speedElementName(first.element) : 'an element that has left the page since';
+    return `${when} ${name} ${movedWords({ ...first, times: 1 })}`;
+  }
+  const same = moment.moved.every((one) => one.moved[0] === first.moved[0] && one.moved[1] === first.moved[1]);
+  const how = movedWords({ ...first, times: 1 });
+  const things = `${moment.moved.length} things`;
+  return same && how !== 'changed its size' ? `${when} ${things} ${how}` : `${when} ${things} moved by themselves`;
+}
+
+/** The headline of a number that wants looking at: what happened, with the element where it is known. */
+function findingTitle(id: MetricId, result: SpeedResult, value: string): string {
+  switch (id) {
+    case 'lcp': {
+      const element = result.largest?.element;
+      return element
+        ? `The largest thing on the first screen, ${speedElementName(element)}, is drawn after ${value}`
+        : `The largest thing on the first screen is drawn after ${value}`;
+    }
+    case 'cls':
+      return shiftTitle(result, value);
+    case 'tbt':
+      return `Scripts keep the page from answering for ${value}`;
+    case 'fcp':
+      return `The first text or picture is drawn after ${value}`;
+    case 'ttfb':
+      return `The first byte of the page comes after ${value}`;
+  }
+}
+
+/**
+ * The one thing to look at first: the number that is worst by Google's thresholds, and, of
+ * those alike, the one worse than the base allows, in the order the numbers are shown. When none
+ * is, the page is said to be good.
+ */
+export function speedFinding(result: SpeedResult): Finding {
+  if (!result.metrics.fcp && !result.metrics.lcp) {
+    return {
+      tone: 'needs',
+      title: 'The page drew nothing the browser counts',
+      text: 'Without a first paint there is no LCP, FCP or TBT to tell. Look at the page in the frames: it may be blank until something is clicked, or it may have failed.',
+    };
+  }
+  const ranked = METRICS.flatMap((id) => {
+    const metric = result.metrics[id];
+    return metric && urgency(metric) > 0 ? [{ id, metric }] : [];
+  }).sort((a, b) => urgency(b.metric) - urgency(a.metric));
+  const worst = ranked[0];
+  if (!worst) {
+    const compared = METRICS.some((id) => result.metrics[id]?.against);
+    return {
+      tone: 'good',
+      title: compared ? 'Every number is good, and none is worse than the base allows' : 'Every number is good',
+      text: compared
+        ? `By the thresholds Google publishes, and within the ${result.percent}% the task may be worse than the base.`
+        : 'By the thresholds Google publishes. No base is known, so nothing says whether the task made the page slower.',
+    };
+  }
+  const { id, metric } = worst;
+  const value = valueWords(id, metric.median);
+  const said: string[] = [];
+  if (metric.rating !== 'good') said.push(`${RATING_WORDS[metric.rating]}: ${thresholdWords(id)}`);
+  if (metric.against) said.push(`${metricLine(id, metric, result.percent)}.`);
+  const longest = result.tasks?.longest[0];
+  if (id === 'tbt' && longest) {
+    said.push(`The longest stretch was ${timeWords(longest.duration)}, at ${timeWords(longest.start)}.`);
+  }
+  if (!metric.steady) said.push('The loads disagree, so this may not hold.');
+  return {
+    tone: metric.rating === 'poor' ? 'bad' : 'needs',
+    title: findingTitle(id, result, value),
+    text: said.join(' '),
+  };
+}
+
+// ---------- the line of time ----------
+
+/** The steps the line of time is marked in: the smallest that cut it into no more than six. */
+const STEPS = [50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10_000, 20_000, 30_000, 60_000];
+
+/** How far the line reaches, and where it is marked. */
+export function lineScale(end: number): { end: number; ticks: number[] } {
+  const want = Math.max(end, 100);
+  const step = STEPS.find((one) => want / one <= 6) ?? Math.ceil(want / 6 / 60_000) * 60_000;
+  const last = Math.ceil(want / step) * step;
+  return { end: last, ticks: Array.from({ length: last / step + 1 }, (_, at) => at * step) };
+}
+
+/** "0", "0.5 s", "1 s" on a line of seconds; "0", "200 ms" on a shorter one. */
+export function tickWords(ms: number, end: number): string {
+  if (ms === 0) return '0';
+  return end >= 1000 ? `${Number((ms / 1000).toFixed(2))} s` : `${Math.round(ms)} ms`;
+}
+
+/** Where a time stands on the line, in percent of its length. */
+export const lineAt = (ms: number, end: number) => (end > 0 ? Math.min(100, Math.max(0, (ms / end) * 100)) : 0);
+
+/**
+ * The requests shown on the line when not all are: the page itself, those new with the task, those
+ * that failed, and then the longest, up to `most`, in the order they were made.
+ */
+export function lineRows(line: Timeline, most: number): { rows: LineRequest[]; hidden: number } {
+  const all = line.requests;
+  if (all.length <= most) return { rows: all, hidden: line.more };
+  const kept = new Set<LineRequest>();
+  const add = (one: LineRequest | undefined) => {
+    if (one && kept.size < most) kept.add(one);
+  };
+  add(all.find((one) => one.kind === 'document'));
+  all.filter((one) => one.against === 'new').forEach(add);
+  all.filter((one) => one.failed || one.status >= 400).forEach(add);
+  [...all].sort((a, b) => b.end - b.start - (a.end - a.start)).forEach(add);
+  return { rows: all.filter((one) => kept.has(one)), hidden: all.length - kept.size + line.more };
+}
+
+/** A mark above the line: what it is, where, and in which row of marks it stands so no two words overlap. */
+export type LineMark = { key: string; at: number; label: string; kind: 'fcp' | 'lcp' | 'shift'; lane: number };
+
+/** The moments of a load named above its line: the first paint, the largest paint, and the largest shift. */
+export function lineMarks(line: Timeline, end: number, width: number): LineMark[] {
+  const marks: Omit<LineMark, 'lane'>[] = [];
+  if (line.firstPaint !== null) {
+    marks.push({ key: 'fcp', at: line.firstPaint, label: `FCP ${timeWords(line.firstPaint)}`, kind: 'fcp' });
+  }
+  if (line.largest !== null) {
+    marks.push({ key: 'lcp', at: line.largest, label: `LCP ${timeWords(line.largest)}`, kind: 'lcp' });
+  }
+  const largest = [...line.shifts].sort((a, b) => b.value - a.value)[0];
+  if (largest && largest.value > 0) {
+    marks.push({
+      key: 'shift',
+      at: largest.time,
+      label: `Shift ${valueWords('cls', largest.value)} · ${timeWords(largest.time)}`,
+      kind: 'shift',
+    });
+  }
+  // Words of about seven pixels a letter, centred on their moment: a row of marks takes one
+  // that leaves room after the last it holds.
+  const ends: number[] = [];
+  return marks
+    .sort((a, b) => a.at - b.at)
+    .map((mark) => {
+      const middle = (lineAt(mark.at, end) / 100) * width;
+      const half = (mark.label.length * 7) / 2 + 6;
+      let lane = ends.findIndex((last) => last <= middle - half);
+      if (lane === -1) lane = ends.length;
+      ends[lane] = middle + half;
+      return { ...mark, lane };
+    });
+}
+
+// ---------- asking the agent ----------
+
+/** What "Ask agent to fix" sends: the numbers to mend, what to keep, and everything that was measured. */
+export function speedFixPrompt(result: SpeedResult, cwd: string, places: Record<string, SpeedPlace>): string {
+  const mend = toMend(result);
+  const named = mend.map(({ id }) => `${METRIC_WORDS[id].short} ${valueWords(id, result.metrics[id]!.median)}`);
+  const where = result.profile.id === 'mobile' ? 'on a phone' : 'on a desktop';
+  const ask =
+    mend.length === 0
+      ? `Make ${result.path} load faster ${where}.`
+      : mend[0].over
+        ? `${result.path} loads worse ${where} than it does on the base: ${named.join(', ')}. Find out why and fix it, so that no number is worse than the base's by more than ${result.percent}%.`
+        : `${result.path} loads slowly ${where}: ${named.join(', ')}. Find out why and fix it, so that each of these is good by the thresholds Google publishes.`;
+  return [
+    ask,
+    'Keep the page looking and working as it does. Everything below was measured, not guessed.',
+    '',
+    ...speedLines(result, cwd, places),
+  ].join('\n');
+}
+
+/** Whether a measurement has a number to mend: worse than the base allows, or not good. */
+export const speedToMend = (result: SpeedResult) => toMend(result).length > 0;

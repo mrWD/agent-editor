@@ -4,7 +4,19 @@ import {
   answerTone,
   answersSummary,
   answersWord,
+  atBaseWords,
   bodyProblem,
+  budgetSet,
+  contractForAgent,
+  leaveOutPath,
+  levelCounts,
+  runSummary,
+  serverTiming,
+  serverTimingWords,
+  sinceWords,
+  timingWords,
+  unchangedWords,
+  whyOf,
   breakdownForAgent,
   budgetWords,
   callStatus,
@@ -1142,5 +1154,181 @@ describe('the base described by a command', () => {
     expect(
       describeWords({ settings, describedBase: true }, { running: false, exit: 0, output: '', problem: null }),
     ).toContain('The base is described by what a command of the project printed');
+  });
+});
+
+describe('what the task changes in the contract, field by field', () => {
+  const contract = {
+    against: 'main',
+    changes: [
+      {
+        operation: 'GET /orders/export',
+        level: 'breaking' as const,
+        text: 'It now needs the query parameter `month`',
+        delta: 'query month.required: false → true',
+        why: 'A client written against the base may leave it out, and such a request no longer meets the contract.',
+      },
+      { operation: 'type Order', level: 'careful' as const, text: '`total` may now be null' },
+      { operation: 'POST /orders/{id}/refund', level: 'safe' as const, text: 'It is new' },
+    ],
+  };
+
+  it('says why a change matters: the core’s own reason, else what its weight means', () => {
+    expect(whyOf(contract.changes[0]!)).toContain('may leave it out');
+    expect(whyOf(contract.changes[1]!)).toBe(
+      'A client written against the base keeps working unless it leans on this.',
+    );
+    expect(levelCounts(contract.changes)).toEqual([
+      { level: 'breaking', count: 1 },
+      { level: 'careful', count: 1 },
+      { level: 'safe', count: 1 },
+    ]);
+  });
+
+  it('names the operations the task left as they were, and counts the rest past a few', () => {
+    const ops = [
+      operation({ id: 'GET /orders', change: null }),
+      operation({ id: 'GET /health', change: null }),
+      operation({ id: 'GET /orders/export', change: 'changed' }),
+    ];
+    expect(unchangedWords(ops, 'main')).toBe('2 as in main: GET /orders, GET /health');
+    expect(unchangedWords(ops, 'main', 1)).toBe('2 as in main: GET /orders and 1 more');
+    expect(unchangedWords([operation({ change: 'new' })], 'main')).toBeNull();
+  });
+
+  it('goes to the agent with every change, what changed in it and why, or with those of one operation', () => {
+    const all = contractForAgent(contract);
+    expect(all.title).toBe('The contract against main: 1 breaking, 1 to check, 1 safe');
+    expect(all.text.split('\n')).toEqual([
+      'What this task changes in the contract of the API, against main, operation by operation:',
+      '',
+      'Breaks clients:',
+      '- GET /orders/export: It now needs the query parameter month (query month.required: false → true)',
+      '  A client written against the base may leave it out, and such a request no longer meets the contract.',
+      '',
+      'Worth a look:',
+      '- type Order: total may now be null',
+      '  A client written against the base keeps working unless it leans on this.',
+      '',
+      'Safe:',
+      '- POST /orders/{id}/refund: It is new',
+      '  Only more is offered: a client written against the base works as before.',
+    ]);
+    const one = contractForAgent(
+      { against: 'main', changes: [contract.changes[0]!, { ...contract.changes[1]!, of: 'type Order' }] },
+      'GET /orders/export',
+    );
+    expect(one.title).toBe('What the task changed in GET /orders/export');
+    expect(one.text).toContain('- It now needs the query parameter month (query month.required: false → true)');
+    expect(one.text).toContain('- type Order: total may now be null');
+    expect(one.text).not.toContain('refund');
+  });
+
+  it('says when it was compared', () => {
+    const at = new Date(2026, 11, 18, 14, 5).getTime();
+    expect(sinceWords(at, at + 20_000)).toBe('just now');
+    expect(sinceWords(at, at + 4 * 60_000)).toBe('4 min ago');
+    expect(sinceWords(at, at + 3 * 3_600_000)).toBe('at 14:05');
+  });
+});
+
+describe('the speed of a request, and the same request at the base', () => {
+  it('says the middle time and the 95th percentile the core reckoned', () => {
+    expect(timingWords({ count: 10, min: 9.1, p50: 12, p95: 29.4, max: 31 })).toBe('p50 12 ms · p95 29 ms over 10');
+  });
+
+  it('says what the base took for the same request, and how the two stand', () => {
+    const task = answer({
+      took: 840,
+      runs: [830, 840, 850],
+      timing: { count: 3, min: 830, p50: 840, p95: 849, max: 850 },
+    });
+    const base = answer({
+      took: 31_200,
+      runs: [31_000, 31_200, 31_900],
+      timing: { count: 3, min: 31_000, p50: 31_200, p95: 31_830, max: 31_900 },
+    });
+    const said = atBaseWords(base, task);
+    expect(said.was).toBe('was 31.2 s on the base (p50 of 3)');
+    expect(said.change).toEqual({ way: 'faster', words: '37.1× faster', doubt: null });
+    // Sent once, one time stands for each, and too few to be sure.
+    const once = atBaseWords(answer({ took: 40 }), answer({ took: 12 }));
+    expect(once.was).toBe('was 40 ms on the base');
+    expect(once.change?.doubt).toBe('few');
+  });
+
+  it('reads what the service says of its own time in Server-Timing, and nothing more', () => {
+    const found = serverTiming([
+      ['content-type', 'application/json'],
+      ['server-timing', 'db;dur=12.5;desc="Database, the orders", app;dur=3'],
+      ['Server-Timing', 'cache;desc=hit, bad name;dur=4, total;dur=nope'],
+    ]);
+    expect(found).toEqual([
+      { name: 'db', ms: 12.5, about: 'Database, the orders' },
+      { name: 'app', ms: 3, about: '' },
+      { name: 'cache', ms: null, about: 'hit' },
+      { name: 'total', ms: null, about: '' },
+    ]);
+    expect(serverTimingWords(found)).toBe(
+      'Database, the orders 13 ms, app 3.0 ms, hit no time given, total no time given',
+    );
+    expect(serverTiming([['x-took', '12']])).toEqual([]);
+  });
+});
+
+describe('a run of a set in short', () => {
+  it('counts what was answered, names the slowest by its 95th percentile, and how the times and answers stand', () => {
+    const went = run({
+      rows: [
+        row({ task: side([6, 7, 8], { timing: { count: 3, min: 6, p50: 7, p95: 7.9, max: 8 } }) }),
+        row({
+          path: '/orders/1042',
+          task: side([40, 41, 42], { timing: { count: 3, min: 40, p50: 41, p95: 41.9, max: 42 } }),
+          answers: 'differs',
+          differences: [{ path: 'total', base: '149.9', task: '"149.90"' }],
+        }),
+        row({
+          path: '/orders/7/refund',
+          method: 'POST',
+          task: side([5, 5, 5], { status: 201, statuses: [201] }),
+          base: side([4, 4, 4], { status: 404, statuses: [404] }),
+          answers: 'differs',
+        }),
+      ],
+    });
+    expect(runSummary(went)).toEqual({
+      answered: { ok: 3, of: 3, words: '2xx in every round' },
+      slowest: { ms: 41.9, name: 'GET /orders/1042', label: 'Slowest p95' },
+      against: { head: '1 faster', rest: '2 slower · 1 with another status' },
+      answers: { head: '2 differ', rest: 'total in GET /orders/1042', tone: 'failed' },
+    });
+    const refused = run({
+      against: null,
+      rounds: 1,
+      rows: [
+        row({ task: side([3], { status: 500, statuses: [500] }) }),
+        row({ task: side([], { problem: 'No answer' }) }),
+      ],
+    });
+    const short = runSummary(refused);
+    expect(short.answered).toEqual({ ok: 0, of: 2, words: '1 answered 4xx, 5xx or errors, 1 not answered' });
+    expect(short.slowest).toEqual({ ms: 3, name: 'GET /orders', label: 'Slowest' });
+    expect([short.against, short.answers]).toEqual([null, null]);
+    expect(runSummary(run()).answers).toEqual({ head: 'all the same', rest: '1 of 1', tone: 'good' });
+  });
+
+  it('leaves out a field by its place in any item of a list, and nothing that is no field', () => {
+    expect(leaveOutPath({ path: 'items[3].total' })).toBe('items[].total');
+    expect(leaveOutPath({ path: 'rows[0].sum' })).toBe('rows[].sum');
+    expect(leaveOutPath({ path: 'status' })).toBeNull();
+    expect(leaveOutPath({ path: 'line 4' })).toBeNull();
+    expect(leaveOutPath({ path: '' })).toBeNull();
+  });
+
+  it('knows the set a check of "Done when" is a budget over', () => {
+    expect(budgetSet('requests "Orders smoke": answers as the base, at most 10 % slower than the base')).toBe(
+      'Orders smoke',
+    );
+    expect(budgetSet('npm test')).toBeNull();
   });
 });

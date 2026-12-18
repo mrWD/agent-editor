@@ -10,13 +10,10 @@ import {
   buildLine,
   buildWords,
   builtAgo,
-  deviceButton,
   deviceKeys,
-  deviceLine,
   deviceSetup,
   deviceName,
   deviceWords,
-  installButton,
   readBuilds,
   elementName,
   FRAME_HEAD,
@@ -194,7 +191,14 @@ describe('the address', () => {
 
 describe('what is remembered per task', () => {
   it('starts with phone and tablet in the light theme, following the dev server', () => {
-    expect(defaultSettings()).toEqual({ address: null, widths: [320, 768], custom: [], theme: 'light', themes: {} });
+    expect(defaultSettings()).toEqual({
+      address: null,
+      widths: [320, 768],
+      custom: [],
+      theme: 'light',
+      themes: {},
+      devices: [],
+    });
     expect(readSettings(null)).toEqual(defaultSettings());
     expect(readSettings('dark')).toEqual(defaultSettings());
   });
@@ -205,7 +209,7 @@ describe('what is remembered per task', () => {
       widths: [768, 320, 414, 999, 'wide', 320],
       custom: [414, 414, 1024, 50, 2000],
       theme: 'dark',
-      themes: { 320: 'light', 768: 'blue', nonsense: 'dark' },
+      themes: { 320: 'light', 768: 'blue', nonsense: 'dark', 'ios:AAAA': 'dark' },
       extra: true,
     });
     expect(settings).toEqual({
@@ -215,7 +219,10 @@ describe('what is remembered per task', () => {
       // 1024 is a preset already, 50 is too narrow.
       custom: [414, 2000],
       theme: 'dark',
-      themes: { '320': 'light' },
+      // A device that looks its own way keeps its look by its key.
+      themes: { '320': 'light', 'ios:AAAA': 'dark' },
+      // The devices are read by the Devices bar.
+      devices: [],
     });
     expect(readSettings({ widths: [] }).widths).toEqual([]);
     expect(readSettings({ address: '  ' }).address).toBeNull();
@@ -496,17 +503,48 @@ describe('simulators and emulators', () => {
     const found = readDevices({
       needs: null,
       devices: [
-        { id: 'AAAA', name: 'iPhone 17 Pro', system: 'iOS 27.0', state: 'off' },
-        { id: 'BBBB', name: 'iPad Air', system: 'iOS 27.0', state: 'running' },
-        { id: 'CCCC', state: 'creating' },
+        { id: 'AAAA', key: 'AAAA', name: 'iPhone 17 Pro', system: 'iOS 27.0', state: 'off', family: 'iPhone' },
+        { id: 'BBBB', name: 'Watch', system: 'watchOS 12.0', state: 'running', family: 'Apple Watch', browser: false },
+        { id: 'emulator-5554', key: 'avd:Pixel_9', name: 'Pixel 9', state: 'running', usb: false },
+        { id: 'R58', name: 'Phone', state: 'unauthorized', usb: true, note: 'Allow USB debugging on the phone.' },
         { name: 'No id' },
       ],
     });
     expect(found.needs).toBeNull();
+    const common = { browser: true, usb: false, note: null };
     expect(found.devices).toEqual([
-      { id: 'AAAA', name: 'iPhone 17 Pro', system: 'iOS 27.0', state: 'off' },
-      { id: 'BBBB', name: 'iPad Air', system: 'iOS 27.0', state: 'running' },
-      { id: 'CCCC', name: 'CCCC', system: '', state: 'starting' },
+      { ...common, id: 'AAAA', key: 'AAAA', name: 'iPhone 17 Pro', system: 'iOS 27.0', state: 'off', family: 'iPhone' },
+      {
+        ...common,
+        id: 'BBBB',
+        key: 'BBBB',
+        name: 'Watch',
+        system: 'watchOS 12.0',
+        state: 'running',
+        family: 'Apple Watch',
+        browser: false,
+      },
+      // An emulator is opened by its name in the Device Manager, which outlives its serial.
+      {
+        ...common,
+        id: 'emulator-5554',
+        key: 'avd:Pixel_9',
+        name: 'Pixel 9',
+        system: '',
+        state: 'running',
+        family: 'Android',
+      },
+      {
+        ...common,
+        id: 'R58',
+        key: 'R58',
+        name: 'Phone',
+        system: '',
+        state: 'starting',
+        family: 'Android',
+        usb: true,
+        note: 'Allow USB debugging on the phone.',
+      },
     ]);
     expect(readDevices({ needs: 'The iOS simulator needs Xcode on this Mac.', devices: [] })).toEqual({
       needs: 'The iOS simulator needs Xcode on this Mac.',
@@ -514,15 +552,6 @@ describe('simulators and emulators', () => {
     });
     // An answer that says nothing at all never leaves the tab empty.
     expect(readDevices(null)).toEqual({ needs: 'No device was found.', devices: [] });
-  });
-
-  it('offers to show what runs, to start what is off, and nothing for what is starting', () => {
-    const device = (state: 'running' | 'off' | 'starting') => ({ id: 'A', name: 'A', system: 'iOS 27.0', state });
-    expect(deviceButton(device('running'))).toEqual({ label: 'Show', can: true });
-    expect(deviceButton(device('off'))).toEqual({ label: 'Start and show', can: true });
-    expect(deviceButton(device('starting'))).toEqual({ label: 'Starting', can: false });
-    expect(deviceLine(device('running'))).toBe('iOS 27.0 · running');
-    expect(deviceLine({ ...device('off'), system: '' })).toBe('off');
   });
 
   it('reads the builds of a task and says how old each is', () => {
@@ -564,11 +593,7 @@ describe('simulators and emulators', () => {
     expect(buildLine(found[1], 5_000_000)).toBe('');
   });
 
-  it('offers to install on what runs, to start what is off first, and nothing for what is starting', () => {
-    const device = (state: 'running' | 'off' | 'starting') => ({ id: 'A', name: 'A', system: 'iOS 27.0', state });
-    expect(installButton(device('running'))).toEqual({ label: 'Install and show', can: true });
-    expect(installButton(device('off'))).toEqual({ label: 'Start, install and show', can: true });
-    expect(installButton(device('starting'))).toEqual({ label: 'Starting', can: false });
+  it('says what a build is, and how to make one', () => {
     expect(buildWords('ios').one).toBe('an app built for the simulator');
     expect(buildWords('android').one).toBe('an .apk');
     expect(buildWords('ios').none).toContain('Look again');

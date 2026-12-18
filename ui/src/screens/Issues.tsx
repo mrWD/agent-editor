@@ -8,6 +8,8 @@ import {
   RequestButton,
   requestOpenedId,
   requestWords,
+  setWantedIssue,
+  wantedIssue,
   type IssueHost,
   type Previews,
 } from '../components/Previews';
@@ -15,7 +17,7 @@ import { ShownAsSwitch } from '../components/ShownAs';
 import { createSentry, SentryConnect, SentryIssues } from '../components/SentryIssues';
 import type { Detail } from '../core/details';
 import { refreshRequests, requests, requestsLoaded } from '../core/requests';
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack, type JSX } from 'solid-js';
 import { createKept, remember } from '../core/kept';
 import { setWork } from '../core/work';
 import { go, taskHref } from '../app/router';
@@ -620,6 +622,25 @@ export function Issues(): JSX.Element {
     />
   );
   const opened = (entry: Entry) => issueOpened(entry, openFoot(entry));
+
+  // An issue picked in the search over everything opens at the right once a list holds it. A list
+  // read after it was picked that does not hold it (closed in the meantime) lets the wish go.
+  createEffect(() => {
+    const wish = wantedIssue();
+    if (!wish) return;
+    const entry =
+      wish.source === 'linear'
+        ? mineEntries(mine()?.issues ?? []).find((one) => one.issue.key === wish.key)
+        : (projects() ?? [])
+            .filter((one) => one.projectId === wish.projectId)
+            .flatMap((one) => projectEntries(one, one.issues))
+            .find((one) => one.issue.key === wish.key);
+    if (entry) {
+      setWantedIssue(null);
+      untrack(() => previews.showIssue(opened(entry)));
+    } else if (!syncing() && (syncedAt() ?? 0) >= wish.at) setWantedIssue(null);
+  });
+  onCleanup(() => setWantedIssue(null));
 
   /** The button of an issue's key: it opens the issue at the right, and closes it again. */
   const KeyButton = (props: { entry: Entry; long?: boolean }) => (

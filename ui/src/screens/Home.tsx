@@ -1583,11 +1583,11 @@ export function Home(): JSX.Element {
               type="button"
               class="btn small ghost"
               aria-expanded={bringInOpen()}
-              title="Go on here with what you began in Claude Code: its words, its tool calls, its folder"
+              title="Go on here with what you began in Claude Code, Codex or Gemini CLI: its words, its tool calls, its folder"
               onClick={() => setBringInOpen(!bringInOpen())}
             >
               <span>
-                Bring in<span class="home-wide"> from Claude Code</span>
+                Bring in<span class="home-wide"> a conversation</span>
               </span>
             </button>
             <ShownAsSwitch value={as()} onChange={setAs} what="tasks" />

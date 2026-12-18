@@ -2,7 +2,7 @@ import { batch, createSignal } from 'solid-js';
 import { createStore, produce, reconcile } from 'solid-js/store';
 import { namesFrom, type AttachedName, type AttachedToSend, type Command } from './attached';
 import { core, type CoreEvent } from './client';
-import type { ClaudeSession } from './imports';
+import type { Detail as ConversationDetail, Listing } from './imports';
 import { forget } from './kept';
 import { doneSending, sendingIn, showSending } from './sending';
 import { setWork } from './work';
@@ -1004,15 +1004,19 @@ export async function addStartedTask(info: TaskInfo): Promise<void> {
   }
 }
 
-/** The conversations Claude Code had in a project's folder, newest first. */
-export async function claudeSessions(projectId: string): Promise<ClaudeSession[]> {
-  const found = await core.request<{ sessions: ClaudeSession[] }>('import.claude.list', { projectId });
-  return found.sessions;
+/** Every conversation the agents keep on this computer that can be brought in, and the folders of the others. */
+export async function conversations(): Promise<Listing> {
+  return core.request<Listing>('import.list');
 }
 
-/** Makes a task of one conversation of Claude Code and returns the task's id. */
-export async function bringIn(projectId: string, sessionId: string): Promise<string> {
-  const info = await core.request<TaskInfo>('import.claude.take', { projectId, sessionId });
+/** One conversation read whole: what it changed, where it stopped, who goes on with it. */
+export async function conversation(agent: string, sessionId: string, all = false): Promise<ConversationDetail> {
+  return core.request<ConversationDetail>('import.show', { agent, sessionId, all });
+}
+
+/** Makes a task of one conversation of an agent and returns the task's id. */
+export async function bringIn(agent: string, sessionId: string): Promise<string> {
+  const info = await core.request<TaskInfo>('import.take', { agent, sessionId });
   if (!state.tasks[info.id]) {
     addTask(info);
     await loadHistory(info.id, info.state);
@@ -1166,6 +1170,8 @@ export function setRuleOffers(projectId: string, on: boolean) {
 /** One thing a project is missing, found by looking at its files. */
 export type Finding = {
   id: string;
+  /** What kind of thing is missing: "no-tests", "pipeline-no-lint", "audit", "sonar-gate", "noticed" and the like. */
+  kind: string;
   projectId: string;
   category: 'Security' | 'Quality' | 'Tests' | 'Pipeline' | 'Housekeeping' | 'Noticed';
   title: string;
@@ -1201,11 +1207,42 @@ export type Health = {
     projectId: string;
     checks: { id: string; title: string; command: string; from: string; on: boolean }[];
     site: SiteSet;
+    /** What the editor looks for in the project's files, in place or not. Absent in what was read by an older core. */
+    seen?: HealthSeen;
+    /** The package manager's audit of the project, as far as it was asked since the project is here. */
+    audit?:
+      { state: 'notAsked' } | { state: 'noAnswer' } | { state: 'read'; total: number; high: number; critical: number };
+    /** The kinds of finding the user ignores in this project. */
+    ignored?: string[];
   }[];
   /** The crawlers of AI companies a set may name, by the names robots.txt knows them by. */
   crawlers: string[];
   /** The files a page is made of, when a project does not say: what a set starts from. */
   frontend: string[];
+};
+
+/** What the editor reads in a project's files for Health, by the names things have there. */
+export type HealthSeen = {
+  /** The project has a file of code the editor knows (package.json, Cargo.toml, go.mod, pyproject.toml, a Makefile). */
+  code: boolean;
+  test: { command: string; from: string } | null;
+  lint: { command: string; from: string } | null;
+  /** Where it lives on GitHub or GitLab: `owner/name`. */
+  host: string | null;
+  /** Its pipeline files. `jobs` is counted in files of GitLab and GitHub; `includes`: GitLab brings in more. */
+  pipeline: { file: string; jobs: number | null; includes: boolean }[];
+  /** The pipeline runs the lint, or the tests, in that job (`null`: outside the jobs it reads). */
+  runsLint: { job: string | null } | null;
+  runsTests: { job: string | null } | null;
+  git: boolean;
+  /** Files in git named as secrets are. */
+  secrets: string[];
+  gitignore: boolean;
+  lock: string | null;
+  /** A package.json with dependencies: held to a lock file of its own. */
+  wantsLock: boolean;
+  /** It has a package-lock.json, so npm can audit it. */
+  auditable: boolean;
 };
 
 /** What is checked of the site of a project, how strictly, and for which of its tasks. */
@@ -1251,6 +1288,11 @@ export function ignoreFinding(id?: string) {
   return core.request('health.ignore', id ? { id } : {});
 }
 
+/** Shows one ignored finding again, where it is missing. */
+export function showFindingAgain(id: string) {
+  return core.request('health.showAgain', { id });
+}
+
 export function turnProjectCheck(projectId: string, id: string, on: boolean) {
   return core.request('health.turnCheck', { projectId, id, on });
 }
@@ -1260,6 +1302,7 @@ export type AutomationWhen =
   | { kind: 'merged' }
   | { kind: 'requestOpened' }
   | { kind: 'daily'; at: string }
+  | { kind: 'weekdays'; at: string }
   | { kind: 'issueLabeled'; label: string };
 
 /** What an automation does. */
@@ -1281,6 +1324,22 @@ export type Automation = {
   lastRun: number | null;
   lastNote: string | null;
   runsThatDay: number;
+  /** What it did, newest first: every run of the last seven days, and the ten newest of any age (at most 200). */
+  runs: AutomationRun[];
+  /** For one that goes by the clock and is on: when it runs next. Now, when its time has passed today and it has not run. */
+  nextRun: number | null;
+};
+
+/** One run of an automation, as the core wrote it down. */
+export type AutomationRun = {
+  at: number;
+  /** Done; held back on purpose (files not committed, the processor too busy); or some of it could not be done. */
+  outcome: 'done' | 'heldBack' | 'failed';
+  note: string;
+  /** The tasks it started or acted on. */
+  tasks: string[];
+  /** Run with "Run now", not by its time or an event. */
+  byHand: boolean;
 };
 
 export function listAutomations() {
@@ -1305,6 +1364,11 @@ export function removeAutomation(id: string) {
   return core.request('automations.remove', { id });
 }
 
+/** Starts the task of an automation that goes by the clock now. Its own time stays as it is. */
+export function runAutomationNow(id: string) {
+  return core.request('automations.runNow', { id });
+}
+
 /** What one agent cost and how close it is to its limits. */
 export type AgentUsage = AgentDef & {
   /** Open tasks it has, and how many of them it is working on right now. */
@@ -1315,7 +1379,18 @@ export type AgentUsage = AgentDef & {
   total: number;
   /** What the agent itself last said about its limits, as it said it, and when. */
   limit: { at: number; info: Record<string, unknown> } | null;
+  /**
+   * Its tasks that its limit stopped: the last thing it said in each was that it was refused, and
+   * the window has not started again. `resetsAt` is when the last window that refused it does, if it said.
+   */
+  stopped: StoppedTask[];
+  /** The decided races it ran in, and how many of them it won. */
+  racesRun: number;
+  racesWon: number;
 };
+
+/** A task an agent's limit stopped. */
+export type StoppedTask = { taskId: string; title: string; projectId: string; at: number; resetsAt: number | null };
 
 export type Budget = { daily: number | null; ask: boolean };
 
@@ -1327,6 +1402,8 @@ export type UsageSummary = {
     title: string;
     projectId: string;
     agents: string[];
+    /** What each agent that worked on it spent on it today: a task handed over is paid by both. */
+    todayBy: Record<string, number>;
     today: number;
     total: number;
     archived: boolean;
@@ -1442,6 +1519,11 @@ export type FileText = { path: string; text: string; size: number; version: stri
 /** Reads a file and says which of its lines are waiting for review. */
 export function readFile(taskId: string, path: string) {
   return core.request<{ file: FileText; review: FileReview }>('files.read', { taskId, path });
+}
+
+/** A file's text, for a look at it beside the search over everything. Unlike opening it, this credits nobody with its lines. */
+export function peekFile(taskId: string, path: string) {
+  return core.request<{ file: FileText }>('files.peek', { taskId, path });
 }
 
 /**

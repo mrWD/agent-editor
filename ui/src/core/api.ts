@@ -39,7 +39,18 @@ export type ApiOperation = {
   grpc?: 'unary' | 'server' | 'client' | 'both';
 };
 
-export type ContractChange = { operation: string; level: 'breaking' | 'careful' | 'safe'; text: string };
+export type ContractChange = {
+  operation: string;
+  level: 'breaking' | 'careful' | 'safe';
+  text: string;
+  /**
+   * What changed, field by field, the base before the task: `query month.required: false → true`,
+   * `200 · total: number → string`. Absent where the sentence says it all, and for GraphQL and gRPC.
+   */
+  delta?: string;
+  /** Why it matters to a client written against the base. Absent where the core wrote none. */
+  why?: string;
+};
 
 export type ApiState = {
   /** Where requests go. `null` when no service is known. */
@@ -125,6 +136,8 @@ export type ApiAnswer = {
   runs?: number[] | null;
   /** Every status that came, when the request was sent more than once. */
   statuses?: number[] | null;
+  /** The middle time and the 95th percentile of `runs`, when the request was sent more than once. */
+  timing?: ApiTiming | null;
   /** The trace the request named: what the service did for it is asked for by this. */
   trace?: string | null;
   /** What an answer of GraphQL says went wrong, in its body. `null` when it says nothing did. */
@@ -213,12 +226,20 @@ export type ApiRequest = { method: string; path: string; headers: [string, strin
 /** Requests kept together under a name, and the fields of their answers that are left out of a comparison. */
 export type ApiSet = { name: string; requests: ApiRequest[]; ignore: string[] };
 
+/**
+ * The times of a request sent many times, as the core reckons them: the middle one (p50) and the
+ * one only one sending in twenty is slower than (p95), between the two closest times. In milliseconds.
+ */
+export type ApiTiming = { count: number; min: number; p50: number; p95: number; max: number };
+
 /** What one service said to one request of a set, over the rounds. */
 export type ApiSide = {
   status: number | null;
   statuses: number[];
   /** The time of each counted round, in milliseconds. */
   times: number[];
+  /** The middle time and the 95th percentile of those times. `null` when none was counted. */
+  timing?: ApiTiming | null;
   size: number;
   problem: string | null;
   /** What the service said it did for the request of the last round, when it sends traces. Times in milliseconds. */
@@ -753,6 +774,80 @@ export const levelWord: Record<ContractChange['level'], string> = {
   safe: 'Safe',
 };
 
+/** What each weight means to a client, for a change the core wrote no reason of its own for. */
+const levelWhy: Record<ContractChange['level'], string> = {
+  breaking: 'A client written against the base may stop working here.',
+  careful: 'A client written against the base keeps working unless it leans on this.',
+  safe: 'Only more is offered: a client written against the base works as before.',
+};
+
+/** Why a change matters, in a sentence: the core's own, else what its weight means. */
+export const whyOf = (change: ContractChange) => change.why ?? levelWhy[change.level];
+
+/** "Breaks clients 1 · Worth a look 2 · Safe 1": how many changes there are of each weight, the heaviest first. */
+export function levelCounts(changes: ContractChange[]): { level: ContractChange['level']; count: number }[] {
+  return (['breaking', 'careful', 'safe'] as const)
+    .map((level) => ({ level, count: changes.filter((change) => change.level === level).length }))
+    .filter((one) => one.count > 0);
+}
+
+/**
+ * "2 as in main: GET /health, GET /orders/{id}": the operations the task left as they were. `null`
+ * when it touched them all. At most `most` are named; the rest are counted.
+ */
+export function unchangedWords(
+  operations: Pick<ApiOperation, 'id' | 'change'>[],
+  against: string,
+  most = 8,
+): string | null {
+  const left = operations.filter((operation) => operation.change === null).map((operation) => operation.id);
+  if (left.length === 0) return null;
+  const named = left.slice(0, most).join(', ');
+  const more = left.length > most ? ` and ${left.length - most} more` : '';
+  return `${left.length} as in ${against}: ${named}${more}`;
+}
+
+/**
+ * What the task changes in the contract as text for the agent: every change with what changed
+ * field by field and why it matters. With `only`, the changes given are those of that one operation.
+ */
+export function contractForAgent(
+  contract: { against: string; changes: (ContractChange & { of?: string })[] },
+  only: string | null = null,
+): { title: string; text: string } {
+  const changes = contract.changes;
+  const lines = [
+    only
+      ? `What this task changes in ${only}, against ${contract.against}, from the two descriptions of the API:`
+      : `What this task changes in the contract of the API, against ${contract.against}, operation by operation:`,
+  ];
+  for (const level of ['breaking', 'careful', 'safe'] as const) {
+    const these = changes.filter((change) => change.level === level);
+    if (these.length === 0) continue;
+    lines.push('', `${levelWord[level]}:`);
+    for (const change of these) {
+      const text = change.text.replaceAll('`', '');
+      // Of one operation, a change of a type it takes or gives is said under the type.
+      const under = only ? (change.of ? `${change.of}: ` : '') : `${change.operation}: `;
+      lines.push(`- ${under}${text}${change.delta ? ` (${change.delta})` : ''}`);
+      lines.push(`  ${whyOf(change)}`);
+    }
+  }
+  const title = only
+    ? `What the task changed in ${only}`
+    : `The contract against ${contract.against}: ${contractWords(changes)}`;
+  return { title, text: lines.join('\n') };
+}
+
+/** "just now", "4 min ago", "at 14:05": when the contract was last compared, `now` being the time it is. */
+export function sinceWords(when: number, now: number): string {
+  const minutes = Math.floor((now - when) / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const at = new Date(when);
+  return `at ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+}
+
 /** ", the last of 10 sendings (median 12 ms, 9.1–31 ms over 10)": said of an answer to a request that was sent many times. */
 function sentMany(answer: Pick<ApiAnswer, 'runs' | 'statuses' | 'grpc'>): string {
   const runs = answer.runs ?? [];
@@ -845,6 +940,108 @@ export function runsWords(runs: number[]): string {
   const found = spread(runs);
   if (!found) return '';
   return `median ${msWords(found.median)}, ${rangeWords(found.min, found.max)} over ${runs.length}`;
+}
+
+/** "p50 12 ms · p95 29 ms over 10": a request sent many times, as the core reckons its times. */
+export function timingWords(timing: ApiTiming): string {
+  return `p50 ${msWords(timing.p50)} · p95 ${msWords(timing.p95)} over ${timing.count}`;
+}
+
+/** The middle time of an answer: of all its sendings when there were many, else the one time. */
+export function middleOf(answer: Pick<ApiAnswer, 'took' | 'runs' | 'timing'>): number {
+  if (answer.timing) return answer.timing.p50;
+  const found = spread(answer.runs ?? []);
+  return found ? found.median : answer.took;
+}
+
+/** The times of an answer, to set against another's: every sending, or the one. */
+export const timesOf = (answer: Pick<ApiAnswer, 'took' | 'runs'>) =>
+  (answer.runs ?? []).length > 0 ? answer.runs! : [answer.took];
+
+/** How the same request answered at the base, beside the answer of the task: the time, and whether the two say the same. */
+export type ApiAtBase = {
+  answer: ApiAnswer;
+  compared: ApiCompared | null;
+  /** What the base was sent with, so the two are known to be of one request. */
+  of: string;
+};
+
+/** Two answers to one request compared by the core, field by field. */
+export type ApiCompared = {
+  answers: 'same' | 'unsteady' | 'differs' | 'unknown';
+  differences: ApiDifference[];
+  more: number;
+  ignored: number;
+  note: string | null;
+};
+
+/**
+ * "was 31.2 s on the base": the time of the same request at the base, beside the task's, and how
+ * the two stand. Of many sendings, the middle ones; the word holds as `timeChange` says.
+ */
+export function atBaseWords(
+  base: Pick<ApiAnswer, 'took' | 'runs' | 'timing'>,
+  task: Pick<ApiAnswer, 'took' | 'runs' | 'timing'>,
+): { was: string; change: TimeChange | null } {
+  const many = (base.runs ?? []).length > 1;
+  return {
+    was: `was ${msWords(middleOf(base))} on the base${many ? ` (p50 of ${base.runs!.length})` : ''}`,
+    change: timeChange(timesOf(base), timesOf(task)),
+  };
+}
+
+// ----- what the service says of its own time, in the Server-Timing header -----
+
+/** One measure a service gave in its Server-Timing header. Its time in milliseconds, when it gave one. */
+export type ServerTime = { name: string; ms: number | null; about: string };
+
+/**
+ * The measures of the Server-Timing headers of an answer, as the service wrote them: a name, its
+ * time (`dur`) and what it is (`desc`). Nothing is added and nothing is guessed: a measure with no
+ * time is kept without one. Several headers are read one after another.
+ */
+export function serverTiming(headers: [string, string][]): ServerTime[] {
+  const found: ServerTime[] = [];
+  for (const [name, value] of headers) {
+    if (name.toLowerCase() !== 'server-timing') continue;
+    // Commas part the measures, except inside quotes.
+    const parts: string[] = [];
+    let [part, quoted] = ['', false];
+    for (const sign of value) {
+      if (sign === '"') quoted = !quoted;
+      if (sign === ',' && !quoted) {
+        parts.push(part);
+        part = '';
+      } else part += sign;
+    }
+    parts.push(part);
+    for (const one of parts) {
+      const [named, ...params] = one.split(';');
+      const metric = named?.trim() ?? '';
+      if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(metric)) continue;
+      let [ms, about]: [number | null, string] = [null, ''];
+      for (const param of params) {
+        const at = param.indexOf('=');
+        if (at < 0) continue;
+        const key = param.slice(0, at).trim().toLowerCase();
+        const said = param
+          .slice(at + 1)
+          .trim()
+          .replace(/^"(.*)"$/, '$1');
+        if (key === 'dur' && said !== '' && Number.isFinite(Number(said))) ms ??= Number(said);
+        if (key === 'desc') about ||= said;
+      }
+      found.push({ name: metric, ms, about });
+    }
+  }
+  return found;
+}
+
+/** "Database 12.5 ms, app 3.0 ms": the measures of Server-Timing, for those who do not see the bar. */
+export function serverTimingWords(found: ServerTime[]): string {
+  return found
+    .map((one) => `${one.about || one.name} ${one.ms === null ? 'no time given' : msWords(one.ms)}`)
+    .join(', ');
 }
 
 /** How the time of the task stands against the time of the base. */
@@ -943,6 +1140,100 @@ export function timesSummary(run: ApiRun): string | null {
   return said.length > 0 ? said.join(', ') : null;
 }
 
+/**
+ * A run of a set in four numbers, as the tiles over its table show it: how many requests the task
+ * answered without a failure, the slowest of them, how the times stand against the base, and how
+ * the answers do. Each is `null` where the run does not tell it.
+ */
+export function runSummary(run: ApiRun): {
+  answered: { ok: number; of: number; words: string };
+  slowest: { ms: number; name: string; label: string } | null;
+  against: { head: string; rest: string } | null;
+  answers: { head: string; rest: string; tone: 'good' | 'failed' | null } | null;
+} {
+  const failed = (row: ApiRunRow) =>
+    row.task.problem !== null ||
+    row.task.statuses.length === 0 ||
+    row.task.statuses.some((status) => status >= 400) ||
+    (row.errors ?? []).length > 0;
+  const ok = run.rows.filter((row) => !failed(row)).length;
+  const every = run.rounds > 1 ? ' in every round' : '';
+  const unanswered = run.rows.filter((row) => row.task.problem !== null).length;
+  const refused = run.rows.length - ok - unanswered;
+  const words =
+    ok === run.rows.length
+      ? run.rows.every((row) => row.task.statuses.every((status) => status >= 200 && status < 300))
+        ? `2xx${every}`
+        : `no 4xx or 5xx${every}`
+      : [
+          refused > 0 ? `${refused} answered 4xx, 5xx or errors` : '',
+          unanswered > 0 ? `${unanswered} not answered` : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
+
+  // The slowest request by its 95th percentile, when there were rounds enough to have one.
+  let slowest: { ms: number; name: string; label: string } | null = null;
+  for (const row of run.rows) {
+    const timing = row.task.timing;
+    const ms = timing ? (timing.count > 1 ? timing.p95 : timing.p50) : spread(row.task.times)?.max;
+    if (ms === undefined || (slowest && slowest.ms >= ms)) continue;
+    slowest = { ms, name: shownName(rowShown(row)), label: timing && timing.count > 1 ? 'Slowest p95' : 'Slowest' };
+  }
+
+  let against: { head: string; rest: string } | null = null;
+  let answers: { head: string; rest: string; tone: 'good' | 'failed' | null } | null = null;
+  if (run.against) {
+    const ways = run.rows.map((row) => (row.base ? timeChange(row.base.times, row.task.times)?.way : undefined));
+    const count = (way: TimeChange['way']) => ways.filter((one) => one === way).length;
+    const parts = (
+      [
+        [count('faster'), 'faster'],
+        [count('slower'), 'slower'],
+        [count('same'), 'about the same'],
+      ] as const
+    )
+      .filter(([n]) => n > 0)
+      .map(([n, word]) => `${n} ${word}`);
+    const other = run.rows.filter(
+      (row) => row.base && row.base.status !== null && row.base.status !== row.task.status,
+    ).length;
+    if (other > 0) parts.push(`${other} with another status`);
+    if (parts.length > 0) against = { head: parts[0]!, rest: parts.slice(1).join(' · ') };
+
+    const differ = run.rows.filter((row) => row.answers === 'differs');
+    const same = run.rows.filter((row) => row.answers === 'same' || row.answers === 'unsteady').length;
+    const first = differ.find((row) => (row.differences ?? []).length > 0);
+    answers =
+      differ.length > 0
+        ? {
+            head: `${differ.length} ${differ.length === 1 ? 'differs' : 'differ'}`,
+            rest: first ? `${differencePlace(first.differences![0]!)} in ${shownName(rowShown(first))}` : '',
+            tone: 'failed',
+          }
+        : same === run.rows.length
+          ? { head: 'all the same', rest: `${same} of ${run.rows.length}`, tone: 'good' }
+          : { head: `${same} of ${run.rows.length} the same`, rest: 'the rest not compared', tone: null };
+  }
+  return { answered: { ok, of: run.rows.length, words }, slowest, against, answers };
+}
+
+/**
+ * The field a difference is in, as it is named to be left out: the place in each list left open,
+ * `items[3].total` as `items[].total`. `null` for what is no field: the status, a line of text,
+ * the answer as a whole.
+ */
+export function leaveOutPath(one: Pick<ApiDifference, 'path'>): string | null {
+  if (one.path === '' || one.path === 'status' || /^line \d+$/.test(one.path)) return null;
+  return one.path.replace(/\[\d+\]/g, '[]');
+}
+
+/** The set a check of "Done when" is a budget over, from the line it is kept as. `null` for any other check. */
+export function budgetSet(command: string): string | null {
+  const found = /^requests "(.*)": /.exec(command.trim());
+  return found ? found[1]! : null;
+}
+
 /** How a run went, in a sentence: the rounds, the warming up, the turns. */
 export function runWords(run: ApiRun): string {
   const rounds = `${run.rounds} ${run.rounds === 1 ? 'round' : 'rounds'}`;
@@ -964,7 +1255,8 @@ const sideWords = (side: ApiSide): string => {
   const found = spread(side.times);
   if (!found) return 'not sent';
   const status = side.statuses.length > 1 ? `, statuses ${side.statuses.join(' and ')}` : '';
-  return `${msWords(found.median)} (${rangeWords(found.min, found.max)})${status}`;
+  const p95 = side.timing && side.timing.count > 1 ? `, p95 ${msWords(side.timing.p95)}` : '';
+  return `${msWords(found.median)} (${rangeWords(found.min, found.max)}${p95})${status}`;
 };
 
 /**

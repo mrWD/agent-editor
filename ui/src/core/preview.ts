@@ -5,14 +5,16 @@
  * Nothing here touches the screen or the core, so all of it is tested as is.
  */
 
+import type { ShownDevice } from './devices';
+
 export type Theme = 'light' | 'dark';
 
 /** Marks on every message between the interface and the script the relay adds to a page. */
 export const TO_PAGE = 'ae-preview';
 export const FROM_PAGE = 'ae-preview-page';
 
-/** The widths offered without asking. The first two are shown on a first visit. */
-export const PRESET_WIDTHS = [320, 768, 1024, 1200, 1600] as const;
+/** The widths offered without asking. 320 and 768 are shown on a first visit. */
+export const PRESET_WIDTHS = [320, 375, 768, 1024, 1200, 1440, 1600] as const;
 export const DEFAULT_WIDTHS = [320, 768];
 export const MIN_WIDTH = 200;
 export const MAX_WIDTH = 3840;
@@ -65,12 +67,14 @@ export type PreviewSettings = {
   custom: number[];
   /** The theme for all frames. */
   theme: Theme;
-  /** Frames with a theme of their own, by width. */
+  /** Frames with a theme of their own, by width, and devices that look their own way, by their key. */
   themes: Record<string, Theme>;
+  /** The simulators and emulators on the screen, in the order they were put there. */
+  devices: ShownDevice[];
 };
 
 export function defaultSettings(): PreviewSettings {
-  return { address: null, widths: [...DEFAULT_WIDTHS], custom: [], theme: 'light', themes: {} };
+  return { address: null, widths: [...DEFAULT_WIDTHS], custom: [], theme: 'light', themes: {}, devices: [] };
 }
 
 const isTheme = (value: unknown): value is Theme => value === 'light' || value === 'dark';
@@ -96,9 +100,11 @@ export function readSettings(stored: unknown): PreviewSettings {
   if (isTheme(raw.theme)) settings.theme = raw.theme;
   if (raw.themes && typeof raw.themes === 'object') {
     for (const [width, theme] of Object.entries(raw.themes as Record<string, unknown>)) {
-      if (isTheme(theme) && isWidth(Number(width))) settings.themes[width] = theme;
+      // A width's own theme is kept by the width, a device's by its key.
+      if (isTheme(theme) && (isWidth(Number(width)) || /^(ios|android):/.test(width))) settings.themes[width] = theme;
     }
   }
+  // The devices are read by the Devices bar (see `readShownDevices`): it knows what a device is.
   return settings;
 }
 
@@ -191,8 +197,11 @@ export function scaleLabel(scale: number): string {
   return `Shown at ${Math.round(scale * 100)}%`;
 }
 
-/** The room on screen a frame keeps above its page for its heading and a line of notes. */
-export const FRAME_HEAD = 64;
+/**
+ * The room on screen a frame keeps above its page: its heading, the line of how it stands, a line of
+ * notes (64 pixels, which the frame's top keeps to), and the gap under them.
+ */
+export const FRAME_HEAD = 72;
 
 /**
  * How tall a page is shown, in its own pixels, so that the frames fill the
@@ -533,10 +542,20 @@ export type DeviceKind = 'ios' | 'android';
 export type Device = {
   /** What the system's own tool calls it. */
   id: string;
+  /** What it is known by from one start to the next, and opened by: the UDID, `avd:<name>`, the serial. */
+  key: string;
   name: string;
-  /** "iOS 27.0", "Android 15". */
+  /** "iOS 27.0", "watchOS 12.0", "Android 15". */
   system: string;
   state: 'running' | 'off' | 'starting';
+  /** "iPhone", "iPad", "Apple Watch", "Apple TV", "Apple Vision", "Android". */
+  family: string;
+  /** Whether it has a browser to open an address in: a watch has none. */
+  browser: boolean;
+  /** A device on a cable, not an emulator. */
+  usb: boolean;
+  /** What stands in the way, when something does. */
+  note: string | null;
 };
 
 /** What the core found: the devices, or one sentence that says what is needed to have any. */
@@ -550,7 +569,19 @@ export function readDevices(raw: unknown): Devices {
     const id = text(device.id);
     if (!id) return [];
     const state = device.state === 'running' || device.state === 'off' ? device.state : 'starting';
-    return [{ id, name: text(device.name) || id, system: text(device.system), state } satisfies Device];
+    return [
+      {
+        id,
+        key: text(device.key) || id,
+        name: text(device.name) || id,
+        system: text(device.system),
+        state,
+        family: text(device.family) || 'Android',
+        browser: device.browser !== false,
+        usb: device.usb === true,
+        note: text(device.note) || null,
+      } satisfies Device,
+    ];
   });
   const needs = text(data.needs) || null;
   // Nothing listed and nothing said would leave the tab empty: say at least that.
@@ -635,13 +666,6 @@ export function deviceSetup(kind: DeviceKind, needs: string | null): DeviceStep[
   return [];
 }
 
-/** What the button of a listed device says, and whether it can be pressed. */
-export function deviceButton(device: Device): { label: string; can: boolean } {
-  if (device.state === 'running') return { label: 'Show', can: true };
-  if (device.state === 'off') return { label: 'Start and show', can: true };
-  return { label: 'Starting', can: false };
-}
-
 // ---------- an app that was built for a device ----------
 
 /** What a device tab puts on its device: the address of an app that runs here, or an app built for the device. */
@@ -714,13 +738,6 @@ export function buildWords(kind: DeviceKind): {
       };
 }
 
-/** What the button of a listed device says when a build goes onto it, and whether it can be pressed. */
-export function installButton(device: Device): { label: string; can: boolean } {
-  if (device.state === 'running') return { label: 'Install and show', can: true };
-  if (device.state === 'off') return { label: 'Start, install and show', can: true };
-  return { label: 'Starting', can: false };
-}
-
 /** What the core says of an app it put on a device. */
 export type InstalledApp = {
   name: string;
@@ -773,10 +790,4 @@ export function touchOn(
     x2: round(part(up.x, box.left, box.width)),
     y2: round(part(up.y, box.top, box.height)),
   };
-}
-
-/** "iOS 27.0 · running": what stands next to a listed device's name. */
-export function deviceLine(device: Device): string {
-  const state = device.state === 'running' ? 'running' : device.state === 'off' ? 'off' : 'starting';
-  return device.system ? `${device.system} · ${state}` : state;
 }

@@ -55,6 +55,8 @@ export function CatalogueView(props: {
   /** Puts a statement into the query box, for the user to look at and run. */
   onUse: (sql: string) => void;
   onShow: (made: { title: string; text: string }) => void;
+  /** Told what the catalogue said, for what stands beside the tables. */
+  onRead?: (read: { database: string; found: Catalogue }) => void;
 }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- made anew for each task
   const taskId = props.taskId;
@@ -72,7 +74,9 @@ export function CatalogueView(props: {
     setBusy(true);
     setProblem(null);
     try {
-      setRead({ database: of, found: await core.request<Catalogue>('db.catalogue', { taskId, database: of }) });
+      const now = { database: of, found: await core.request<Catalogue>('db.catalogue', { taskId, database: of }) };
+      setRead(now);
+      props.onRead?.(now);
     } catch (error) {
       setProblem(said(error));
     } finally {

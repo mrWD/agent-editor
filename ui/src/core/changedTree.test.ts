@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { changedTree, filesUnder, foldersOf, keepChangedAs, keptChangedAs, type ChangedNode } from './changedTree';
+import {
+  changedTree,
+  filesIn,
+  filesUnder,
+  foldersOf,
+  keepChangedAs,
+  keptChangedAs,
+  UNCOMMITTED_AS_KEY,
+  type ChangedNode,
+} from './changedTree';
 
 /** A tree as lines of text, each level two spaces in, a folder with "/" after its name. */
 function drawn(tree: ChangedNode<{ path: string }>[], depth = 0): string[] {
@@ -84,6 +93,12 @@ describe('changedTree', () => {
       ['src/e.ts', 1],
     ]);
   });
+
+  it('gives the files under a folder, those of the folders in it too, and a file itself', () => {
+    const tree = changedTree(files('src/a/b/c.ts', 'src/a/d.ts', 'src/e.ts', 'top.md'));
+    expect(filesIn(tree[0]!).map((file) => file.path)).toEqual(['src/a/b/c.ts', 'src/a/d.ts', 'src/e.ts']);
+    expect(filesIn(tree[1]!)).toEqual([{ path: 'top.md' }]);
+  });
 });
 
 describe('the kept choice of list or tree', () => {
@@ -102,5 +117,9 @@ describe('the kept choice of list or tree', () => {
     expect(keptChangedAs()).toBe('list');
     keepChangedAs('list', 'ae.committed.as');
     expect(localStorage.getItem('ae.committed.as')).toBeNull();
+    // What is not committed keeps its choice apart from what the commits change.
+    keepChangedAs('tree', UNCOMMITTED_AS_KEY);
+    expect(keptChangedAs(UNCOMMITTED_AS_KEY)).toBe('tree');
+    expect(keptChangedAs('ae.committed.as')).toBe('list');
   });
 });

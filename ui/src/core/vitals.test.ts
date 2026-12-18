@@ -29,8 +29,21 @@ import {
   valueWords,
   weightLine,
   weightWords,
+  briefLine,
+  lineAt,
+  lineMarks,
+  lineRows,
+  lineScale,
+  shiftMoment,
+  speedFinding,
+  speedFixPrompt,
+  speedToMend,
+  tickWords,
+  METRIC_WORDS,
+  type LineRequest,
   type Measured,
   type SpeedResult,
+  type Timeline,
 } from './vitals';
 
 const spread = (values: number[], steady = true) => {
@@ -169,6 +182,62 @@ const answer = () => ({
     from: 'api',
     weight: { requests: 5, bytes: 493_000, kinds: [{ kind: 'picture', requests: 2, bytes: 461_754 }] },
     largest: { time: 1600, url: '', element: { tag: 'h1', text: 'Green tea', selector: 'body > h1' }, same: 5, of: 5 },
+    timeline: {
+      firstPaint: 1400,
+      largest: 1600,
+      end: 1760,
+      requests: [],
+      untimed: 0,
+      more: 0,
+      shifts: [{ time: 1760, value: 0.02 }],
+      tasks: [],
+      blocking: 0,
+      shift: 0.02,
+    },
+  },
+  timeline: {
+    firstPaint: 1500,
+    largest: 1900,
+    end: 2500,
+    requests: [
+      {
+        name: '/tea',
+        kind: 'document',
+        start: 0,
+        end: 600,
+        bytes: 1244,
+        status: 200,
+        failed: false,
+        against: 'before',
+      },
+      {
+        name: '/hero.png',
+        kind: 'picture',
+        start: 700,
+        end: 1850,
+        bytes: 812_000,
+        status: 200,
+        failed: false,
+        against: 'before',
+      },
+      {
+        name: '/policy.json',
+        kind: 'other',
+        start: 1650,
+        end: 2170,
+        bytes: 300,
+        status: 200,
+        failed: false,
+        against: 'new',
+      },
+      { name: '/gone.css', kind: 'style', start: 620, end: 610, bytes: 0, status: 0, failed: true, against: 'odd' },
+    ],
+    untimed: 1,
+    more: 0,
+    shifts: [{ time: 2300, value: 0.07 }],
+    tasks: [{ start: 2000, duration: 500 }],
+    blocking: 450,
+    shift: 0.07,
   },
 });
 
@@ -602,5 +671,198 @@ describe('the speed of a page', () => {
     expect(kept.text).toContain('- the numbers above are better, measured the same way');
     // Nothing is over and nothing is poor: there is no number to hold the page to.
     expect(kept.text).not.toContain('vitals "');
+  });
+
+  it('reads the middle load on a line of time, and nothing it did not say', () => {
+    const line = read().timeline!;
+    expect(line).toMatchObject({ firstPaint: 1500, largest: 1900, end: 2500, untimed: 1, blocking: 450, shift: 0.07 });
+    expect(line.requests.map((one) => [one.name, one.start, one.end, one.against])).toEqual([
+      ['/tea', 0, 600, 'before'],
+      ['/hero.png', 700, 1850, 'before'],
+      ['/policy.json', 1650, 2170, 'new'],
+      // An end before the start is the start; a word that is not one is nothing.
+      ['/gone.css', 620, 620, null],
+    ]);
+    expect(line.shifts).toEqual([{ time: 2300, value: 0.07 }]);
+    expect(line.tasks).toEqual([{ start: 2000, duration: 500 }]);
+    expect(read().base.timeline).toMatchObject({ largest: 1600, requests: [], shifts: [{ time: 1760, value: 0.02 }] });
+    // A core that lays no line gives none, and the moments it did not name are none.
+    expect(readSpeed({ path: '/' })!.timeline).toBeNull();
+    expect(read((raw) => Object.assign(raw.timeline, { largest: null, blocking: 'x' })).timeline).toMatchObject({
+      largest: null,
+      blocking: null,
+    });
+  });
+
+  it('names the number to look at first, with what is known of it', () => {
+    // The page blocks: worse than allowed and needing work beats being worse than allowed alone.
+    const slow = speedFinding(read());
+    expect(slow.tone).toBe('needs');
+    expect(slow.title).toBe('Scripts keep the page from answering for 450 ms');
+    expect(slow.text).toBe(
+      'Needs work: Lighthouse calls up to 200 ms good and more than 600 ms poor. TBT 450 ms, the base 10 ms: 45 times slower, more than the 10% allowed. The longest stretch was 500 ms, at 2.0 s.',
+    );
+
+    // What moved: the moment of the largest shift, with everything that moved in it.
+    const moving = read((raw) => {
+      raw.metrics.cls.rating = 'needs';
+      raw.metrics.tbt.rating = 'good';
+    });
+    expect(shiftMoment(moving.shifted)).toMatchObject({ at: 2300 });
+    expect(shiftMoment(moving.shifted)!.moved).toHaveLength(2);
+    expect(speedFinding(moving).title).toBe('At 2.3 s 2 things moved 110 pixels down');
+    expect(speedFinding(moving).text).toContain('CLS 0.07, the base 0: moves more, where the base had none.');
+    const one = read((raw) => {
+      raw.metrics.cls.rating = 'needs';
+      raw.metrics.tbt.rating = 'good';
+      raw.shifted = raw.shifted.slice(1);
+    });
+    expect(speedFinding(one).title).toBe('At 2.3 s <img#hero> moved 110 pixels down');
+    const apart = read((raw) => {
+      raw.metrics.cls.rating = 'needs';
+      raw.metrics.tbt.rating = 'good';
+      raw.shifted[1].moved = [0, 40];
+    });
+    expect(speedFinding(apart).title).toBe('At 2.3 s 2 things moved by themselves');
+
+    // A poor number is said first, with the element it is about, and in red.
+    const poor = read((raw) => {
+      Object.assign(raw.metrics.lcp, { median: 5400, rating: 'poor', against: null, base: null });
+    });
+    expect(speedFinding(poor)).toMatchObject({
+      tone: 'bad',
+      title: 'The largest thing on the first screen, <img#hero>, is drawn after 5.4 s',
+      text: 'Poor: Google calls up to 2.5 s good and more than 4.0 s poor.',
+    });
+
+    // Nothing to look at: said so, and whether the base was asked.
+    const fine = read((raw) => {
+      for (const metric of Object.values(raw.metrics)) Object.assign(metric, { rating: 'good' });
+      for (const metric of Object.values(raw.metrics)) if (metric.against) metric.against.over = false;
+    });
+    expect(speedFinding(fine)).toEqual({
+      tone: 'good',
+      title: 'Every number is good, and none is worse than the base allows',
+      text: 'By the thresholds Google publishes, and within the 10% the task may be worse than the base.',
+    });
+    const alone = read((raw) => {
+      raw.base.state = 'none';
+      for (const metric of Object.values(raw.metrics))
+        Object.assign(metric, { rating: 'good', base: null, against: null });
+    });
+    expect(speedFinding(alone).title).toBe('Every number is good');
+    expect(speedFinding(alone).text).toContain('No base is known');
+    const blank = read((raw) => {
+      (raw.metrics as Record<string, unknown>).lcp = null;
+      (raw.metrics as Record<string, unknown>).fcp = null;
+    });
+    expect(speedFinding(blank).title).toBe('The page drew nothing the browser counts');
+    // Loads that disagree say that the word may not hold.
+    const unsteady = read((raw) => {
+      raw.metrics.tbt.steady = false;
+    });
+    expect(speedFinding(unsteady).text).toContain('The loads disagree, so this may not hold.');
+  });
+
+  it('says each number on its tile in words', () => {
+    expect(`${valueWords('lcp', 1900)} ${METRIC_WORDS.lcp.what}`).toBe(
+      '1.9 s until the largest thing on the first screen was drawn',
+    );
+    expect(`${valueWords('tbt', 450)} ${METRIC_WORDS.tbt.what}`).toBe(
+      '450 ms for which scripts kept the page from answering',
+    );
+    expect(briefLine(read())).toBe('5 loads in Chrome, in turns with the base');
+    expect(briefLine(read((raw) => Object.assign(raw, { loads: 2, stopped: true, base: { state: 'none' } })))).toBe(
+      '2 loads, of the 5 asked for in Chrome',
+    );
+  });
+
+  it('lays the line of time out in steps a person reads at a glance', () => {
+    expect(lineScale(2500)).toEqual({ end: 2500, ticks: [0, 500, 1000, 1500, 2000, 2500] });
+    expect(lineScale(2501).end).toBe(3000);
+    expect(lineScale(640)).toEqual({ end: 800, ticks: [0, 200, 400, 600, 800] });
+    expect(lineScale(0).end).toBe(100);
+    expect(lineScale(45_000).ticks).toEqual([0, 10_000, 20_000, 30_000, 40_000, 50_000]);
+    expect(lineScale(400_000).ticks.length).toBeLessThanOrEqual(7);
+    expect([tickWords(0, 3000), tickWords(500, 3000), tickWords(1000, 3000), tickWords(2500, 3000)]).toEqual([
+      '0',
+      '0.5 s',
+      '1 s',
+      '2.5 s',
+    ]);
+    expect(tickWords(200, 800)).toBe('200 ms');
+    expect([lineAt(750, 3000), lineAt(-5, 3000), lineAt(4000, 3000), lineAt(5, 0)]).toEqual([25, 0, 100, 0]);
+  });
+
+  it('shows the page, what is new, what failed and the longest when not every request fits', () => {
+    const request = (name: string, start: number, end: number, more: Partial<LineRequest> = {}): LineRequest => ({
+      name,
+      kind: 'script',
+      start,
+      end,
+      bytes: 100,
+      status: 200,
+      failed: false,
+      against: 'before',
+      ...more,
+    });
+    const line: Timeline = {
+      ...read().timeline!,
+      requests: [
+        request('/tea', 0, 600, { kind: 'document' }),
+        ...Array.from({ length: 10 }, (_, at) => request(`/src/m${at}.ts`, 600 + at, 640 + at * 10)),
+        request('/missing.css', 650, 700, { status: 404 }),
+        request('/slow.js', 700, 1900),
+        request('/policy.json', 1650, 2170, { kind: 'other', against: 'new' }),
+      ],
+      more: 3,
+    };
+    const { rows, hidden } = lineRows(line, 5);
+    expect(rows.map((one) => one.name)).toEqual(['/tea', '/src/m9.ts', '/missing.css', '/slow.js', '/policy.json']);
+    expect(hidden).toBe(14 - 5 + 3);
+    // When all fit, all are shown, and only those past what the core lays on the line are hidden.
+    expect(lineRows(line, 20)).toEqual({ rows: line.requests, hidden: 3 });
+  });
+
+  it('puts the words above the line in rows that keep out of each other', () => {
+    const line = read().timeline!;
+    const marks = lineMarks(line, 3000, 600);
+    expect(marks.map((mark) => [mark.kind, mark.label, mark.lane])).toEqual([
+      ['fcp', 'FCP 1.5 s', 0],
+      // 1.9 s stands 80 pixels after 1.5 s: room enough beside it.
+      ['lcp', 'LCP 1.9 s', 0],
+      // The words of the shift are longer, and would run into those of LCP.
+      ['shift', 'Shift 0.07 · 2.3 s', 1],
+    ]);
+    // On a narrow line the same moments crowd, and the later ones go a row down.
+    expect(lineMarks(line, 3000, 200).map((mark) => mark.lane)).toEqual([0, 1, 2]);
+    // A load that moved nothing has no shift to name, and one that drew nothing no paints.
+    const still = { ...line, firstPaint: null, largest: null, shifts: [{ time: 900, value: 0 }] };
+    expect(lineMarks(still, 3000, 600)).toEqual([]);
+  });
+
+  it('asks the agent to fix what is worse than the base allows, with everything that was measured', () => {
+    const result = read();
+    expect(speedToMend(result)).toBe(true);
+    const prompt = speedFixPrompt(result, '/work/shop', {});
+    expect(prompt.split('\n').slice(0, 3)).toEqual([
+      "/tea loads worse on a phone than it does on the base: LCP 1.9 s, CLS 0.07, TBT 450 ms. Find out why and fix it, so that no number is worse than the base's by more than 10%.",
+      'Keep the page looking and working as it does. Everything below was measured, not guessed.',
+      '',
+    ]);
+    expect(prompt).toContain('- TBT: Scripts kept the page from answering for 450 ms');
+    const alone = read((raw) => {
+      raw.base.state = 'none';
+      for (const metric of Object.values(raw.metrics)) Object.assign(metric, { base: null, against: null });
+    });
+    expect(speedFixPrompt(alone, '/work/shop', {})).toMatch(
+      /^\/tea loads slowly on a phone: TBT 450 ms\. Find out why and fix it, so that each of these is good by the thresholds Google publishes\./,
+    );
+    const fine = read((raw) => {
+      raw.base.state = 'none';
+      for (const metric of Object.values(raw.metrics))
+        Object.assign(metric, { base: null, against: null, rating: 'good' });
+    });
+    expect(speedToMend(fine)).toBe(false);
   });
 });

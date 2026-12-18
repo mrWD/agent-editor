@@ -131,15 +131,25 @@ export function findingItems(
   ];
 }
 
-/** An automation. One that came with the editor can be turned off but not removed. */
+/**
+ * An automation. One that came with the editor can be turned off but not removed; one that starts
+ * a task by the clock can be run now.
+ */
 export function automationItems(
-  automation: { on: boolean; builtIn: boolean },
+  automation: { on: boolean; builtIn: boolean; byClock?: boolean },
   about: { busy: boolean },
-  does: { turn: () => unknown; remove: () => unknown },
+  does: { turn: () => unknown; remove: () => unknown; runNow?: () => unknown },
 ): MenuItem[] {
-  const items: MenuItem[] = [
-    { group: 'edit', label: automation.on ? 'Turn off' : 'Turn on', disabled: whileBusy(about.busy), run: does.turn },
-  ];
+  const items: MenuItem[] = [];
+  if (automation.byClock && does.runNow) {
+    items.push({ group: 'create', label: 'Run now', disabled: whileBusy(about.busy), run: does.runNow });
+  }
+  items.push({
+    group: 'edit',
+    label: automation.on ? 'Turn off' : 'Turn on',
+    disabled: whileBusy(about.busy),
+    run: does.turn,
+  });
   if (!automation.builtIn) {
     items.push({ group: 'danger', label: 'Remove', disabled: whileBusy(about.busy), run: does.remove });
   }
