@@ -148,7 +148,13 @@ scripts/sonar-local.sh
   says, the comments (with the ones on lines that are not settled), what it
   changes file by file, and what stands before its merge with the pipeline
   of its branch. "Details" on the card of a request in Changes opens the
-  same panel. A picture in a
+  same panel. The line of its checks counts the jobs of the pipeline that
+  wait for a person: manual jobs on GitLab, started together with "Start all
+  6"; on GitHub, jobs that wait for the reviewers of an environment, with
+  "Approve and deploy" when GitHub says you are one of them, and otherwise
+  who may and a link to the run. Either takes a second press. What came of
+  it stays on the line: what was started, and what the host said when it
+  refused. A picture in a
   description is kept by the tracker for signed-in people only, so the core
   fetches it with your own sign-in (`gh`, `glab`, the Linear key) and hands
   it on. It does that only for the tracker's own places for uploads, and only
@@ -252,7 +258,12 @@ environment of its own: a command that needs one (a virtual environment,
 data that is not in git) has to make it, or be told where it is.
 
 Each number that differs stands on a card of its own, the worse ones first:
-by how much it changed, from what to what, and the two sides as bars. A file
+by how much it changed, from what to what, and the two sides as bars. A
+card says the line of the file its key is written on, nested or in a list
+("line 4"; the worse one has **Open at line 4**). The line is read from the
+file itself, JSON by the core's own reader and YAML by the parser that reads
+the numbers; a name the file gives twice, or a number an alias of YAML
+repeats, gets no line. A file
 of metrics that does not read is not passed over: the view says where its
 reader stopped ("Not JSON at line 7, column 18"), with the lines around that
 place and a press that opens the file there. A table has a card for its rows
@@ -544,7 +555,13 @@ What is wrong is said first, in one sentence over the view: a build that
 fails on a side, a benchmark that takes more time on the task. A build that
 fails shows the last lines it printed, each `file:line` in them a press away
 from Code, and **Ask agent to fix** gives the agent of the task the end of
-the output. The benchmarks stand as bars, each row to its own scale, with
+the output. Each run says how long it took ("ran 6.4 s · started 14:03"),
+measured by the core from the start of the command to its end. All that a
+run prints is kept in a file as it prints it, until the next run on that
+side; **Open the output in a terminal** opens a new shell of the task in the
+panel below, which shows all of it, colours and all, then the file it is
+kept in, with the shell right under it (a terminal holds only so many lines;
+the file can be paged through there). The benchmarks stand as bars, each row to its own scale, with
 "1.4× slower" or "37× faster" in large; a slower one comes first, with **Ask
 agent to look**.
 
@@ -680,7 +697,14 @@ like this one, by rules that need no mail client: it weighs more than the
 styles in a file of their own, and both are taken out; pictures without an
 alt, where nothing stands once pictures are held back; pictures named by a
 path of this computer; nothing said of the dark, so every client decides by
-itself. The first three break a message for a reader and are marked.
+itself. The first three break a message for a reader and are marked. A note
+about some part of the message (the script, the sheet, each picture) shows
+where the template writes that part, with **Open at line N**. A template
+that is the message itself has every part on its own line. One that `mjml`
+makes into the message is searched for the address of the part (what a
+picture shows, what a sheet names), and gets a line only when the template
+and the message both write that address exactly once; otherwise no line is
+made up, and the template opens at its top.
 
 Two presses lead out of the view. **Open the template** opens the file the
 email is made from in Code. **Ask agent to change it** opens the task's
@@ -1506,8 +1530,12 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   it, with each run of three steps or more as one line ("Ran 8 commands,
   read 3 files") and the plan of the turn as one line that counts its
   steps; while the agent works, the line says what it is at. A long command
-  is its first line until it is pressed. What the agent thought is inside
-  the folds. A question that waits for you is never folded, and stands out
+  is its first line until it is pressed. Once a step is done, a change says
+  how many lines it added and took out of its file ("+9 −1"), counted by the
+  core from the change itself, and a command whether it passed or failed,
+  with its exit code ("failed · exit 1"); where an agent does not tell that
+  for sure (Gemini says a command was done whatever its code), nothing is
+  said. What the agent thought is inside the folds. A question that waits for you is never folded, and stands out
   in the colour of your turn. Over the box to type in a word says whose
   turn it is: Your turn, Working, Waiting for you, Asleep. The head is one
   line, the agent, its model and how full its context is; **More** (⋯)
@@ -1768,7 +1796,11 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   of it: the push stays where it was.
 - **M5, checks and running.** The Checks view runs the project's own lint,
   tests and build, reads the places they name and stands in the way of a merge
-  when one fails. Problems lists them. One test is run from its mark in the
+  when one fails. A run of tests says how many failed of how many ran ("2 of
+  148 failed"), from the runner's own summary line (Vitest, Jest, pytest,
+  cargo test); a run with no such line, or one whose start was cut off, has
+  no count. A file a failed test covers says how many lines the task added to
+  it and took out ("+9 −1"), as git counts them. Problems lists them. One test is run from its mark in the
   code, and failing tests are listed (see "Tests from the code" below).
   Language servers give completions
   that bring their imports along, problems with the fixes known for them, "go
