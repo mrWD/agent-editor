@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  changedWords,
   checkNote,
   foundIn,
+  headNote,
   lastRunAt,
   offNote,
   onForProject,
@@ -132,5 +134,58 @@ describe('how "Done when" stands, at the top of the Checks view', () => {
     expect(lastRunAt(all)).toBe(30);
     expect(lastRunAt(known([lint]))).toBeNull();
     expect(foundIn([lint, { ...lint, from: 'Cargo.toml' }, lint])).toBe('package.json, Cargo.toml');
+  });
+});
+
+describe('a run of tests, as its runner counted it', () => {
+  const tests = (change: Partial<Check>): Check =>
+    check({
+      id: 'test',
+      title: 'Unit tests pass',
+      kind: 'test',
+      from: 'package.json',
+      on: true,
+      ms: 38_210,
+      ...change,
+    });
+
+  it('says how many failed of how many ran, in the list and at the head of its page', () => {
+    const failed = tests({ state: 'failed', exitCode: 1, tests: { failed: 2, passed: 146, skipped: 0, errors: 0 } });
+    expect(checkNote(failed)).toBe('2 of 148 failed · 38.2 s');
+    expect(headNote(failed)).toBe('failed · 2 of 148');
+    // What was skipped did not run, and pytest's errors are not tests that failed: both are said apart.
+    const apart = tests({ state: 'failed', exitCode: 1, tests: { failed: 2, passed: 140, skipped: 6, errors: 1 } });
+    // The row stays short; the head of the page says what else the runner counted.
+    expect(checkNote(apart)).toBe('2 of 142 failed · 38.2 s');
+    expect(headNote(apart)).toBe('failed · 2 of 142 · 6 skipped · 1 error');
+    const passed = tests({ state: 'passed', tests: { failed: 0, passed: 148, skipped: 2, errors: 0 } });
+    expect(checkNote(passed)).toBe('148 passed in 38.2 s');
+    expect(headNote(passed)).toBe('148 passed in 38.2 s · 2 skipped');
+  });
+
+  it('says what the run failed by when no test failed', () => {
+    const counts = { failed: 0, passed: 148, skipped: 0, errors: 0 };
+    expect(checkNote(tests({ state: 'failed', exitCode: 1, tests: counts }))).toBe('failed with code 1 · 148 passed');
+    expect(checkNote(tests({ state: 'failed', exitCode: 5, tests: { ...counts, passed: 0 } }))).toBe(
+      'failed with code 5 · no test ran',
+    );
+  });
+
+  it('counts nothing that the runner did not sum up, and nothing of a run from before the last change', () => {
+    expect(checkNote(tests({ state: 'failed', exitCode: 1 }))).toBe('failed with code 1');
+    expect(headNote(tests({ state: 'failed', exitCode: 1 }))).toBe('failed with code 1');
+    const old = tests({ state: 'failed', stale: true, tests: { failed: 2, passed: 146, skipped: 0, errors: 0 } });
+    expect(checkNote(old)).toBe('failed before the last change');
+    expect(headNote(old)).toBe('failed before the last change');
+  });
+
+  it('says what the task did to a file a test covers: new, or the lines git counts', () => {
+    expect(changedWords({ new: true, added: null, removed: null })).toBe('new');
+    expect(changedWords({ new: false, added: 9, removed: 1 })).toBe('+9 −1');
+    expect(changedWords({ new: false, added: 22, removed: 0 })).toBe('+22');
+    expect(changedWords({ new: false, added: 0, removed: 3 })).toBe('−3');
+    // Without git the lines are not counted; a file whose mode alone changed has none.
+    expect(changedWords({ new: false, added: null, removed: null })).toBe('changed');
+    expect(changedWords({ new: false, added: 0, removed: 0 })).toBe('changed');
   });
 });

@@ -11,6 +11,11 @@ export type MetricRow = {
   task: number | null;
   /** "better" or "worse" when its name says which way is good, "changed" when it does not. */
   verdict: 'better' | 'worse' | 'changed' | null;
+  /**
+   * The line of the task's file its key is written on, from 1. `null` for a number the task does
+   * not have, and for one whose line the core could not tell for sure.
+   */
+  line: number | null;
 };
 
 export type MetricFile = {
@@ -180,6 +185,7 @@ export function readMetrics(raw: unknown): MetricsState {
           task: maybe(row.task),
           verdict:
             row.verdict === 'better' || row.verdict === 'worse' || row.verdict === 'changed' ? row.verdict : null,
+          line: count(row.line) || null,
         })),
       same: count(one.same),
       unread: readUnread(one.unread),
@@ -319,7 +325,8 @@ export function metricsForAgent(file: MetricFile): { title: string; text: string
     const now = row.task === null ? null : `${numberWords(row.task)} now`;
     const delta = deltaWords(row.base, row.task);
     const verdict = row.verdict && row.verdict !== 'changed' ? `, ${verdictWord[row.verdict]}` : '';
-    lines.push(`- ${row.name}: ${[was, now].filter(Boolean).join(', ')}${delta ? ` (${delta}${verdict})` : ''}`);
+    const at = row.line === null ? '' : ` (line ${row.line})`;
+    lines.push(`- ${row.name}${at}: ${[was, now].filter(Boolean).join(', ')}${delta ? ` (${delta}${verdict})` : ''}`);
   }
   const same = sameWords(file);
   if (same) lines.push(file.rows.length > 0 ? `- ${same}` : same);

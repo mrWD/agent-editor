@@ -13,6 +13,9 @@ import {
   perfTrouble,
   placesIn,
   readPerf,
+  readPerfRun,
+  runFailed,
+  runTimes,
   slowerFirst,
   sizeChange,
   sizeForAgent,
@@ -21,12 +24,13 @@ import {
   whereWords,
   type PerfBench,
   type PerfBuild,
+  type PerfRun,
   type PerfState,
   type Side,
 } from '../core/perf';
 import { addShown } from '../core/previewState';
 import { agentOf, sendPrompt, state as store } from '../core/store';
-import { openInEditor } from '../core/work';
+import { openInEditor, showTerminal } from '../core/work';
 import { ago } from './bits';
 import { handToAgent } from './handToAgent';
 
@@ -66,7 +70,7 @@ export function PerfView(props: { taskId: string }): JSX.Element {
   const taskId = props.taskId;
   const [found, setFound] = createKept<PerfState | null>(`task:${taskId}:perf.state`, null);
   /** The last run of each thing on each side that was looked at, and the command it was started with. */
-  const [runs, setRuns] = createKept<Record<string, JobRun>>(`task:${taskId}:perf.runs`, {});
+  const [runs, setRuns] = createKept<Record<string, PerfRun>>(`task:${taskId}:perf.runs`, {});
   const [commands, setCommands] = createKept<Record<string, string>>(`task:${taskId}:perf.commands`, {});
   const [problem, setProblem] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal<string | null>(null);
@@ -109,7 +113,7 @@ export function PerfView(props: { taskId: string }): JSX.Element {
     const name = key(id, side);
     clearTimeout(watching.get(name));
     try {
-      const now = await core.request<JobRun>('perf.state', { taskId, id, side });
+      const now = readPerfRun(await core.request('perf.state', { taskId, id, side }));
       if (gone) return;
       const before = runs()[name];
       // One that never ran has nothing to keep.
@@ -154,7 +158,10 @@ export function PerfView(props: { taskId: string }): JSX.Element {
     try {
       const started = await core.request<{ command: string }>('perf.run', { taskId, id, side });
       setCommands((all) => ({ ...all, [name]: started.command }));
-      setRuns((all) => ({ ...all, [name]: { running: true, termId: null, exit: null, output: null } }));
+      setRuns((all) => ({
+        ...all,
+        [name]: { running: true, termId: null, exit: null, output: null, startedAt: null, tookMs: null },
+      }));
       await watch(id, side);
     } catch (error) {
       setProblem(said(error));
@@ -194,6 +201,38 @@ export function PerfView(props: { taskId: string }): JSX.Element {
   const [asked, setAsked] = createSignal<string | null>(null);
   /** The builds whose whole output is on show, by side and build. */
   const [whole, setWhole] = createSignal<Record<string, boolean>>({});
+  /** The run whose output was last opened again in a terminal of the panel below. */
+  const [inTerminal, setInTerminal] = createSignal<string | null>(null);
+  /** Opens all that the last run on a side printed in a new terminal of the panel below, and shows it. */
+  const openOutput = async (id: string, side: Side) => {
+    setProblem(null);
+    try {
+      const opened = await core.request<{ termId: number }>('perf.output', { taskId, id, side });
+      showTerminal(taskId, opened.termId);
+      setInTerminal(key(id, side));
+    } catch (error) {
+      setProblem(said(error));
+    }
+  };
+  /** The button that opens it, for a run that failed. */
+  const OutputButton = (row: { id: string; side: Side; what: string }) => (
+    <button
+      type="button"
+      class="btn small"
+      aria-label={`Open the output in a terminal: ${sideWord[row.side]}, ${row.what}`}
+      title="All it printed, in a new terminal of the panel below"
+      onClick={() => void openOutput(row.id, row.side)}
+    >
+      Open the output in a terminal
+    </button>
+  );
+  const InTerminal = (row: { id: string; side: Side }) => (
+    <Show when={inTerminal() === key(row.id, row.side)}>
+      <p class="fine" role="status">
+        All it printed is in a new terminal of the panel below, with a shell under it.
+      </p>
+    </Show>
+  );
   const openFile = (path: string, line: number, column?: number) => {
     go(taskHref(taskId, 'code'));
     setTimeout(() => openInEditor(taskId, path, line, column), 0);
@@ -216,10 +255,7 @@ export function PerfView(props: { taskId: string }): JSX.Element {
   /** The sides whose last build ended badly: what the sentence at the top names first. */
   const failedBuilds = () =>
     (found()?.builds ?? []).flatMap((build) =>
-      SIDES.filter((side) => {
-        const run = runs()[key(build.id, side)];
-        return run && !run.running && !run.stopped && run.exit !== null && run.exit !== 0;
-      }).map((side) => ({ id: build.id, side })),
+      SIDES.filter((side) => runFailed(runs()[key(build.id, side)])).map((side) => ({ id: build.id, side })),
     );
   const trouble = () => (found() ? perfTrouble(found()!, failedBuilds()) : []);
 
@@ -292,8 +328,15 @@ export function PerfView(props: { taskId: string }): JSX.Element {
                     </span>
                   )}
                 </Show>
+                <Show when={runTimes(ran(), clock)}>{(times) => <span class="fine">{times()}</span>}</Show>
                 <span class="sr-only">What {sideWord[side]} printed</span>
               </summary>
+              <Show when={runFailed(ran())}>
+                <div class="perf-run-out">
+                  <OutputButton id={row.id} side={side} what={row.what} />
+                  <InTerminal id={row.id} side={side} />
+                </div>
+              </Show>
               <Show when={commands()[key(row.id, side)]}>{(command) => <p class="mono api-url">$ {command()}</p>}</Show>
               <Show
                 when={ran().output}
@@ -315,13 +358,21 @@ export function PerfView(props: { taskId: string }): JSX.Element {
     const name = () => key(row.build.id, row.side);
     const ran = () => runs()[name()];
     const weight = () => row.build[row.side];
-    const failed = () => {
-      const run = ran();
-      return Boolean(run && !run.running && !run.stopped && run.exit !== null && run.exit !== 0);
-    };
+    const failed = () => runFailed(ran());
     const lines = () => (ran()?.output ?? '').replace(/\n+$/, '').split('\n');
     const shown = () => (whole()[name()] ? lines() : lines().slice(-LAST_LINES));
     const mark = () => (ran()?.running ? 'busy' : failed() ? 'bad' : weight() || ran()?.exit === 0 ? 'done' : 'open');
+    /** How long it ran and, for a side with no weight to say when it was built, when it was started. */
+    const said = () =>
+      [runTimes(ran(), clock, !weight() || ran()?.running === true || failed()), weightWords()]
+        .filter(Boolean)
+        .join(' · ');
+    const weightWords = () => {
+      const at = weight();
+      if (!at) return '';
+      const where = row.side === 'base' ? ' in the copy' : '';
+      return `built ${clock(at.builtAt)}${where} · ${at.files} ${at.files === 1 ? 'file' : 'files'}, ${bytesWords(at.gzip)} packed`;
+    };
     return (
       <div class="perf-side" classList={{ failed: failed() }}>
         <div class="perf-side-head">
@@ -336,30 +387,21 @@ export function PerfView(props: { taskId: string }): JSX.Element {
               </span>
             )}
           </Show>
-          <Show when={weight()}>
-            {(at) => (
-              <span class="fine">
-                built {clock(at().builtAt)}
-                {row.side === 'base' ? ' in the copy' : ''} · {at().files} {at().files === 1 ? 'file' : 'files'},{' '}
-                {bytesWords(at().gzip)} packed
-              </span>
-            )}
+          <Show when={said()}>
+            <span class="fine">{said()}</span>
           </Show>
           <span class="grow" />
-          <Show when={ran()?.output && !ran()?.running}>
+          <Show when={failed()}>
+            <OutputButton id={row.build.id} side={row.side} what={buildName(row.build)} />
+          </Show>
+          <Show when={ran()?.output && !ran()?.running && !failed()}>
             <button
               type="button"
               class="btn small"
               aria-expanded={whole()[name()] === true}
               onClick={() => setWhole((all) => ({ ...all, [name()]: !all[name()] }))}
             >
-              {failed()
-                ? whole()[name()]
-                  ? 'Show the end only'
-                  : 'Show all it printed'
-                : whole()[name()]
-                  ? 'Hide what it printed'
-                  : 'Show what it printed'}
+              {whole()[name()] ? 'Hide what it printed' : 'Show what it printed'}
             </button>
           </Show>
           <Show
@@ -406,6 +448,7 @@ export function PerfView(props: { taskId: string }): JSX.Element {
             Asked. What it printed went along; the conversation shows the answer.
           </p>
         </Show>
+        <InTerminal id={row.build.id} side={row.side} />
         <Show when={ran()?.output && (failed() || whole()[name()] || ran()?.running)}>
           <div class="perf-printed">
             <div class="perf-printed-head">
@@ -416,7 +459,7 @@ export function PerfView(props: { taskId: string }): JSX.Element {
                     ? `What ${sideWord[row.side]} printed`
                     : `The last ${shown().length} lines it printed`}
               </h5>
-              <span class="fine">{lines().length} lines kept</span>
+              <span class="fine">{failed() ? 'All of it opens in a terminal' : `${lines().length} lines kept`}</span>
             </div>
             <pre
               class="check-output mono"

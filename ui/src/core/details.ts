@@ -3,6 +3,7 @@
  * and the words the side panel makes of it. Nothing here asks the core.
  */
 
+import { summary, type CiInfo, type Started } from './ci';
 import type { ReviewComment } from './store';
 
 export type DetailNote = {
@@ -90,7 +91,12 @@ export type Gate = { state: 'good' | 'wait' | 'bad'; title: string; note: string
 export function gateOf(
   request: {
     mergeable: boolean | null;
-    checks: { state: 'none' | 'pending' | 'passed' | 'failed'; passed: number; failed: number; pending: number };
+    checks: {
+      state: 'none' | 'pending' | 'waiting' | 'passed' | 'failed';
+      passed: number;
+      failed: number;
+      pending: number;
+    };
     review: 'approved' | 'changes_requested' | 'review_required' | 'none';
   },
   host: string,
@@ -108,12 +114,15 @@ export function gateOf(
             : 'None',
     },
     {
-      state: checks.state === 'failed' ? 'bad' : checks.state === 'pending' ? 'wait' : 'good',
+      state:
+        checks.state === 'failed' ? 'bad' : checks.state === 'pending' || checks.state === 'waiting' ? 'wait' : 'good',
       title: 'Checks',
       note:
         checks.state === 'none'
           ? 'This project runs no checks on requests'
-          : `${checks.passed} passed${checks.failed ? `, ${checks.failed} failed` : ''}${checks.pending ? `, ${checks.pending} running` : ''}`,
+          : checks.state === 'waiting'
+            ? 'A manual job waits for someone to start it'
+            : `${checks.passed} passed${checks.failed ? `, ${checks.failed} failed` : ''}${checks.pending ? `, ${checks.pending} running` : ''}`,
     },
     {
       state: request.review === 'changes_requested' ? 'bad' : request.review === 'review_required' ? 'wait' : 'good',
@@ -150,20 +159,27 @@ const counted = (count: number, one: string, many: string) => `${count} ${count 
 /**
  * Where the request of a task stands, as its host and this computer say. The order is the request
  * card's (see `verdictOf`): a draft first, then what failed, then what is still on its way.
- * `here` is how the checks of this computer stand; `ready` is the core's word that it can merge.
+ * `here` is how the checks of this computer stand; `ready` is the core's word that it can merge;
+ * `waiting` the jobs of its pipeline that wait for a person, when the pipeline was read.
  */
 export function standingOf(
   request: {
     state: 'open' | 'merged' | 'closed';
     draft: boolean;
     mergeable: boolean | null;
-    checks: { state: 'none' | 'pending' | 'passed' | 'failed'; passed: number; failed: number; pending: number };
+    checks: {
+      state: 'none' | 'pending' | 'waiting' | 'passed' | 'failed';
+      passed: number;
+      failed: number;
+      pending: number;
+    };
     review: 'approved' | 'changes_requested' | 'review_required' | 'none';
   },
   here: { failed?: number; running?: number } | null | undefined,
   ready: boolean,
   host: string,
   target: string,
+  waiting: Waiting | null = null,
 ): Standing {
   const failedHere = here?.failed ?? 0;
   const runningHere = here?.running ?? 0;
@@ -212,6 +228,40 @@ export function standingOf(
       chip: cannot,
       title: 'Waits for the changes reviewers asked for',
       hint: 'The comments say what. The agent can address them.',
+    };
+  }
+  // Jobs held for a person are no checks on their way: nothing moves until someone lets them go.
+  if (waiting?.holds) {
+    const jobs = (end: string) => `${waiting.count} ${waiting.count === 1 ? `job waits${end}` : `jobs wait${end}`}`;
+    if (waiting.act === 'start') {
+      return {
+        tone: 'bad',
+        chip: 'Waiting',
+        title: `${waiting.count} manual ${waiting.count === 1 ? 'job waits' : 'jobs wait'} for you`,
+        hint: 'The pipeline goes on once they are started, on the line of the checks.',
+      };
+    }
+    return waiting.act === 'approve'
+      ? {
+          tone: 'bad',
+          chip: 'Waiting',
+          title: jobs(' for your approval'),
+          hint: 'They run once you approve them, on the line of the checks.',
+        }
+      : {
+          tone: 'wait',
+          chip: 'Waiting',
+          title: jobs(' for an approval'),
+          hint: `Only the reviewers of the environment may give it, on ${host}.`,
+        };
+  }
+  // The pipeline stopped at a manual job, and its jobs were not read: still the user's to start.
+  if (checks.state === 'waiting') {
+    return {
+      tone: 'bad',
+      chip: 'Waiting',
+      title: `A manual job waits for you on ${host}`,
+      hint: 'The pipeline goes on once it is started, from Checks.',
     };
   }
   if (checks.state === 'pending') {
@@ -276,4 +326,104 @@ export function fixPrompt(comments: ReviewComment[], word: string): string {
     return `A reviewer left a comment on the ${word}. ${one(comments[0]!)}\n\nMake the change it asks for, and say in a sentence what you changed.`;
   }
   return `Reviewers left ${comments.length} comments on the ${word}.\n\n${comments.map((comment, index) => `${index + 1}. ${one(comment)}`).join('\n\n')}\n\nMake the changes they ask for, and say in a sentence for each what you changed.`;
+}
+
+/** The jobs of a request's pipeline that wait for a person, as its line of checks tells of them. */
+export type Waiting = {
+  count: number;
+  /** "6 manual jobs wait", "2 jobs wait for approval of production", "1 job waits for Platform to approve release". */
+  words: string;
+  /** The other jobs, briefly: "41 passed", "1 failed, 41 passed". Empty when there are none. */
+  rest: string;
+  /** What a press here does: start them (GitLab), approve them (GitHub, where the user is a reviewer). `null`: only others may. */
+  act: 'start' | 'approve' | null;
+  /** The words of that press: "Start all 6", "Approve and deploy". */
+  label: string;
+  /** What the press does, in a sentence for its title. */
+  hint: string;
+  /** Where it is done when it cannot be done here: the run on GitHub. */
+  url: string | null;
+  /** Whether a waiting job holds the merge back. A manual job that may fail does not. */
+  holds: boolean;
+};
+
+/**
+ * What waits for a person in a pipeline, or `null` when nothing does. On GitLab a manual job waits
+ * to be started, and anyone who may run the pipeline starts it. On GitHub a job waits for the
+ * reviewers of an environment to approve it; whether the user is one of them is GitHub's to say.
+ */
+export function waitingOf(info: CiInfo | null): Waiting | null {
+  const runs = info?.pipeline?.runs ?? [];
+  const jobs = runs.flatMap((run) => run.jobs);
+  const waiting = jobs.filter((job) => job.state === 'manual');
+  const count = waiting.length;
+  if (!info || count === 0) return null;
+  const jobsWait = (end: string) => `${count} ${count === 1 ? `job waits${end}` : `jobs wait${end}`}`;
+  const rest = summary(
+    jobs.filter((job) => job.state !== 'manual'),
+    info.host,
+  ).replace(/^no jobs$/, '');
+  const holds = waiting.some((job) => !job.allowedToFail);
+  if (info.host !== 'GitHub') {
+    return {
+      count,
+      words: `${count} manual ${count === 1 ? 'job waits' : 'jobs wait'}`,
+      rest,
+      act: 'start',
+      label: count === 1 ? 'Start it' : `Start all ${count}`,
+      hint: `Starts ${count === 1 ? 'the manual job' : `the ${count} manual jobs`} on ${info.host}. One may deploy, so it takes a second press.`,
+      url: null,
+      holds,
+    };
+  }
+  const reviews = runs.flatMap((run) => run.reviews ?? []);
+  const places = [...new Set(reviews.map((review) => review.environment))];
+  const mine = reviews.filter((review) => review.canApprove).map((review) => review.environment);
+  if (mine.length > 0) {
+    return {
+      count,
+      words: jobsWait(` for approval of ${listed(places)}`),
+      rest,
+      act: 'approve',
+      // GitHub's own words for it: what an environment holds back is mostly a deployment.
+      label: 'Approve and deploy',
+      hint: `Approves ${listed([...new Set(mine)])} on GitHub in your name, so what waits for it runs. It takes a second press.`,
+      url: null,
+      holds,
+    };
+  }
+  const others = [...new Set(reviews.flatMap((review) => review.reviewers))];
+  return {
+    count,
+    words:
+      others.length > 0 ? jobsWait(` for ${listed(others)} to approve ${listed(places)}`) : jobsWait(' for approval'),
+    rest,
+    act: null,
+    label: '',
+    hint: '',
+    url: runs.find((run) => run.jobs.some((job) => job.state === 'manual'))?.url ?? null,
+    holds,
+  };
+}
+
+/**
+ * What came of "Start all": what was started and what the host refused, with its words. The same
+ * words of a refusal are said once for all it was said of.
+ */
+export function startedWords(done: Started, host: string): { tone: 'good' | 'bad'; words: string } {
+  const parts: string[] = [];
+  const count = done.started.length;
+  if (count > 0) {
+    parts.push(
+      host === 'GitHub'
+        ? `Approved ${listed(done.started)} on GitHub`
+        : `Started ${count} ${count === 1 ? 'job' : 'jobs'} on ${host}`,
+    );
+  }
+  const reasons = [...new Set(done.refused.map((one) => one.said))];
+  for (const said of reasons) {
+    const names = done.refused.filter((one) => one.said === said).map((one) => one.name);
+    parts.push(`${host} refused ${listed(names)}: ${said.replace(/\.$/, '')}`);
+  }
+  return { tone: done.refused.length > 0 ? 'bad' : 'good', words: parts.join('; ') };
 }

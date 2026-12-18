@@ -22,6 +22,11 @@ describe('verdictOf', () => {
     expect(verdictOf({ ...green, review: 'changes_requested' }, null, false, 'GitHub', 'main').title).toBe(
       'Can’t merge yet: changes were asked for',
     );
+    const manual = { ...green, checks: { state: 'waiting' as const, passed: 0, failed: 0, pending: 1 } };
+    expect(verdictOf(manual, null, false, 'GitLab', 'main')).toMatchObject({
+      tone: 'bad',
+      title: 'Can’t merge yet: a manual job waits on GitLab',
+    });
   });
 
   it('says what it waits for when nobody has to act', () => {

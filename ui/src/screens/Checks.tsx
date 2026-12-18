@@ -8,9 +8,11 @@ import { chatAgents, showChat } from '../core/chats';
 import {
   addCheck,
   addLine,
+  changedWords,
   checkNote,
   checksOf,
   foundIn,
+  headNote,
   lastRunAt,
   onForProject,
   removeCheck,
@@ -393,9 +395,16 @@ export function ChecksView(props: { task: Task }): JSX.Element {
                   <dd class="fine">
                     <Show when={file.names.length > 0}>
                       <span class="mono">{file.names.slice(0, 2).join(', ')}</span>
-                      {file.names.length > 2 ? ` +${file.names.length - 2}` : ''} ·{' '}
+                      {file.names.length > 2 ? ` and ${file.names.length - 2} more` : ''} ·{' '}
                     </Show>
-                    {file.new ? 'new' : 'changed'}
+                    <Show when={!file.new && file.added !== null} fallback={changedWords(file)}>
+                      <span
+                        class="mono"
+                        title="Lines this task added to the file and took out of it, as git counts them"
+                      >
+                        {changedWords(file)}
+                      </span>
+                    </Show>
                     {file.steps > 1 ? ' · through an import' : ''}
                   </dd>
                 </>
@@ -650,7 +659,7 @@ export function ChecksView(props: { task: Task }): JSX.Element {
                     <Mark state={markOf(check())} big />
                     <h2>{check().title}</h2>
                     <span class="fine check-note" data-tone={noteTone(check())}>
-                      {checkNote(check())}
+                      {headNote(check())}
                     </span>
                     <span class="grow" />
                     <Show

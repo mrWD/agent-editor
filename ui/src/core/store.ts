@@ -135,6 +135,10 @@ export type FeedItem =
       status: string;
       path: string | null;
       diff: Diff | null;
+      /** The lines the step added and took out, by file, once it is done and the core could count them. */
+      lines: StepLines[];
+      /** How a command ended, when the core knows it for sure. */
+      ended: Ended | null;
       at: number;
     }
   | { kind: 'plan'; entries: { content: string; status: string }[]; at: number }
@@ -161,6 +165,12 @@ export type FeedItem =
       undo: number;
       at: number;
     };
+
+/** The lines one step of an agent added to a file and took out of it, counted by the core from the real change. */
+export type StepLines = { path: string; added: number; removed: number };
+
+/** How a command an agent ran ended: whether it exited with 0, and the code it exited with when that is known. */
+export type Ended = { passed: boolean; code: number | null };
 
 /** Who wrote a stretch of lines since the last review. Lines count from 1. */
 export type Run = { from: number; to: number; who: 'agent' | 'you' };
@@ -240,6 +250,23 @@ export { state };
 
 /** Which project Home shows; `null` means all of them. */
 export const [projectFilter, setProjectFilter] = createSignal<string | null>(null);
+
+/**
+ * What the core says it knows for sure of a step, as it comes with the update that made it known
+ * (see `steps.rs`): the lines a change made, and how a command ended. Nothing, while it knows nothing.
+ */
+function stepFacts(step: any, cwd: string): { lines?: StepLines[]; ended?: Ended } {
+  if (!step || typeof step !== 'object') return {};
+  const facts: { lines?: StepLines[]; ended?: Ended } = {};
+  const lines: StepLines[] = (Array.isArray(step.lines) ? step.lines : [])
+    .filter((one: any) => typeof one?.path === 'string' && Number.isInteger(one.added) && Number.isInteger(one.removed))
+    .map((one: any) => ({ path: inTask(cwd, one.path), added: one.added, removed: one.removed }));
+  if (lines.length > 0) facts.lines = lines;
+  if (typeof step.ended?.passed === 'boolean') {
+    facts.ended = { passed: step.ended.passed, code: Number.isInteger(step.ended.code) ? step.ended.code : null };
+  }
+  return facts;
+}
 
 function firstDiff(content: unknown): Diff | null {
   if (!Array.isArray(content)) return null;
@@ -428,7 +455,8 @@ export function applyEvent(task: Task, event: any) {
           else feed.push({ kind: 'thought', text, at });
           return;
         }
-        case 'tool_call':
+        case 'tool_call': {
+          const facts = stepFacts(event.step, task.info.cwd);
           feed.push({
             kind: 'tool',
             id: String(update.toolCallId),
@@ -437,9 +465,12 @@ export function applyEvent(task: Task, event: any) {
             status: String(update.status ?? 'pending'),
             path: firstPath(update, task.info.cwd),
             diff: firstDiff(update.content),
+            lines: facts.lines ?? [],
+            ended: facts.ended ?? null,
             at,
           });
           return;
+        }
         case 'tool_call_update': {
           // The newest match wins: a restarted agent numbers its tool calls from one again.
           const item = feed.findLast((entry) => entry.kind === 'tool' && entry.id === update.toolCallId);
@@ -451,6 +482,9 @@ export function applyEvent(task: Task, event: any) {
             item.path = firstPath(update, task.info.cwd) ?? item.path;
             const diff = firstDiff(update.content);
             if (diff) item.diff = diff;
+            const facts = stepFacts(event.step, task.info.cwd);
+            if (facts.lines) item.lines = facts.lines;
+            if (facts.ended) item.ended = facts.ended;
           }
           return;
         }
@@ -1754,7 +1788,7 @@ export function joinRequest(taskId: string, number: number) {
 }
 
 export type Checks = {
-  state: 'none' | 'pending' | 'passed' | 'failed';
+  state: 'none' | 'pending' | 'waiting' | 'passed' | 'failed';
   passed: number;
   failed: number;
   pending: number;

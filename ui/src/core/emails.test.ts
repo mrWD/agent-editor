@@ -13,6 +13,7 @@ import {
   frameHeightFor,
   framesScale,
   givenWords,
+  noteOnShow,
   readEmail,
   readEmailList,
   SMALLEST_SCALE,
@@ -81,7 +82,16 @@ describe('the emails of a project', () => {
       needs: null,
       made: 'as it is written',
       bytes: 2100,
-      notes: [{ kind: 'script', text: 'It has a script.', danger: true }, { kind: 'alt' }, null],
+      notes: [
+        {
+          kind: 'script',
+          text: 'It has a script.',
+          danger: true,
+          spots: [{ line: 3, text: '<script src="t.js">' }, { line: null, text: '<script>' }, { line: 0 }, 'x'],
+        },
+        { kind: 'alt' },
+        null,
+      ],
       places: ['{{ name }}', 7],
       part: true,
     });
@@ -92,7 +102,17 @@ describe('the emails of a project', () => {
       needs: null,
       made: 'as it is written',
       bytes: 2100,
-      notes: [{ kind: 'script', text: 'It has a script.', danger: true }],
+      notes: [
+        {
+          kind: 'script',
+          text: 'It has a script.',
+          danger: true,
+          spots: [
+            { line: 3, text: '<script src="t.js">' },
+            { line: null, text: '<script>' },
+          ],
+        },
+      ],
       places: ['{{ name }}'],
       part: true,
       filled: null,
@@ -239,8 +259,23 @@ describe('the emails of a project', () => {
       made: 'as it is written',
       bytes: 2100,
       notes: [
-        { kind: 'script', text: 'It has a script. Mail clients take scripts out.', danger: true },
-        { kind: 'paths', text: '1 picture is named by a path (`logo.png`).', danger: false },
+        {
+          kind: 'script',
+          text: 'It has a script. Mail clients take scripts out.',
+          danger: true,
+          spots: [{ line: 4, text: '<script src="t.js">' }],
+        },
+        {
+          kind: 'paths',
+          text: '1 picture is named by a path (`logo.png`).',
+          danger: false,
+          spots: [
+            { line: 9, text: '<img src="logo.png">' },
+            { line: null, text: '<img src="logo.png">' },
+            { line: 12, text: '<img src="logo.png">' },
+          ],
+        },
+        { kind: 'dark', text: 'It says nothing of dark.', danger: false, spots: [] },
       ],
       places: ['{{ user.name }}', '{{ code }}'],
       part: false,
@@ -254,12 +289,18 @@ describe('the emails of a project', () => {
         'It is shown as it is written and weighs 3 KB.',
         '',
         'What mail clients are known to do to it:',
-        '- Look twice: It has a script. Mail clients take scripts out.',
-        '- 1 picture is named by a path (logo.png).',
+        '- Look twice: It has a script. Mail clients take scripts out. (in the template at line 4)',
+        '- 1 picture is named by a path (logo.png). (in the template at lines 9, 12)',
+        '- It says nothing of dark.',
         '',
         'Filled in when it is sent, and shown as written: {{ user.name }}, {{ code }}',
       ].join('\n'),
     });
+    // The places of a note in the template: the one picked, else the first that has any.
+    expect(noteOnShow(email, null)?.kind).toBe('script');
+    expect(noteOnShow(email, 'paths')?.kind).toBe('paths');
+    expect(noteOnShow(email, 'dark')?.kind).toBe('script');
+    expect(noteOnShow({ ...email, notes: [email.notes[2]!] }, null)).toBeNull();
     const clean = emailForAgent({ ...email, notes: [], places: [], part: true }).text;
     expect(clean).toContain('It is a part of a message: the layout that is put around it was not looked at.');
     expect(clean).toContain('By rule, nothing was found that mail clients are known to break.');

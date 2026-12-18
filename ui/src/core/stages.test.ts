@@ -19,6 +19,8 @@ describe('where a task stands', () => {
     expect(stageOf('idle', open)).toBe('ready');
     expect(stageOf('asleep', { ...open, ready: false, checks: 'pending' })).toBe('checks');
     expect(stageOf('idle', { ...open, ready: false, checks: 'failed' })).toBe('needs');
+    // A pipeline stopped at a manual job waits for the user to start it.
+    expect(stageOf('idle', { ...open, ready: false, checks: 'waiting' })).toBe('needs');
     expect(stageOf('idle', { state: 'merged', ready: false, checks: 'passed' })).toBe('merged');
     expect(stageOf('idle', { state: 'closed', ready: false, checks: 'none' })).toBe('turn');
     // A question from the agent comes first; a turn under way is shown as running.

@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { foldFailed, foldParts, foldWords, gistOf, keepRows, oneLine, rowsOf, tookWords, type Row } from './feed';
+import {
+  changedLines,
+  endedWords,
+  foldFailed,
+  foldParts,
+  foldWords,
+  gistOf,
+  keepRows,
+  linesSaid,
+  oneLine,
+  rowsOf,
+  tookWords,
+  type Row,
+} from './feed';
 import type { FeedItem } from './store';
 
 let clock = 0;
@@ -15,6 +28,8 @@ const tool = (toolKind: string, title: string, path: string | null = null, statu
   status,
   path,
   diff: null,
+  lines: [],
+  ended: null,
   at: at(),
 });
 const plan = (): FeedItem => ({ kind: 'plan', entries: [{ content: 'Read', status: 'completed' }], at: at() });
@@ -236,5 +251,38 @@ describe('the line a fold is closed to', () => {
     expect(oneLine('cd ~/app &&\n  npm test\n')).toBe('cd ~/app && …');
     expect(oneLine('x'.repeat(200))).toBe(`${'x'.repeat(95)}…`);
     expect(oneLine('\n\nnpm test\n')).toBeNull();
+  });
+});
+
+describe('what a step came to', () => {
+  const edit = (path: string | null, lines: { path: string; added: number; removed: number }[]) => ({
+    ...(tool('edit', 'Edit', path) as Extract<FeedItem, { kind: 'tool' }>),
+    lines,
+  });
+
+  it('shows the lines a change made to the file its step names, and nothing for a change of no line', () => {
+    const counted = [
+      { path: 'src/a.ts', added: 9, removed: 1 },
+      { path: 'src/b.ts', added: 2, removed: 0 },
+    ];
+    expect(changedLines(edit('src/a.ts', counted))).toEqual({ path: 'src/a.ts', added: 9, removed: 1 });
+    expect(changedLines(edit('src/b.ts', counted))).toEqual({ path: 'src/b.ts', added: 2, removed: 0 });
+    expect(changedLines(edit('src/c.ts', counted))).toBeNull();
+    expect(changedLines(edit(null, counted))).toBeNull();
+    // Not counted, or counted to nothing: a rename, or a step whose agent sent nothing to count.
+    expect(changedLines(edit('src/a.ts', []))).toBeNull();
+    expect(changedLines(edit('src/a.ts', [{ path: 'src/a.ts', added: 0, removed: 0 }]))).toBeNull();
+    // A file named by its name alone is the file of the step, when the step changed one file.
+    expect(changedLines(edit('src/a.ts', [{ path: 'a.ts', added: 3, removed: 0 }]))).toMatchObject({ added: 3 });
+    expect(changedLines(edit('src/a.ts', [{ path: 'a.ts', added: 3, removed: 0 }, counted[1]!]))).toBeNull();
+  });
+
+  it('reads the lines out in words, and says how a command ended', () => {
+    expect(linesSaid({ path: 'a', added: 120, removed: 0 })).toBe('120 lines added');
+    expect(linesSaid({ path: 'a', added: 9, removed: 1 })).toBe('9 lines added, 1 taken out');
+    expect(linesSaid({ path: 'a', added: 0, removed: 1 })).toBe('1 line taken out');
+    expect(endedWords({ passed: true, code: 0 })).toBe('passed');
+    expect(endedWords({ passed: false, code: 1 })).toBe('failed · exit 1');
+    expect(endedWords({ passed: false, code: null })).toBe('failed');
   });
 });

@@ -14,7 +14,7 @@ export const STAGES: Stage[] = ['needs', 'ready', 'checks', 'merged', 'turn', 'h
 export type RequestStage = {
   state: 'open' | 'merged' | 'closed';
   ready: boolean;
-  checks: 'none' | 'pending' | 'passed' | 'failed';
+  checks: 'none' | 'pending' | 'waiting' | 'passed' | 'failed';
 };
 
 /**
@@ -28,7 +28,8 @@ export function stageOf(state: TaskState, request?: RequestStage | null, byHand 
   if (request?.state === 'merged') return 'merged';
   if (state === 'running') return 'running';
   if (request?.state === 'open') {
-    if (request.checks === 'failed') return 'needs';
+    // A manual job of the pipeline waits for someone to start it: that is the user's to do.
+    if (request.checks === 'failed' || request.checks === 'waiting') return 'needs';
     if (request.ready) return 'ready';
     if (request.checks === 'pending') return 'checks';
   }

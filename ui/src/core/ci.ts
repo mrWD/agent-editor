@@ -18,8 +18,26 @@ export type CiJob = {
   allowedToFail: boolean;
 };
 
+/** An environment a GitHub run waits on, because people must approve what deploys there first. */
+export type CiReview = {
+  id: string;
+  environment: string;
+  /** The signed-in user is one of those who may approve it. */
+  canApprove: boolean;
+  /** Who may: people by their login, teams by their name. */
+  reviewers: string[];
+};
+
 /** A GitLab pipeline, or one workflow run on GitHub. */
-export type CiRun = { id: string; name: string; state: CiState; url: string; jobs: CiJob[] };
+export type CiRun = {
+  id: string;
+  name: string;
+  state: CiState;
+  url: string;
+  jobs: CiJob[];
+  /** On GitHub: the environments whose reviewers must let its waiting jobs go. Empty on GitLab. */
+  reviews: CiReview[];
+};
 
 export type CiPipeline = { state: CiState; commit: string; runs: CiRun[] };
 
@@ -43,13 +61,32 @@ export function actOnPipeline(taskId: string, what: CiAct, id = '', name = '') {
   return core.request<CiInfo>('ci.act', { taskId, what, id, name });
 }
 
+/** What came of starting every job that waits for a person: on GitLab the jobs, on GitHub the environments approved. */
+export type Started = { started: string[]; refused: { name: string; said: string }[] };
+
+/**
+ * Starts every job of the pipeline that waits for a person, as the host has them now: each manual
+ * job on GitLab; on GitHub, each environment the user may approve. Answers what came of it, and
+ * how the pipeline looks right after.
+ */
+export function startWaiting(taskId: string) {
+  return core.request<CiInfo & { started: Started }>('ci.startWaiting', { taskId });
+}
+
+/** How a job that waits for a person is said: on GitHub it waits for an environment's reviewers. */
+export function manualWords(host: string, count = 1): string {
+  if (host === 'GitHub') return count === 1 ? 'waits for approval' : 'wait for approval';
+  return count === 1 ? 'waits to be started' : 'wait to be started';
+}
+
 /** How a state is said. */
 export const CI_WORDS: Record<CiState, string> = {
   passed: 'passed',
   failed: 'failed',
   running: 'running',
   pending: 'waiting',
-  manual: 'waits to be started',
+  // A manual job on GitLab, a job an environment's reviewers must approve on GitHub.
+  manual: 'waits for a person',
   canceled: 'stopped',
   skipped: 'skipped',
 };
@@ -97,10 +134,9 @@ export function shares(jobs: CiJob[]): { state: CiState; count: number }[] {
 }
 
 /** The same in words: "3 failed, 2 running, 44 passed". */
-export function summary(jobs: CiJob[]): string {
+export function summary(jobs: CiJob[], host = 'GitLab'): string {
   const counted = shares(jobs).map(
-    ({ state, count }) =>
-      `${count} ${state === 'manual' ? (count === 1 ? 'waits to be started' : 'wait to be started') : CI_WORDS[state]}`,
+    ({ state, count }) => `${count} ${state === 'manual' ? manualWords(host, count) : CI_WORDS[state]}`,
   );
   return counted.length > 0 ? counted.join(', ') : 'no jobs';
 }

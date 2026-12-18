@@ -1,5 +1,5 @@
 import { createSignal } from 'solid-js';
-import type { FeedItem } from './store';
+import type { Ended, FeedItem, StepLines } from './store';
 
 /**
  * The conversation as it is read, not as it happened.
@@ -315,4 +315,35 @@ export function gistOf(text: string): string {
     .replace(/(\*\*|`)(.+?)\1/g, '$2')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** The last part of a path: its file's name. */
+const nameOf = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
+/**
+ * The lines a step changed in the file it names, once the core counted them from the real change.
+ * `null` before that, for a step whose agent sent nothing to count, and for a change of no line.
+ */
+export function changedLines(tool: Extract<FeedItem, { kind: 'tool' }>): StepLines | null {
+  const path = tool.path;
+  if (!path) return null;
+  const found =
+    tool.lines.find((one) => one.path === path) ??
+    // An agent may name the file of a change by its name alone: with one file changed, it is this one.
+    (tool.lines.length === 1 && nameOf(tool.lines[0]!.path) === nameOf(path) ? tool.lines[0]! : null);
+  return found && found.added + found.removed > 0 ? found : null;
+}
+
+/** "12 lines added, 3 taken out": the lines a step changed, as they are read out beside "+12 −3". */
+export function linesSaid(lines: StepLines): string {
+  const added = lines.added > 0 ? `${count(lines.added, 'line', 'lines')} added` : '';
+  const removed =
+    lines.removed > 0 ? `${lines.added > 0 ? lines.removed : count(lines.removed, 'line', 'lines')} taken out` : '';
+  return [added, removed].filter(Boolean).join(', ');
+}
+
+/** "passed", "failed · exit 1", or "failed" when a signal stopped it: how a command ended. */
+export function endedWords(ended: Ended): string {
+  if (ended.passed) return 'passed';
+  return ended.code === null ? 'failed' : `failed · exit ${ended.code}`;
 }

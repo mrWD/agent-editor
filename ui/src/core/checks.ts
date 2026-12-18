@@ -24,7 +24,15 @@ export type Check = {
   /** The end of what the command printed. */
   tail?: string;
   problems?: CheckProblem[];
+  /** How many tests the run failed and ran, as the runner's own summary says. Absent when it printed none. */
+  tests?: TestCounts;
 };
+
+/**
+ * The counts of a run of tests, from the summary line of Vitest, Jest, pytest or cargo test. What was
+ * skipped did not run; pytest's errors are tests whose setting up broke, or files that did not load.
+ */
+export type TestCounts = { failed: number; passed: number; skipped: number; errors: number };
 
 /** A place a check's output names as wrong. For a run of tests, the test that failed there. */
 export type CheckProblem = Omit<Problem, 'from'> & { test?: string };
@@ -121,8 +129,53 @@ export function took(ms: number): string {
   return `${Math.round(ms / 60_000)} min`;
 }
 
-/** One line on how a check stands. */
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/** What a run of tests left out or could not run, as parts of a line: "3 skipped", "1 error". */
+function asides(tests: TestCounts): string[] {
+  return [
+    tests.skipped > 0 ? `${tests.skipped} skipped` : '',
+    tests.errors > 0 ? plural(tests.errors, 'error', 'errors') : '',
+  ].filter(Boolean);
+}
+
+/** The counts of the last run of a check, when they say something about how it stands now. */
+const countsOf = (check: Check) => (check.stale || check.site ? undefined : check.tests);
+
+/** One line on how a check stands. Short, for its row: what was skipped is said at the head of its page. */
 export function checkNote(check: Check): string {
+  const tests = countsOf(check);
+  if (tests && check.state === 'passed' && tests.passed > 0) return `${tests.passed} passed in ${took(check.ms ?? 0)}`;
+  if (tests && check.state === 'failed') {
+    const ran = tests.failed + tests.passed;
+    if (tests.failed > 0) return `${tests.failed} of ${ran} failed · ${took(check.ms ?? 0)}`;
+    // It failed, but not by a test: an error, a threshold, a run with nothing in it.
+    return [failedNote(check), ran > 0 ? `${ran} passed` : 'no test ran', ...asides(tests)].join(' · ');
+  }
+  return plainNote(check);
+}
+
+/**
+ * The words beside the name of a check at the head of its page: "failed · 2 of 148" for a run of
+ * tests that failed, as the runner counted, with what it skipped; else what its row says.
+ */
+export function headNote(check: Check): string {
+  const tests = countsOf(check);
+  if (tests && check.state === 'failed' && tests.failed > 0) {
+    return [`failed · ${tests.failed} of ${tests.failed + tests.passed}`, ...asides(tests)].join(' · ');
+  }
+  if (tests && check.state === 'passed' && tests.passed > 0) return [checkNote(check), ...asides(tests)].join(' · ');
+  return checkNote(check);
+}
+
+/** How a command that failed failed, without counts of tests: the problems it names, else its code. */
+function failedNote(check: Check): string {
+  const count = check.problems?.length ?? 0;
+  return count > 0 ? `failed, ${plural(count, 'problem', 'problems')}` : `failed with code ${check.exitCode}`;
+}
+
+/** One line on how a check stands, without what a runner of tests counted. */
+function plainNote(check: Check): string {
   if (!check.on && check.state === 'none') return offNote(check);
   // A line about the site is no command that passes with a code: it holds or it does not.
   if (check.site && check.state === 'passed') {
@@ -136,13 +189,8 @@ export function checkNote(check: Check): string {
       return 'running';
     case 'passed':
       return check.stale ? 'passed before the last change' : `passed in ${took(check.ms ?? 0)}`;
-    case 'failed': {
-      if (check.stale) return 'failed before the last change';
-      const count = check.problems?.length ?? 0;
-      return count > 0
-        ? `failed, ${count} ${count === 1 ? 'problem' : 'problems'}`
-        : `failed with code ${check.exitCode}`;
-    }
+    case 'failed':
+      return check.stale ? 'failed before the last change' : failedNote(check);
     case 'none':
       return 'not run yet';
   }
@@ -185,7 +233,17 @@ export type Tested = {
   new: boolean;
   /** 1: the file of tests imports it; 2: through a file it imports. */
   steps: number;
+  /** How many lines the task added to it and took out, as git counts them. `null` for a new file, and without git. */
+  added: number | null;
+  removed: number | null;
 };
+
+/** What the task did to a file a test covers: "new", "+9 −1", "+22", or "changed" when git cannot count it. */
+export function changedWords(file: Pick<Tested, 'new' | 'added' | 'removed'>): string {
+  if (file.new) return 'new';
+  const parts = [file.added ? `+${file.added}` : '', file.removed ? `−${file.removed}` : ''].filter(Boolean);
+  return parts.length > 0 ? parts.join(' ') : 'changed';
+}
 
 /** The files a file of tests covers that the task changed. */
 export async function testedBy(taskId: string, path: string): Promise<Tested[]> {
