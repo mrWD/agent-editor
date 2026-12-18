@@ -37,6 +37,9 @@ ureq = { version = "3", features = ["json"] }
 uuid = { version = "1", features = ["v4"] }
 which = "8"
 serde_yaml_ng = "0.10.0"
+# Where each key of a YAML file of metrics is written is read with the parser serde_yaml_ng reads
+# the file with, the same version, which tells where each part of it begins.
+unsafe-libyaml = "0.2.11"
 notify = "8"
 # gRPC, for the API view: the core's own client of HTTP, ureq, speaks HTTP/1.1 alone.
 # Nothing here is generated at build time, so a build needs no protoc.

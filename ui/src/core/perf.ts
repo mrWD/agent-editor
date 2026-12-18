@@ -3,6 +3,7 @@
  * commit its branch left the base at: the types the core answers in, and the
  * words for what is said about them.
  */
+import type { JobRun } from './jobs';
 
 /** What a build weighs. */
 export type Weight = {
@@ -66,6 +67,53 @@ export type PerfState = {
 };
 
 export type Side = 'task' | 'base';
+
+/** How the last run of something on a side stands, as the core watches it. */
+export type PerfRun = JobRun & {
+  /** When it was started, in milliseconds. `null` when the core does not know of a run. */
+  startedAt: number | null;
+  /** How long it ran, from its start to its end, as the core saw them. `null` while it runs or when it was stopped. */
+  tookMs: number | null;
+};
+
+/** What the core says of a run, read so that nothing it did not say is taken for said. */
+export function readPerfRun(raw: unknown): PerfRun {
+  const data = (raw ?? {}) as Record<string, unknown>;
+  const at = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null);
+  return {
+    running: data.running === true,
+    termId: typeof data.termId === 'number' ? data.termId : null,
+    exit: typeof data.exit === 'number' ? data.exit : null,
+    output: typeof data.output === 'string' ? data.output : null,
+    startedAt: at(data.startedAt),
+    tookMs: at(data.tookMs),
+  };
+}
+
+/** "820 ms", "6.4 s", "2 min 5 s": how long a run took. */
+export function durationWords(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  return `${Math.floor(ms / 60_000)} min ${Math.floor((ms % 60_000) / 1000)} s`;
+}
+
+/**
+ * "ran 6.4 s · started 14:03": how long a run took and when it was started, as far as the core
+ * measured them. Without `started`, the time it was started is left out (a build says when it was
+ * built instead). Empty when nothing is known.
+ */
+export function runTimes(run: PerfRun | null | undefined, clock: (at: number) => string, started = true): string {
+  if (!run) return '';
+  const parts: string[] = [];
+  if (!run.running && !run.stopped && typeof run.tookMs === 'number') parts.push(`ran ${durationWords(run.tookMs)}`);
+  if (started && typeof run.startedAt === 'number') parts.push(`started ${clock(run.startedAt)}`);
+  return parts.join(' · ');
+}
+
+/** Whether a run ended badly by itself: not while it runs, and not when the user stopped it. */
+export function runFailed(run: PerfRun | null | undefined): boolean {
+  return Boolean(run && !run.running && !run.stopped && run.exit !== null && run.exit !== 0);
+}
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0);

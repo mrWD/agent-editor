@@ -97,15 +97,69 @@ test.describe('The numbers and the tables a task changes, beside those of the ba
     await files.nth(0).getByRole('button', { name: 'Show it to the agent' }).click();
     await expect(files.nth(0)).toContainText('It goes along with your next message.');
     const shown = app.conversation.getByRole('region', { name: 'From the preview: the numbers in metrics.json' });
-    await expect(shown).toContainText('- eval.accuracy: 0.9 before, 0.93 now (+0.03 (+3.3%), better)');
+    await expect(shown).toContainText('- eval.accuracy (line 1): 0.9 before, 0.93 now (+0.03 (+3.3%), better)');
     await expect(shown).toContainText('judged by the name of a number alone');
 
     // The worse one has its ways out: the agent, with the file going along, and the file itself.
     await card('eval.loss').getByRole('button', { name: 'Ask agent to look' }).click();
     await expect(app.messageBox).toBeFocused();
     await expect(app.conversation.getByRole('list', { name: 'Goes with your message' })).toContainText('metrics.json');
-    await card('eval.loss').getByRole('button', { name: 'Open the file' }).click();
+    await card('eval.loss').getByRole('button', { name: 'Open at line 1' }).click();
     await expect(app.tab('metrics.json')).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('MT-09 each number says the line its key is written on, in JSON and in YAML, nested and in lists, and opens the file there', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    withResults(shop);
+    const { view } = await openMetrics(app, shop, (folder) => {
+      writeIn(
+        folder,
+        'metrics.json',
+        [
+          '{',
+          '  "eval": {',
+          '    "accuracy": 0.93,',
+          '    "loss":',
+          '      0.35',
+          '  },',
+          '  "epochs": 3,',
+          '  "rows": 120,',
+          '  "runs": [',
+          '    { "f1": 0.7 },',
+          '    { "f1": 0.8 }',
+          '  ]',
+          '}',
+          '',
+        ].join('\n'),
+      );
+      writeIn(folder, 'results/baseline.yaml', '# measured again\nf1: 0.55\nlatency:\n  p95: 130\n');
+    });
+    const files = view.getByRole('region', { name: 'Metrics' }).locator('.metrics-list > li');
+    const card = (file: number, name: string) => files.nth(file).getByRole('listitem', { name, exact: true });
+
+    // Each number of the task with the line of its key; a number in a list with its own.
+    await expect(card(0, 'eval.accuracy').locator('.metrics-way')).toHaveText('Higher is betterline 3');
+    await expect(card(0, 'rows').locator('.metrics-way')).toHaveText('Its name does not say which way is goodline 8');
+    await expect(card(0, 'runs[0].f1').locator('.metrics-way')).toHaveText('line 10');
+    await expect(card(0, 'runs[1].f1').locator('.metrics-way')).toHaveText('line 11');
+    // The worse one says it on its button: where the key is, not where the number below it is.
+    await expect(card(0, 'eval.loss').getByRole('button', { name: 'Open at line 4' })).toBeVisible();
+    // In YAML, nested as well; a number the task no longer has has no line to open.
+    await expect(card(1, 'f1').locator('.metrics-way')).toHaveText('Higher is betterline 2');
+    await expect(card(1, 'latency.p95').locator('.metrics-way')).toHaveText('line 4');
+    await expect(card(1, 'latency')).toContainText('gone: not in the task');
+    await expect(card(1, 'latency').locator('.metrics-way')).toHaveCount(0);
+
+    await card(1, 'latency.p95').getByRole('button', { name: 'line 4' }).click();
+    await expect(app.tab('baseline.yaml')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByText('Line 4, column 1')).toBeVisible();
+    await app.showView('Preview');
+    await card(0, 'eval.loss').getByRole('button', { name: 'Open at line 4' }).click();
+    await expect(app.tab('metrics.json')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByText('Line 4, column 1')).toBeVisible();
   });
 
   test('MT-03 MT-04 a table the task changed is shown with its shape, what its columns hold on both sides, and its first rows', async ({
@@ -224,7 +278,7 @@ test.describe('The numbers and the tables a task changes, beside those of the ba
     await expect(card).toContainText(
       'Those of the base are what the command that writes them wrote when it ran on a copy of the base.',
     );
-    await expect(card).toContainText('- accuracy: 0.9 before, 0.93 now (+0.03 (+3.3%), better)');
+    await expect(card).toContainText('- accuracy (line 1): 0.9 before, 0.93 now (+0.03 (+3.3%), better)');
 
     // A command of the project's own takes the place of the one that was found.
     await run.getByRole('button', { name: 'Change' }).click();

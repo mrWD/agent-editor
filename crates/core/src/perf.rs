@@ -47,6 +47,8 @@ const MOST_FOLDERS: usize = 60;
 const MOST_GO_FILES: usize = 3000;
 /// The id of the command a project names itself.
 const OWN: &str = "bench::own";
+/// How much of what a run printed a terminal is given to show again: its end, when it printed more.
+const MOST_SHOWN: usize = 1024 * 1024;
 
 /// Something of a project that can be measured on the task and on the base.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -294,6 +296,65 @@ fn purpose(side: &str, id: &str) -> String {
     format!("perf:{side}:{id}")
 }
 
+/// The file all that the last run of something on a side printed is kept in, until it runs there
+/// again or the task is finished for good. Its name is the side and the id, with every sign a file
+/// name may not have written as its number.
+pub(crate) fn output_file(data: &Path, task_id: &str, side: &str, id: &str) -> PathBuf {
+    let name: String = id
+        .bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' => (byte as char).to_string(),
+            _ => format!("_{byte:02x}"),
+        })
+        .collect();
+    home(data, task_id).join("output").join(format!("{side}-{name}.log"))
+}
+
+/// What a terminal is given to show of a run that has ended: a line that says what it is, all the
+/// run printed (its end, past [`MOST_SHOWN`]), and a line that says where that ends and the file
+/// all of it is kept in: a terminal holds so many lines, and the shell under it can page through
+/// the file. The lines of the core's own are dim, so what the run printed stands out.
+fn shown_again(printed: &[u8], side: &str, last: Option<&crate::terminals::LastRun>, file: &Path) -> Vec<u8> {
+    let on =
+        if side == "base" { "on the base (a copy of the project where this branch left it)" } else { "on the task" };
+    let how = match last {
+        Some(last) => {
+            let ended =
+                if last.code == 0 { "ended well".to_string() } else { format!("ended with code {}", last.code) };
+            format!("$ {}\r\nWhat it printed {on}. It {ended} after {}.", last.command, duration_words(last.took_ms))
+        }
+        None => format!("What it printed the last time it ran {on}."),
+    };
+    let cut = printed.len().saturating_sub(MOST_SHOWN);
+    let mut said = format!("\x1b[2m{how}\x1b[0m\r\n");
+    if cut > 0 {
+        said.push_str(&format!("\x1b[2mIts first {} KB are not shown here.\x1b[0m\r\n", cut.div_ceil(1024)));
+    }
+    said.push_str("\r\n");
+    let mut bytes = said.into_bytes();
+    bytes.extend_from_slice(&printed[cut..]);
+    // Whatever colour or mode the run left the terminal in ends with it.
+    bytes.extend_from_slice(b"\x1b[0m");
+    if !printed.ends_with(b"\n") {
+        bytes.extend_from_slice(b"\r\n");
+    }
+    let end = format!(
+        "\r\n\x1b[2mThat is all it printed. It is kept whole in {} until it runs there again.\x1b[0m\r\n\r\n",
+        file.display()
+    );
+    bytes.extend_from_slice(end.as_bytes());
+    bytes
+}
+
+/// "6.4 s", "2 min 5 s", "820 ms": how long something ran.
+pub(crate) fn duration_words(ms: u64) -> String {
+    match ms {
+        0..1000 => format!("{ms} ms"),
+        1000..60_000 => format!("{:.1} s", ms as f64 / 1000.0),
+        _ => format!("{} min {} s", ms / 60_000, (ms % 60_000) / 1000),
+    }
+}
+
 fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
     params.get(name).and_then(Value::as_str).ok_or_else(|| anyhow!("Missing parameter: {name}"))
 }
@@ -417,8 +478,26 @@ fn handle(manager: &Manager, terminals: &Arc<Terminals>, method: &str, params: &
             if !cwd.is_dir() {
                 bail!("The base has no folder {}: what runs there is new in this task.", measure.folder);
             }
-            let info = terminals.run(task_id, &cwd, &command, &purpose(side, &measure.id), &place.env)?;
+            let record = output_file(data, task_id, side, &measure.id);
+            let info =
+                terminals.run_recorded(task_id, &cwd, &command, &purpose(side, &measure.id), &place.env, &record)?;
             Ok(json!({ "termId": info.term_id, "command": command }))
+        }
+        "perf.output" => {
+            let side = side_of(params)?;
+            let id = text(params, "id")?;
+            let key = purpose(side, id);
+            if terminals.find(task_id, &key).is_some() {
+                bail!("It is still running: what it prints is on show here as it prints it.");
+            }
+            let file = output_file(data, task_id, side, id);
+            let printed =
+                std::fs::read(&file).map_err(|_| anyhow!("Nothing it printed is kept any more. Run it again."))?;
+            let shown = shown_again(&printed, side, terminals.last_run(task_id, &key).as_ref(), &file);
+            // In the folder the command runs in on the task, which is where the user works.
+            let folder = one(id).map(|measure| root.join(measure.folder)).ok().filter(|folder| folder.is_dir());
+            let info = terminals.open_after(task_id, &folder.unwrap_or_else(|| root.to_path_buf()), 120, 30, shown)?;
+            Ok(json!({ "termId": info.term_id }))
         }
         "perf.state" => {
             let side = side_of(params)?;
@@ -459,8 +538,11 @@ fn handle(manager: &Manager, terminals: &Arc<Terminals>, method: &str, params: &
 ///   build writes, for a project that uses none of the usual ones.
 /// - `perf.run { taskId, id, side }` builds or runs it in a terminal of the task: in the folder of the
 ///   task, or in the copy of the base, which is made first.
-/// - `perf.state { taskId, id, side }` says whether it still runs, how it ended and what it printed;
-///   for a benchmark that ended, `results` is how many numbers were read from it.
+/// - `perf.state { taskId, id, side }` says whether it still runs, how it ended and what it printed,
+///   when it was started (`startedAt`) and how long it ran (`tookMs`, from its start to its end, once
+///   it has ended); for a benchmark that ended, `results` is how many numbers were read from it.
+/// - `perf.output { taskId, id, side }` opens a shell of the task whose terminal begins with all
+///   that the last run there printed (kept in a file as it ran), and gives its `termId`.
 /// - `perf.stop { taskId, id, side }` stops it.
 ///
 /// They read and weigh many files, so they run off the event loop.
@@ -533,6 +615,49 @@ mod tests {
         );
         project.write("parse/bench_test.go", "package parse\n\nfunc BenchmarkParse(b *testing.B) {}\n");
         assert!(told(&find(&project.0, "")).contains(&("bench::go", "", "go test -run '^$' -bench . ./...")));
+    }
+
+    #[test]
+    fn what_a_run_printed_is_kept_in_a_file_named_by_its_side_and_its_id() {
+        let data = Path::new("/data");
+        let named = |id: &str| output_file(data, "t1", "base", id).file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(named("build"), "base-build.log");
+        assert_eq!(named("build:ui"), "base-build_3aui.log");
+        assert_eq!(named("bench:web/app:bench_x"), "base-bench_3aweb_2fapp_3abench_5fx.log");
+        assert_ne!(named("a_3ab"), named("a:b"), "no two ids share a file");
+        assert_eq!(output_file(data, "t1", "task", "build").parent().unwrap(), Path::new("/data/perf/t1/output"));
+    }
+
+    #[test]
+    fn a_run_is_shown_again_with_what_it_was_and_how_it_ended_around_all_it_printed() {
+        let file = Path::new("/data/perf/t1/output/task-build.log");
+        let last =
+            crate::terminals::LastRun { code: 2, command: "npm run build".into(), started_at: 1, took_ms: 6_420 };
+        let shown =
+            String::from_utf8(shown_again(b"\x1b[31merror\x1b[0m TS2339\r\nFound 1 error", "task", Some(&last), file))
+                .unwrap();
+        assert_eq!(
+            crate::terminals::strip_codes(&shown),
+            "$ npm run build\r\nWhat it printed on the task. It ended with code 2 after 6.4 s.\r\n\r\nerror TS2339\r\nFound 1 error\r\n\r\nThat is all it printed. It is kept whole in /data/perf/t1/output/task-build.log until it runs there again.\r\n\r\n"
+        );
+        assert!(shown.contains("\x1b[31merror"), "the colours it printed in are kept");
+
+        // Printed more than a terminal is given: the end, and where all of it is.
+        let long = vec![b'x'; MOST_SHOWN + 3000];
+        let shown = String::from_utf8(shown_again(&long, "base", None, file)).unwrap();
+        let plain = crate::terminals::strip_codes(&shown);
+        assert!(plain.starts_with(
+            "What it printed the last time it ran on the base (a copy of the project where this branch left it).\r\nIts first 3 KB are not shown here.\r\n\r\nxxx"
+        ));
+        assert_eq!(plain.matches('x').count(), MOST_SHOWN);
+    }
+
+    #[test]
+    fn how_long_a_run_took_is_said_in_the_unit_that_suits_it() {
+        assert_eq!(duration_words(820), "820 ms");
+        assert_eq!(duration_words(6_420), "6.4 s");
+        assert_eq!(duration_words(59_990), "60.0 s");
+        assert_eq!(duration_words(125_000), "2 min 5 s");
     }
 
     #[test]

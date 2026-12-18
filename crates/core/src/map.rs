@@ -164,6 +164,10 @@ pub struct Tested {
     pub new: bool,
     /// How the test reaches it: 1 when the file of tests imports it, 2 through a file it imports.
     pub steps: u8,
+    /// How many lines the task added to it and took out of it, as git counts them. `None` for a
+    /// new file, and when what the task changed is not known from git.
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
 }
 
 // ----- what the task changed -----
@@ -252,9 +256,42 @@ fn parse_patch(text: &str) -> Changed {
     changed
 }
 
+/// How many lines a patch adds to each file and takes out of it, by path.
+pub type Counts = BTreeMap<String, (u32, u32)>;
+
+/// Counts the lines `git diff -U0` printed as added and as taken out, file by file.
+fn count_patch(text: &str) -> Counts {
+    let mut counts = Counts::new();
+    let mut current: Option<String> = None;
+    let mut in_hunk = false;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            current = rest.split(" b/").last().map(str::to_string);
+            in_hunk = false;
+        } else if !in_hunk && let Some(path) = line.strip_prefix("+++ b/") {
+            current = Some(path.trim_end_matches('\t').to_string());
+        } else if line.starts_with("@@ ") {
+            in_hunk = true;
+        } else if in_hunk && let Some(path) = &current {
+            let count = counts.entry(path.clone()).or_default();
+            match line.as_bytes().first() {
+                Some(b'+') => count.0 += 1,
+                Some(b'-') => count.1 += 1,
+                _ => {}
+            }
+        }
+    }
+    counts
+}
+
 /// Everything a task's branch changed since it left its base: its commits and
 /// what is not committed, files git does not know yet included.
 pub fn changed_in_git(root: &Path, remembered_base: Option<&str>) -> Result<Changed> {
+    changed_and_counted(root, remembered_base).map(|(changed, _)| changed)
+}
+
+/// The same, with how many lines git says each file gained and lost.
+fn changed_and_counted(root: &Path, remembered_base: Option<&str>) -> Result<(Changed, Counts)> {
     let base = gitops::resolve_base(root, remembered_base);
     let start = base
         .as_deref()
@@ -271,7 +308,7 @@ pub fn changed_in_git(root: &Path, remembered_base: Option<&str>) -> Result<Chan
             changed.insert(path.to_string(), Lines::All);
         }
     }
-    Ok(changed)
+    Ok((changed, count_patch(&patch)))
 }
 
 impl Manager {
@@ -307,20 +344,35 @@ impl Manager {
 
     /// The folder of a task, and what it changed there.
     fn task_changes(&self, task_id: &str) -> Result<(PathBuf, Changed)> {
-        let task = self.store().task(task_id)?;
-        let root = PathBuf::from(&task.cwd);
-        let changed = match &task.branch {
-            // Before the first commit git has nothing to compare with: the marks say what changed.
-            Some(_) if gitops::head_commit(&root).is_some() => changed_in_git(&root, task.base_branch.as_deref())?,
-            _ => self.changed_by_marks(task_id)?,
-        };
-        Ok((root, changed))
+        self.task_changes_counted(task_id).map(|(root, changed, _)| (root, changed))
     }
 
-    /// The files a file of tests of a task covers that the task changed (see [`tested_by`]).
+    /// The same, with how many lines git says each file gained and lost. `None` without git to ask.
+    fn task_changes_counted(&self, task_id: &str) -> Result<(PathBuf, Changed, Option<Counts>)> {
+        let task = self.store().task(task_id)?;
+        let root = PathBuf::from(&task.cwd);
+        let (changed, counts) = match &task.branch {
+            // Before the first commit git has nothing to compare with: the marks say what changed.
+            Some(_) if gitops::head_commit(&root).is_some() => {
+                let (changed, counts) = changed_and_counted(&root, task.base_branch.as_deref())?;
+                (changed, Some(counts))
+            }
+            _ => (self.changed_by_marks(task_id)?, None),
+        };
+        Ok((root, changed, counts))
+    }
+
+    /// The files a file of tests of a task covers that the task changed (see [`tested_by`]), each
+    /// with how many lines the task added to it and took out, as git counts them.
     pub fn tested_of(&self, task_id: &str, test: &str) -> Result<Value> {
-        let (root, changed) = self.task_changes(task_id)?;
-        Ok(json!({ "files": tested_by(&root, &changed, test) }))
+        let (root, changed, counts) = self.task_changes_counted(task_id)?;
+        let mut files = tested_by(&root, &changed, test);
+        for file in files.iter_mut().filter(|file| !file.new) {
+            if let Some((added, removed)) = counts.as_ref().and_then(|counts| counts.get(&file.path)) {
+                (file.added, file.removed) = (Some(*added), Some(*removed));
+            }
+        }
+        Ok(json!({ "files": files }))
     }
 }
 
@@ -1395,6 +1447,8 @@ pub fn tested_by(root: &Path, changed: &Changed, test: &str) -> Vec<Tested> {
             new: matches!(lines, Lines::All),
             steps,
             path,
+            added: None,
+            removed: None,
         });
     }
     found
@@ -1478,6 +1532,8 @@ mod tests {
                 names: vec!["loginLimiter".into()],
                 new: true,
                 steps: 1,
+                added: None,
+                removed: None,
             }]
         );
 
@@ -1495,6 +1551,12 @@ mod tests {
         let patch = "diff --git a/src/a.ts b/src/a.ts\nindex 1..2 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -3 +3,2 @@ context\n-old\n+new\n+newer\n@@ -10,2 +10,0 @@\n-gone\n-gone too\ndiff --git a/new file.txt b/new file.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new file.txt\t\n@@ -0,0 +1,2 @@\n+a\n+b\ndiff --git a/gone.ts b/gone.ts\ndeleted file mode 100644\n--- a/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\ndiff --git a/logo.png b/logo.png\nindex 1..2 100644\nBinary files a/logo.png and b/logo.png differ\n";
         let changed = parse_patch(patch);
         assert_eq!(changed.get("src/a.ts"), Some(&Lines::Some(vec![(3, 4), (10, 10)])));
+        // How many lines each file gained and lost: a removed line that reads like a head is still a line.
+        let counts = count_patch(&patch.replace("-gone too", "--- gone too"));
+        assert_eq!(
+            (counts.get("src/a.ts"), counts.get("new file.txt"), counts.get("gone.ts")),
+            (Some(&(2, 3)), Some(&(2, 0)), Some(&(0, 1)))
+        );
         assert_eq!(changed.get("new file.txt"), Some(&Lines::All));
         assert_eq!(changed.get("logo.png"), Some(&Lines::All));
         assert!(!changed.contains_key("gone.ts"));

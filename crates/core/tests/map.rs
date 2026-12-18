@@ -176,6 +176,20 @@ async fn commits_of_the_branch_new_files_and_unknown_languages_all_count() {
     assert_eq!(layer(&python["deps"], -1), vec!["report.py"]);
     assert_eq!(layer(&python["calls"], -1), vec!["report()"]);
 
+    // A file of tests covers what it imports that the task changed: committed on the branch or not,
+    // each with the lines the task added and took out, as git counts them; a new one is new.
+    let test = "import { loginLimiter } from './middleware/rateLimit';\nimport { line } from './line';\n\ntest('x', () => {});\n";
+    std::fs::write(manager.cwd(&id).unwrap().join("src/limit.test.ts"), test).unwrap();
+    std::fs::write(manager.cwd(&id).unwrap().join("src/line.ts"), "export const line = 1;\n").unwrap();
+    let tested = dispatch(&state, "map.tested", &json!({ "taskId": id, "path": "src/limit.test.ts" })).await.unwrap();
+    let files: Vec<(&str, bool, Value, Value)> = tested["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["path"].as_str().unwrap(), f["new"].as_bool().unwrap(), f["added"].clone(), f["removed"].clone()))
+        .collect();
+    assert_eq!(files, [(DEMO, false, json!(1), json!(1)), ("src/line.ts", true, Value::Null, Value::Null)]);
+
     // A task that does not exist is refused in plain words.
     let refused = dispatch(&state, "map.get", &json!({ "taskId": "nope" })).await.unwrap_err().to_string();
     assert!(!refused.is_empty());
@@ -211,6 +225,16 @@ async fn in_a_folder_without_git_the_review_marks_say_what_changed() {
     let changed: Vec<bool> =
         map["tree"][0]["defs"].as_array().unwrap().iter().map(|d| d["changed"].as_bool().unwrap()).collect();
     assert_eq!(changed, vec![false, true, false]);
+
+    // A file of tests covers it, but how many lines changed is git's to count: without git it is not said.
+    std::fs::write(folder.join("src/limit.test.ts"), "import { loginLimiter } from './middleware/rateLimit';\n")
+        .unwrap();
+    let tested = dispatch(&state, "map.tested", &json!({ "taskId": id, "path": "src/limit.test.ts" })).await.unwrap();
+    assert_eq!(tested["files"][0]["path"], DEMO);
+    assert_eq!(
+        (tested["files"][0]["added"].clone(), tested["files"][0]["removed"].clone()),
+        (Value::Null, Value::Null)
+    );
 }
 
 #[tokio::test]

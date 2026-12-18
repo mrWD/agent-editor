@@ -39,10 +39,10 @@ const answer = {
       path: 'metrics.json',
       change: 'modified',
       rows: [
-        { name: 'eval.accuracy', base: 0.9, task: 0.93, verdict: 'better' },
-        { name: 'eval.loss', base: 0.3, task: 0.35, verdict: 'worse' },
-        { name: 'rows', base: 100, task: 120, verdict: 'changed' },
-        { name: 'val.f1', base: null, task: 0.6, verdict: null },
+        { name: 'eval.accuracy', base: 0.9, task: 0.93, verdict: 'better', line: 3 },
+        { name: 'eval.loss', base: 0.3, task: 0.35, verdict: 'worse', line: 4 },
+        { name: 'rows', base: 100, task: 120, verdict: 'changed', line: null },
+        { name: 'val.f1', base: null, task: 0.6, verdict: null, line: 'seven' },
         { base: 1 },
       ],
       same: 1,
@@ -90,6 +90,8 @@ describe('the numbers and the tables of a task', () => {
       ['results/baseline.yaml', 0, 2],
     ]);
     expect(state.tables[0]!.head[1]).toEqual(['2', 'dog', '0.6', '']);
+    // The line of a number's key, where the core could tell it; none where it could not.
+    expect(state.metrics[0]!.rows.map((row) => row.line)).toEqual([3, 4, null, null]);
     expect(state.tables[0]!.columns[3]).toEqual({
       name: 'model',
       base: null,
@@ -188,8 +190,8 @@ describe('the numbers and the tables of a task', () => {
       text: [
         'The numbers in metrics.json (changed by this task), where this branch left its base and now. Read from the file; nothing was run.',
         '',
-        '- eval.accuracy: 0.9 before, 0.93 now (+0.03 (+3.3%), better)',
-        '- eval.loss: 0.3 before, 0.35 now (+0.05 (+17%), worse)',
+        '- eval.accuracy (line 3): 0.9 before, 0.93 now (+0.03 (+3.3%), better)',
+        '- eval.loss (line 4): 0.3 before, 0.35 now (+0.05 (+17%), worse)',
         '- rows: 100 before, 120 now (+20 (+20%))',
         '- val.f1: 0.6 now',
         '- 1 more number is the same.',
@@ -236,6 +238,7 @@ describe('the cards of Metrics, and what is wrong in one sentence', () => {
     base: 0.012,
     task: 0.031,
     verdict: 'worse',
+    line: 4,
     ...change,
   });
 

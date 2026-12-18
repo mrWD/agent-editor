@@ -1,15 +1,24 @@
 //! The pipeline of a task's branch: what runs for it on GitLab or GitHub, job
 //! by job, and the few things a person does to it without leaving the editor:
-//! run a failed job again, start a manual one, run or cancel the whole thing,
-//! start a new one.
+//! run a failed job again, start a manual one, start every job that waits for
+//! a person at once, run or cancel the whole thing, start a new one.
 //!
 //! GitLab has one pipeline for a commit, made of jobs in stages. GitHub has
 //! one run for each workflow, made of jobs. Both are shown the same way here:
 //! a pipeline of runs, each with its jobs. GitLab's pipeline is one run; its
 //! jobs say which stage they are in.
 //!
+//! A job that waits for a person is a manual one on GitLab (`when: manual`),
+//! which anyone who may run the pipeline starts. GitHub has no such job; what
+//! comes nearest is a job that deploys to an environment whose reviewers must
+//! let it go first. Such a job waits, and only those reviewers may approve
+//! it: GitHub says, environment by environment, whether the signed-in user is
+//! one of them. An environment that only waits for its timer needs nobody,
+//! and its jobs are "pending" here.
+//!
 //! Everything goes through the hosts' own programs, as the rest does: `glab
-//! api` for GitLab's REST API, `gh run` for GitHub. No token is kept here.
+//! api` for GitLab's REST API, `gh run` and `gh api` for GitHub. No token is
+//! kept here.
 
 use crate::hosts::{HostKind, Hosts, Remote};
 use crate::tasks::Manager;
@@ -50,6 +59,38 @@ pub struct Run {
     pub state: State,
     pub url: String,
     pub jobs: Vec<Job>,
+    /// On GitHub: the environments whose reviewers must let the run's waiting jobs go. Empty on GitLab.
+    pub reviews: Vec<Review>,
+}
+
+/// An environment a GitHub run waits on, because people must approve what deploys there first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    /// GitHub's number for the environment: what an approval names.
+    pub id: String,
+    pub environment: String,
+    /// The signed-in user is one of those who may approve it.
+    pub can_approve: bool,
+    /// Who may: people by their login, teams by their name.
+    pub reviewers: Vec<String>,
+}
+
+/// What came of starting every job that waits for a person.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Started {
+    /// What was started: the jobs on GitLab, the environments that were approved on GitHub.
+    pub started: Vec<String>,
+    /// What the host would not start, each with what it said.
+    pub refused: Vec<Refusal>,
+}
+
+/// One thing a host refused, and its words for why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Refusal {
+    pub name: String,
+    pub said: String,
 }
 
 /// Everything that runs for the newest commit of a branch.
@@ -84,6 +125,8 @@ fn github_state(status: &str, conclusion: &str) -> State {
         ("completed", "skipped" | "neutral") => "skipped",
         ("completed", _) => "failed",
         ("in_progress", _) => "running",
+        // Held by an environment's rules: its reviewers, or its timer (see `Hosts::pipeline`).
+        ("waiting", _) => "manual",
         _ => "pending",
     }
 }
@@ -148,6 +191,7 @@ pub fn parse_gitlab_pipeline(pipeline: &str, jobs: &str) -> Result<Pipeline> {
             state,
             url: text(&item, "web_url"),
             jobs: jobs.into_iter().map(|(_, job)| job).collect(),
+            reviews: Vec::new(),
         }],
     })
 }
@@ -170,6 +214,7 @@ pub fn parse_github_runs(json: &str) -> Result<(String, Vec<Run>)> {
             state: github_state(&text(run, "status"), &text(run, "conclusion")),
             url: text(run, "url"),
             jobs: vec![],
+            reviews: Vec::new(),
         });
     }
     Ok((short(&newest), runs))
@@ -192,6 +237,47 @@ pub fn parse_github_jobs(json: &str) -> Result<Vec<Job>> {
             allowed_to_fail: false,
         })
         .collect())
+}
+
+/// The environments a GitHub run waits on, as `gh api …/actions/runs/<id>/pending_deployments`
+/// answers. One that only waits for its timer has no reviewers, and nobody approves it.
+pub fn parse_pending_deployments(json: &str) -> Result<Vec<Review>> {
+    let list: Vec<Value> =
+        serde_json::from_str(json).context("GitHub's answer about the waiting deployments could not be read")?;
+    Ok(list
+        .iter()
+        .map(|pending| Review {
+            id: pending.pointer("/environment/id").and_then(Value::as_u64).map(|n| n.to_string()).unwrap_or_default(),
+            environment: pending.pointer("/environment/name").and_then(Value::as_str).unwrap_or_default().to_string(),
+            can_approve: pending.get("current_user_can_approve").and_then(Value::as_bool).unwrap_or(false),
+            reviewers: pending
+                .get("reviewers")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|one| {
+                    let who = one.get("reviewer")?;
+                    let name = if text(one, "type") == "Team" { text(who, "name") } else { text(who, "login") };
+                    (!name.is_empty()).then_some(name)
+                })
+                .collect(),
+        })
+        .filter(|review| !review.id.is_empty() && !review.reviewers.is_empty())
+        .collect())
+}
+
+/// Tells apart the jobs of a GitHub run that wait for a person from those that wait for time. The
+/// run's environments that people must approve are `reviews`; without one, nothing waits for a person.
+fn held_by(run: &mut Run, reviews: Vec<Review>) {
+    if reviews.is_empty() {
+        for job in run.jobs.iter_mut().filter(|job| job.state == "manual") {
+            job.state = "pending";
+        }
+        if run.state == "manual" {
+            run.state = "pending";
+        }
+    }
+    run.reviews = reviews;
 }
 
 /// A piece of an address, with everything that would mean something else made plain: a
@@ -286,11 +372,77 @@ impl Hosts {
                         &["run", "view", &run.id, "-R", &remote.slug, "--json", "jobs"],
                     )?;
                     run.jobs = parse_github_jobs(&jobs)?;
+                    if run.state == "manual" || run.jobs.iter().any(|job| job.state == "manual") {
+                        // Whether a person is waited for, and who. When GitHub does not say, nobody
+                        // can be named as the one it waits for: the jobs are only waiting.
+                        let reviews = self.pending_deployments(remote, &run.id).unwrap_or_default();
+                        held_by(&mut run, reviews);
+                    }
                     runs.push(run);
                 }
                 Ok(Some(Pipeline { state: worst(runs.iter().map(|run| run.state)), commit, runs }))
             }
         }
+    }
+
+    /// The environments a GitHub run waits on for people to approve.
+    fn pending_deployments(&self, remote: &Remote, run: &str) -> Result<Vec<Review>> {
+        let path = format!("repos/{}/actions/runs/{}/pending_deployments", remote.slug, id_of(run)?);
+        parse_pending_deployments(&self.run_at(HostKind::GitHub, Some(&remote.host), &["api", &path])?)
+    }
+
+    /// Starts every job of the branch's pipeline that waits for a person, as the host has them now.
+    /// On GitLab each manual job is started; on GitHub each environment the user may approve is
+    /// approved, which lets the jobs that wait for it go. What the host refuses is said with its
+    /// words, and the rest is still started. Nothing to start is a refusal of its own.
+    pub fn start_waiting(&self, remote: &Remote, branch: &str, request: Option<u64>) -> Result<Started> {
+        let pipeline = self.pipeline(remote, branch, request)?.ok_or_else(|| anyhow!("Nothing ran for this branch"))?;
+        let mut done = Started::default();
+        let mut tried = false;
+        for run in &pipeline.runs {
+            match remote.kind {
+                HostKind::GitLab => {
+                    for job in run.jobs.iter().filter(|job| job.state == "manual") {
+                        tried = true;
+                        match self.gitlab(remote, "POST", &format!("jobs/{}/play", id_of(&job.id)?)) {
+                            Ok(_) => done.started.push(job.name.clone()),
+                            Err(error) => {
+                                done.refused.push(Refusal { name: job.name.clone(), said: error.to_string() })
+                            }
+                        }
+                    }
+                }
+                HostKind::GitHub => {
+                    let mine: Vec<&Review> = run.reviews.iter().filter(|review| review.can_approve).collect();
+                    if mine.is_empty() {
+                        continue;
+                    }
+                    tried = true;
+                    let path = format!("repos/{}/actions/runs/{}/pending_deployments", remote.slug, id_of(&run.id)?);
+                    let mut args = vec!["api".to_string(), "--method".into(), "POST".into(), path];
+                    for review in &mine {
+                        args.extend(["-F".into(), format!("environment_ids[]={}", id_of(&review.id)?)]);
+                    }
+                    args.extend(["-f".into(), "state=approved".into(), "-f".into(), "comment=".into()]);
+                    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                    let names = mine.iter().map(|review| review.environment.clone());
+                    match self.run_at(HostKind::GitHub, Some(&remote.host), &args) {
+                        Ok(_) => done.started.extend(names),
+                        Err(error) => {
+                            let said = error.to_string();
+                            done.refused.extend(names.map(|name| Refusal { name, said: said.clone() }));
+                        }
+                    }
+                }
+            }
+        }
+        if !tried {
+            bail!(match remote.kind {
+                HostKind::GitLab => "No job waits to be started any more",
+                HostKind::GitHub => "Nothing waits for your approval any more",
+            });
+        }
+        Ok(done)
     }
 
     /// Does one thing to a job, a run, or the branch. `what` is one of "retryJob", "playJob",
@@ -374,6 +526,39 @@ impl Manager {
         self.emit(task_id, json!({ "type": "tracker", "text": said }));
         Ok(())
     }
+
+    /// Starts every job of the pipeline of a task's branch that waits for a person, says in the
+    /// conversation what came of it, and answers that with how the pipeline looks right after.
+    pub fn pipeline_start_waiting(&self, task_id: &str) -> Result<Value> {
+        let (_, _, branch, remote) = self.request_place(task_id)?;
+        let done = self
+            .hosts
+            .start_waiting(&remote, &branch, self.request_number(task_id))
+            .map_err(|error| crate::hosts::said_plainly(&remote, error))?;
+        self.emit(task_id, json!({ "type": "tracker", "text": started_words(&done, remote.kind) }));
+        // The request's checks moved: whatever shows them reads them again.
+        self.broadcast("mr.changed", json!({ "taskId": task_id }));
+        let mut info = self.pipeline_of(task_id)?;
+        info["started"] = json!(done);
+        Ok(info)
+    }
+}
+
+/// What starting the waiting jobs came to, in a sentence for the conversation.
+fn started_words(done: &Started, kind: HostKind) -> String {
+    let host = kind.name();
+    let mut said = Vec::new();
+    if !done.started.is_empty() {
+        let list = done.started.iter().map(|name| format!("“{name}”")).collect::<Vec<_>>().join(", ");
+        said.push(match kind {
+            HostKind::GitLab => format!("Started on {host}: {list}."),
+            HostKind::GitHub => format!("Approved {list} on {host}: the jobs that waited for it go on."),
+        });
+    }
+    for refusal in &done.refused {
+        said.push(format!("{host} refused “{}”: {}", refusal.name, refusal.said.trim_end_matches('.')));
+    }
+    said.join(" ")
 }
 
 /// The commands of the interface that are about pipelines.
@@ -384,6 +569,7 @@ pub async fn command(manager: &Arc<Manager>, method: &str, params: &Value) -> Re
     let manager = manager.clone();
     match method {
         "ci.get" => tokio::task::spawn_blocking(move || manager.pipeline_of(&task_id)).await?,
+        "ci.startWaiting" => tokio::task::spawn_blocking(move || manager.pipeline_start_waiting(&task_id)).await?,
         "ci.act" => {
             let (what, id) = (text("what")?.to_string(), text("id").unwrap_or_default().to_string());
             let name = text("name").unwrap_or_default().to_string();
@@ -445,6 +631,8 @@ mod tests {
             (("completed", "skipped"), "skipped"),
             (("in_progress", ""), "running"),
             (("queued", ""), "pending"),
+            // Held by an environment until its reviewers or its timer let it go.
+            (("waiting", ""), "manual"),
             // `gh` prints them in capitals in some of its answers.
             (("COMPLETED", "SUCCESS"), "passed"),
         ] {
@@ -479,6 +667,66 @@ mod tests {
         .unwrap();
         let read: Vec<(&str, &str, State)> = jobs.iter().map(|j| (j.id.as_str(), j.name.as_str(), j.state)).collect();
         assert_eq!(read, [("77", "test (ubuntu)", "failed"), ("78", "lint", "running")]);
+    }
+
+    #[test]
+    fn a_github_run_waits_for_a_person_only_when_an_environment_has_reviewers() {
+        let pending = r#"[
+            {"environment":{"id":161,"name":"production"},"wait_timer":0,"current_user_can_approve":true,
+             "reviewers":[{"type":"User","reviewer":{"login":"jonas"}},{"type":"Team","reviewer":{"name":"Platform","slug":"platform"}}]},
+            {"environment":{"id":162,"name":"staging"},"wait_timer":30,"current_user_can_approve":false,"reviewers":[]}
+        ]"#;
+        let reviews = parse_pending_deployments(pending).unwrap();
+        // The one that only waits for its timer needs nobody, and nobody approves it.
+        assert_eq!(
+            reviews,
+            [Review {
+                id: "161".into(),
+                environment: "production".into(),
+                can_approve: true,
+                reviewers: vec!["jonas".into(), "Platform".into()],
+            }]
+        );
+
+        let jobs = parse_github_jobs(
+            r#"{"jobs":[{"databaseId":80,"name":"build","status":"completed","conclusion":"success","url":"j80"},
+                        {"databaseId":81,"name":"deploy","status":"waiting","conclusion":"","url":"j81"}]}"#,
+        )
+        .unwrap();
+        let run = |jobs: Vec<Job>| Run {
+            id: "31".into(),
+            name: "Deploy".into(),
+            state: "manual",
+            url: "r31".into(),
+            jobs,
+            reviews: vec![],
+        };
+        let mut held = run(jobs.clone());
+        held_by(&mut held, reviews);
+        assert_eq!((held.state, held.jobs[1].state, held.reviews.len()), ("manual", "manual", 1));
+        // A timer is waited for by itself: the job is only pending.
+        let mut timed = run(jobs);
+        let only_a_timer = r#"[{"environment":{"id":162,"name":"staging"},"wait_timer":30,"reviewers":[]}]"#;
+        held_by(&mut timed, parse_pending_deployments(only_a_timer).unwrap());
+        assert_eq!((timed.state, timed.jobs[1].state, timed.reviews.len()), ("pending", "pending", 0));
+        assert_eq!(timed.jobs[0].state, "passed");
+    }
+
+    #[test]
+    fn what_came_of_starting_the_waiting_jobs_is_said_in_a_sentence() {
+        let done = Started {
+            started: vec!["deploy-staging".into(), "smoke".into()],
+            refused: vec![Refusal { name: "deploy-prod".into(), said: "403 Forbidden.".into() }],
+        };
+        assert_eq!(
+            started_words(&done, HostKind::GitLab),
+            "Started on GitLab: “deploy-staging”, “smoke”. GitLab refused “deploy-prod”: 403 Forbidden"
+        );
+        let approved = Started { started: vec!["production".into()], refused: vec![] };
+        assert_eq!(
+            started_words(&approved, HostKind::GitHub),
+            "Approved “production” on GitHub: the jobs that waited for it go on."
+        );
     }
 
     #[test]

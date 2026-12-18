@@ -6,10 +6,14 @@ import {
   benchRatio,
   buildName,
   bytesWords,
+  durationWords,
   listed,
   perfTrouble,
   placesIn,
   readPerf,
+  readPerfRun,
+  runFailed,
+  runTimes,
   slowerFirst,
   sizeChange,
   sizeForAgent,
@@ -263,5 +267,46 @@ describe('what Perf says when something is wrong', () => {
       { text: 'Serving at http://localhost:5173 at 12:30:45' },
     ]);
     expect(placesIn('/usr/lib/node.js:12')).toEqual([{ text: '/usr/lib/node.js:12' }]);
+  });
+
+  it('reads how long a run took as the core measured it, and says it in the unit that suits it', () => {
+    const ended = readPerfRun({
+      running: false,
+      termId: null,
+      exit: 2,
+      output: 'error',
+      startedAt: 1_734_500_000_000,
+      tookMs: 6420,
+    });
+    expect(ended).toEqual({
+      running: false,
+      termId: null,
+      exit: 2,
+      output: 'error',
+      startedAt: 1_734_500_000_000,
+      tookMs: 6420,
+    });
+    expect(runFailed(ended)).toBe(true);
+    // A core that says nothing of the time is taken at its word: no time is made up.
+    expect(readPerfRun({ running: true, termId: 4, exit: null, output: null })).toEqual({
+      running: true,
+      termId: 4,
+      exit: null,
+      output: null,
+      startedAt: null,
+      tookMs: null,
+    });
+    expect(readPerfRun({ startedAt: 'soon', tookMs: -1 })).toMatchObject({ startedAt: null, tookMs: null });
+    expect(runFailed({ ...ended, stopped: true })).toBe(false);
+    expect(runFailed({ ...ended, exit: 0 })).toBe(false);
+    expect(runFailed(null)).toBe(false);
+    expect([durationWords(820), durationWords(6420), durationWords(125_000)]).toEqual(['820 ms', '6.4 s', '2 min 5 s']);
+    const clock = () => '14:03';
+    expect(runTimes(ended, clock)).toBe('ran 6.4 s · started 14:03');
+    expect(runTimes(ended, clock, false)).toBe('ran 6.4 s');
+    expect(runTimes({ ...ended, running: true, tookMs: null }, clock)).toBe('started 14:03');
+    expect(runTimes({ ...ended, stopped: true }, clock)).toBe('started 14:03');
+    expect(runTimes({ ...ended, startedAt: null, tookMs: null }, clock)).toBe('');
+    expect(runTimes(null, clock)).toBe('');
   });
 });

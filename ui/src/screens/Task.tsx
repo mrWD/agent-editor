@@ -110,6 +110,7 @@ import {
   setBottomHeight,
   setBottomOpen,
   setWork,
+  terminalRequest,
   workOf,
 } from '../core/work';
 import { watchGit, type GitWatch } from '../core/gitstate';
@@ -1432,6 +1433,25 @@ function BottomPanel(props: {
     setTab('terminal');
     setBottomOpen(true);
   };
+  // A shell another view started for the task (what a run printed, opened again) comes in front here.
+  createEffect(
+    on(
+      terminalRequest,
+      (request) => {
+        if (!request || request.taskId !== taskId) return;
+        shells.bring(request.termId).then(
+          (there) => {
+            if (!there) return;
+            setTab('terminal');
+            setBottomOpen(true);
+          },
+          // The core could not be asked: the shell is there all the same, and the next look brings it.
+          () => {},
+        );
+      },
+      { defer: true },
+    ),
+  );
   /** With one shell and another tab in front, the shell's tab has no ×: the row reads "Terminal, Run, Tests, Problems". */
   const closable = (key: number) => shellOn(key) || shells.tabs.length > 1;
   /** What a right click on a terminal or on its tab offers besides the clipboard. */

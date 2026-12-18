@@ -99,6 +99,50 @@ describe('applying core events to a task', () => {
     expect(t.feed[0]).toMatchObject({ kind: 'tool', path: 'src/a.ts', diff: { oldText: 'a\n', newText: 'b\n' } });
   });
 
+  it('keeps what the core says it knows of a step once it is done: its lines and how a command ended', () => {
+    const t = task();
+    seq = 0;
+    const call = (id: string, kind: string) =>
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: id,
+        title: id,
+        kind,
+        status: 'in_progress',
+        locations: [{ path: '/tmp/src/a.ts' }],
+      });
+    applyEvent(t, call('edit-1', 'edit'));
+    applyEvent(t, call('run-1', 'execute'));
+    // While a step runs, nothing is known of what it came to.
+    expect(t.feed).toMatchObject([
+      { lines: [], ended: null },
+      { lines: [], ended: null },
+    ]);
+    applyEvent(t, {
+      ...update({ sessionUpdate: 'tool_call_update', toolCallId: 'edit-1', status: 'completed' }),
+      step: { lines: [{ path: '/tmp/src/a.ts', added: 9, removed: 1 }] },
+    });
+    applyEvent(t, {
+      ...update({ sessionUpdate: 'tool_call_update', toolCallId: 'run-1', status: 'failed' }),
+      step: { ended: { passed: false, code: 1 } },
+    });
+    expect(t.feed).toMatchObject([
+      { status: 'completed', lines: [{ path: 'src/a.ts', added: 9, removed: 1 }], ended: null },
+      { status: 'failed', lines: [], ended: { passed: false, code: 1 } },
+    ]);
+    // A later update that says nothing of it leaves it as it was; one that is not understood is left out.
+    applyEvent(t, update({ sessionUpdate: 'tool_call_update', toolCallId: 'edit-1', title: 'Edit a.ts' }));
+    applyEvent(t, {
+      ...update({ sessionUpdate: 'tool_call_update', toolCallId: 'run-1' }),
+      step: { ended: { passed: 'yes' }, lines: [{ path: 3 }] },
+    });
+    applyEvent(t, {
+      ...update({ sessionUpdate: 'tool_call_update', toolCallId: 'edit-1' }),
+      step: { lines: [{ path: '/tmp/src/a.ts', added: '9' }] },
+    });
+    expect(t.feed).toMatchObject([{ lines: [{ added: 9 }] }, { lines: [], ended: { passed: false, code: 1 } }]);
+  });
+
   it('shows one plan per turn: a newer plan replaces it, the next turn gets its own', () => {
     const t = task();
     seq = 0;

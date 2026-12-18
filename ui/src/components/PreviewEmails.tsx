@@ -15,6 +15,7 @@ import {
   frameHeightFor,
   framesScale,
   givenWords,
+  noteOnShow,
   readEmail,
   readEmailList,
   weightWords,
@@ -70,6 +71,8 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
   );
   const [problem, setProblem] = createSignal<string | null>(null);
   const [asked, setAsked] = createSignal<string | null>(null);
+  /** The note whose places in the template are on show, by its kind. */
+  const [pickedNote, setPickedNote] = createSignal<string | null>(null);
   /** How high the page in each frame turned out to be, by its width. */
   const [heights, setHeights] = createSignal<Record<number, number>>({});
   let gone = false;
@@ -144,6 +147,7 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
       (path, before) => {
         if (path === before) return;
         setAsked(null);
+        setPickedNote(null);
         setHeights({});
         if (email()?.path !== path) setEmail(null);
         void read();
@@ -194,10 +198,10 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
   const askKeys = () => email()?.filled?.asks.map((ask) => ask.key) ?? [];
   const askOf = (key: string) => email()?.filled?.asks.find((ask) => ask.key === key);
 
-  /** Opens the file the email is made from, in the code. */
-  const openTemplate = (path: string) => {
+  /** Opens the file the email is made from, in the code: at a line of it, or at its top. */
+  const openTemplate = (path: string, line = 1) => {
     go(taskHref(taskId, 'code'));
-    setTimeout(() => openInEditor(taskId, path, 1), 0);
+    setTimeout(() => openInEditor(taskId, path, line), 0);
   };
   /** The conversation, with the template and what is said of it going along with the next message. */
   const ask = (one: Email) => {
@@ -519,15 +523,64 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
                                 </p>
                               }
                             >
-                              <ol class="emails-note-list">
+                              <ol class="emails-note-list" aria-label="The notes">
                                 <For each={one().notes}>
                                   {(note) => (
-                                    <li classList={{ danger: note.danger }}>
-                                      <Marked text={note.text} />
+                                    <li
+                                      classList={{
+                                        danger: note.danger,
+                                        picked: noteOnShow(one(), pickedNote())?.kind === note.kind,
+                                      }}
+                                    >
+                                      <Show when={note.spots.length > 0} fallback={<Marked text={note.text} />}>
+                                        {/* A note about elements of the message shows where the template has them. */}
+                                        <button
+                                          type="button"
+                                          class="emails-note-pick"
+                                          aria-pressed={noteOnShow(one(), pickedNote())?.kind === note.kind}
+                                          title="Show where it is in the template"
+                                          onClick={() => setPickedNote(note.kind)}
+                                        >
+                                          <Marked text={note.text} />
+                                        </button>
+                                      </Show>
                                     </li>
                                   )}
                                 </For>
                               </ol>
+                              <Show when={noteOnShow(one(), pickedNote())}>
+                                {(note) => (
+                                  <ul
+                                    class="emails-spots"
+                                    aria-label={`Where it is in the template: note ${one().notes.indexOf(note()) + 1}`}
+                                  >
+                                    <For each={note().spots}>
+                                      {(spot) => (
+                                        <li classList={{ danger: note().danger }}>
+                                          <span class="emails-spot-n" aria-hidden="true">
+                                            {one().notes.indexOf(note()) + 1}
+                                          </span>
+                                          <span class="emails-spot-said">
+                                            {spot.line === null
+                                              ? 'In the message (its line in the template cannot be told):'
+                                              : `In the template at line ${spot.line}:`}
+                                          </span>
+                                          <code class="mono emails-spot-code" title={spot.text}>
+                                            {spot.text}
+                                          </code>
+                                          <button
+                                            type="button"
+                                            class="btn tiny"
+                                            onClick={() => openTemplate(one().path, spot.line ?? 1)}
+                                          >
+                                            {spot.line === null ? 'Open the template' : `Open at line ${spot.line}`}
+                                          </button>
+                                        </li>
+                                      )}
+                                    </For>
+                                  </ul>
+                                )}
+                              </Show>
                               <Show when={emailDangers(one()) > 0}>
                                 <p class="fine">
                                   {emailDangers(one())} of these {emailDangers(one()) === 1 ? 'breaks' : 'break'} the

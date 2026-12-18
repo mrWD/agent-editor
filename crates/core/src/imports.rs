@@ -317,6 +317,7 @@ fn read(path: &Path) -> Result<Conversation> {
     let session = path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let mut events: Vec<(u64, Value)> = Vec::new();
     let mut tools: HashMap<String, String> = HashMap::new();
+    let mut steps = crate::steps::Steps::default();
     let (mut cwd, mut title, mut at, mut started, mut turn_open) = (None::<String>, String::new(), 0, None, false);
     let end_turn = |events: &mut Vec<(u64, Value)>, open: &mut bool, at: u64| {
         if *open {
@@ -343,22 +344,36 @@ fn read(path: &Path) -> Result<Conversation> {
                     turn_open = true;
                 }
                 // The answers of the tools the model asked for come back as lines of the user.
-                for part in content.and_then(Value::as_array).into_iter().flatten() {
-                    if part.get("type").and_then(Value::as_str) != Some("tool_result") {
-                        continue;
-                    }
+                let results: Vec<&Value> = content
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| part.get("type").and_then(Value::as_str) == Some("tool_result"))
+                    .collect();
+                for part in &results {
                     let call_id = part.get("tool_use_id").and_then(Value::as_str).unwrap_or_default();
                     let failed = part.get("is_error").and_then(Value::as_bool) == Some(true);
-                    events.push((
-                        at,
-                        json!({ "type": "update", "update": {
-                            "sessionUpdate": "tool_call_update",
-                            "toolCallId": call_id,
-                            "status": if failed { "failed" } else { "completed" },
-                            "_meta": { "claudeCode": { "toolName": tools.get(call_id).cloned().unwrap_or_else(|| "tool".into()) } },
-                            "content": [{ "type": "content", "content": { "type": "text", "text": result_text(part.get("content")) } }]
-                        } }),
-                    ));
+                    let text = result_text(part.get("content"));
+                    let update = json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": call_id,
+                        "status": if failed { "failed" } else { "completed" },
+                        "_meta": { "claudeCode": { "toolName": tools.get(call_id).cloned().unwrap_or_else(|| "tool".into()) } },
+                        "content": [{ "type": "content", "content": { "type": "text", "text": text } }]
+                    });
+                    // What the step came to, read as from a running Claude (see `steps`): from the
+                    // tool's own account on the line, when the line answers one call. The account is
+                    // not kept, as it can hold a whole file.
+                    let mut told = update.clone();
+                    told["rawOutput"] = json!(text);
+                    if let (Some(account), 1) = (row.get("toolUseResult"), results.len()) {
+                        told["_meta"]["claudeCode"]["toolResponse"] = account.clone();
+                    }
+                    let mut event = json!({ "type": "update", "update": update });
+                    if let Some(step) = steps.note(&told) {
+                        event["step"] = step;
+                    }
+                    events.push((at, event));
                 }
             }
             Some("assistant") => {
@@ -381,7 +396,9 @@ fn read(path: &Path) -> Result<Conversation> {
                                 let name = part.get("name").and_then(Value::as_str).unwrap_or("tool");
                                 tools.insert(id.to_string(), name.to_string());
                             }
-                            events.push((at, json!({ "type": "update", "update": call(part) })));
+                            let update = call(part);
+                            steps.note(&update);
+                            events.push((at, json!({ "type": "update", "update": update })));
                         }
                         _ => {}
                     }
@@ -598,6 +615,74 @@ mod tests {
         assert_eq!(edit["locations"], json!([{ "path": "/shop/src/limit.ts" }]));
         let other = call(&json!({ "id": "t3", "name": "mcp__linear__get_issue" }));
         assert_eq!((other["title"].as_str(), other["kind"].as_str()), (Some("mcp__linear__get_issue"), Some("other")));
+    }
+
+    #[test]
+    fn a_conversation_brought_in_says_what_its_steps_came_to_from_the_accounts_of_claude_code() {
+        let row = |kind: &str, content: Value, account: Option<Value>| {
+            let mut row = json!({ "type": kind, "cwd": "/shop", "timestamp": "2026-11-10T09:00:00.000Z",
+                "message": { "role": kind, "content": content } });
+            if let Some(account) = account {
+                row["toolUseResult"] = account;
+            }
+            row.to_string()
+        };
+        let used = |id: &str, name: &str, input: Value| {
+            row("assistant", json!([{ "type": "tool_use", "id": id, "name": name, "input": input }]), None)
+        };
+        let answered = |id: &str, failed: bool, text: &str, account: Value| {
+            row(
+                "user",
+                json!([{ "type": "tool_result", "tool_use_id": id, "is_error": failed, "content": text }]),
+                Some(account),
+            )
+        };
+        let lines = [
+            row("user", json!("Take the limit from config"), None),
+            used(
+                "e1",
+                "Edit",
+                json!({ "file_path": "/shop/src/limit.ts", "old_string": "5", "new_string": "limits.login" }),
+            ),
+            answered(
+                "e1",
+                false,
+                "The file /shop/src/limit.ts has been updated.",
+                json!({ "filePath": "/shop/src/limit.ts", "originalFile": "a\nlimit: 5\nb\n", "replaceAll": false,
+                    "structuredPatch": [{ "lines": [" a", "-limit: 5", "+limit: limits.login", "+// from config", " b"] }] }),
+            ),
+            used("b1", "Bash", json!({ "command": "npm test" })),
+            answered(
+                "b1",
+                false,
+                "12 passed",
+                json!({ "stdout": "12 passed", "stderr": "", "interrupted": false, "isImage": false }),
+            ),
+            used("b2", "Bash", json!({ "command": "npm run lint" })),
+            answered("b2", true, "Exit code 2\n3 problems", json!("Error: Exit code 2\n3 problems")),
+        ];
+        let file = std::env::temp_dir().join(format!("ae-import-steps-{}.jsonl", std::process::id()));
+        std::fs::write(&file, lines.join("\n")).unwrap();
+        let conversation = read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+
+        let told: Vec<&Value> = conversation.events.iter().filter_map(|(_, event)| event.get("step")).collect();
+        assert_eq!(
+            told,
+            vec![
+                &json!({ "lines": [{ "path": "/shop/src/limit.ts", "added": 2, "removed": 1 }] }),
+                &json!({ "ended": { "passed": true, "code": 0 } }),
+                &json!({ "ended": { "passed": false, "code": 2 } })
+            ]
+        );
+        // The account itself, which can hold a whole file, is not kept.
+        assert!(
+            conversation
+                .events
+                .iter()
+                .all(|(_, event)| event.pointer("/update/_meta/claudeCode/toolResponse").is_none())
+        );
+        assert!(conversation.events.iter().all(|(_, event)| event.pointer("/update/rawOutput").is_none()));
     }
 
     #[test]

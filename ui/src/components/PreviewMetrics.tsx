@@ -284,11 +284,37 @@ export function MetricsView(props: { taskId: string }): JSX.Element {
             </span>
           </span>
         </div>
-        <Show when={wayWords(row())}>{(words) => <p class="fine metrics-way">{words()}</p>}</Show>
+        <Show when={wayWords(row()) || (row().line !== null && row().verdict !== 'worse')}>
+          <p class="fine metrics-way">
+            <span class="grow">{wayWords(row())}</span>
+            {/* Where its key is written in the file, one press away. The worse one says it on its button. */}
+            <Show when={row().verdict !== 'worse' && row().line}>
+              {(line) => (
+                <button
+                  type="button"
+                  class="link-button mono"
+                  title={`Open ${card.file.path} at line ${line()}`}
+                  onClick={() => openFile(card.file.path, line())}
+                >
+                  line {line()}
+                </button>
+              )}
+            </Show>
+          </p>
+        </Show>
         <Show when={row().verdict === 'worse'}>
           <div class="metrics-card-out">
-            <button type="button" class="btn tiny" onClick={() => openFile(card.file.path)}>
-              Open the file
+            <button
+              type="button"
+              class="btn tiny"
+              title={
+                row().line === null
+                  ? `The line of ${row().name} in ${card.file.path} could not be told for sure: it opens at its top`
+                  : undefined
+              }
+              onClick={() => openFile(card.file.path, row().line ?? 1)}
+            >
+              {row().line === null ? 'Open the file' : `Open at line ${row().line}`}
             </button>
             <button type="button" class="btn tiny" onClick={() => lookAt(card.file.path, metricsForAgent(card.file))}>
               Ask agent to look

@@ -1605,6 +1605,14 @@ button.what.cut:hover {
 .activity .status.failed {
   color: var(--red);
 }
+/* What a step came to once it was done: the lines a change made, how a command ended. */
+.activity .status.passed {
+  color: var(--green);
+}
+.activity .step-lines {
+  flex: none;
+  font-family: var(--mono);
+}
 .plan {
   display: flex;
   flex-direction: column;
@@ -2226,7 +2234,8 @@ button.what.cut:hover {
 .talk .activity .what.cut[aria-expanded='true'] {
   white-space: pre-wrap;
 }
-.talk .activity .status.failed {
+.talk .activity .status.failed,
+.talk .activity .status.passed {
   flex: none;
 }
 /* A step on the line itself reads as the head of a run does. */
@@ -4788,6 +4797,11 @@ button.issue-chip[aria-expanded='true'] {
 .gate-mark.bad {
   background: rgba(245, 181, 68, 0.18);
   color: var(--accent);
+}
+/* It waits for the user, who can clear it from here: an empty ring in the colour of the user's turn. */
+.gate-mark.you {
+  box-sizing: border-box;
+  border: 1.5px solid var(--accent);
 }
 .gate-title {
   flex: 0 0 88px;
@@ -8557,9 +8571,19 @@ button.api-change-op:hover {
   max-width: calc(100% - 70px);
 }
 .metrics-way {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
   margin: 0;
   padding-top: 10px;
   border-top: 1px solid var(--line-soft);
+}
+.metrics-way .link-button {
+  flex: none;
+  color: var(--text-3);
+}
+.metrics-way .link-button:hover {
+  color: var(--text);
 }
 .metrics-card-out {
   display: flex;
@@ -9082,6 +9106,76 @@ button.api-change-op:hover {
 .emails-note-list li.danger::before {
   background: var(--red);
   color: var(--ground);
+}
+/* The note whose places in the template are on show. */
+.emails-note-list li.picked {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.emails-note-list li.danger.picked {
+  border-color: var(--red);
+  box-shadow: 0 0 0 1px var(--red);
+}
+.emails-note-pick {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+/* Where the elements a note is about stand in the template, each with the way to its line. */
+.emails-spots {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.emails-spots li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 7px 8px 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12.5px;
+}
+.emails-spot-n {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+.emails-spots li.danger .emails-spot-n {
+  background: var(--red);
+  color: var(--ground);
+}
+.emails-spot-said {
+  flex: none;
+  color: var(--text-2);
+}
+.emails-spot-code {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.emails-spots .btn {
+  flex: none;
 }
 .emails-places ul,
 .emails-left {
@@ -12247,6 +12341,15 @@ a.settings-more {
 .perf-run > :not(summary) {
   margin: 10px 16px;
 }
+.perf-run summary .fine {
+  margin-left: auto;
+}
+.perf-run-out {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
 .perf-set {
   display: flex;
   flex-wrap: wrap;
@@ -13123,6 +13226,16 @@ p.detail-flat {
 }
 .detail-gates .gate.good .grow {
   color: var(--text-3);
+}
+/* What came of a press on a line, under it, where its note begins: what was started, or the host's refusal. */
+.detail-gates .gate-said {
+  margin: -2px 0 6px 110px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--green);
+}
+.detail-gates .gate-said.bad {
+  color: var(--red);
 }
 
 /* The tabs: words with a line under the one that is open. They stay at the top of the scroll. */

@@ -5,6 +5,7 @@ import {
   CI_WORDS,
   getPipeline,
   jobAct,
+  manualWords,
   needsNobody,
   quietWords,
   shares,
@@ -72,6 +73,10 @@ export function Chevron(props: { down: boolean }): JSX.Element {
 
 /** How a pipeline stands, in a few words: for a line at the head of the view. */
 export type PipelineBrief = { state: CiPipeline['state']; words: string };
+
+/** The name of the group of jobs that wait for a person: on GitHub they wait for an approval, which may not be the user's. */
+const groupName = (state: CiPipeline['state'], words: string, host: string | undefined) =>
+  state === 'manual' && host === 'GitHub' ? 'Waits for approval' : words;
 
 /**
  * The pipeline of the task's branch, under its merge request: where it
@@ -144,7 +149,15 @@ export function PipelineCard(props: {
   createEffect(() => {
     const pipeline = nowhere() ? null : info()?.pipeline;
     props.onBrief?.(
-      pipeline ? { state: pipeline.state, words: summary(pipeline.runs.flatMap((one) => one.jobs)) } : null,
+      pipeline
+        ? {
+            state: pipeline.state,
+            words: summary(
+              pipeline.runs.flatMap((one) => one.jobs),
+              info()?.host,
+            ),
+          }
+        : null,
     );
   });
   onCleanup(() => props.onBrief?.(null));
@@ -296,7 +309,12 @@ export function PipelineCard(props: {
           </Show>
         </div>
         {/* How the jobs stand, as shares of one bar: what failed first, what went well after. */}
-        <div class="pipe-bar" role="img" aria-label={summary(one.jobs)} title={summary(one.jobs)}>
+        <div
+          class="pipe-bar"
+          role="img"
+          aria-label={summary(one.jobs, info()?.host)}
+          title={summary(one.jobs, info()?.host)}
+        >
           <For each={shares(one.jobs)}>
             {(share) => <span class={`pipe-share ${share.state}`} style={{ 'flex-grow': share.count }} />}
           </For>
@@ -307,9 +325,9 @@ export function PipelineCard(props: {
             const jobs = () => one.jobs.filter((job) => job.state === state);
             return (
               <Show when={jobs().length > 0}>
-                <div class="pipe-group" role="group" aria-label={words}>
+                <div class="pipe-group" role="group" aria-label={groupName(state, words, info()?.host)}>
                   <span class="pipe-group-name">
-                    {words} · {jobs().length}
+                    {groupName(state, words, info()?.host)} · {jobs().length}
                   </span>
                   <ul class="pipe-jobs">
                     <For each={jobs()}>{(job) => jobRow(job, about(job))}</For>
@@ -365,7 +383,8 @@ export function PipelineCard(props: {
                 <Show when={known().pipeline} fallback="none yet">
                   {(pipeline) => (
                     <>
-                      {CI_WORDS[pipeline().state]} · commit <span class="mono">{pipeline().commit}</span>
+                      {pipeline().state === 'manual' ? manualWords(known().host) : CI_WORDS[pipeline().state]} · commit{' '}
+                      <span class="mono">{pipeline().commit}</span>
                     </>
                   )}
                 </Show>

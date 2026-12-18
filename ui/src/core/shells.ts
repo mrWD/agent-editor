@@ -77,6 +77,11 @@ export type Shells = {
   pick: (key: number) => void;
   /** Makes a tab for one more shell and shows it. The shell starts when its terminal is drawn. */
   add: () => void;
+  /**
+   * Brings a shell that was started elsewhere into the tabs and puts it in front. Says whether the
+   * core still has it.
+   */
+  bring: (termId: number) => Promise<boolean>;
   /** A shell was started in a tab. */
   opened: (key: number, info: TermInfo) => void;
   /** Closes a tab and its shell. Asks first when a command is still running there. */
@@ -135,6 +140,17 @@ export function watchShells(taskId: string, visible: Accessor<boolean>, onEmpty:
       show(rest);
       if (byUser && rest.length === 0) onEmpty();
     });
+  };
+
+  const bring = async (termId: number) => {
+    // Its own look, not one that a newer look may silence: the shell has to be among the tabs now.
+    const { terminals } = await listTerminals(taskId);
+    ++looks;
+    show(mergeShells(held.tabs, terminals, newKey));
+    setSynced(true);
+    const tab = held.tabs.find((one) => one.termId === termId);
+    if (tab) setCurrent(tab.key);
+    return Boolean(tab);
   };
 
   const add = () => {
@@ -217,6 +233,7 @@ export function watchShells(taskId: string, visible: Accessor<boolean>, onEmpty:
     nameOf: (tab) => shellName(tab, held.tabs),
     pick: setCurrent,
     add,
+    bring,
     opened: (key, info) =>
       setHeld('tabs', (tab) => tab.key === key, {
         termId: info.termId,

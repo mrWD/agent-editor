@@ -243,7 +243,7 @@ test.describe('The checks of a task', () => {
     await expect(failed).toContainText('AssertionError: expected 200 to be 429');
     await expect(failed).toContainText(`The test${TEST_FILE}:4where it failed`);
     // What it imports and the task changed: the limiter, at the definition the task changed.
-    await expect(failed).toContainText(`Tested files${DEMO_FILE}:1loginLimiter · changed`);
+    await expect(failed).toContainText(`Tested files${DEMO_FILE}:1loginLimiter · +1 −1`);
     await expect(detail.getByRole('button', { name: 'Ask agent to fix' })).toBeEnabled();
     await expect(detail).toContainText(`the task's agent: ${AGENT}`);
     await failed.getByRole('button', { name: 'Open the test', exact: true }).click();
@@ -255,6 +255,43 @@ test.describe('The checks of a task', () => {
     await failed.getByRole('button', { name: 'Open the tested files' }).click();
     await expect(app.tab('rateLimit.ts')).toHaveAttribute('aria-selected', 'true');
     await expect(app.page.getByText('Line 1, column 1')).toBeVisible();
+  });
+
+  test('CK-11 the head of a run of tests says how many failed of how many ran, as the runner summed up', async ({
+    app,
+    project,
+  }) => {
+    // Vitest's summary says 1 of 3; a command that prints no summary is not counted.
+    const shop = await project({ scripts: { ...FAILING, lint: "echo 'Tests: 1 failed, 2 passed'; exit 1" } });
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const task = await app.core.task(taskId);
+    // The task changes one line of the limiter, and adds its test.
+    writeIn(task.cwd, DEMO_FILE, DEMO_TEXT.replace('limit: 5,', 'limit: 6,'));
+    writeIn(task.cwd, TEST_FILE, TEST_TEXT);
+    await expect(
+      app.page.getByRole('navigation', { name: 'Views of this task' }).getByRole('link', { name: /^Changes/ }),
+    ).toContainText('2');
+    await app.showView('Checks');
+    await standing(app).getByRole('button', { name: 'Run all', exact: true }).click();
+    await expect(row(app, 'Unit tests pass')).toContainText(/1 of 3 failed · \d/);
+    await expect(row(app, 'Lint is clean')).toContainText('failed with code 1');
+    await expect(row(app, 'Lint is clean')).not.toContainText('of 3');
+
+    await row(app, 'Unit tests pass').click();
+    const detail = app.page.getByRole('region', { name: 'Unit tests pass' });
+    await expect(detail.locator('.checks-head .check-note')).toHaveText('failed · 1 of 3');
+    // The file it covers: one line of it changed, as git counts.
+    const failed = detail.getByRole('listitem', { name: 'limiter > blocks the sixth' });
+    await expect(
+      failed.getByTitle('Lines this task added to the file and took out of it, as git counts them'),
+    ).toHaveText('+1 −1');
+
+    // A line that only looks like a summary, without the total a runner gives, is not counted.
+    await row(app, 'Lint is clean').click();
+    await expect(
+      app.page.getByRole('region', { name: 'Lint is clean' }).locator('.checks-head .check-note'),
+    ).toHaveText('failed with code 1');
   });
 });
 

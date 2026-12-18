@@ -71,9 +71,9 @@ async fn the_metrics_a_task_changed_stand_beside_those_of_the_base_and_say_which
     write(
         &folder,
         "metrics.json",
-        r#"{ "eval": { "accuracy": 0.93, "loss": 0.35 }, "epochs": 3, "rows": 120, "val": { "f1": 0.6 } }"#,
+        "{\n  \"eval\": { \"accuracy\": 0.93, \"loss\": 0.35 },\n  \"epochs\": 3,\n  \"rows\": 120,\n  \"val\": {\n    \"f1\": 0.6\n  }\n}\n",
     );
-    write(&folder, "results/tuned.yaml", "f1: 0.58\n");
+    write(&folder, "results/tuned.yaml", "# tuned\nf1: 0.58\n");
     std::fs::remove_file(folder.join("out/numbers.json")).unwrap();
     let found = get().await;
     let files = found["metrics"].as_array().unwrap();
@@ -92,15 +92,16 @@ async fn the_metrics_a_task_changed_stand_beside_those_of_the_base_and_say_which
     assert_eq!(
         files[0]["rows"],
         json!([
-            { "name": "eval.accuracy", "base": 0.9, "task": 0.93, "verdict": "better" },
-            { "name": "eval.loss", "base": 0.3, "task": 0.35, "verdict": "worse" },
-            { "name": "rows", "base": 100.0, "task": 120.0, "verdict": "changed" },
-            { "name": "val.f1", "base": null, "task": 0.6, "verdict": null },
-        ])
+            { "name": "eval.accuracy", "base": 0.9, "task": 0.93, "verdict": "better", "line": 2 },
+            { "name": "eval.loss", "base": 0.3, "task": 0.35, "verdict": "worse", "line": 2 },
+            { "name": "rows", "base": 100.0, "task": 120.0, "verdict": "changed", "line": 4 },
+            { "name": "val.f1", "base": null, "task": 0.6, "verdict": null, "line": 6 },
+        ]),
+        "each number of the task with the line its key is written on"
     );
     assert_eq!(files[0]["same"], 1);
-    assert_eq!(files[1]["rows"], json!([{ "name": "auc", "base": 0.7, "task": null, "verdict": null }]));
-    assert_eq!(files[2]["rows"], json!([{ "name": "f1", "base": null, "task": 0.58, "verdict": null }]));
+    assert_eq!(files[1]["rows"], json!([{ "name": "auc", "base": 0.7, "task": null, "verdict": null, "line": null }]));
+    assert_eq!(files[2]["rows"], json!([{ "name": "f1", "base": null, "task": 0.58, "verdict": null, "line": 2 }]));
 
     // A file that does not read is said to be so, with where its reader stopped, not passed over.
     write(&folder, "results/queue.json", "{\n  \"runs\": 31,\n  \"wait\": NaN\n}\n");
@@ -187,7 +188,7 @@ async fn a_task_without_a_base_shows_the_numbers_as_they_stand() {
     );
     assert_eq!(
         found["metrics"],
-        json!([{ "path": "eval/summary.json", "change": null, "before": null, "same": 0, "rows": [{ "name": "accuracy", "base": null, "task": 0.8, "verdict": null }] }])
+        json!([{ "path": "eval/summary.json", "change": null, "before": null, "same": 0, "rows": [{ "name": "accuracy", "base": null, "task": 0.8, "verdict": null, "line": 1 }] }])
     );
     state.manager.stop_all().await;
 }
@@ -255,8 +256,8 @@ async fn numbers_git_does_not_keep_get_their_before_from_a_run_of_the_command_on
     assert_eq!(
         found["metrics"][0],
         json!({ "path": "out/metrics.json", "change": null, "before": null, "same": 0, "rows": [
-            { "name": "accuracy", "base": null, "task": 0.93, "verdict": null },
-            { "name": "rows", "base": null, "task": 100.0, "verdict": null },
+            { "name": "accuracy", "base": null, "task": 0.93, "verdict": null, "line": 1 },
+            { "name": "rows", "base": null, "task": 100.0, "verdict": null, "line": 1 },
         ] })
     );
     assert_eq!(
@@ -281,7 +282,7 @@ async fn numbers_git_does_not_keep_get_their_before_from_a_run_of_the_command_on
     assert_eq!(
         found["metrics"][0],
         json!({ "path": "out/metrics.json", "change": null, "before": "run", "same": 1, "rows": [
-            { "name": "accuracy", "base": 0.9, "task": 0.93, "verdict": "better" },
+            { "name": "accuracy", "base": 0.9, "task": 0.93, "verdict": "better", "line": 1 },
         ] })
     );
     // A file git keeps reads the same either way.
@@ -302,7 +303,7 @@ async fn numbers_git_does_not_keep_get_their_before_from_a_run_of_the_command_on
     assert_eq!(found["run"]["task"]["exit"].as_u64(), Some(4));
     assert_eq!(
         found["metrics"][0]["rows"][0],
-        json!({ "name": "accuracy", "base": 0.9, "task": 0.5, "verdict": "worse" })
+        json!({ "name": "accuracy", "base": 0.9, "task": 0.5, "verdict": "worse", "line": 1 })
     );
 
     // The task is finished for good: the copy of the base and what was noted of the runs go with it.
@@ -336,7 +337,10 @@ async fn the_command_is_found_in_the_project_and_a_task_without_a_base_runs_it_o
 
     run(&state, &task_id, "task").await;
     let found = asked(&state, "metrics.get", json!({ "taskId": task_id })).await.unwrap();
-    assert_eq!(found["metrics"][0]["rows"], json!([{ "name": "f1", "base": null, "task": 0.7, "verdict": null }]));
+    assert_eq!(
+        found["metrics"][0]["rows"],
+        json!([{ "name": "f1", "base": null, "task": 0.7, "verdict": null, "line": 1 }])
+    );
     let refused = asked(&state, "metrics.run", json!({ "taskId": task_id, "side": "base" })).await.unwrap_err();
     assert_eq!(refused.to_string(), "This task has no base branch, so there is no base to run the command on.");
     let refused = asked(&state, "metrics.run", json!({ "taskId": task_id, "side": "both" })).await.unwrap_err();

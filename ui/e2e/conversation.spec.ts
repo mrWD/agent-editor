@@ -1,9 +1,10 @@
-import { expect, test, unique } from './support/fixtures';
+import { DEMO_FILE, expect, test, unique } from './support/fixtures';
 
 /**
  * How a conversation is read. The practice agent, asked to "look around", takes a row of steps
  * the way a real agent does: it reads a file, runs a command of three lines, searches, says a
- * word, runs two more commands of which the last is not done, and answers.
+ * word, runs two more commands of which the last fails, and answers. Each command ends with its
+ * exit code, as Codex sends it.
  */
 test.describe('The conversation as it is read', () => {
   test('CV-01 CV-02 a run of steps is one line that opens, a long command is one line that opens, and the answer stays open', async ({
@@ -18,8 +19,8 @@ test.describe('The conversation as it is read', () => {
     await expect(steps).toHaveCount(1);
     await expect(steps.locator('.fold-head')).toHaveAttribute('aria-expanded', 'false');
     await expect(app.thoughts).toHaveCount(0);
-    // Two steps stand as they are, and one that was not done says so.
-    await expect(app.activities).toHaveText([/^ran\s*npm test$/, /^tried to run\s*npm run lint\s*not done$/]);
+    // Two steps stand as they are, and each says how it ended.
+    await expect(app.activities).toHaveText([/^ran\s*npm test\s*passed$/, /^ran\s*npm run lint\s*failed · exit 1$/]);
     // What the agent said along the way and its answer are both there, under its name once.
     await expect(app.conversation.getByRole('article')).toHaveCount(2);
     await expect(app.conversation.locator('.said-head')).toHaveCount(1);
@@ -232,6 +233,72 @@ test.describe('The conversation as one quiet line', () => {
   });
 });
 
+test.describe('What each step came to', () => {
+  test('CV-12 an edit says how many lines it added and took out, counted from the change once it is made', async ({
+    app,
+    project,
+  }) => {
+    await app.openHome();
+    await app.createTask({ text: unique('Change the limit'), folder: (await project()).dir, until: 'question' });
+
+    // While it waits for the user nothing is changed, so nothing is counted.
+    const edit = app.activities.filter({ hasText: /edit/ });
+    await expect(edit).toHaveText(new RegExp(`^wants to edit\\s*${DEMO_FILE}$`));
+    await expect(edit.locator('.step-lines')).toHaveCount(0);
+
+    // Made: the agent sent only the line it replaced, and one line went and one came.
+    await app.answer('Allow this edit');
+    await app.turnEnds();
+    await expect(edit.locator('.verb')).toHaveText('edited');
+    await expect(edit.locator('.step-lines .plus')).toHaveText('+1');
+    await expect(edit.locator('.step-lines .minus')).toHaveText('−1');
+    await expect(edit.locator('.step-lines .sr-only')).toHaveText('1 line added, 1 taken out');
+    // A step that read the file changed nothing.
+    await expect(app.activities.filter({ hasText: /^read/ }).locator('.step-lines')).toHaveCount(0);
+
+    // Kept with the conversation: there again when it is opened again.
+    await app.page.reload();
+    await expect(edit.locator('.step-lines .plus')).toHaveText('+1');
+    await expect(edit.locator('.step-lines .minus')).toHaveText('−1');
+
+    // An edit the user did not allow changed nothing, and says no count.
+    await app.askForEdit('Change the limit once more');
+    await app.answer('Do not edit');
+    await app.turnEnds();
+    const refused = app.activities.filter({ hasText: /edit/ });
+    await expect(refused).toHaveText(new RegExp(`^tried to edit\\s*${DEMO_FILE}\\s*not done$`));
+    await expect(refused.locator('.step-lines')).toHaveCount(0);
+  });
+
+  test('CV-13 a command says whether it passed or failed, with the code it exited with, and a search says neither', async ({
+    app,
+    project,
+  }) => {
+    await app.openHome();
+    await app.createTask({ text: unique('Look around the limiter'), folder: (await project()).dir });
+
+    const passed = app.activities.filter({ hasText: 'npm test' }).locator('.status');
+    const failed = app.activities.filter({ hasText: 'npm run lint' }).locator('.status');
+    await expect(passed).toHaveText('passed');
+    await expect(passed).toHaveClass(/\bpassed\b/);
+    await expect(failed).toHaveText('failed · exit 1');
+    await expect(failed).toHaveClass(/\bfailed\b/);
+
+    // In a fold too; a search is no command and ends in no code.
+    const steps = app.fold('Ran 1 command, read 1 file, searched 1 time');
+    await steps.locator('.fold-head').click();
+    await expect(steps.locator('.activity')).toHaveText([
+      new RegExp(`^read\\s*${DEMO_FILE}$`),
+      /^ran\s*cd src && …\s*passed$/,
+      /^searched\s*Search for windowMs$/,
+    ]);
+
+    // Kept with the conversation.
+    await app.page.reload();
+    await expect(app.activities.filter({ hasText: 'npm run lint' }).locator('.status')).toHaveText('failed · exit 1');
+  });
+});
+
 test.describe('The conversation while the agent works', () => {
   // Slow enough to see a turn half way through.
   test.use({ mockDelayMs: 300 });
@@ -244,6 +311,34 @@ test.describe('The conversation while the agent works', () => {
     await expect(app.conversation.locator('.fold-now')).toHaveText(/^(is searching|searched) Search for windowMs$/);
     await app.turnEnds();
     await expect(app.conversation.locator('.fold-now')).toHaveCount(0);
+  });
+
+  test('CV-14 a command that still runs says nothing of how it ends, and says it the moment it has', async ({
+    app,
+    project,
+  }) => {
+    test.slow();
+    await app.openHome();
+    // Every way a step's line is drawn, as it is drawn: none is missed between two looks.
+    await app.page.evaluate(() => {
+      const drawn: string[] = [];
+      (window as unknown as { drawn: string[] }).drawn = drawn;
+      new MutationObserver(() => {
+        for (const row of document.querySelectorAll('.activity')) {
+          const text = Array.from(row.children, (part) => (part.textContent ?? '').trim())
+            .filter(Boolean)
+            .join(' ');
+          if (text.includes('npm test') && drawn[drawn.length - 1] !== text) drawn.push(text);
+        }
+      }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+    });
+    await app.createTask({ text: unique('Look around the limiter'), folder: (await project()).dir });
+
+    const drawn = await app.page.evaluate(() => (window as unknown as { drawn: string[] }).drawn);
+    expect(drawn[0]).toBe('is running npm test');
+    expect(drawn).toContain('ran npm test passed');
+    // Never "ran" without how it ended: what the step came to comes with its end.
+    expect(drawn.filter((text) => text.startsWith('ran ') && !text.endsWith(' passed'))).toEqual([]);
   });
 });
 

@@ -16,7 +16,12 @@ export type Verdict = {
 type Request = {
   draft: boolean;
   mergeable: boolean | null;
-  checks: { state: 'none' | 'pending' | 'passed' | 'failed'; passed: number; failed: number; pending: number };
+  checks: {
+    state: 'none' | 'pending' | 'waiting' | 'passed' | 'failed';
+    passed: number;
+    failed: number;
+    pending: number;
+  };
   review: 'approved' | 'changes_requested' | 'review_required' | 'none';
 };
 
@@ -68,6 +73,13 @@ export function verdictOf(request: Request, here: Here, ready: boolean, host: st
       tone: 'bad',
       title: 'Can’t merge yet: changes were asked for',
       hint: 'The review comments say what. The agent can address them.',
+    };
+  }
+  if (checks.state === 'waiting') {
+    return {
+      tone: 'bad',
+      title: `Can’t merge yet: a manual job waits on ${host}`,
+      hint: 'The pipeline below goes on once it is started.',
     };
   }
   if (checks.state === 'pending') {

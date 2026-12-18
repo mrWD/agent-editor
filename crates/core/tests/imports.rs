@@ -101,7 +101,7 @@ fn kept(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
                 "fix/login-limit",
                 "2026-11-10T09:01:30.000Z",
                 "user",
-                json!([{ "type": "tool_result", "tool_use_id": "t2", "is_error": true, "content": [{ "type": "text", "text": "1 failed" }] }]),
+                json!([{ "type": "tool_result", "tool_use_id": "t2", "is_error": true, "content": [{ "type": "text", "text": "Exit code 1\n1 failed" }] }]),
             ),
             line(FIRST, &project, "fix/login-limit", "2026-11-10T09:02:00.000Z", "assistant", json!([{ "type": "text", "text": "One test fails; the limit now comes from config." }])),
             // A helper agent's own conversation is not this one's.
@@ -291,8 +291,11 @@ async fn a_conversation_becomes_a_sleeping_task_with_its_words_and_tool_calls() 
         (history[7]["update"]["status"].as_str(), history[7]["update"]["toolCallId"].as_str()),
         (Some("failed"), Some("t2"))
     );
-    assert_eq!(history[7]["update"]["content"][0]["content"]["text"], "1 failed");
+    assert_eq!(history[7]["update"]["content"][0]["content"]["text"], "Exit code 1\n1 failed");
     assert_eq!(history[7]["update"]["_meta"]["claudeCode"]["toolName"], "Bash");
+    // How the command ended, as Claude Code wrote it at the head of its output.
+    assert_eq!(history[7]["step"], json!({ "ended": { "passed": false, "code": 1 } }));
+    assert!(history[5].get("step").is_none(), "a file that was read came to nothing to tell");
     assert!(history[16]["text"].as_str().unwrap().starts_with("This conversation was brought in from Claude Code."));
 
     // Nothing of Claude Code's was changed.

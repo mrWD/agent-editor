@@ -19,8 +19,22 @@ export type EmailList = {
   note: string | null;
 };
 
+/** An element of a message a note is about, as the template has it. */
+export type EmailSpot = {
+  /** The line of the template it is written on, from 1. `null` when the core could not tell it for sure. */
+  line: number | null;
+  /** That line of the template; without a line, the element as the message has it. */
+  text: string;
+};
+
 /** Something a mail client is known to do to a message. */
-export type EmailNote = { kind: string; text: string; danger: boolean };
+export type EmailNote = {
+  kind: string;
+  text: string;
+  danger: boolean;
+  /** The elements it is about. Empty for what is said of the message as a whole. */
+  spots: EmailSpot[];
+};
 
 /** Something of a message the user can give a value for. */
 export type EmailAsk = {
@@ -106,9 +120,15 @@ function readFilled(raw: unknown): EmailFilled | null {
 
 export function readEmail(raw: unknown): Email {
   const data = (raw ?? {}) as Record<string, unknown>;
-  const notes = (Array.isArray(data.notes) ? data.notes : []).flatMap((one: unknown) => {
+  const notes = (Array.isArray(data.notes) ? data.notes : []).flatMap((one: unknown): EmailNote[] => {
     const note = (one ?? {}) as Record<string, unknown>;
-    return text(note.text) ? [{ kind: text(note.kind), text: text(note.text), danger: note.danger === true }] : [];
+    if (!text(note.text)) return [];
+    const spots = (Array.isArray(note.spots) ? note.spots : []).flatMap((at: unknown): EmailSpot[] => {
+      const spot = (at ?? {}) as Record<string, unknown>;
+      const line = typeof spot.line === 'number' && Number.isInteger(spot.line) && spot.line > 0 ? spot.line : null;
+      return text(spot.text) || line !== null ? [{ line, text: text(spot.text) }] : [];
+    });
+    return [{ kind: text(note.kind), text: text(note.text), danger: note.danger === true, spots }];
   });
   const html = typeof data.html === 'string' ? data.html : null;
   return {
@@ -266,6 +286,19 @@ export function emailDangers(email: Email): number {
   return email.notes.filter((note) => note.danger).length;
 }
 
+/** The note whose places in the template are on show: the one picked while it is still said, else the first with any. */
+export function noteOnShow(email: Email, picked: string | null): EmailNote | null {
+  const placed = email.notes.filter((note) => note.spots.length > 0);
+  return placed.find((note) => note.kind === picked) ?? placed[0] ?? null;
+}
+
+/** " (in the template at lines 4, 9)": where a note is in the template, for the agent. Empty when no line is known. */
+export function linesWords(note: EmailNote): string {
+  const lines = [...new Set(note.spots.flatMap((spot) => (spot.line === null ? [] : [spot.line])))];
+  if (lines.length === 0) return '';
+  return ` (in the template at ${lines.length === 1 ? 'line' : 'lines'} ${lines.join(', ')})`;
+}
+
 /** What is said about a message as text for the agent. */
 export function emailForAgent(email: Email): { title: string; text: string } {
   const lines = [
@@ -277,7 +310,7 @@ export function emailForAgent(email: Email): { title: string; text: string } {
   if (email.notes.length > 0) {
     lines.push('', 'What mail clients are known to do to it:');
     for (const note of email.notes)
-      lines.push(`- ${note.danger ? 'Look twice: ' : ''}${note.text.replaceAll('`', '')}`);
+      lines.push(`- ${note.danger ? 'Look twice: ' : ''}${note.text.replaceAll('`', '')}${linesWords(note)}`);
   } else if (email.html !== null) {
     lines.push('', 'By rule, nothing was found that mail clients are known to break.');
   }

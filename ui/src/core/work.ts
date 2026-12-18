@@ -91,6 +91,17 @@ export function openInEditor(taskId: string, path: string, line?: number, column
   setOpenRequest({ taskId, path, line, column, length, nonce: ++nonce });
 }
 
+/** A request to show one of a task's terminals in the panel under the views, from anywhere in the interface. */
+export type TerminalRequest = { taskId: string; termId: number; nonce: number };
+
+const [terminalRequest, setTerminalRequest] = createSignal<TerminalRequest | null>(null);
+export { terminalRequest };
+
+/** Shows a shell of a task that was started elsewhere (one that begins with what a run printed) in the panel. */
+export function showTerminal(taskId: string, termId: number) {
+  setTerminalRequest({ taskId, termId, nonce: ++nonce });
+}
+
 /** Whether the panel under the code (terminal and friends) is open. Remembered between visits. */
 const stored = (() => {
   try {

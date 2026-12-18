@@ -68,6 +68,53 @@ async fn an_edit_waits_for_permission_and_runs_when_allowed() {
 }
 
 #[tokio::test]
+async fn how_a_command_ended_and_the_lines_an_edit_made_come_with_the_end_of_their_step_and_are_kept() {
+    let sandbox = Sandbox::new("steps");
+    let file = sandbox.project().join("src/middleware/rateLimit.ts");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "export const loginLimiter = rateLimit({\n  windowMs: 60 * 1000,\n  limit: 5,\n});\n")
+        .unwrap();
+    let manager = sandbox.manager();
+    let project = manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let mut events = manager.subscribe();
+    let task = manager.create(&project.id, "mock", "Look around the limiter").await.unwrap();
+    let id = task.row.id;
+
+    // Three commands: two exit with 0, the last with 1. The search is no command and says nothing.
+    let looked = until(&mut events, &id, |e| state_is(e, "idle")).await;
+    let told: Vec<&serde_json::Value> = looked.iter().filter(|e| e.get("step").is_some()).collect();
+    let ended: Vec<&serde_json::Value> = told.iter().map(|e| &e["step"]["ended"]).collect();
+    assert_eq!(
+        ended,
+        vec![
+            &serde_json::json!({ "passed": true, "code": 0 }),
+            &serde_json::json!({ "passed": true, "code": 0 }),
+            &serde_json::json!({ "passed": false, "code": 1 })
+        ]
+    );
+    // Each is told with the update that ends its step, never before.
+    assert!(told.iter().all(|e| e["update"]["status"] == "completed" || e["update"]["status"] == "failed"));
+
+    // An edit says nothing while it waits for the user, and its lines once it is made.
+    manager.prompt(&id, "Please edit the limit".into()).await.unwrap();
+    let asked = until(&mut events, &id, |e| is(e, "permission_request")).await;
+    assert!(asked.iter().all(|e| e.get("step").is_none()));
+    let request_id = asked.last().unwrap()["requestId"].as_str().unwrap().to_string();
+    manager.answer_permission(&id, &request_id, Some("allow-once".into())).unwrap();
+    let edited = until(&mut events, &id, |e| state_is(e, "idle")).await;
+    let lines: Vec<&serde_json::Value> = edited.iter().filter_map(|e| e.pointer("/step/lines")).collect();
+    assert_eq!(
+        lines,
+        vec![&serde_json::json!([{ "path": file.to_string_lossy(), "added": 1, "removed": 1 }])],
+        "the agent sent the one line it replaced, not the file"
+    );
+
+    // Kept with the conversation, so that it is there when the conversation is opened again.
+    let history = manager.history(&id).unwrap();
+    assert_eq!(history.iter().filter(|e| e.get("step").is_some()).count(), 4);
+}
+
+#[tokio::test]
 async fn a_refused_edit_is_not_made_and_cancel_stops_the_turn() {
     let sandbox = Sandbox::new("refuse");
     let manager = sandbox.manager();

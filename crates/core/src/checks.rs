@@ -9,7 +9,9 @@
 //!
 //! A check is a command that passes when it ends with code 0. Its output is
 //! kept, and the places it names ("src/a.ts:12:5: …") become problems that
-//! open the file at the line. No model is asked for any of this.
+//! open the file at the line. When the command runs tests, the runner's own
+//! summary says how many failed out of how many ran. No model is asked for
+//! any of this.
 //!
 //! One kind of check is not a command of the project's: a budget over a set
 //! of requests (see `api::budget`). The core runs it itself, by sending the
@@ -427,6 +429,149 @@ pub fn failed_tests(output: &str, root: &Path) -> Vec<Problem> {
     found
 }
 
+/// How many tests a run of tests ran, as the runner's own summary says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct TestCounts {
+    pub failed: u32,
+    pub passed: u32,
+    /// Tests that did not run: skipped, ignored, left to do.
+    pub skipped: u32,
+    /// pytest's errors: a test whose setting up or tearing down broke, or a file of tests that did not load.
+    pub errors: u32,
+}
+
+impl TestCounts {
+    fn add(&mut self, other: TestCounts) {
+        self.failed = self.failed.saturating_add(other.failed);
+        self.passed = self.passed.saturating_add(other.passed);
+        self.skipped = self.skipped.saturating_add(other.skipped);
+        self.errors = self.errors.saturating_add(other.errors);
+    }
+
+    /// Whether the counts make the total a runner gave. A number too large to add up makes no sum.
+    fn make(&self, total: u32) -> bool {
+        [self.failed, self.passed, self.skipped].iter().map(|count| u64::from(*count)).sum::<u64>() == u64::from(total)
+    }
+}
+
+/// "146 passed" as a count and its word.
+fn count_and_word(part: &str) -> Option<(u32, &str)> {
+    let (count, word) = part.trim().split_once(' ')?;
+    Some((count.parse().ok()?, word.trim()))
+}
+
+/// Puts each count of a summary where it belongs. A word that is not known makes the line no summary.
+fn counts_of<'a>(parts: impl Iterator<Item = &'a str>, place: impl Fn(&str) -> Option<usize>) -> Option<[u32; 5]> {
+    // Failed, passed, skipped, errors, and one more: Jest's total, or what pytest counts that is no test that ran.
+    let mut counts = [0u32; 5];
+    let mut any = false;
+    for part in parts.filter(|part| !part.trim().is_empty()) {
+        let (count, word) = count_and_word(part)?;
+        let at = place(word)?;
+        counts[at] = counts[at].saturating_add(count);
+        any = true;
+    }
+    any.then_some(counts)
+}
+
+/// Vitest's `Tests  2 failed | 146 passed (148)`. The count in brackets is all of them, and must add up.
+fn vitest_summary(trimmed: &str) -> Option<TestCounts> {
+    let rest = trimmed.strip_prefix("Tests")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let (parts, total) = rest.trim().strip_suffix(')')?.rsplit_once('(')?;
+    let total: u32 = total.trim().parse().ok()?;
+    let [failed, passed, skipped, _, _] = counts_of(parts.split('|'), |word| match word {
+        "failed" => Some(0),
+        "passed" => Some(1),
+        "skipped" | "todo" => Some(2),
+        _ => None,
+    })?;
+    let counts = TestCounts { failed, passed, skipped, errors: 0 };
+    counts.make(total).then_some(counts)
+}
+
+/// Jest's `Tests:       2 failed, 146 passed, 148 total`. The total must add up.
+fn jest_summary(trimmed: &str) -> Option<TestCounts> {
+    let rest = trimmed.strip_prefix("Tests:")?;
+    let [failed, passed, skipped, _, total] = counts_of(rest.split(','), |word| match word {
+        "failed" => Some(0),
+        "passed" => Some(1),
+        "skipped" | "todo" => Some(2),
+        "total" => Some(4),
+        _ => None,
+    })?;
+    let counts = TestCounts { failed, passed, skipped, errors: 0 };
+    (total > 0 && counts.make(total)).then_some(counts)
+}
+
+/// pytest's last line: `==== 2 failed, 146 passed, 1 skipped in 3.10s ====`, or `no tests ran in 0.01s`.
+/// A test expected to fail (xfailed, xpassed) ran and failed nothing; what was deselected did not run.
+fn pytest_summary(trimmed: &str) -> Option<TestCounts> {
+    let line = trimmed.trim_matches(|sign: char| sign == '=' || sign.is_whitespace());
+    let (parts, time) = line.rsplit_once(" in ")?;
+    let seconds = time.split_whitespace().next()?.strip_suffix('s')?;
+    seconds.parse::<f64>().ok()?;
+    if parts == "no tests ran" {
+        return Some(TestCounts::default());
+    }
+    let [failed, passed, skipped, errors, _] = counts_of(parts.split(','), |word| match word {
+        "failed" => Some(0),
+        "passed" | "xfailed" | "xpassed" => Some(1),
+        "skipped" => Some(2),
+        "error" | "errors" => Some(3),
+        // Counted by pytest, but no test that ran: left out by `-k` or `-m`, warnings, runs again.
+        "deselected" | "warning" | "warnings" | "rerun" => Some(4),
+        _ => None,
+    })?;
+    Some(TestCounts { failed, passed, skipped, errors })
+}
+
+/// cargo's `test result: FAILED. 146 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s`,
+/// one for each program of tests.
+fn cargo_summary(trimmed: &str) -> Option<TestCounts> {
+    let rest = trimmed.strip_prefix("test result: ")?;
+    let (_, rest) = rest.split_once(". ")?;
+    let mut counts = TestCounts::default();
+    for part in rest.split(';') {
+        let part = part.trim();
+        if part.starts_with("finished in") {
+            continue;
+        }
+        let (count, word) = count_and_word(part)?;
+        let one = match word {
+            "passed" => TestCounts { passed: count, ..TestCounts::default() },
+            "failed" => TestCounts { failed: count, ..TestCounts::default() },
+            "ignored" => TestCounts { skipped: count, ..TestCounts::default() },
+            // Benchmarks are measured only by `cargo bench`; what a filter left out did not run.
+            "measured" | "filtered out" => continue,
+            _ => return None,
+        };
+        counts.add(one);
+    }
+    Some(counts)
+}
+
+/// How many tests failed and how many ran, as the runner's own summary says: Vitest's, Jest's,
+/// pytest's, or cargo's summed over its programs of tests (and over several runs in one output).
+/// `None` when the output holds no summary: the run was cut off before it, or the runner is not
+/// one of those (`go test` prints none).
+pub fn test_counts(output: &str) -> Option<TestCounts> {
+    let mut found: Option<TestCounts> = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let summary = vitest_summary(trimmed)
+            .or_else(|| jest_summary(trimmed))
+            .or_else(|| cargo_summary(trimmed))
+            .or_else(|| pytest_summary(trimmed));
+        if let Some(summary) = summary {
+            found.get_or_insert_with(TestCounts::default).add(summary);
+        }
+    }
+    found
+}
+
 /// What a check's output names as wrong: the tests that failed first, then the other places it
 /// names, each place once.
 pub fn problems_of(output: &str, root: &Path) -> Vec<Problem> {
@@ -452,6 +597,8 @@ pub(crate) struct Run {
     pub(crate) ended: Mutex<Option<(i32, u64)>>,
     pub(crate) pid: Mutex<Option<u32>>,
     pub(crate) stopped: std::sync::atomic::AtomicBool,
+    /// More was printed than is kept: the start of the output is gone.
+    pub(crate) cut: std::sync::atomic::AtomicBool,
 }
 
 impl Run {
@@ -551,6 +698,7 @@ pub(crate) fn spawn_command(
         ended: Mutex::new(None),
         pid: Mutex::new(Some(child.id())),
         stopped: Default::default(),
+        cut: Default::default(),
     });
     Ok((run, child))
 }
@@ -577,7 +725,10 @@ pub(crate) fn wait_for(run: &Arc<Run>, mut child: std::process::Child) -> i32 {
                 let mut output = run.output.lock().unwrap();
                 output.extend_from_slice(&buffer[..n]);
                 let extra = output.len().saturating_sub(KEPT_BYTES);
-                output.drain(..extra);
+                if extra > 0 {
+                    output.drain(..extra);
+                    run.cut.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
             }
         }));
     }
@@ -922,6 +1073,14 @@ impl Manager {
                         // A verdict from before the files last changed says nothing about them now.
                         entry["stale"] = json!(changed_at > run.started_at);
                         entry["problems"] = json!(if code == 0 { Vec::new() } else { problems_of(&plain, &root) });
+                        // Counted only from all of what it printed: a summary of one program of
+                        // tests out of several would be a number too small.
+                        let whole = !run.cut.load(std::sync::atomic::Ordering::SeqCst)
+                            && !about_site(&check)
+                            && check.kind != REQUESTS;
+                        if let Some(counts) = whole.then(|| test_counts(&plain)).flatten() {
+                            entry["tests"] = json!(counts);
+                        }
                     }
                 }
             }
@@ -1010,6 +1169,7 @@ impl Manager {
             ended: Mutex::new(None),
             pid: Mutex::new(None),
             stopped: Default::default(),
+            cut: Default::default(),
         });
         self.checks.runs.lock().unwrap().insert(key, run.clone());
         let (manager, task_id) = (self.clone(), task_id.to_string());
@@ -1040,6 +1200,7 @@ impl Manager {
             ended: Mutex::new(None),
             pid: Mutex::new(None),
             stopped: Default::default(),
+            cut: Default::default(),
         });
         self.checks.runs.lock().unwrap().insert(key, run.clone());
         // A page is loaded in a browser on the core's own runtime, which this thread is not of.
@@ -1427,6 +1588,47 @@ mod tests {
         let found: Vec<String> =
             problems_of(&both, &dir).iter().map(|p| format!("{}:{} {}", p.path, p.line, p.test.is_some())).collect();
         assert_eq!(found, ["tests/test_a.py:7 true", "src/sum.ts:2 false"]);
+    }
+
+    #[test]
+    fn how_many_tests_failed_of_how_many_ran_is_read_from_the_runners_own_summary() {
+        let counts = |failed, passed, skipped, errors| Some(TestCounts { failed, passed, skipped, errors });
+
+        // Vitest: the files of tests are counted on a line of their own, which is not the tests.
+        let vitest =
+            " Test Files  2 failed | 22 passed (24)\n      Tests  2 failed | 146 passed (148)\n   Duration  38.21s\n";
+        assert_eq!(test_counts(vitest), counts(2, 146, 0, 0));
+        assert_eq!(test_counts("      Tests  140 passed | 6 skipped | 2 todo (148)\n"), counts(0, 140, 8, 0));
+        // Jest: the same, with a total that must add up.
+        let jest = "Test Suites: 1 failed, 23 passed, 24 total\nTests:       2 failed, 3 skipped, 143 passed, 148 total\nSnapshots:   0 total\n";
+        assert_eq!(test_counts(jest), counts(2, 143, 3, 0));
+        // pytest: its last line. What was expected to fail ran and failed nothing; errors are told apart.
+        let pytest = "tests/test_a.py ..F.\n==== 2 failed, 146 passed, 1 skipped, 2 deselected, 1 xfailed, 3 warnings, 1 error in 3.10s ====\n";
+        assert_eq!(test_counts(pytest), counts(2, 147, 1, 1));
+        assert_eq!(test_counts("1 passed in 75.20s (0:01:15)\n"), counts(0, 1, 0, 0));
+        assert_eq!(test_counts("============ no tests ran in 0.01s ============\n"), counts(0, 0, 0, 0));
+        // cargo: one line for each program of tests, summed.
+        let cargo = "running 3 tests\ntest result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\
+             running 145 tests\ntest result: FAILED. 143 passed; 2 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.21s\n";
+        assert_eq!(test_counts(cargo), counts(2, 146, 1, 0));
+        let huge =
+            "test result: ok. 4294967295 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+        assert_eq!(test_counts(&huge.repeat(2)), counts(0, u32::MAX, 0, 0));
+
+        // No summary, no count: a run cut off, a runner that prints none (go test), a line that does not add up.
+        for none in [
+            " FAIL  src/a.test.ts > a > b\nAssertionError: expected 3 to be 4\n",
+            "--- FAIL: TestSum (0.00s)\nFAIL\nFAIL\texample.com/shop\t0.01s\n",
+            "Tests: 1 failed, 2 passed\n",
+            "      Tests  2 failed | 146 passed (150)\n",
+            "Tests  2 broke | 146 passed (148)\n",
+            "Ran 3 tests in 0.002s\n",
+            "Found 2 problems in 3 files\n",
+            // Numbers too large to add up make no sum, and do not break the reading.
+            "      Tests  4294967295 failed | 1 passed (0)\n",
+        ] {
+            assert_eq!(test_counts(none), None, "{none}");
+        }
     }
 
     #[test]

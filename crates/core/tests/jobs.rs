@@ -109,7 +109,10 @@ async fn a_job_is_started_with_its_arguments_and_what_it_printed_is_kept_after_i
     assert_eq!(kept["settings"]["celery"], own);
 
     let never = asked(&state, "jobs.state", json!({ "taskId": task_id, "id": id })).await.unwrap();
-    assert_eq!(never, json!({ "running": false, "termId": null, "exit": null, "output": null }));
+    assert_eq!(
+        never,
+        json!({ "running": false, "termId": null, "exit": null, "output": null, "startedAt": null, "tookMs": null })
+    );
 
     let started = asked(&state, "jobs.run", run("[42, \"tea\"]", "{\"copy_to\": \"a@b.c\"}")).await.unwrap();
     assert!(started["termId"].is_u64());

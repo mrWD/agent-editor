@@ -522,3 +522,101 @@ test.describe('What a request waits for, at the head of its panel', () => {
     await expect(side).toHaveCount(0);
   });
 });
+
+test.describe('The jobs of a request that wait for a person', () => {
+  test('ID-12 the line of the checks says how many jobs wait for an approval and what for; Approve lets them go, or says what GitHub said', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github' });
+    // A run held by the production environment: one job went well, two wait for its reviewers, and the user is one.
+    const waitingRun = () =>
+      shop.setRuns([
+        {
+          id: 9101,
+          name: 'Deploy',
+          state: 'waiting',
+          jobs: [
+            { id: 7101, name: 'build', state: 'success' },
+            { id: 7102, name: 'deploy', state: 'waiting' },
+            { id: 7103, name: 'smoke', state: 'waiting' },
+          ],
+        },
+      ]);
+    const production = (canApprove: boolean) =>
+      shop.setPendingDeployments(9101, [
+        { id: 161, environment: 'production', canApprove, reviewers: canApprove ? ['e2e', 'jonas'] : ['jonas'] },
+      ]);
+    waitingRun();
+    production(true);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Deploy the limiter'), folder: shop.dir });
+    const task = await app.core.task(taskId);
+    writeIn(task.cwd, DEMO_FILE, DEMO_TEXT.replace('limit: 5,', 'limit: 6,'));
+    await app.showView('Changes');
+    await app.git.getByRole('radio', { name: 'Push and open a pull request' }).check();
+    await app.git.getByLabel('Commit message').fill('Deploy it');
+    await app.git.getByRole('button', { name: /^Commit \d+ files?/ }).click();
+    await expect(app.request.getByRole('link', { name: 'Open on GitHub' })).toBeVisible();
+    await app.request.getByRole('button', { name: 'Details', exact: true }).click();
+
+    const side = requestPanel(app);
+    const standing = side.getByRole('region', { name: 'Where it stands' });
+    const checks = standing.locator('.gate', { hasText: 'Checks' });
+    await expect(checks).toContainText('2 jobs wait for approval of production · 1 passed');
+    // Nothing moves until somebody lets them go: the head says so first.
+    await expect(standing.getByRole('heading', { level: 3 })).toHaveText('2 jobs wait for your approval');
+    // It waits for the user, who can clear it from here; the tab of the checks says so too.
+    await expect(checks.locator('.gate-mark')).toHaveClass(/you/);
+    const tabs = side.getByRole('tablist', { name: 'Parts of the request' });
+    await expect(tabs.getByRole('tab', { name: /^Checks/ })).toHaveAccessibleName('Checks 2 jobs wait');
+
+    // An approval is given in the user's name and may deploy: it takes a second press.
+    const approve = checks.getByRole('button', { name: 'Approve and deploy' });
+    await expect(approve).toHaveAttribute('title', /^Approves production on GitHub in your name/);
+    await approve.click();
+    await expect(checks.getByRole('button', { name: 'Press again: Approve and deploy' })).toBeVisible();
+    expect(app.core.calls('gh').filter((call) => call.startsWith('api --method'))).toEqual([]);
+    await checks.getByRole('button', { name: 'Press again: Approve and deploy' }).click();
+    // What happened is said under the line; the jobs it let go are running.
+    const said = standing.locator('.gate-said');
+    await expect(said).toHaveText('Approved production on GitHub');
+    await expect(checks).toContainText('2 running, 1 passed');
+    await expect(checks.locator('.gate-mark')).toHaveClass(/wait/);
+    await expect(checks.getByRole('button', { name: /Approve/ })).toHaveCount(0);
+    expect(app.core.calls('gh').filter((call) => call.startsWith('api --method'))).toEqual([
+      `api --method POST repos/${shop.slug}/actions/runs/9101/pending_deployments -F environment_ids[]=161 -f state=approved -f comment=`,
+    ]);
+    await expect(
+      app.page.getByText('Approved “production” on GitHub: the jobs that waited for it go on.'),
+    ).toBeAttached();
+
+    // What GitHub refuses is said in its words, under the same line.
+    waitingRun();
+    production(true);
+    shop.refuseApprovals('HTTP 422: The deployment was already reviewed');
+    await side.getByRole('button', { name: 'Read it again from GitHub' }).click();
+    await expect(checks).toContainText('2 jobs wait for approval of production · 1 passed');
+    // Read again by hand, what came of the last press is old news.
+    await expect(said).toHaveCount(0);
+    await checks.getByRole('button', { name: 'Approve and deploy' }).click();
+    await checks.getByRole('button', { name: 'Press again: Approve and deploy' }).click();
+    await expect(said).toHaveText('GitHub refused production: HTTP 422: The deployment was already reviewed');
+    await expect(said).toHaveClass(/bad/);
+    await expect(checks).toContainText('2 jobs wait for approval of production · 1 passed');
+    await expect(checks.locator('.gate-mark')).toHaveClass(/bad/);
+
+    // Where only others may approve, the line says who, and leads to the run on GitHub.
+    shop.refuseApprovals(null);
+    production(false);
+    await side.getByRole('button', { name: 'Read it again from GitHub' }).click();
+    await expect(checks).toContainText('2 jobs wait for jonas to approve production · 1 passed');
+    await expect(standing.getByRole('heading', { level: 3 })).toHaveText('2 jobs wait for an approval');
+    await expect(checks.getByRole('button', { name: /Approve/ })).toHaveCount(0);
+    await expect(checks.getByRole('link', { name: 'Open on GitHub' })).toHaveAttribute(
+      'href',
+      `https://github.com/${shop.slug}/actions/runs/9101`,
+    );
+    await expect(checks.locator('.gate-mark')).toHaveClass(/wait/);
+  });
+});

@@ -10,8 +10,11 @@ import {
   requestName,
   standingOf,
   standingOfDetail,
+  startedWords,
+  waitingOf,
   type DetailNote,
 } from './details';
+import type { CiInfo, CiJob, CiReview, CiState } from './ci';
 
 const note = (kind: DetailNote['kind'], about = ''): DetailNote => ({ author: 'Ann', at: 1, body: '', kind, about });
 
@@ -46,7 +49,12 @@ describe('an issue or a request in full', () => {
 });
 
 describe('a request and its merge', () => {
-  const checks = (state: 'none' | 'pending' | 'passed' | 'failed', passed = 0, failed = 0, pending = 0) => ({
+  const checks = (
+    state: 'none' | 'pending' | 'waiting' | 'passed' | 'failed',
+    passed = 0,
+    failed = 0,
+    pending = 0,
+  ) => ({
     state,
     passed,
     failed,
@@ -69,6 +77,8 @@ describe('a request and its merge', () => {
       ['bad', '2 passed, 1 failed, 3 running'],
       ['bad', 'Changes were asked for'],
     ]);
+    const manual = gateOf({ mergeable: true, checks: checks('waiting', 0, 0, 1), review: 'none' }, 'GitLab');
+    expect([manual[1].state, manual[1].note]).toEqual(['wait', 'A manual job waits for someone to start it']);
     const waiting = gateOf({ mergeable: null, checks: checks('none'), review: 'review_required' }, 'GitLab');
     expect(waiting.map((gate) => [gate.state, gate.note])).toEqual([
       ['wait', 'GitLab is still working it out'],
@@ -88,7 +98,12 @@ describe('what the head of a panel says first', () => {
     state: 'open' as 'open' | 'merged' | 'closed',
     draft: false,
     mergeable: true as boolean | null,
-    checks: { state: 'passed' as 'none' | 'pending' | 'passed' | 'failed', passed: 4, failed: 0, pending: 0 },
+    checks: {
+      state: 'passed' as 'none' | 'pending' | 'waiting' | 'passed' | 'failed',
+      passed: 4,
+      failed: 0,
+      pending: 0,
+    },
     review: 'none' as 'approved' | 'changes_requested' | 'review_required' | 'none',
   };
   const said = (standing: { tone: string; chip: string; title: string }) => [
@@ -155,5 +170,122 @@ describe('what the head of a panel says first', () => {
     expect(standingOfDetail({ ...request, source: 'gitlab', state: 'merged' }).title).toBe('Merged');
     expect(standingOfDetail({ ...request, state: 'closed' }).title).toBe('Closed without merging');
     expect([requestKind('github'), requestKind('gitlab')]).toEqual(['Pull request', 'Merge request']);
+  });
+});
+
+describe('the jobs of a request that wait for a person', () => {
+  const job = (name: string, state: CiState, allowedToFail = false): CiJob => ({
+    id: name,
+    name,
+    stage: '',
+    state,
+    url: `https://ci.example/${name}`,
+    allowedToFail,
+  });
+  const info = (host: string, jobs: CiJob[], reviews: CiReview[] = []): CiInfo => ({
+    host,
+    branch: 'task/limit',
+    pipeline: {
+      state: 'manual',
+      commit: '01234567',
+      runs: [{ id: '31', name: 'Deploy', state: 'manual', url: 'https://ci.example/run/31', jobs, reviews }],
+    },
+    can: { runNew: host === 'GitLab', playJob: host === 'GitLab', cancelJob: host === 'GitLab', retryFailed: true },
+  });
+  const passed = Array.from({ length: 41 }, (_, at) => job(`unit ${at}`, 'passed'));
+  const manual = (count: number, allowedToFail = true) =>
+    Array.from({ length: count }, (_, at) => job(`deploy ${at}`, 'manual', allowedToFail));
+
+  it('on GitLab are manual jobs, started all at once with a second press', () => {
+    const waits = waitingOf(info('GitLab', [...passed, ...manual(6)]))!;
+    expect([waits.words, waits.rest, waits.label, waits.act]).toEqual([
+      '6 manual jobs wait',
+      '41 passed',
+      'Start all 6',
+      'start',
+    ]);
+    expect(waits.hint).toBe('Starts the 6 manual jobs on GitLab. One may deploy, so it takes a second press.');
+    // A manual job that may fail does not hold the merge back; one that may not does.
+    expect(waits.holds).toBe(false);
+    expect(waitingOf(info('GitLab', manual(1, false)))).toMatchObject({
+      words: '1 manual job waits',
+      rest: '',
+      label: 'Start it',
+      holds: true,
+    });
+    expect(waitingOf(info('GitLab', passed))).toBeNull();
+    expect(waitingOf(null)).toBeNull();
+  });
+
+  it('on GitHub wait for an approval: the user gives it where GitHub says they may, else it is left to the reviewers', () => {
+    const production = (canApprove: boolean): CiReview => ({
+      id: '161',
+      environment: 'production',
+      canApprove,
+      reviewers: ['jonas', 'Platform'],
+    });
+    const mine = waitingOf(info('GitHub', [...passed, ...manual(2, false)], [production(true)]))!;
+    expect([mine.words, mine.rest, mine.label, mine.act, mine.url]).toEqual([
+      '2 jobs wait for approval of production',
+      '41 passed',
+      'Approve and deploy',
+      'approve',
+      null,
+    ]);
+    const theirs = waitingOf(info('GitHub', manual(1, false), [production(false)]))!;
+    expect([theirs.words, theirs.act, theirs.url]).toEqual([
+      '1 job waits for jonas and Platform to approve production',
+      null,
+      'https://ci.example/run/31',
+    ]);
+  });
+
+  it('stand before the merge at the head of the panel when they hold it back', () => {
+    const request = {
+      state: 'open' as const,
+      draft: false,
+      mergeable: true,
+      checks: { state: 'passed' as const, passed: 41, failed: 0, pending: 0 },
+      review: 'none' as const,
+    };
+    const head = (waiting: ReturnType<typeof waitingOf>) => {
+      const said = standingOf(request, null, true, 'GitLab', 'main', waiting);
+      return [said.tone, said.title];
+    };
+    expect(head(waitingOf(info('GitLab', [...passed, ...manual(6, false)])))).toEqual([
+      'bad',
+      '6 manual jobs wait for you',
+    ]);
+    // Manual jobs that may fail hold nothing back: it is ready, and the line of the checks still offers them.
+    expect(head(waitingOf(info('GitLab', [...passed, ...manual(6)])))).toEqual(['ready', 'Ready to merge']);
+    const review = (canApprove: boolean): CiReview[] => [
+      { id: '161', environment: 'production', canApprove, reviewers: ['jonas'] },
+    ];
+    expect(head(waitingOf(info('GitHub', manual(2, false), review(true))))).toEqual([
+      'bad',
+      '2 jobs wait for your approval',
+    ]);
+    expect(head(waitingOf(info('GitHub', manual(1, false), review(false))))).toEqual([
+      'wait',
+      '1 job waits for an approval',
+    ]);
+  });
+
+  it('says what came of starting them, and what the host refused in its words', () => {
+    expect(startedWords({ started: ['a', 'b', 'c'], refused: [] }, 'GitLab')).toEqual({
+      tone: 'good',
+      words: 'Started 3 jobs on GitLab',
+    });
+    const refused = [
+      { name: 'deploy-prod', said: '403 Forbidden.' },
+      { name: 'deploy-eu', said: '403 Forbidden.' },
+    ];
+    expect(startedWords({ started: ['smoke'], refused }, 'GitLab')).toEqual({
+      tone: 'bad',
+      words: 'Started 1 job on GitLab; GitLab refused deploy-prod and deploy-eu: 403 Forbidden',
+    });
+    expect(startedWords({ started: ['production'], refused: [] }, 'GitHub').words).toBe(
+      'Approved production on GitHub',
+    );
   });
 });

@@ -497,7 +497,8 @@ test.describe('Tests run from the code', () => {
     await expect(app.page.getByText('from requirements.txt')).toBeVisible();
     // `pytest` is nowhere but in the environment of the project.
     await app.page.locator('.checks-head').getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(row).toContainText('failed with code 1');
+    // The count comes from pytest's own last line: "1 failed, 2 passed".
+    await expect(row).toContainText('1 of 3 failed');
     await expect(app.page.getByLabel('Output of Unit tests pass')).toContainText('stand-in pytest in');
     await expect(app.page.getByLabel('Output of Unit tests pass')).toContainText('1 failed, 2 passed');
   });

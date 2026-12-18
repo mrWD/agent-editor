@@ -87,7 +87,9 @@ test.describe('The size of a build and the speed of a benchmark, against the bas
     await expect(row('All of it')).toHaveText(['not built', /^\d+(\.\d)? KB$/, '']);
     await expect(build).toContainText(/The task: 3 files, [\d.]+ KB as they lie, built at \d\d:\d\d\./);
     // Each side says how it ended and what it weighs; what it printed is a press away.
-    await expect(build).toContainText(/On the taskEnded wellbuilt \d\d:\d\d · 3 files, [\d.]+ KB packed/);
+    await expect(build).toContainText(
+      /On the taskEnded wellran [\d.]+ m?s · built \d\d:\d\d · 3 files, [\d.]+ KB packed/,
+    );
     await build.getByRole('button', { name: 'Show what it printed' }).click();
     await expect(build.getByLabel('What the task printed: the build')).toContainText('built 300 lines');
     await expect(build).toContainText('writes dist');
@@ -220,6 +222,39 @@ test.describe('The size of a build and the speed of a benchmark, against the bas
       'The build (`npm run build`) fails in the folder of this task: it ended with code 2.',
     );
     await expect(app.messages.last()).toContainText('Found 1 error in src/orders/OrderRow.tsx:42');
+  });
+
+  test('PF-08 each run says how long it took, and one that failed opens all it printed in a terminal of the panel below', async ({
+    app,
+    project,
+  }) => {
+    const shop = await shopThatBuilds(project);
+    const { view } = await openPerf(app, shop, (folder) => writeIn(folder, 'fail.txt', 'yes\n'));
+    const build = view.getByRole('region', { name: 'The size of the build' });
+
+    // How long each side ran is what the core measured, from the start of the command to its end.
+    await build.getByRole('button', { name: 'Build the task: the build' }).click();
+    await expect(build).toContainText(/On the taskEnded with code 2ran [\d.]+ m?s · started \d\d:\d\d/);
+    await build.getByRole('button', { name: 'Build the base: the build' }).click();
+    await expect(build).toContainText(/On the baseEnded wellran [\d.]+ m?s · started \d\d:\d\d/);
+    await expect(build.getByRole('button', { name: /^Open the output in a terminal/ })).toHaveCount(1);
+    await expect(build.getByRole('button', { name: 'Show all it printed' })).toHaveCount(0);
+
+    // All that the failed side printed opens in a new terminal of the panel below, with a shell under it.
+    await build.getByRole('button', { name: 'Open the output in a terminal: the task, the build' }).click();
+    await expect(build.getByRole('status')).toContainText('All it printed is in a new terminal of the panel below');
+    await expect(app.terminal).toContainText("Property 'toFixed' does not exist on type 'string'.");
+    await expect(app.terminal).toContainText('Found 1 error in src/orders/OrderRow.tsx:42');
+    await expect(app.terminal).toContainText('That is all it printed.');
+    await app.runInTerminal('echo typed-$((6*7))');
+    await expect(app.terminal).toContainText('typed-42');
+
+    // A benchmark says the same of each run.
+    const bench = view.getByRole('region', { name: 'The benchmark npm run bench' });
+    await bench.getByRole('button', { name: 'Run the task: npm run bench' }).click();
+    await expect(bench.locator('.perf-run summary')).toContainText(
+      /^On the taskEnded wellran [\d.]+ m?s · started \d\d:\d\d/,
+    );
   });
 
   test('PF-05 a project that builds nothing and measures nothing is not offered the view', async ({ app, project }) => {

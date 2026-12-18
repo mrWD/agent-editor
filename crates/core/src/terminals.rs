@@ -111,6 +111,13 @@ struct Term {
     stopped_on_purpose: std::sync::atomic::AtomicBool,
     /// Set once the program has ended, so nothing is sent to a process that is no longer it.
     gone: std::sync::atomic::AtomicBool,
+    /// When the program was started: by the clock of the computer, in milliseconds, and by one
+    /// that only goes forward, for how long it ran.
+    started_at: u64,
+    started: Instant,
+    /// How much of its output is kept for late joiners: more for a terminal that was given what
+    /// another program printed to begin with.
+    keep: usize,
 }
 
 impl Term {
@@ -282,6 +289,31 @@ fn at_prompt(_term: &Term) -> bool {
 struct Ended {
     code: u32,
     kept: Arc<Mutex<Kept>>,
+    /// The command line it was started with, when it was started at, and how long it ran: from its
+    /// start to its end, as the core saw them.
+    title: String,
+    started_at: u64,
+    took: Duration,
+}
+
+/// How the last program of a task with some purpose ran, once it has ended by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastRun {
+    pub code: u32,
+    /// The command line it was started with.
+    pub command: String,
+    /// When it was started, in milliseconds.
+    pub started_at: u64,
+    /// How long it ran, from its start to its end, in milliseconds.
+    pub took_ms: u64,
+}
+
+/// What a terminal starts with besides its program: what it shows before the program prints
+/// anything, and the file all the program prints is written into as well.
+#[derive(Default)]
+struct Output {
+    printed: Vec<u8>,
+    record: Option<(std::fs::File, std::path::PathBuf)>,
 }
 
 /// Owns every open terminal.
@@ -510,6 +542,20 @@ impl Terminals {
     /// Starts a shell of the user's in `cwd`. A task can have several: each
     /// gets the number after the highest one that is still open.
     pub fn open(self: &Arc<Self>, task_id: &str, cwd: &Path, cols: u16, rows: u16) -> Result<TermInfo> {
+        self.open_after(task_id, cwd, cols, rows, Vec::new())
+    }
+
+    /// Starts a shell of the user's whose terminal shows `printed` before anything of its own: what
+    /// a program that has ended printed, to be read and scrolled through in a terminal again, with
+    /// the shell right under it.
+    pub fn open_after(
+        self: &Arc<Self>,
+        task_id: &str,
+        cwd: &Path,
+        cols: u16,
+        rows: u16,
+        printed: Vec<u8>,
+    ) -> Result<TermInfo> {
         let shell = default_shell();
         let mut command = CommandBuilder::new(&shell);
         // On macOS every terminal starts a login shell; that is where PATH is set up.
@@ -530,7 +576,7 @@ impl Terminals {
             .filter_map(|term| term.number)
             .max();
         let number = highest.unwrap_or(0) + 1;
-        self.start(task_id, cwd, command, &title, SHELL, Some(number), cols, rows)
+        self.start(task_id, cwd, command, &title, SHELL, Some(number), cols, rows, Output { printed, record: None })
     }
 
     /// Runs one command line in `cwd`, the way a shell would. `env` is added to the environment.
@@ -541,6 +587,38 @@ impl Terminals {
         command_line: &str,
         purpose: &str,
         env: &[(String, String)],
+    ) -> Result<TermInfo> {
+        self.run_into(task_id, cwd, command_line, purpose, env, None)
+    }
+
+    /// Runs one command line as [`Terminals::run`] does, and writes all it prints into the file
+    /// `record`, from its first byte to its last, as it prints it: the terminal keeps only the end
+    /// of it. The file is made anew.
+    pub fn run_recorded(
+        self: &Arc<Self>,
+        task_id: &str,
+        cwd: &Path,
+        command_line: &str,
+        purpose: &str,
+        env: &[(String, String)],
+        record: &Path,
+    ) -> Result<TermInfo> {
+        if let Some(folder) = record.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let file = std::fs::File::create(record)
+            .with_context(|| format!("Could not keep what it prints in {}", record.display()))?;
+        self.run_into(task_id, cwd, command_line, purpose, env, Some((file, record.to_path_buf())))
+    }
+
+    fn run_into(
+        self: &Arc<Self>,
+        task_id: &str,
+        cwd: &Path,
+        command_line: &str,
+        purpose: &str,
+        env: &[(String, String)],
+        record: Option<(std::fs::File, std::path::PathBuf)>,
     ) -> Result<TermInfo> {
         let mut command = if cfg!(windows) {
             let mut command = CommandBuilder::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()));
@@ -556,7 +634,7 @@ impl Terminals {
         for (name, value) in env {
             command.env(name, value);
         }
-        self.start(task_id, cwd, command, command_line, purpose, None, 120, 30)
+        self.start(task_id, cwd, command, command_line, purpose, None, 120, 30, Output { printed: Vec::new(), record })
     }
 
     /// Starts one program in `cwd` with the arguments as they are, not through
@@ -578,7 +656,7 @@ impl Terminals {
         for (name, value) in env {
             command.env(name, value);
         }
-        self.start(task_id, cwd, command, title, purpose, None, 100, 30)
+        self.start(task_id, cwd, command, title, purpose, None, 100, 30, Output::default())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -592,6 +670,7 @@ impl Terminals {
         number: Option<u32>,
         cols: u16,
         rows: u16,
+        output: Output,
     ) -> Result<TermInfo> {
         if !cwd.is_dir() {
             return Err(anyhow!("The task's folder is gone: {}", cwd.display()));
@@ -608,6 +687,7 @@ impl Terminals {
         // behind: a server sent to the background with `nohup`, for one (see `load::measure`).
         command.env(crate::load::measure::MARK, task_id);
         let mut child = pair.slave.spawn_command(command).with_context(|| format!("Could not start: {title}"))?;
+        let (started, started_at) = (Instant::now(), crate::tasks::now_ms());
         // The program holds its own end; ours is no longer needed.
         drop(pair.slave);
 
@@ -625,11 +705,19 @@ impl Terminals {
             writer: Mutex::new(writer),
             master: Mutex::new(pair.master),
             killer: Mutex::new(child.clone_killer()),
-            kept: Arc::new(Mutex::new(Kept::default())),
+            kept: Arc::new(Mutex::new(Kept {
+                flow: Flow::Ground.after_all(&output.printed),
+                total: output.printed.len() as u64,
+                bytes: VecDeque::from(output.printed.clone()),
+                ..Kept::default()
+            })),
             address: Mutex::new(None),
             typed: std::sync::atomic::AtomicBool::new(false),
             stopped_on_purpose: std::sync::atomic::AtomicBool::new(false),
             gone: std::sync::atomic::AtomicBool::new(false),
+            started_at,
+            started,
+            keep: SCROLLBACK_BYTES + output.printed.len(),
         });
         self.terms.lock().unwrap().insert(term_id, term.clone());
         self.ended.lock().unwrap().remove(&(task_id.to_string(), purpose.to_string()));
@@ -638,6 +726,7 @@ impl Terminals {
         let events = self.events.clone();
         let reading = term.clone();
         let sniff = purpose != SHELL;
+        let mut record = output.record;
         std::thread::Builder::new()
             .name(format!("term-{term_id}-read"))
             .spawn(move || {
@@ -647,6 +736,13 @@ impl Terminals {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
                             let chunk = &buffer[..n];
+                            // A file that cannot be written to whole is no record of all it printed: it goes.
+                            if let Some((file, path)) = &mut record
+                                && file.write_all(chunk).is_err()
+                            {
+                                let _ = std::fs::remove_file(path);
+                                record = None;
+                            }
                             // Sent while the lock is held, so the kept tail and the
                             // stream of events never disagree about the order.
                             let mut kept = reading.kept.lock().unwrap();
@@ -654,7 +750,7 @@ impl Terminals {
                             kept.bytes.extend(chunk.iter().copied());
                             kept.total += n as u64;
                             kept.flow = kept.flow.after_all(chunk);
-                            let extra = kept.bytes.len().saturating_sub(SCROLLBACK_BYTES);
+                            let extra = kept.bytes.len().saturating_sub(reading.keep);
                             kept.bytes.drain(..extra);
                             if sniff && reading.address.lock().unwrap().is_none() {
                                 kept.plain.push_str(&strip_codes(&String::from_utf8_lossy(chunk)));
@@ -684,12 +780,19 @@ impl Terminals {
             .name(format!("term-{term_id}-wait"))
             .spawn(move || {
                 let code = child.wait().map(|status| status.exit_code()).unwrap_or(1);
+                let took = watched.started.elapsed();
                 watched.gone.store(true, Ordering::SeqCst);
                 // How it ended is known before the terminal is gone: whoever waits for
                 // "gone" can then ask "how" without a gap in between.
                 let closed = watched.stopped_on_purpose.load(Ordering::SeqCst);
                 if !closed {
-                    let ended = Ended { code, kept: watched.kept.clone() };
+                    let ended = Ended {
+                        code,
+                        kept: watched.kept.clone(),
+                        title: watched.title.clone(),
+                        started_at: watched.started_at,
+                        took,
+                    };
                     manager.ended.lock().unwrap().insert((task.clone(), why.clone()), ended);
                 }
                 manager.terms.lock().unwrap().remove(&term_id);
@@ -822,6 +925,23 @@ impl Terminals {
     /// How the last program of a task with this purpose ended, if it has ended.
     pub fn last_exit(&self, task_id: &str, purpose: &str) -> Option<u32> {
         self.ended.lock().unwrap().get(&(task_id.to_string(), purpose.to_string())).map(|ended| ended.code)
+    }
+
+    /// When the running program of a task with this purpose was started, in milliseconds.
+    pub fn started_at(&self, term_id: u32) -> Option<u64> {
+        Some(self.get(term_id).ok()?.started_at)
+    }
+
+    /// How the last program of a task with this purpose ran, once it has ended by itself.
+    pub fn last_run(&self, task_id: &str, purpose: &str) -> Option<LastRun> {
+        let ended = self.ended.lock().unwrap();
+        let ended = ended.get(&(task_id.to_string(), purpose.to_string()))?;
+        Some(LastRun {
+            code: ended.code,
+            command: ended.title.clone(),
+            started_at: ended.started_at,
+            took_ms: u64::try_from(ended.took.as_millis()).unwrap_or(u64::MAX),
+        })
     }
 
     /// What the last program of a task with this purpose printed before it ended
@@ -970,6 +1090,60 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_shell_given_what_a_program_printed_shows_all_of_it_before_its_own_prompt() {
+        let terminals = Arc::new(Terminals::new());
+        let mut shell = CommandBuilder::new("/bin/sh");
+        shell.env("PS1", "ready> ");
+        shell.env("ENV", "");
+        shell.env("HISTFILE", "/dev/null");
+        // More than a terminal keeps of what it prints itself.
+        let mut printed = b"first line\r\n".to_vec();
+        printed.extend(std::iter::repeat_n(b'x', SCROLLBACK_BYTES + 10));
+        printed.extend(b"\r\nlast line\r\n");
+        let given = Output { printed: printed.clone(), record: None };
+        let info = terminals.start("task", &std::env::temp_dir(), shell, "sh", SHELL, Some(1), 80, 24, given).unwrap();
+        let text = printed_until(&terminals, info.term_id, |text| text.contains("ready> "));
+        assert!(text.starts_with("first line\r\nxxx"), "it is all there, from its first line");
+        assert!(text.find("last line").unwrap() < text.find("ready> ").unwrap());
+        let (_, total) = terminals.scrollback(info.term_id).unwrap();
+        assert!(total > printed.len() as u64);
+        terminals.close(info.term_id).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_is_timed_from_its_start_to_its_end_and_all_it_prints_is_written_into_its_record() {
+        let terminals = Arc::new(Terminals::new());
+        let record = std::env::temp_dir().join(format!("ae-term-record-{}.log", std::process::id()));
+        let line = "i=0; while [ $i -lt 40000 ]; do echo \"line $i\"; i=$((i+1)); done; sleep 0.3; exit 3";
+        let before = crate::tasks::now_ms();
+        let info = terminals.run_recorded("task", &std::env::temp_dir(), line, "perf:task:x", &[], &record).unwrap();
+        assert!(terminals.started_at(info.term_id).is_some_and(|at| at >= before));
+        let started = Instant::now();
+        while terminals.last_run("task", "perf:task:x").is_none() {
+            assert!(started.elapsed() < Duration::from_secs(30), "it never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let last = terminals.last_run("task", "perf:task:x").unwrap();
+        assert_eq!((last.code, last.command.as_str()), (3, line));
+        assert!(last.started_at >= before && last.took_ms >= 300, "{last:?}");
+        // The terminal keeps the end of it; the record has every line.
+        let kept = terminals.last_output("task", "perf:task:x").unwrap();
+        assert!(!kept.contains("line 0\r\n") && kept.contains("line 39999"));
+        // What it printed last may still be on its way from the terminal when its end is known.
+        let all = loop {
+            let all = std::fs::read_to_string(&record).unwrap();
+            if all.ends_with("line 39999\r\n") || started.elapsed() > Duration::from_secs(30) {
+                break all;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(all.starts_with("line 0\r\nline 1\r\n") && all.ends_with("line 39999\r\n"));
+        let _ = std::fs::remove_file(record);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_line_entered_at_the_prompt_is_marked_and_one_typed_into_a_program_is_not() {
         let mark = String::from_utf8_lossy(TYPED_MARK).into_owned();
         let terminals = Arc::new(Terminals::new());
@@ -979,7 +1153,7 @@ mod tests {
         shell.env("PS1", "ready> ");
         shell.env("ENV", "");
         shell.env("HISTFILE", "/dev/null");
-        let info = terminals.start("task", &cwd, shell, "sh", SHELL, Some(1), 80, 24).unwrap();
+        let info = terminals.start("task", &cwd, shell, "sh", SHELL, Some(1), 80, 24, Output::default()).unwrap();
         let id = info.term_id;
         printed_until(&terminals, id, |text| text.contains("ready> "));
 
@@ -1027,7 +1201,9 @@ mod tests {
         // the second ends the shell, with a code of its own.
         let mut shell = CommandBuilder::new("/bin/sh");
         shell.args(["-c", "trap 'trap \"exit 7\" HUP' HUP; echo ae-noted; while :; do sleep 0.05; done"]);
-        let info = terminals.start("task", &std::env::temp_dir(), shell, "sh", SHELL, Some(1), 80, 24).unwrap();
+        let info = terminals
+            .start("task", &std::env::temp_dir(), shell, "sh", SHELL, Some(1), 80, 24, Output::default())
+            .unwrap();
         printed_until(&terminals, info.term_id, |text| text.contains("ae-noted"));
 
         terminals.close(info.term_id).unwrap();

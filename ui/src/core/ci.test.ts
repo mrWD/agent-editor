@@ -48,6 +48,8 @@ describe('a pipeline told briefly', () => {
   it('counts what failed first, and says "wait" for more than one', () => {
     expect(summary(jobs)).toBe('1 failed, 1 running, 1 waits to be started, 2 passed, 1 skipped');
     expect(summary([job('a', 's', 'manual'), job('b', 's', 'manual')])).toBe('2 wait to be started');
+    // On GitHub a job that waits for a person waits for an environment's reviewers to approve it.
+    expect(summary([job('a', '', 'manual'), job('b', '', 'passed')], 'GitHub')).toBe('1 waits for approval, 1 passed');
     expect(summary([])).toBe('no jobs');
   });
 

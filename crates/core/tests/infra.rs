@@ -449,7 +449,10 @@ async fn a_check_runs_only_when_asked_and_only_with_a_tool_that_is_here() {
     assert!(!log.exists(), "reading the infrastructure starts no tool");
 
     let never = asked(&state, "infra.state", run("terraform-validate:infra")).await.unwrap();
-    assert_eq!(never, json!({ "running": false, "termId": null, "exit": null, "output": null }));
+    assert_eq!(
+        never,
+        json!({ "running": false, "termId": null, "exit": null, "output": null, "startedAt": null, "tookMs": null })
+    );
 
     let started = asked(&state, "infra.run", run("terraform-validate:infra")).await.unwrap();
     assert!(started["command"].as_str().unwrap().ends_with("/tools/terraform validate -no-color"), "{started}");

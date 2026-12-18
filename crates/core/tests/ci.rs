@@ -20,7 +20,14 @@ fn fake_glab(dir: &Path) -> PathBuf {
 echo "[$GITLAB_HOST] $*" >> "$here/calls.log"
 [ "$1" = "api" ] || { echo "unexpected call: $*" >&2; exit 2; }
 shift
-[ "$1" = "--method" ] && { echo '{}'; exit 0; }
+if [ "$1" = "--method" ]; then
+  # A job a test wrote refuse-<id> for is refused with what that file says.
+  for refused in "$here"/refuse-*; do
+    [ -f "$refused" ] || continue
+    case "$3" in */jobs/"${refused##*/refuse-}"/play) cat "$refused" >&2; exit 1 ;; esac
+  done
+  echo '{}'; exit 0
+fi
 case "$1" in
   */merge_requests/*/pipelines*) cat "$here/request-pipelines.json" ;;
   */pipelines\?ref=*) cat "$here/branch-pipelines.json" ;;
@@ -43,6 +50,10 @@ case "$1 $2" in
   "run list") cat "$here/runs.json" ;;
   "run view") cat "$here/jobs-$3.json" ;;
   "run rerun"|"run cancel") exit 0 ;;
+  "api repos/"*"/pending_deployments") cat "$here/pending-$(printf '%s' "$2" | sed 's|.*/runs/||; s|/.*||').json" ;;
+  "api --method")
+    if [ -f "$here/refuse-approval" ]; then cat "$here/refuse-approval" >&2; exit 1; fi
+    echo '[]' ;;
   *) echo "unexpected call: $*" >&2; exit 2 ;;
 esac
 "#,
@@ -216,4 +227,122 @@ fn githubs_runs_for_the_newest_commit_are_read_with_their_jobs_and_run_again() {
     // A branch without runs has no pipeline.
     std::fs::write(dir.join("runs.json"), "[]").unwrap();
     assert_eq!(hosts.pipeline(&remote, "task/limit", None).unwrap(), None);
+}
+
+#[test]
+fn every_manual_job_of_a_gitlab_pipeline_is_started_and_what_gitlab_refuses_is_said() {
+    let sandbox = Sandbox::new("ci-gitlab-start");
+    let (hosts, dir) = hosts(&sandbox);
+    let remote = Remote { kind: HostKind::GitLab, host: "gitlab.example.com".into(), slug: "group/shop".into() };
+    std::fs::write(dir.join("request-pipelines.json"), r#"[{"id":991,"status":"manual"}]"#).unwrap();
+    std::fs::write(
+        dir.join("pipeline.json"),
+        r#"{"id":991,"status":"manual","sha":"0123456789ab","web_url":"https://gitlab.example.com/p/991"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("jobs.json"),
+        r#"[{"id":5005,"name":"deploy-prod","stage":"deploy","status":"manual","web_url":"u5","allow_failure":true},
+            {"id":5004,"name":"deploy-staging","stage":"deploy","status":"manual","web_url":"u4","allow_failure":true},
+            {"id":5003,"name":"unit","stage":"test","status":"success","web_url":"u3","allow_failure":false}]"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("refuse-5005"), "403 Forbidden: you may not deploy to production\n").unwrap();
+
+    let done = hosts.start_waiting(&remote, "task/limit", Some(42)).unwrap();
+    assert_eq!(done.started, ["deploy-staging"]);
+    assert_eq!(done.refused.len(), 1);
+    assert_eq!(
+        (done.refused[0].name.as_str(), done.refused[0].said.as_str()),
+        ("deploy-prod", "403 Forbidden: you may not deploy to production")
+    );
+    // The pipeline is read as GitLab has it now, then each manual job is started, in the order of the stages.
+    let project = "[gitlab.example.com] api --method POST projects/group%2Fshop";
+    let posted: Vec<String> = calls(&dir).into_iter().filter(|call| call.contains("--method")).collect();
+    assert_eq!(posted, [format!("{project}/jobs/5004/play"), format!("{project}/jobs/5005/play")]);
+
+    // A pipeline where nothing waits any more has nothing to start, and says so.
+    std::fs::write(
+        dir.join("jobs.json"),
+        r#"[{"id":5003,"name":"unit","stage":"test","status":"success","web_url":"u3"}]"#,
+    )
+    .unwrap();
+    let nothing = hosts.start_waiting(&remote, "task/limit", Some(42)).unwrap_err();
+    assert_eq!(nothing.to_string(), "No job waits to be started any more");
+}
+
+#[test]
+fn on_github_the_environments_the_user_may_approve_are_approved_and_the_rest_are_left_to_their_reviewers() {
+    let sandbox = Sandbox::new("ci-github-approve");
+    let (hosts, dir) = hosts(&sandbox);
+    let remote = Remote { kind: HostKind::GitHub, host: "github.com".into(), slug: "mrx/shop".into() };
+    std::fs::write(
+        dir.join("runs.json"),
+        r#"[{"databaseId":31,"status":"waiting","conclusion":"","workflowName":"Deploy","url":"r31","headSha":"aaaa1111bbbb"},
+            {"databaseId":32,"status":"waiting","conclusion":"","workflowName":"Release","url":"r32","headSha":"aaaa1111bbbb"},
+            {"databaseId":33,"status":"waiting","conclusion":"","workflowName":"Docs","url":"r33","headSha":"aaaa1111bbbb"}]"#,
+    )
+    .unwrap();
+    let jobs = |name: &str| {
+        format!(
+            r#"{{"jobs":[{{"databaseId":80,"name":"build","status":"completed","conclusion":"success","url":"j80"}},
+                         {{"databaseId":81,"name":"{name}","status":"waiting","conclusion":"","url":"j81"}}]}}"#
+        )
+    };
+    for (run, name) in [(31, "deploy"), (32, "publish"), (33, "pages")] {
+        std::fs::write(dir.join(format!("jobs-{run}.json")), jobs(name)).unwrap();
+    }
+    // Production waits for the user among others; the release only for a team the user is not in;
+    // the docs only for a timer.
+    std::fs::write(
+        dir.join("pending-31.json"),
+        r#"[{"environment":{"id":161,"name":"production"},"current_user_can_approve":true,
+             "reviewers":[{"type":"User","reviewer":{"login":"jonas"}}]}]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pending-32.json"),
+        r#"[{"environment":{"id":170,"name":"release"},"current_user_can_approve":false,
+             "reviewers":[{"type":"Team","reviewer":{"name":"Platform"}}]}]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pending-33.json"),
+        r#"[{"environment":{"id":180,"name":"pages"},"wait_timer":5,"current_user_can_approve":false,"reviewers":[]}]"#,
+    )
+    .unwrap();
+
+    let read = hosts.pipeline(&remote, "task/limit", None).unwrap().unwrap();
+    let states: Vec<(&str, &str, usize)> =
+        read.runs.iter().map(|run| (run.name.as_str(), run.jobs[1].state, run.reviews.len())).collect();
+    assert_eq!(states, [("Deploy", "manual", 1), ("Release", "manual", 1), ("Docs", "pending", 0)]);
+    assert_eq!(
+        (read.runs[1].reviews[0].can_approve, read.runs[1].reviews[0].reviewers.clone()),
+        (false, vec!["Platform".to_string()])
+    );
+
+    std::fs::remove_file(dir.join("calls.log")).unwrap();
+    let done = hosts.start_waiting(&remote, "task/limit", None).unwrap();
+    assert_eq!((done.started.clone(), done.refused.len()), (vec!["production".to_string()], 0));
+    let approved: Vec<String> = calls(&dir).into_iter().filter(|call| call.starts_with("api --method")).collect();
+    assert_eq!(
+        approved,
+        [
+            "api --method POST repos/mrx/shop/actions/runs/31/pending_deployments -F environment_ids[]=161 -f state=approved -f comment="
+        ]
+    );
+
+    // What GitHub refuses is said in its words.
+    std::fs::write(dir.join("refuse-approval"), "HTTP 422: The deployment has already been reviewed\n").unwrap();
+    let refused = hosts.start_waiting(&remote, "task/limit", None).unwrap();
+    assert!(refused.started.is_empty());
+    assert_eq!(
+        (refused.refused[0].name.as_str(), refused.refused[0].said.as_str()),
+        ("production", "HTTP 422: The deployment has already been reviewed")
+    );
+
+    // When only others may approve, nothing is tried from here.
+    std::fs::write(dir.join("pending-31.json"), "[]").unwrap();
+    let left = hosts.start_waiting(&remote, "task/limit", None).unwrap_err();
+    assert_eq!(left.to_string(), "Nothing waits for your approval any more");
 }

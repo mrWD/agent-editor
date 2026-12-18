@@ -14,6 +14,7 @@ import {
 } from 'solid-js';
 import { taskHref } from '../app/router';
 import { checksOf, loadChecks } from '../core/checks';
+import { getPipeline, startWaiting, summary, type CiInfo } from '../core/ci';
 import { core } from '../core/client';
 import {
   fixPrompt,
@@ -26,7 +27,9 @@ import {
   requestKind,
   standingOf,
   standingOfDetail,
+  startedWords,
   trackerName,
+  waitingOf,
   type Detail,
   type Gate as GateFacts,
   type Standing,
@@ -340,12 +343,15 @@ function Status(props: { standing: Standing; children?: JSX.Element }): JSX.Elem
   );
 }
 
+/** A line of what stands before the merge. `you`: it waits for the user, who can clear it from here. */
+type Line = Omit<GateFacts, 'state'> & { state: GateFacts['state'] | 'you' };
+
 /** One line of what stands before the merge: a mark, what it is about, how it stands, and what clears it. */
-function Gate(props: GateFacts & { children?: JSX.Element }): JSX.Element {
+function Gate(props: Line & { children?: JSX.Element }): JSX.Element {
   return (
     <div class={`gate ${props.state}`}>
       <span class={`gate-mark ${props.state}`} aria-hidden="true">
-        {props.state === 'good' ? '✓' : props.state === 'bad' ? '!' : '…'}
+        {{ good: '✓', bad: '!', wait: '…', you: '' }[props.state]}
       </span>
       <span class="gate-title">{props.title}</span>
       <span class="fine grow">{props.note}</span>
@@ -720,20 +726,35 @@ function LineComments(props: { comments: ReviewComment[] }): JSX.Element {
   );
 }
 
+/** A button that was pressed once waits this long for its second press, then forgets the first. */
+const ARMED_FOR = 4_000;
+/** The host shows what was started a moment after: the pipeline is read once more then. */
+const LOOK_AGAIN_AFTER = 2_500;
+
 /**
  * What is known of the request of a task besides what the tracker says of it as a whole: whether it
- * can merge and what stands in the way, who approved it, what reviewers wrote on its lines and what
- * its branch changes. Read when the panel opens and again when the core says the request changed.
+ * can merge and what stands in the way, who approved it, what reviewers wrote on its lines, what
+ * its branch changes, and which jobs of its pipeline wait for a person. Read when the panel opens
+ * and again when the core says the request changed.
  */
 function createRequestFacts(taskId: string, onChanged: () => void) {
   const kept = `task:${taskId}:request`;
   const [info, setInfo] = createSignal<RequestInfo | null>(recall<RequestInfo>(kept));
   const [approval, setApproval] = createSignal<Approval | null>(null);
   const [comments, setComments] = createSignal<ReviewComment[]>([]);
+  const [pipeline, setPipeline] = createSignal<CiInfo | null>(null);
+  /** What came of the last "Start all", in words, until the panel is read again by hand. */
+  const [started, setStarted] = createSignal<{ tone: 'good' | 'bad'; words: string } | null>(null);
   const [files, setFiles] = createSignal<SpanFile[] | null>(null);
   const [filesProblem, setFilesProblem] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal<string | null>(null);
   const [problem, setProblem] = createSignal<string | null>(null);
+
+  const readPipeline = () =>
+    getPipeline(taskId)
+      .then(setPipeline)
+      // Without it the line of the checks says what the host said of them as a whole.
+      .catch(() => setPipeline(null));
 
   const load = async (fresh = false) => {
     try {
@@ -748,12 +769,31 @@ function createRequestFacts(taskId: string, onChanged: () => void) {
           .then((found) => setComments(found.comments))
           // The comments on the request as a whole are still there to read.
           .catch(() => {});
+        void readPipeline();
       } else {
         setApproval(null);
         setComments([]);
+        setPipeline(null);
       }
     } catch (error) {
       setProblem(message(error));
+    }
+  };
+
+  /** Starts every job that waits for a person, says what came of it, and reads the pipeline again a moment later. */
+  const startAll = async () => {
+    if (busy()) return;
+    setBusy('start');
+    setStarted(null);
+    try {
+      const got = await startWaiting(taskId);
+      setPipeline(got);
+      setStarted(startedWords(got.started, got.host));
+      setTimeout(() => void readPipeline(), LOOK_AGAIN_AFTER);
+    } catch (error) {
+      setStarted({ tone: 'bad', words: message(error) });
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -788,7 +828,27 @@ function createRequestFacts(taskId: string, onChanged: () => void) {
     }
   };
 
-  return { info, approval, comments, files, filesProblem, busy, problem, load, act };
+  /** Read again by hand: what came of the last press is old news then. */
+  const again = () => {
+    setStarted(null);
+    void load(true);
+  };
+
+  return {
+    info,
+    approval,
+    comments,
+    pipeline,
+    started,
+    files,
+    filesProblem,
+    busy,
+    problem,
+    load,
+    again,
+    act,
+    startAll,
+  };
 }
 
 type RequestFacts = ReturnType<typeof createRequestFacts>;
@@ -823,7 +883,7 @@ function RequestStatus(props: {
   const standing = (): Standing | null => {
     const known = request();
     if (known && facts.info()?.host) {
-      return standingOf(known, local(), Boolean(facts.info()?.ready), host(), target());
+      return standingOf(known, local(), Boolean(facts.info()?.ready), host(), target(), waiting());
     }
     return props.detail ? standingOfDetail(props.detail) : null;
   };
@@ -834,6 +894,41 @@ function RequestStatus(props: {
   const gate = (title: string) => gates().find((one) => one.title === title);
   const hereState = (): GateFacts['state'] =>
     (local()?.failed ?? 0) > 0 ? 'bad' : (local()?.running ?? 0) > 0 ? 'wait' : 'good';
+  const waiting = () => waitingOf(facts.pipeline());
+  /** The line of the host's checks, with the jobs that wait for a person. What came of starting them is said under it. */
+  const checksGate = (checks: GateFacts): Line => {
+    const waits = waiting();
+    const started = facts.started();
+    if (!waits && !started) return checks;
+    const known = facts.pipeline();
+    const jobs = known?.pipeline?.runs.flatMap((run) => run.jobs) ?? [];
+    // How the other jobs stand, as the pipeline has them; without it, what the host said of the checks.
+    const rest = waits ? waits.rest : jobs.length > 0 ? summary(jobs, known!.host) : checks.note;
+    const note = [waits?.words, rest].filter(Boolean).join(' · ');
+    // What was started is on its way: the line waits with it, as the pipeline says.
+    const going = jobs.some((job) => job.state === 'running' || job.state === 'pending');
+    const state: Line['state'] =
+      started?.tone === 'bad' || checks.state === 'bad'
+        ? 'bad'
+        : waits?.holds
+          ? waits.act
+            ? 'you'
+            : 'wait'
+          : started && going
+            ? 'wait'
+            : checks.state;
+    return { ...checks, state, note };
+  };
+  /** The button that was pressed once and waits for its second press. */
+  const [armed, setArmed] = createSignal(false);
+  let disarm: ReturnType<typeof setTimeout> | undefined;
+  const arm = (on: boolean) => {
+    clearTimeout(disarm);
+    setArmed(on);
+    // Not every browser gives a pressed button the keyboard, so leaving it is not always told: time is.
+    if (on) disarm = setTimeout(() => setArmed(false), ARMED_FOR);
+  };
+  onCleanup(() => clearTimeout(disarm));
 
   return (
     <Show when={standing()}>
@@ -872,13 +967,60 @@ function RequestStatus(props: {
                 </Show>
                 <Show when={gate('Checks')}>
                   {(checks) => (
-                    <Gate {...checks()}>
-                      <Show when={checks().state !== 'good'}>
-                        <button type="button" class="btn tiny" onClick={() => props.onTab('checks')}>
-                          See the jobs
-                        </button>
+                    <>
+                      <Gate {...checksGate(checks())}>
+                        <Switch
+                          fallback={
+                            <Show when={checks().state !== 'good'}>
+                              <button type="button" class="btn tiny" onClick={() => props.onTab('checks')}>
+                                See the jobs
+                              </button>
+                            </Show>
+                          }
+                        >
+                          <Match when={waiting()?.act ? waiting() : null}>
+                            {(waits) => (
+                              <button
+                                type="button"
+                                class="btn tiny"
+                                classList={{ armed: armed() }}
+                                disabled={busy()}
+                                title={waits().hint}
+                                aria-label={armed() ? `Press again: ${waits().label}` : waits().label}
+                                onClick={() => {
+                                  if (!armed()) return arm(true);
+                                  arm(false);
+                                  void facts.startAll();
+                                }}
+                                onBlur={() => armed() && arm(false)}
+                              >
+                                {facts.busy() === 'start' ? 'Asking' : armed() ? 'Press again' : waits().label}
+                              </button>
+                            )}
+                          </Match>
+                          <Match when={waiting()?.url}>
+                            {(url) => (
+                              <a
+                                class="btn tiny"
+                                href={url()}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Only the reviewers of the environment may approve it"
+                              >
+                                Open on {host()}
+                              </a>
+                            )}
+                          </Match>
+                        </Switch>
+                      </Gate>
+                      <Show when={facts.started()}>
+                        {(said) => (
+                          <p class={`gate-said ${said().tone}`} role="status">
+                            {said().words}
+                          </p>
+                        )}
                       </Show>
-                    </Gate>
+                    </>
                   )}
                 </Show>
                 <Show when={gate('Review')}>
@@ -999,6 +1141,8 @@ function TaskRequest(props: { details: Details; what: Opened; taskId: string }):
     const checks = hostChecks();
     if (!checks || facts.info()?.request?.state !== 'open') return null;
     if (checks.state === 'failed') return { tone: 'bad', words: `${checks.failed} failed` };
+    const waits = waitingOf(facts.pipeline());
+    if (waits) return { tone: 'wait', words: `${waits.count} ${waits.count === 1 ? 'job waits' : 'jobs wait'}` };
     if (checks.state === 'pending') return { tone: 'wait', words: `${checks.pending} running` };
     return null;
   };
@@ -1012,7 +1156,7 @@ function TaskRequest(props: { details: Details; what: Opened; taskId: string }):
     <Frame
       details={props.details}
       what="request"
-      onAgain={() => void facts.load(true)}
+      onAgain={facts.again}
       from={
         <Show when={task()} fallback={projectName(props.what.projectId)}>
           {(known) => (

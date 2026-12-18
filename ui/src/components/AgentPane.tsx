@@ -47,10 +47,13 @@ import { sizeOf } from '../core/sizes';
 import { Grip } from './Grip';
 import {
   allSteps,
+  changedLines,
+  endedWords,
   foldFailed,
   foldWords,
   gistOf,
   keepRows,
+  linesSaid,
   oneLine,
   rowsOf,
   setAllSteps,
@@ -59,6 +62,7 @@ import {
 import { clearPointed, pointedText, sendsShot, setSendsShot, shooterOf } from '../core/previewState';
 import { hideSince, sinceOf } from '../core/visits';
 import { Timeline } from '../screens/LookBack';
+import { FileCount } from '../screens/Span';
 import { PlanAbout, planAboutText, PlanProposals, showBlock } from '../screens/Plan';
 import { ago, Check, Chip, clock, Icon, money, Ring, RingDot, sideKeys, whenLabel } from './bits';
 import { Glyph } from './TalkGlyphs';
@@ -704,11 +708,18 @@ export function AgentPane(props: { task: Task }): JSX.Element {
     <span class="step-chevron">{chevron.open ? <Glyph.Open /> : <Glyph.Closed />}</span>
   );
 
-  /** A step of the agent, on one line. A long command is cut to its first line and opens when pressed. */
+  /**
+   * A step of the agent, on one line. A long command is cut to its first line and opens when pressed.
+   * Once it is done, a change says how many lines it added and took out, and a command how it ended,
+   * where the core knows that for sure.
+   */
   const ToolRow = (row: { tool: Extract<FeedItem, { kind: 'tool' }>; top: boolean }): JSX.Element => {
     const [whole, setWhole] = createSignal(false);
     const text = () => row.tool.path ?? row.tool.title;
     const cut = () => oneLine(text());
+    const lines = () => changedLines(row.tool);
+    // A command that ran and failed was run all the same.
+    const status = () => (row.tool.ended ? 'completed' : row.tool.status);
     return (
       <div
         class="activity"
@@ -718,7 +729,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
         <Show when={row.top}>
           <RowMark>{toolGlyph(row.tool.toolKind)}</RowMark>
         </Show>
-        <span class="verb">{toolVerb(row.tool.toolKind, row.tool.status)}</span>
+        <span class="verb">{toolVerb(row.tool.toolKind, status())}</span>
         <Switch fallback={<span class="what">{text()}</span>}>
           <Match when={inFolder(row.tool.path)}>
             <button type="button" class="what link" onClick={() => showFile(row.tool.path!)}>
@@ -737,9 +748,28 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             </button>
           </Match>
         </Switch>
-        <Show when={row.tool.status === 'failed'}>
-          <span class="status failed">not done</span>
+        <Show when={lines()}>
+          {(lines) => (
+            <span class="step-lines">
+              <span aria-hidden="true">
+                <FileCount file={{ ...lines(), kind: 'modified' }} />
+              </span>
+              <span class="sr-only">{linesSaid(lines())}</span>
+            </span>
+          )}
         </Show>
+        <Switch>
+          <Match when={row.tool.ended}>
+            {(ended) => (
+              <span class="status" classList={{ passed: ended().passed, failed: !ended().passed }}>
+                {endedWords(ended())}
+              </span>
+            )}
+          </Match>
+          <Match when={row.tool.status === 'failed'}>
+            <span class="status failed">not done</span>
+          </Match>
+        </Switch>
       </div>
     );
   };

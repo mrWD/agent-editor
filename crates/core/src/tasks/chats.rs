@@ -487,7 +487,8 @@ impl Manager {
                     }
                     let finished_call = note_touched(live, &update);
                     let unasked = note_call(&mut calls, &update, side.writes.load(Ordering::SeqCst));
-                    self.emit_side(&side, json!({ "type": "update", "update": update }));
+                    let event = live.event_of(update);
+                    self.emit_side(&side, event);
                     if let Some(path) = unasked {
                         self.unasked_write(&side, path.as_deref());
                     } else if finished_call && side.writes.load(Ordering::SeqCst) {

@@ -65,6 +65,7 @@ pub mod snippets;
 pub mod sonar;
 pub mod starter;
 pub mod startup;
+pub mod steps;
 pub mod store;
 pub mod tasks;
 pub mod team;
