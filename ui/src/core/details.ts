@@ -3,6 +3,8 @@
  * and the words the side panel makes of it. Nothing here asks the core.
  */
 
+import type { ReviewComment } from './store';
+
 export type DetailNote = {
   author: string;
   at: number;
@@ -129,4 +131,149 @@ export function gateOf(
 /** How a request is called where it lives, by its address: "MR !48" on GitLab, "PR #128" on GitHub. */
 export function requestName(request: { number: number; url: string }): string {
   return request.url.includes('/merge_requests/') ? `MR !${request.number}` : `PR #${request.number}`;
+}
+
+/** What a request is called where it lives: a pull request on GitHub, a merge request on GitLab. */
+export function requestKind(source: Detail['source']): string {
+  return source === 'gitlab' ? 'Merge request' : 'Pull request';
+}
+
+/**
+ * What the head of a panel says first: a chip with how it stands, what it waits for in words,
+ * and a sentence on what clears it. `ready`: nothing stands in the way; `wait`: something is on
+ * its way or the request is over; `bad`: someone must act.
+ */
+export type Standing = { tone: 'ready' | 'wait' | 'bad'; chip: string; title: string; hint: string };
+
+const counted = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/**
+ * Where the request of a task stands, as its host and this computer say. The order is the request
+ * card's (see `verdictOf`): a draft first, then what failed, then what is still on its way.
+ * `here` is how the checks of this computer stand; `ready` is the core's word that it can merge.
+ */
+export function standingOf(
+  request: {
+    state: 'open' | 'merged' | 'closed';
+    draft: boolean;
+    mergeable: boolean | null;
+    checks: { state: 'none' | 'pending' | 'passed' | 'failed'; passed: number; failed: number; pending: number };
+    review: 'approved' | 'changes_requested' | 'review_required' | 'none';
+  },
+  here: { failed?: number; running?: number } | null | undefined,
+  ready: boolean,
+  host: string,
+  target: string,
+): Standing {
+  const failedHere = here?.failed ?? 0;
+  const runningHere = here?.running ?? 0;
+  const { checks } = request;
+  const cannot = 'Can’t merge';
+  if (request.state === 'merged')
+    return { tone: 'ready', chip: 'Merged', title: 'Merged', hint: `It is in ${target}.` };
+  if (request.state === 'closed') {
+    return { tone: 'wait', chip: 'Closed', title: 'Closed without merging', hint: 'Nothing waits on it.' };
+  }
+  if (request.draft) {
+    return {
+      tone: 'bad',
+      chip: 'Draft',
+      title: 'Waits for you to mark it as ready',
+      hint: 'A draft cannot merge. Reviewers are told about it once it is ready.',
+    };
+  }
+  if (failedHere > 0) {
+    return {
+      tone: 'bad',
+      chip: cannot,
+      title: `${counted(failedHere, 'check fails', 'checks fail')} here`,
+      hint: 'The Checks view of the task says what failed. Fix it, or turn that check off there.',
+    };
+  }
+  if (request.mergeable === false) {
+    return {
+      tone: 'bad',
+      chip: cannot,
+      title: `Conflicts with ${target}`,
+      hint: `Update the branch from ${target}, then push.`,
+    };
+  }
+  if (checks.state === 'failed') {
+    return {
+      tone: 'bad',
+      chip: cannot,
+      title: `${counted(checks.failed, 'check fails', 'checks fail')} on ${host}`,
+      hint: 'Checks lists the jobs. A failed one runs again with one press.',
+    };
+  }
+  if (request.review === 'changes_requested') {
+    return {
+      tone: 'bad',
+      chip: cannot,
+      title: 'Waits for the changes reviewers asked for',
+      hint: 'The comments say what. The agent can address them.',
+    };
+  }
+  if (checks.state === 'pending') {
+    return {
+      tone: 'wait',
+      chip: 'Waiting',
+      title: `Waits for the checks on ${host}`,
+      hint: `${counted(checks.pending, 'is', 'are')} still running.`,
+    };
+  }
+  if (runningHere > 0) {
+    return {
+      tone: 'wait',
+      chip: 'Waiting',
+      title: 'Waits for the checks here',
+      hint: `${counted(runningHere, 'check is', 'checks are')} still running on this computer.`,
+    };
+  }
+  if (!ready) {
+    return {
+      tone: 'wait',
+      chip: 'Waiting',
+      title: `Waits for ${host}`,
+      hint: 'It is still working out whether the request can merge.',
+    };
+  }
+  return {
+    tone: 'ready',
+    chip: 'Ready',
+    title: 'Ready to merge',
+    hint:
+      request.review === 'review_required'
+        ? `${host} still asks for a review: it may refuse the merge without one.`
+        : 'Nothing stands in the way. It merges from the Changes of its task.',
+  };
+}
+
+/**
+ * Where a request stands when no task here is on its branch: only what the tracker said of it as a
+ * whole is known, so its checks and its review are left to the tracker's own page.
+ */
+export function standingOfDetail(detail: Pick<Detail, 'source' | 'state' | 'draft' | 'reviewers'>): Standing {
+  const tracker = trackerName[detail.source];
+  const state = detail.state.toLowerCase();
+  const elsewhere = `No task here is on its branch: whether it can merge is said on ${tracker}.`;
+  if (state === 'merged') return { tone: 'ready', chip: 'Merged', title: 'Merged', hint: '' };
+  if (state === 'closed') return { tone: 'wait', chip: 'Closed', title: 'Closed without merging', hint: '' };
+  if (detail.draft) return { tone: 'bad', chip: 'Draft', title: 'Waits to be marked as ready', hint: elsewhere };
+  return {
+    tone: 'wait',
+    chip: 'Open',
+    title: detail.reviewers.length > 0 ? `Waits for a review by ${listed(detail.reviewers)}` : `Open on ${tracker}`,
+    hint: elsewhere,
+  };
+}
+
+/** What the agent is told when it is asked to deal with reviewers' comments. */
+export function fixPrompt(comments: ReviewComment[], word: string): string {
+  const one = (comment: ReviewComment) =>
+    `${comment.author} wrote about ${comment.path ? `\`${comment.path}\`${comment.line ? ` line ${comment.line}` : ''}` : 'the request'}:\n\n> ${comment.body.split('\n').join('\n> ')}`;
+  if (comments.length === 1) {
+    return `A reviewer left a comment on the ${word}. ${one(comments[0]!)}\n\nMake the change it asks for, and say in a sentence what you changed.`;
+  }
+  return `Reviewers left ${comments.length} comments on the ${word}.\n\n${comments.map((comment, index) => `${index + 1}. ${one(comment)}`).join('\n\n')}\n\nMake the changes they ask for, and say in a sentence for each what you changed.`;
 }

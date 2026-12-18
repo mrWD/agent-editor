@@ -9,7 +9,9 @@ export type View = (typeof VIEWS)[number] | typeof RACE_VIEW;
 
 export type Route =
   | { page: 'home' }
-  | { page: 'issues' | 'health' | 'automations' | 'agents' | 'settings' }
+  | { page: 'issues' | 'health' | 'automations' | 'agents' }
+  /** Settings shows one of its sections at a time: `#/settings/notifications`. None named is the first. */
+  | { page: 'settings'; section: string | null }
   | { page: 'task'; id: string; view: View };
 
 function parse(hash: string): Route {
@@ -19,8 +21,9 @@ function parse(hash: string): Route {
     case 'health':
     case 'automations':
     case 'agents':
-    case 'settings':
       return { page: parts[0] };
+    case 'settings':
+      return { page: 'settings', section: parts[1] ?? null };
     case 'task': {
       if (!parts[1]) return { page: 'home' };
       const view = [RACE_VIEW, ...VIEWS].includes(parts[2] as View) ? (parts[2] as View) : 'code';

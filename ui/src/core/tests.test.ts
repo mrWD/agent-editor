@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   failingIn,
   failingWords,
+  fixTestsPrompt,
   markLabel,
   mayHoldTests,
   problemOf,
@@ -9,6 +10,8 @@ import {
   separatorOf,
   standing,
   tally,
+  testsDetails,
+  testsHeadline,
   type FoundTest,
   type TestRun,
   type Tests,
@@ -209,5 +212,74 @@ describe('what is said of the tests', () => {
     expect(runNote(run({}))).toBe('Running');
     expect(runNote(run({ state: 'stopped' }))).toBe('The last run was stopped');
     expect(runNote(run({ state: 'ended', ms: 1240 }))).toBe('The last run took 1.2 s');
+  });
+});
+
+describe('the head of the Tests tab', () => {
+  it('says how many of the tests failed, or that all passed', () => {
+    const failed = tests([verdict('a', 'failed'), verdict('b', 'passed'), verdict('c', 'passed')]);
+    expect(testsHeadline(failed)).toEqual({ sign: 'failed', words: '1 of 3 failed' });
+    expect(testsHeadline(tests([verdict('a', 'passed'), verdict('b', 'passed')]))).toEqual({
+      sign: 'passed',
+      words: 'All 2 passed',
+    });
+    expect(testsHeadline(tests([verdict('a', 'passed')])).words).toBe('1 passed');
+    expect(testsHeadline(tests([verdict('a', 'passed'), verdict('b', 'skipped')])).words).toBe('1 passed, 1 skipped');
+  });
+
+  it('says a run is under way, or was stopped, and nothing before the first run', () => {
+    expect(testsHeadline(tests([verdict('a', 'failed')], run({})))).toEqual({ sign: 'running', words: 'Running' });
+    expect(testsHeadline(tests([], run({ state: 'stopped' }))).words).toBe('The last run was stopped');
+    expect(testsHeadline(tests([]))).toEqual({ sign: null, words: '' });
+    expect(testsHeadline(undefined)).toEqual({ sign: null, words: '' });
+  });
+
+  it('names the runners, what did not fail, and when the last run ended and how long it took', () => {
+    const known = tests(
+      [verdict('a', 'failed'), verdict('b', 'passed'), verdict('c', 'passed', { runner: 'vitest' })],
+      run({ state: 'ended', ms: 3_800 }),
+    );
+    expect(testsDetails(known, '3 min ago')).toBe('pytest and vitest · 2 passed · ran 3 min ago in 3.8 s');
+    expect(testsDetails(tests([verdict('b', 'passed')], run({ state: 'ended', ms: 400 })), null)).toBe(
+      'pytest · ran just now in 400 ms',
+    );
+    expect(testsDetails(tests([verdict('b', 'passed')], run({ state: 'stopped' })), null)).toBe(
+      'pytest · the last run was stopped',
+    );
+  });
+});
+
+describe('the message that asks the agent to fix the failed tests', () => {
+  it('names each test, where it failed and what it said, with the end of what the runner printed', () => {
+    const said = fixTestsPrompt([
+      verdict('test_fails', 'failed', { line: 10, message: 'assert 3 == 4', detail: 'E   assert 3 == 4\nE   +3\n' }),
+      verdict('', 'failed', { path: 'tests/test_other.py', line: 1, stale: true }),
+    ]);
+    expect(said).toBe(
+      [
+        'These tests fail:',
+        '',
+        `- test_fails in ${FILE}:10 (pytest): assert 3 == 4`,
+        '- The file did not load in tests/test_other.py:1 (pytest): it failed (before the last change)',
+        '',
+        'What pytest printed about test_fails:',
+        '',
+        '```',
+        'E   assert 3 == 4',
+        'E   +3',
+        '```',
+        '',
+        'Find why and fix it, then run the tests again and say what you changed.',
+      ].join('\n'),
+    );
+  });
+
+  it('counts the ones past the tenth instead of naming them', () => {
+    const many = Array.from({ length: 12 }, (_, index) => verdict(`test_${index}`, 'failed'));
+    const said = fixTestsPrompt(many);
+    expect(said).toContain('- test_9 in');
+    expect(said).not.toContain('test_10');
+    expect(said).toContain('- and 2 more');
+    expect(fixTestsPrompt([verdict('one', 'failed')])).toMatch(/^This test fails:/);
   });
 });

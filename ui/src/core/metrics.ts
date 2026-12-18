@@ -22,6 +22,18 @@ export type MetricFile = {
   rows: MetricRow[];
   /** How many numbers are the same on both sides. */
   same: number;
+  /** Why the file as the task has it does not read, when it does not. */
+  unread: Unread | null;
+};
+
+/** Where the reader of a file of metrics stopped, what it said, and the lines around that place. */
+export type Unread = {
+  /** What the file was read as: "JSON" or "YAML". */
+  language: string;
+  line: number;
+  column: number;
+  said: string;
+  around: { line: number; text: string }[];
 };
 
 /** What one column of a table holds. */
@@ -112,6 +124,20 @@ function readStats(raw: unknown): ColumnStats | null {
   };
 }
 
+function readUnread(raw: unknown): Unread | null {
+  if (raw === null || typeof raw !== 'object') return null;
+  const data = raw as Record<string, unknown>;
+  return {
+    language: text(data.language) || 'JSON',
+    line: count(data.line) || 1,
+    column: count(data.column),
+    said: text(data.said),
+    around: (Array.isArray(data.around) ? data.around : [])
+      .filter((pair): pair is [unknown, unknown] => Array.isArray(pair) && pair.length === 2)
+      .map(([line, said]) => ({ line: count(line), text: text(said) })),
+  };
+}
+
 function readShape(raw: unknown): Shape | null {
   if (raw === null || typeof raw !== 'object') return null;
   const data = raw as Record<string, unknown>;
@@ -156,6 +182,7 @@ export function readMetrics(raw: unknown): MetricsState {
             row.verdict === 'better' || row.verdict === 'worse' || row.verdict === 'changed' ? row.verdict : null,
         })),
       same: count(one.same),
+      unread: readUnread(one.unread),
     }));
   const tables = list(data.tables)
     .filter((one) => text(one.path))
@@ -323,4 +350,98 @@ export function tableForAgent(table: TableFile): { title: string; text: string }
     for (const column of table.columns) lines.push(`- ${column.name}: ${statsWords(column.task)}`);
   }
   return { title: `the table ${table.path}`, text: lines.join('\n') };
+}
+
+/** How much a number changed, in large ("+158%", or "+0.03" from nothing), and from what to what. */
+export function bigChange(row: MetricRow): { big: string; small: string } {
+  if (row.base === null) return { big: row.task === null ? '' : numberWords(row.task), small: 'new: not in the base' };
+  if (row.task === null) return { big: numberWords(row.base), small: 'gone: not in the task' };
+  const by = row.task - row.base;
+  const sign = by > 0 ? '+' : by < 0 ? '−' : '';
+  const small = `${numberWords(row.base)} → ${numberWords(row.task)}`;
+  if (row.base === 0) return { big: `${sign}${numberWords(Math.abs(by))}`, small };
+  const part = Math.abs((by / row.base) * 100);
+  return { big: `${sign}${part >= 10 ? Math.round(part) : Number(part.toPrecision(2))}%`, small };
+}
+
+/** Which way is good for a number, as its verdict shows it. `null` when nothing can be said. */
+export function wayWords(row: MetricRow): string | null {
+  if (row.verdict === 'changed') return 'Its name does not say which way is good';
+  if ((row.verdict !== 'better' && row.verdict !== 'worse') || row.base === null || row.task === null) return null;
+  const up = row.task > row.base;
+  return up === (row.verdict === 'better') ? 'Higher is better' : 'Lower is better';
+}
+
+/** How long each bar of a number is: the larger of the two is the whole bar. */
+export function numberShares(row: MetricRow): { base: number; task: number } {
+  const most = Math.max(Math.abs(row.base ?? 0), Math.abs(row.task ?? 0));
+  if (most === 0) return { base: 0, task: 0 };
+  return { base: Math.abs(row.base ?? 0) / most, task: Math.abs(row.task ?? 0) / most };
+}
+
+/** "4 numbers differ: 1 worse, 2 better, 1 changed": what the head of a file of metrics says. */
+export function differWords(file: MetricFile): string {
+  const kinds = (['worse', 'better', 'changed'] as const)
+    .map((verdict) => [verdict, file.rows.filter((row) => row.verdict === verdict).length] as const)
+    .filter(([, many]) => many > 0)
+    .map(([verdict, many]) => `${many} ${verdict}`);
+  const fresh = file.rows.filter((row) => row.verdict === null).length;
+  if (fresh > 0) kinds.push(`${fresh} on one side only`);
+  const differ = file.rows.length;
+  const head = differ === 0 ? 'no number differs' : `${differ} ${differ === 1 ? 'number differs' : 'numbers differ'}`;
+  const same = file.same > 0 ? `, ${file.same} the same` : '';
+  return kinds.length > 0 ? `${head}: ${kinds.join(', ')}${same}` : `${head}${same}`;
+}
+
+export type ShapeChange = { column: TableColumn; how: 'gone' | 'now text' | 'now numbers' };
+
+/** The columns of a table that changed its shape: gone, or holding another kind of value. */
+export function shapeChanged(table: TableFile): ShapeChange[] {
+  return table.columns.flatMap((column): ShapeChange[] => {
+    if (column.change === 'removed') return [{ column, how: 'gone' }];
+    if (column.change === 'changed' && column.base && column.task && column.base.numbers !== column.task.numbers) {
+      return [{ column, how: column.task.numbers ? 'now numbers' : 'now text' }];
+    }
+    return [];
+  });
+}
+
+/** "12 more rows · 1 column gone, 1 now text, 1 new": what the head of a table says. */
+export function tableWords(table: TableFile): string {
+  const parts: string[] = [];
+  if (table.base && table.task && table.base.rows !== table.task.rows) {
+    const by = table.task.rows - table.base.rows;
+    parts.push(
+      `${Math.abs(by).toLocaleString('en-US')} ${by > 0 ? 'more' : 'fewer'} ${Math.abs(by) === 1 ? 'row' : 'rows'}`,
+    );
+  } else if (!table.base && table.task) parts.push(shapeWords(table.task));
+  const changed = shapeChanged(table);
+  const counts = [
+    [changed.filter((one) => one.how === 'gone').length, 'gone'],
+    [changed.filter((one) => one.how === 'now text').length, 'now text'],
+    [changed.filter((one) => one.how === 'now numbers').length, 'now numbers'],
+    [table.base ? table.columns.filter((column) => column.change === 'added').length : 0, 'new'],
+  ] as const;
+  const columns = counts
+    .filter(([many]) => many > 0)
+    .map(([many, how], at) => `${many}${at === 0 ? ` ${many === 1 ? 'column' : 'columns'}` : ''} ${how}`);
+  if (columns.length > 0) parts.push(columns.join(', '));
+  return parts.join(' · ');
+}
+
+/** What is wrong with the numbers, for the one sentence over the view: worse numbers, unread files, changed tables. */
+export function metricsTrouble(state: MetricsState): { what: string; how: string }[] {
+  const name = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+  const found: { what: string; how: string }[] = [];
+  for (const file of state.metrics) {
+    for (const row of file.rows.filter((one) => one.verdict === 'worse')) {
+      const big = bigChange(row).big.replace(/^[+−]/, '');
+      found.push({ what: row.name, how: big.endsWith('%') ? `got ${big} worse` : 'got worse' });
+    }
+    if (file.unread) found.push({ what: name(file.path), how: 'cannot be read' });
+  }
+  for (const table of state.tables) {
+    if (shapeChanged(table).length > 0) found.push({ what: name(table.path), how: 'changed shape' });
+  }
+  return found;
 }

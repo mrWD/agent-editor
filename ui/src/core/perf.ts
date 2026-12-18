@@ -284,3 +284,93 @@ export function benchForAgent(bench: PerfBench, commit: string | null): { title:
   if (bench.rows.length === 0) lines.push('No numbers were read from what it printed.');
   return { title: `the benchmark ${bench.command}`, text: lines.join('\n') };
 }
+
+/**
+ * What the Change column says of a benchmark in large: how many times faster or slower the task
+ * runs it ("37× faster", "1.4× slower"), "About the same" under a tenth, "New" or "Gone"; and under
+ * it, in words, what that is in time ("97% less time").
+ */
+export function benchRatio(row: BenchRow): { big: string; small: string; tone: 'good' | 'bad' | 'plain' } {
+  const said = benchChange(row);
+  if (row.task === null) return { big: 'Gone', small: 'not run on the task', tone: 'plain' };
+  if (row.base === null || row.change === null || row.verdict === null) {
+    return { big: 'New', small: 'not run on the base', tone: 'plain' };
+  }
+  if (row.verdict === 'same')
+    return { big: 'About the same', small: said.text.replace(/^about the same /, ''), tone: 'plain' };
+  const times = 1 + row.change / 100;
+  const ratio = row.verdict === 'faster' ? 1 / times : times;
+  const shown = ratio >= 10 ? String(Math.round(ratio)) : ratio.toFixed(1);
+  return { big: `${shown}× ${row.verdict}`, small: said.text, tone: said.tone };
+}
+
+/** How long each bar of a benchmark is, each row to its own scale: the larger side is the whole bar. */
+export function barShares(row: BenchRow): { base: number; task: number } {
+  const most = Math.max(row.base ?? 0, row.task ?? 0);
+  if (most <= 0) return { base: 0, task: 0 };
+  return { base: (row.base ?? 0) / most, task: (row.task ?? 0) / most };
+}
+
+/** The benchmarks of one command, the ones that got slower first, then as the command printed them. */
+export function slowerFirst(rows: BenchRow[]): BenchRow[] {
+  return [...rows].sort((a, b) => Number(b.verdict === 'slower') - Number(a.verdict === 'slower'));
+}
+
+/**
+ * The one sentence over the view when something is wrong, in parts: a build that failed on a side,
+ * then each benchmark that takes more time on the task. Empty when nothing is.
+ */
+export function perfTrouble(state: PerfState, failed: { id: string; side: Side }[]): string[] {
+  const parts: string[] = [];
+  for (const build of state.builds) {
+    const sides = failed
+      .filter((one) => one.id === build.id)
+      .map((one) => (one.side === 'task' ? 'the task' : 'the base'));
+    if (sides.length > 0) {
+      const name = buildName(build).replace(/^the build/, 'The build');
+      parts.push(`${name} fails on ${sides.join(' and on ')}`);
+    }
+  }
+  for (const bench of state.benches) {
+    for (const row of bench.rows) {
+      if (row.verdict === 'slower' && row.change !== null) {
+        parts.push(`${row.name} takes ${Math.round(row.change)}% more time than on the base`);
+      }
+    }
+  }
+  return parts;
+}
+
+/** Parts joined the way a sentence lists them: "a", "a and b", "a, b and c". */
+export function listed(parts: string[]): string {
+  if (parts.length <= 1) return parts[0] ?? '';
+  return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+}
+
+/** A piece of a line of output: plain text, or a place in a file that opens at its line. */
+export type OutputPiece = { text: string; path?: string; line?: number; column?: number };
+
+/**
+ * A line of what a command printed, with the places in files it names told apart: `src/a.ts:42:26`,
+ * `src/a.ts(42,26)`, `a.py:7`. Only paths from the folder the command ran in, not absolute ones.
+ */
+export function placesIn(line: string): OutputPiece[] {
+  const pieces: OutputPiece[] = [];
+  const place =
+    /(^|[\s"'(])((?:\.\.?\/)?[\w@-][\w@.-]*(?:\/[\w@.-]+)*\.[A-Za-z][\w]{0,5})(?::(\d+)(?::(\d+))?|\((\d+),(\d+)\))/g;
+  let at = 0;
+  for (const found of line.matchAll(place)) {
+    const start = (found.index ?? 0) + found[1]!.length;
+    if (start > at) pieces.push({ text: line.slice(at, start) });
+    const whole = found[0].slice(found[1]!.length);
+    pieces.push({
+      text: whole,
+      path: found[2]!.replace(/^\.\//, ''),
+      line: Number(found[3] ?? found[5]),
+      column: (found[4] ?? found[6]) ? Number(found[4] ?? found[6]) : undefined,
+    });
+    at = start + whole.length;
+  }
+  if (at < line.length) pieces.push({ text: line.slice(at) });
+  return pieces;
+}

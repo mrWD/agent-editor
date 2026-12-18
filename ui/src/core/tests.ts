@@ -283,3 +283,71 @@ export function runNote(run: TestRun | null): string {
   if (run.state === 'stopped') return 'The last run was stopped';
   return `The last run took ${took(run.ms ?? 0)}`;
 }
+
+/**
+ * The first words of the Tests tab, and the sign beside them: "2 of 148 failed", "All 12 passed",
+ * "Running". Empty when there is nothing to say yet.
+ */
+export function testsHeadline(state: Tests | undefined): { sign: Verdict['state'] | 'running' | null; words: string } {
+  const run = state?.run ?? null;
+  const tests = state?.tests ?? [];
+  if (run?.state === 'running') return { sign: 'running', words: 'Running' };
+  const failed = tests.filter((test) => test.state === 'failed').length;
+  if (failed > 0) return { sign: 'failed', words: `${failed} of ${tests.length} failed` };
+  if (tests.length > 0) {
+    const passed = tests.filter((test) => test.state === 'passed').length;
+    if (passed === tests.length) return { sign: 'passed', words: passed === 1 ? '1 passed' : `All ${passed} passed` };
+    return { sign: passed > 0 ? 'passed' : 'skipped', words: tally(tests) };
+  }
+  if (run?.state === 'stopped') return { sign: null, words: 'The last run was stopped' };
+  return { sign: null, words: '' };
+}
+
+/**
+ * What stands after the first words: the runners, what else is known, and when the last run
+ * ended and how long it took. `ago` is when it started, in words: "3 min ago".
+ */
+export function testsDetails(state: Tests | undefined, ago: string | null): string {
+  const run = state?.run ?? null;
+  const tests = state?.tests ?? [];
+  const runners = [...new Set(tests.map((test) => test.runner))].join(' and ');
+  const failed = tests.some((test) => test.state === 'failed');
+  // With failures the headline names them; the rest is said here.
+  const rest = failed ? tally(tests.filter((test) => test.state !== 'failed')) : '';
+  const ran =
+    run?.state === 'ended' && run.ms !== null
+      ? `ran ${ago ?? 'just now'} in ${took(run.ms)}`
+      : run?.state === 'stopped' && tests.length > 0
+        ? 'the last run was stopped'
+        : '';
+  return [runners, rest, ran].filter((part) => part !== '').join(' · ');
+}
+
+/** How many lines of what the runner printed about one test go to the agent. */
+const DETAIL_LINES = 30;
+/** How many failed tests are named to the agent at most; the rest are counted. */
+const MOST_NAMED = 10;
+
+/** The message that asks the task's agent to make the failed tests pass. */
+export function fixTestsPrompt(failed: Verdict[]): string {
+  const named = failed.slice(0, MOST_NAMED);
+  const lines = named.map((test) => {
+    const what = test.name === '' ? 'The file did not load' : test.name;
+    const said = test.message === '' ? 'it failed' : test.message;
+    const before = test.stale ? ' (before the last change)' : '';
+    return `- ${what} in ${test.path}:${test.line} (${test.runner}): ${said}${before}`;
+  });
+  if (failed.length > named.length) lines.push(`- and ${failed.length - named.length} more`);
+  const printed = named
+    .filter((test) => test.detail.trim() !== '')
+    .map((test) => {
+      const end = test.detail.trimEnd().split('\n').slice(-DETAIL_LINES).join('\n');
+      return `What ${test.runner} printed about ${test.name === '' ? test.path : test.name}:\n\n\`\`\`\n${end}\n\`\`\``;
+    });
+  const these = failed.length === 1 ? 'This test fails' : 'These tests fail';
+  return [
+    `${these}:\n\n${lines.join('\n')}`,
+    ...printed,
+    'Find why and fix it, then run the tests again and say what you changed.',
+  ].join('\n\n');
+}

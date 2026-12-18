@@ -136,6 +136,8 @@ export function TerminalView(props: {
    * agent: the button under the conversation and the menu here then offer them.
    */
   name?: () => string;
+  /** Hands over what a button beside the terminal can do to it: clear it, as its menu's "Clear" does. */
+  controls?: (does: { clear: () => void }) => void;
 }): JSX.Element {
   let host: HTMLDivElement | undefined;
   let term: Xterm | undefined;
@@ -228,6 +230,7 @@ export function TerminalView(props: {
     term.loadAddon(fit);
     term.open(host!);
     markTypedLines(term);
+    props.controls?.({ clear: () => term?.clear() });
 
     // Drawing on the graphics card is faster; where it is not available the plain renderer does the job.
     void import('@xterm/addon-webgl').then(

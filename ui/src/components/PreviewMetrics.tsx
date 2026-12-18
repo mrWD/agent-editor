@@ -1,28 +1,43 @@
 import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { go, taskHref } from '../app/router';
 import { core } from '../core/client';
 import { runWords, type JobRun } from '../core/jobs';
 import { createKept } from '../core/kept';
 import {
   beforeWords,
+  bigChange,
   commandWords,
   deltaWords,
+  differWords,
   fileChangeWord,
   metricsForAgent,
+  metricsTrouble,
+  numberShares,
   numberWords,
   readMetrics,
   runSaid,
   sameWords,
+  shapeChanged,
   shapeWords,
   statsWords,
   tableForAgent,
-  verdictWord,
+  tableWords,
+  wayWords,
   type MetricFile,
+  type MetricRow,
   type MetricsState,
   type Side,
+  type TableColumn,
   type TableFile,
 } from '../core/metrics';
 import { addShown } from '../core/previewState';
+import { openInEditor } from '../core/work';
+import { handToAgent } from './handToAgent';
 import { SETTLE } from './PreviewApi';
+
+/** The numbers of a file, the worse ones first, then as the file has them. */
+const worseFirst = (rows: MetricRow[]) =>
+  [...rows].sort((a, b) => Number(b.verdict === 'worse') - Number(a.verdict === 'worse'));
 
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const two = (n: number) => String(n).padStart(2, '0');
@@ -47,6 +62,12 @@ const SIDES: Side[] = ['base', 'task'];
  * be run from here, by a press, in the folder of the task and in a copy of the
  * base; after that the numbers of the base are those its run wrote. A number is
  * called better or worse only when its name says which way is good.
+ *
+ * Each number stands on a card of its own, the worse ones first; a table has a
+ * card for its rows and one for each column that differs. What is wrong is
+ * said in one sentence over the view: a number that got worse, a file that does
+ * not read (where its reader stopped), a table that changed its shape. Each has
+ * its way to the file and to the agent.
  */
 export function MetricsView(props: { taskId: string }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- made anew for each task
@@ -173,75 +194,212 @@ export function MetricsView(props: { taskId: string }): JSX.Element {
     setHanded(made.title);
   };
 
+  // ----- the ways out: the file, and the agent -----
+  const [asked, setAsked] = createSignal<string | null>(null);
+  const [changing, setChanging] = createSignal(false);
+  const [rowsOf, setRowsOf] = createSignal<Record<string, boolean>>({});
+  const openFile = (path: string, line = 1, column?: number) => {
+    go(taskHref(taskId, 'code'));
+    setTimeout(() => openInEditor(taskId, path, line, column), 0);
+  };
+  const lookAt = (path: string, made: { title: string; text: string }) => {
+    handToAgent(taskId, { files: [path], shown: made });
+    setAsked(path);
+  };
+  const Asked = (row: { path: string }) => (
+    <Show when={asked() === row.path}>
+      <p class="fine" role="status">
+        The file and what is said of it go along with your next message. Say what to look at.
+      </p>
+    </Show>
+  );
+
   const Handed = (row: { made: { title: string; text: string } }) => (
-    <div class="api-send">
-      <button type="button" class="btn small" onClick={() => show(row.made)}>
+    <>
+      <button type="button" class="btn small ghost" onClick={() => show(row.made)}>
         Show it to the agent
       </button>
       <Show when={handed() === row.made.title}>
         <span class="fine">It goes along with your next message.</span>
       </Show>
+    </>
+  );
+
+  const Head = (row: { path: string; change: MetricFile['change']; words: string; children?: JSX.Element }) => (
+    <div class="metrics-head">
+      <div class="db-file">
+        <span class="mono metrics-path">{row.path}</span>
+        <Show when={row.change}>
+          {(change) => (
+            <span class="tag" classList={{ good: change() === 'added', accent: change() === 'modified' }}>
+              {fileChangeWord[change()]}
+            </span>
+          )}
+        </Show>
+        <span class="fine">{row.words}</span>
+      </div>
+      <span class="grow" />
+      {row.children}
     </div>
   );
 
-  const Head = (row: { path: string; change: MetricFile['change']; words: string }) => (
-    <div class="db-file">
-      <span class="mono metrics-path">{row.path}</span>
-      <Show when={row.change}>
-        {(change) => (
-          <span class="tag" classList={{ good: change() === 'added', accent: change() === 'modified' }}>
-            {fileChangeWord[change()]}
+  /** One number: which way it went in large, from what to what, the two sides as bars. */
+  const NumberCard = (card: { file: MetricFile; row: MetricRow }) => {
+    const row = () => card.row;
+    const tone = () => row().verdict ?? 'new';
+    const share = () => numberShares(row());
+    return (
+      <li class="metrics-card" data-verdict={tone()} aria-label={row().name}>
+        <div class="metrics-card-head">
+          <span class="mono metrics-name">{row().name}</span>
+          <span class="tag" data-verdict={tone()}>
+            {row().verdict === 'better'
+              ? '✓ better'
+              : (row().verdict ?? (row().base === null ? 'new' : row().task === null ? 'gone' : ''))}
           </span>
-        )}
-      </Show>
-      <span class="fine">{row.words}</span>
-    </div>
-  );
+        </div>
+        <div class="metrics-big">
+          <strong data-tone={row().verdict ?? undefined}>{bigChange(row()).big}</strong>
+          <span class="mono fine">{bigChange(row()).small}</span>
+        </div>
+        <div
+          class="perf-bars metrics-bars"
+          role="img"
+          aria-label={`Base ${row().base === null ? 'none' : numberWords(row().base!)}, task ${row().task === null ? 'none' : numberWords(row().task!)}`}
+        >
+          <span class="fine">Base</span>
+          <span class="perf-bar">
+            <span class="base" style={{ width: `${share().base * 100}%` }} />
+            <span class="mono fine">{row().base === null ? '' : numberWords(row().base!)}</span>
+          </span>
+          <span class="fine">Task</span>
+          <span class="perf-bar">
+            <span
+              class="task"
+              data-tone={row().verdict === 'better' ? 'good' : row().verdict === 'worse' ? 'bad' : undefined}
+              style={{ width: `${share().task * 100}%` }}
+            />
+            <span class="mono" data-tone={row().verdict ?? undefined}>
+              {row().task === null ? '' : numberWords(row().task!)}
+            </span>
+          </span>
+        </div>
+        <Show when={wayWords(row())}>{(words) => <p class="fine metrics-way">{words()}</p>}</Show>
+        <Show when={row().verdict === 'worse'}>
+          <div class="metrics-card-out">
+            <button type="button" class="btn tiny" onClick={() => openFile(card.file.path)}>
+              Open the file
+            </button>
+            <button type="button" class="btn tiny" onClick={() => lookAt(card.file.path, metricsForAgent(card.file))}>
+              Ask agent to look
+            </button>
+          </div>
+        </Show>
+      </li>
+    );
+  };
 
   const Metrics = (row: { file: MetricFile }) => {
     const file = () => row.file;
     return (
       <li class="metrics-one">
-        <Head path={file().path} change={file().change} words="" />
-        <Show when={file().rows.length > 0}>
-          <div class="api-run-wrap">
-            <table class="api-run metrics-table">
-              <caption class="sr-only">The numbers of {file().path}, in the base and in the task</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Number</th>
-                  <th scope="col">Base</th>
-                  <th scope="col">Task</th>
-                  <th scope="col">Change</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={file().rows}>
+        <Head
+          path={file().path}
+          change={file().change}
+          words={file().unread ? '' : file().rows.length > 0 ? differWords(file()) : ''}
+        >
+          <Show when={file().unread}>
+            <span class="metrics-bad">cannot be read</span>
+          </Show>
+          <Show when={file().rows.length > 0}>
+            <Handed made={metricsForAgent(file())} />
+          </Show>
+        </Head>
+        <Show when={file().unread}>
+          {(unread) => (
+            <div class="metrics-unread" role="group" aria-label={`Why ${file().path} cannot be read`}>
+              <div class="metrics-unread-says">
+                <h4>
+                  <span class="check-mark bad" aria-hidden="true">
+                    !
+                  </span>
+                  Not {unread().language} at line {unread().line}
+                  {unread().column > 0 ? `, column ${unread().column}` : ''}
+                </h4>
+                <p class="fine">The reader said: {unread().said}. Its numbers are left out until the file reads.</p>
+                <div class="metrics-card-out">
+                  <button
+                    type="button"
+                    class="btn tiny"
+                    onClick={() => openFile(file().path, unread().line, unread().column || undefined)}
+                  >
+                    Open at line {unread().line}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn tiny"
+                    onClick={() =>
+                      lookAt(file().path, {
+                        title: `the file ${file().path}`,
+                        text: `${file().path} is not ${unread().language} at line ${unread().line}, column ${unread().column}: ${unread().said}. Its numbers cannot be read until it is.`,
+                      })
+                    }
+                  >
+                    Ask agent to look
+                  </button>
+                </div>
+              </div>
+              <pre class="metrics-around mono" aria-label={`The lines around line ${unread().line}`}>
+                <For each={unread().around}>
                   {(line) => (
-                    <tr>
-                      <th scope="row" class="mono">
-                        {line.name}
-                      </th>
-                      <td class="mono">{line.base === null ? '' : numberWords(line.base)}</td>
-                      <td class="mono">{line.task === null ? '' : numberWords(line.task)}</td>
-                      <td data-tone={line.verdict ?? undefined}>
-                        <span class="mono">{deltaWords(line.base, line.task)}</span>
-                        <Show when={line.verdict === 'better' || line.verdict === 'worse'}>
-                          {' '}
-                          {verdictWord[line.verdict!]}
-                        </Show>
-                      </td>
-                    </tr>
+                    <span classList={{ bad: line.line === unread().line }}>
+                      <span class="metrics-around-n">{line.line}</span>
+                      {line.text}
+                      {'\n'}
+                    </span>
                   )}
                 </For>
-              </tbody>
-            </table>
-          </div>
+              </pre>
+            </div>
+          )}
+        </Show>
+        <Asked path={file().path} />
+        <Show when={file().rows.length > 0}>
+          <ul class="metrics-cards" aria-label={`The numbers of ${file().path} that differ`}>
+            <For each={worseFirst(file().rows)}>{(one) => <NumberCard file={file()} row={one} />}</For>
+          </ul>
         </Show>
         <Show when={sameWords(file())}>{(words) => <p class="fine">{words()}</p>}</Show>
-        <Show when={file().rows.length > 0}>
-          <Handed made={metricsForAgent(file())} />
-        </Show>
+      </li>
+    );
+  };
+
+  /** What one column holds on the task, and under it what it held in the base. */
+  const ColumnCard = (card: { column: TableColumn; table: TableFile }) => {
+    const column = () => card.column;
+    return (
+      <li
+        class="metrics-card"
+        data-verdict={column().change === 'added' && card.table.base ? 'new' : undefined}
+        aria-label={column().name}
+      >
+        <div class="metrics-card-head">
+          <span class="mono metrics-name">{column().name}</span>
+          <Show
+            when={column().change === 'added' && card.table.base}
+            fallback={<span class="fine">{column().task?.numbers ? 'numbers' : 'text'}</span>}
+          >
+            <span class="tag good">new</span>
+          </Show>
+        </div>
+        <p class="mono metrics-stats">{statsWords(column().task)}</p>
+        <p class="fine metrics-way">
+          {column().change === 'added' && card.table.base
+            ? 'Added by the task: the base has no such column'
+            : column().base
+              ? `Base: ${statsWords(column().base)}`
+              : ''}
+        </p>
       </li>
     );
   };
@@ -252,69 +410,152 @@ export function MetricsView(props: { taskId: string }): JSX.Element {
       [table().base && `${shapeWords(table().base!)} in the base`, table().task && `${shapeWords(table().task!)} now`]
         .filter(Boolean)
         .join(', ');
+    const changed = () => shapeChanged(table());
+    const gone = () => new Set(changed().map((one) => one.column.name));
+    const differ = () => table().columns.filter((column) => !gone().has(column.name) && column.change !== null);
+    const same = () => table().columns.filter((column) => column.change === null && column.task !== null);
+    const rowShares = () => {
+      const most = Math.max(table().base?.rows ?? 0, table().task?.rows ?? 0);
+      return most === 0
+        ? { base: 0, task: 0 }
+        : { base: (table().base?.rows ?? 0) / most, task: (table().task?.rows ?? 0) / most };
+    };
     return (
       <li class="metrics-one">
-        <Head path={table().path} change={table().change} words={shape()} />
-        <div class="api-run-wrap">
-          <table class="api-run metrics-columns">
-            <caption class="sr-only">What the columns of {table().path} hold, in the base and in the task</caption>
-            <thead>
-              <tr>
-                <th scope="col">Column</th>
-                <th scope="col">Base</th>
-                <th scope="col">Task</th>
-              </tr>
-            </thead>
-            <tbody>
-              <For each={table().columns}>
-                {(column) => (
-                  <tr data-change={column.change ?? undefined}>
-                    <th scope="row">
-                      <span class="mono">{column.name}</span>
-                      <Show when={column.change === 'added' || column.change === 'removed'}>
-                        {' '}
-                        <span class="tag" classList={{ good: column.change === 'added' }}>
-                          {column.change === 'added' ? 'new' : 'gone'}
-                        </span>
-                      </Show>
-                    </th>
-                    <td>{statsWords(column.base)}</td>
-                    <td>{statsWords(column.task)}</td>
-                  </tr>
-                )}
-              </For>
-            </tbody>
-          </table>
-        </div>
-        <Show when={table().head.length > 0}>
-          <details class="metrics-rows">
-            <summary>
-              Its first {table().head.length === 1 ? 'row' : `${table().head.length} rows`}, as the task left them
-            </summary>
-            <div class="api-run-wrap" tabindex="0" role="group" aria-label={`The first rows of ${table().path}`}>
-              <table class="api-run metrics-head">
-                <caption class="sr-only">The first rows of {table().path}</caption>
-                <thead>
-                  <tr>
-                    <For each={table().names}>{(name) => <th scope="col">{name}</th>}</For>
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={table().head}>
-                    {(cells) => (
-                      <tr>
-                        <For each={cells}>{(cell) => <td class="mono">{cell}</td>}</For>
-                      </tr>
+        <Head path={table().path} change={table().change} words={shape()}>
+          <span class="fine">{tableWords(table())}</span>
+          <Show when={table().head.length > 0}>
+            <button
+              type="button"
+              class="btn small"
+              aria-expanded={rowsOf()[table().path] === true}
+              onClick={() => setRowsOf((all) => ({ ...all, [table().path]: !all[table().path] }))}
+            >
+              {rowsOf()[table().path] ? 'Hide the first rows' : 'Show the first rows'}
+            </button>
+          </Show>
+          <Handed made={tableForAgent(table())} />
+        </Head>
+        <Asked path={table().path} />
+        <ul class="metrics-cards" aria-label={`What the columns of ${table().path} hold`}>
+          <Show when={table().task}>
+            {(now) => (
+              <li class="metrics-card" aria-label="Rows">
+                <div class="metrics-card-head">
+                  <span class="checks-kicker">Rows</span>
+                </div>
+                <div class="metrics-big">
+                  <strong>{now().rows.toLocaleString('en-US')}</strong>
+                  <Show when={table().base}>
+                    {(was) => (
+                      <span class="fine">
+                        {now().rows === was().rows
+                          ? 'as many as in the base'
+                          : `${deltaWords(was().rows, now().rows)} from ${was().rows.toLocaleString('en-US')}`}
+                      </span>
                     )}
-                  </For>
-                </tbody>
-              </table>
-            </div>
-          </details>
+                  </Show>
+                </div>
+                <Show when={table().base}>
+                  <div
+                    class="perf-bars metrics-bars"
+                    role="img"
+                    aria-label={`Base ${table().base!.rows} rows, task ${now().rows} rows`}
+                  >
+                    <span class="fine">Base</span>
+                    <span class="perf-bar">
+                      <span class="base" style={{ width: `${rowShares().base * 100}%` }} />
+                      <span class="mono fine">{table().base!.rows.toLocaleString('en-US')}</span>
+                    </span>
+                    <span class="fine">Task</span>
+                    <span class="perf-bar">
+                      <span class="task" style={{ width: `${rowShares().task * 100}%` }} />
+                      <span class="mono">{now().rows.toLocaleString('en-US')}</span>
+                    </span>
+                  </div>
+                </Show>
+              </li>
+            )}
+          </Show>
+          <Show when={changed().length > 0}>
+            <li class="metrics-card metrics-shape" aria-label="The shape changed">
+              <span class="checks-kicker">The shape changed</span>
+              <dl>
+                <For each={changed()}>
+                  {(one) => (
+                    <>
+                      <dt>
+                        <span class="mono">{one.column.name}</span>
+                        <span class="tag" data-verdict="worse">
+                          {one.how}
+                        </span>
+                      </dt>
+                      <dd class="fine">
+                        was {one.column.base?.numbers ? 'numbers: ' : ''}
+                        {statsWords(one.column.base)}
+                        {one.column.task ? `; now ${statsWords(one.column.task)}` : ''}
+                      </dd>
+                    </>
+                  )}
+                </For>
+              </dl>
+              <div class="metrics-card-out">
+                <button type="button" class="btn tiny" onClick={() => openFile(table().path)}>
+                  Open the file
+                </button>
+                <button type="button" class="btn tiny" onClick={() => lookAt(table().path, tableForAgent(table()))}>
+                  Ask agent to look
+                </button>
+              </div>
+            </li>
+          </Show>
+          <For each={differ()}>{(column) => <ColumnCard column={column} table={table()} />}</For>
+        </ul>
+        <Show when={same().length > 0}>
+          <p class="fine">
+            {same().length === 1 ? 'Its other column holds' : `Its other ${same().length} columns hold`} what{' '}
+            {same().length === 1 ? 'it' : 'they'} held:{' '}
+            <span class="mono">
+              {same()
+                .map((one) => one.name)
+                .join(', ')}
+            </span>
+          </p>
         </Show>
-        <Handed made={tableForAgent(table())} />
+        <Show when={rowsOf()[table().path] && table().head.length > 0}>
+          <div class="api-run-wrap" tabindex="0" role="group" aria-label={`The first rows of ${table().path}`}>
+            <table class="api-run metrics-head-rows">
+              <caption class="sr-only">The first rows of {table().path}</caption>
+              <thead>
+                <tr>
+                  <For each={table().names}>{(name) => <th scope="col">{name}</th>}</For>
+                </tr>
+              </thead>
+              <tbody>
+                <For each={table().head}>
+                  {(cells) => (
+                    <tr>
+                      <For each={cells}>{(cell) => <td class="mono">{cell}</td>}</For>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+          </div>
+        </Show>
       </li>
     );
+  };
+
+  const runsSaid = (state: MetricsState) => {
+    const said = SIDES.map((side) => {
+      const run = state.run[side];
+      return run ? `${side} ${clock(run.at)}` : null;
+    }).filter(Boolean);
+    if (said.length === 0) return 'not run from here yet';
+    const ends = SIDES.map((side) => state.run[side]?.exit).filter((exit) => exit !== undefined);
+    const well = ends.every((exit) => exit === 0);
+    return `${said.join(', ')}, ${well ? (ends.length > 1 ? 'both ended well' : 'ended well') : 'see below how it ended'}`;
   };
 
   return (
@@ -327,38 +568,45 @@ export function MetricsView(props: { taskId: string }): JSX.Element {
           </button>
         </p>
       </Show>
+      <Show when={found() && metricsTrouble(found()!).length > 0}>
+        <p class="perf-trouble metrics-trouble" role="status">
+          <span class="check-mark bad" aria-hidden="true">
+            !
+          </span>
+          <span class="grow">
+            <For each={metricsTrouble(found()!)}>
+              {(one, at) => (
+                <>
+                  {at() === 0 ? '' : at() === metricsTrouble(found()!).length - 1 ? ', and ' : ', '}
+                  <span class="mono">{one.what}</span> <span class="metrics-bad">{one.how}</span>
+                </>
+              )}
+            </For>
+            .
+          </span>
+          <span class="fine">
+            {metricsTrouble(found()!).length} {metricsTrouble(found()!).length === 1 ? 'thing' : 'things'} to look at
+          </span>
+        </p>
+      </Show>
       <Show when={found()} fallback={<p class="bottom-note">Reading the numbers of this project</p>}>
         {(state) => (
           <div class="api-one">
-            <p class="fine metrics-says">{beforeWords(state())}</p>
-            <section class="metrics-part" aria-label="The command that writes the numbers">
-              <h2 class="api-title">The command that writes the numbers</h2>
-              <form
-                class="metrics-command"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void keep(draft() ?? state().run.own);
-                }}
-              >
-                <label class="sr-only" for={`metrics-command-${taskId}`}>
-                  The command that writes the numbers
-                </label>
-                <input
-                  id={`metrics-command-${taskId}`}
-                  class="field mono"
-                  type="text"
-                  placeholder={state().run.found?.command ?? 'python eval.py'}
-                  spellcheck={false}
-                  value={draft() ?? state().run.own}
-                  onInput={(event) => setDraft(event.currentTarget.value)}
-                />
+            <section class="metrics-part metrics-command-part" aria-label="The command that writes the numbers">
+              <div class="metrics-bar">
+                <span class="fine">Numbers written by</span>
+                <Show when={state().run.command} fallback={<span class="fine">no command yet</span>}>
+                  {(command) => <code class="mono api-name">{command()}</code>}
+                </Show>
                 <button
-                  type="submit"
-                  class="btn small ghost"
-                  disabled={(draft() ?? state().run.own).trim() === state().run.own}
+                  type="button"
+                  class="btn tiny ghost"
+                  aria-expanded={changing() || state().run.command === null}
+                  onClick={() => setChanging(!changing())}
                 >
-                  Keep
+                  Change
                 </button>
+                <span class="fine">· {runsSaid(state())}</span>
                 <span class="grow" />
                 <For each={SIDES}>
                   {(side) => (
@@ -385,7 +633,36 @@ export function MetricsView(props: { taskId: string }): JSX.Element {
                     </Show>
                   )}
                 </For>
-              </form>
+              </div>
+              <Show when={changing() || state().run.command === null}>
+                <form
+                  class="metrics-command"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void keep(draft() ?? state().run.own);
+                  }}
+                >
+                  <label class="sr-only" for={`metrics-command-${taskId}`}>
+                    The command that writes the numbers
+                  </label>
+                  <input
+                    id={`metrics-command-${taskId}`}
+                    class="field mono"
+                    type="text"
+                    placeholder={state().run.found?.command ?? 'python eval.py'}
+                    spellcheck={false}
+                    value={draft() ?? state().run.own}
+                    onInput={(event) => setDraft(event.currentTarget.value)}
+                  />
+                  <button
+                    type="submit"
+                    class="btn small ghost"
+                    disabled={(draft() ?? state().run.own).trim() === state().run.own}
+                  >
+                    Keep
+                  </button>
+                </form>
+              </Show>
               <p class="fine metrics-says">
                 {commandWords(state().run)}{' '}
                 <Show when={state().run.command}>
@@ -405,13 +682,14 @@ export function MetricsView(props: { taskId: string }): JSX.Element {
                       , kept outside the project.
                     </>
                   )}
-                </Show>
+                </Show>{' '}
+                {beforeWords(state())}
               </p>
               <For each={[...SIDES].reverse()}>
                 {(side) => (
                   <Show when={state().run[side] ?? runs()[side]}>
                     <details
-                      class="metrics-run"
+                      class="perf-run metrics-run"
                       open={runs()[side]?.running || (runs()[side]?.exit ?? state().run[side]?.exit ?? 0) !== 0}
                     >
                       <summary>
@@ -452,7 +730,6 @@ export function MetricsView(props: { taskId: string }): JSX.Element {
               </For>
             </section>
             <section class="metrics-part" aria-label="Metrics">
-              <h2 class="api-title">Metrics</h2>
               <Show
                 when={state().metrics.length > 0}
                 fallback={
@@ -464,17 +741,12 @@ export function MetricsView(props: { taskId: string }): JSX.Element {
                   </p>
                 }
               >
-                <p class="fine metrics-says">
-                  Every number of a file, named by where it stands in it. A number is called better or worse only when
-                  its name says which way is good: accuracy up, loss down.
-                </p>
                 <ul class="metrics-list">
                   <For each={state().metrics}>{(file) => <Metrics file={file} />}</For>
                 </ul>
               </Show>
             </section>
             <section class="metrics-part" aria-label="Tables">
-              <h2 class="api-title">Tables</h2>
               <Show
                 when={state().tables.length > 0}
                 fallback={
@@ -489,6 +761,10 @@ export function MetricsView(props: { taskId: string }): JSX.Element {
                 </ul>
               </Show>
             </section>
+            <p class="fine">
+              Green is better and red is worse, when a name says which way is good: accuracy up; loss, error and time
+              down. Otherwise grey: changed.
+            </p>
           </div>
         )}
       </Show>

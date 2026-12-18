@@ -27,7 +27,7 @@ import {
   type Task,
 } from '../core/store';
 import { openInEditor } from '../core/work';
-import { gateOf, type Detail } from '../core/details';
+import { fixPrompt, gateOf, type Detail } from '../core/details';
 import { mergeWords, verdictOf } from '../core/mergeVerdict';
 import { ToolProblem } from './ToolProblem';
 
@@ -60,16 +60,6 @@ function Gate(props: {
 /** Where a comment is, in words: "src/a.ts, line 5". */
 const placeOf = (comment: ReviewComment) =>
   comment.path ? `${comment.path}${comment.line ? `, line ${comment.line}` : ''}` : 'the request as a whole';
-
-/** What the agent is told when it is asked to deal with reviewers' comments. */
-export function fixPrompt(comments: ReviewComment[], word: string): string {
-  const one = (comment: ReviewComment) =>
-    `${comment.author} wrote about ${comment.path ? `\`${comment.path}\`${comment.line ? ` line ${comment.line}` : ''}` : 'the request'}:\n\n> ${comment.body.split('\n').join('\n> ')}`;
-  if (comments.length === 1) {
-    return `A reviewer left a comment on the ${word}. ${one(comments[0]!)}\n\nMake the change it asks for, and say in a sentence what you changed.`;
-  }
-  return `Reviewers left ${comments.length} comments on the ${word}.\n\n${comments.map((comment, index) => `${index + 1}. ${one(comment)}`).join('\n\n')}\n\nMake the changes they ask for, and say in a sentence for each what you changed.`;
-}
 
 export function RequestCard(props: {
   task: Task;
