@@ -955,7 +955,7 @@ fn reach(method: &MethodDescriptor) -> BTreeSet<String> {
 pub fn compare(base: &DescriptorPool, branch: &DescriptorPool) -> Compared {
     let mut changes: Vec<Change> = Vec::new();
     let mut push = |operation: &str, said: Vec<(&'static str, String)>| {
-        changes.extend(said.into_iter().map(|(level, text)| Change { operation: operation.to_string(), level, text }));
+        changes.extend(said.into_iter().map(|(level, text)| Change::plain(operation, level, text)));
     };
     let now: BTreeMap<String, MethodDescriptor> = methods(branch).map(|method| (id_of(&method), method)).collect();
     let was: BTreeMap<String, MethodDescriptor> = methods(base).map(|method| (id_of(&method), method)).collect();

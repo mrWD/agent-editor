@@ -2,6 +2,10 @@ import { DEMO_FILE, expect, test, unique, type App } from './support/fixtures';
 
 const openAgents = async (app: App) => {
   await app.page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Agents' }).click();
+  // The rules open under the daily budget; once open they stay open.
+  const rules = app.page.getByRole('button', { name: /^Rules given to the agents · \d+$/ });
+  await expect(rules).toBeVisible();
+  if ((await rules.getAttribute('aria-expanded')) !== 'true') await rules.click();
   await expect(app.page.getByRole('region', { name: 'Rules given to the agents' })).toBeVisible();
 };
 const rulesList = (app: App) => app.page.getByRole('region', { name: 'Rules given to the agents' });

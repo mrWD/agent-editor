@@ -2,12 +2,13 @@ import { createEffect, createSignal, For, on, onCleanup, onMount, Show, type Acc
 import { go, taskHref } from '../app/router';
 import { core } from '../core/client';
 import { createKept, remember } from '../core/kept';
-import { frameLabel } from '../core/preview';
+import { frameLabel, sourcePath } from '../core/preview';
 import { addShown } from '../core/previewState';
 import {
   baseLine,
   fetchedLine,
   movedLine,
+  openLabel,
   pageWithoutScripts,
   placeOf,
   readSeo,
@@ -15,20 +16,30 @@ import {
   robotName,
   SEO_ROBOTS,
   seoBadge,
+  seoFine,
+  seoFixPrompt,
   seoForAgent,
+  seoGravest,
   seoGroups,
   seoHeadline,
+  seoJump,
+  seoNumbered,
   seoReadLine,
+  seoSnippet,
   shareLine,
   taskFromSeo,
   withoutForAgent,
+  withoutHeadline,
   type SeoFinding,
   type SeoKept,
+  type SeoPlace,
   type SeoResult,
   type Standing,
 } from '../core/seo';
 import { createPageTalk } from '../core/standing';
+import { sendPrompt } from '../core/store';
 import { openInEditor } from '../core/work';
+import { clock } from './bits';
 import { KeepSeo, KeepWithout } from './KeepTrue';
 import { Marked, SETTLE, TASK_DRAFT } from './PreviewApi';
 
@@ -84,6 +95,8 @@ export function createSeo(options: {
   /** The width of the frame the result was read from. */
   const [readOn, setReadOn] = createKept<number | null>(`task:${taskId}:seo.width`, null);
   const [kept, setKept] = createKept<SeoKept | null>(`task:${taskId}:seo.kept`, null);
+  /** When the result was read. */
+  const [checkedAt, setCheckedAt] = createKept<number | null>(`task:${taskId}:seo.at`, null);
   const [checking, setChecking] = createSignal(false);
   const [problem, setProblem] = createSignal<string | null>(null);
   /** Why the page was not read as it stands, when it could have been. */
@@ -162,6 +175,7 @@ export function createSeo(options: {
       if (mine !== run || gone) return;
       setResult(readSeo(answer));
       setReadOn(frame.width);
+      setCheckedAt(Date.now());
       setProblem(null);
       setNote(
         standing && standing.html === null && standing.why === 'long'
@@ -280,6 +294,7 @@ export function createSeo(options: {
     setRobot,
     result: current,
     readOn,
+    checkedAt,
     kept,
     checking,
     problem,
@@ -291,62 +306,204 @@ export function createSeo(options: {
   };
 }
 
-/** Where a finding was written: a way into the code when the editor can open it, and plain words when not. */
-function Place(props: { finding: SeoFinding; taskId: string; cwd: string }): JSX.Element {
-  const place = () => (props.finding.place ? placeOf(props.finding.place, props.cwd) : null);
-  const openIt = (path: string) => {
-    const at = props.finding.place!;
-    go(taskHref(props.taskId, 'code'));
-    setTimeout(() => openInEditor(props.taskId, path, at.line ?? undefined, at.column ?? undefined), 0);
+/** Opens a place in the editor of the task, at its line. */
+function openPlace(taskId: string, cwd: string, place: SeoPlace) {
+  const path = sourcePath(place.file, cwd);
+  go(taskHref(taskId, 'code'));
+  setTimeout(() => openInEditor(taskId, path, place.line ?? undefined, place.column ?? undefined), 0);
+}
+
+/** One place as a button that opens it, or in plain words when it is outside the task's folder. */
+function OpenPlace(props: { place: SeoPlace; taskId: string; cwd: string }): JSX.Element {
+  const known = () => placeOf(props.place, props.cwd);
+  return (
+    <Show when={known().opens} fallback={<span class="mono seo-far">{known().label}</span>}>
+      <button
+        type="button"
+        class="btn tiny seo-open"
+        title={`Opens ${known().label} in the editor`}
+        onClick={() => openPlace(props.taskId, props.cwd, props.place)}
+      >
+        Open <span class="mono">{openLabel(props.place, props.cwd)}</span>
+      </button>
+    </Show>
+  );
+}
+
+/**
+ * The way from a finding into the code: the place it was written, the places its text stands in
+ * when there are several, or words that say no file is known. Nothing is picked among several.
+ */
+function Jump(props: { finding: SeoFinding; taskId: string; cwd: string }): JSX.Element {
+  const jump = () => seoJump(props.finding);
+  const one = () => {
+    const known = jump();
+    return known.kind === 'one' ? known : null;
+  };
+  const several = () => {
+    const known = jump();
+    return known.kind === 'several' ? known : null;
+  };
+  const none = () => {
+    const known = jump();
+    return known.kind === 'none' ? known : null;
   };
   return (
-    <span class="seo-place">
-      <Show when={place()} fallback={<span class="fine">No file is known</span>}>
+    <span class="seo-jump">
+      <Show when={one()}>
         {(known) => (
           <>
-            <Show when={props.finding.place!.nearby}>
-              <span class="fine">around it:</span>
+            <Show when={known().nearby}>
+              <span class="fine">Around it:</span>
             </Show>
-            <span class="mono">{known().label}</span>
-            <Show when={known().opens}>
-              <button type="button" class="btn tiny ghost" onClick={() => openIt(known().path)}>
-                Open in code
-              </button>
+            <OpenPlace place={known().place} taskId={props.taskId} cwd={props.cwd} />
+          </>
+        )}
+      </Show>
+      <Show when={several()}>
+        {(known) => (
+          <>
+            <span class="fine">{known().said}:</span>
+            <For each={known().places}>
+              {(place) => <OpenPlace place={place} taskId={props.taskId} cwd={props.cwd} />}
+            </For>
+            <Show when={known().more > 0}>
+              <span class="fine">and {known().more} more</span>
             </Show>
           </>
         )}
+      </Show>
+      <Show when={none()}>
+        {(known) => <span class="fine">No file is known{known().said ? `: ${known().said}` : ''}</span>}
       </Show>
     </span>
   );
 }
 
-function Findings(props: { list: SeoFinding[]; taskId: string; cwd: string; label: string }): JSX.Element {
+/** Asking the agent to fix findings: who it is, whether it can be asked now, and the asking. */
+type AskFix = {
+  agent: string;
+  can: boolean;
+  /** Whether what `key` names was just asked about: said on its button for a moment. */
+  asked: (key: string) => boolean;
+  fix: (findings: SeoFinding[], key: string) => void;
+};
+
+const keyOf = (finding: SeoFinding) => `${finding.kind} ${finding.subject}`;
+
+/** One finding: its number in the list, what is wrong, on which tag, where it was written, and its buttons. */
+function FindingCard(props: {
+  finding: SeoFinding;
+  /** Its number in the list, as the search result marks it. `null` where nothing marks it. */
+  number: number | null;
+  taskId: string;
+  cwd: string;
+  ask: AskFix | null;
+}): JSX.Element {
+  const error = () => props.finding.level === 'error';
   return (
-    <ul class="seo-list" aria-label={props.label}>
+    <li class="seo-card" classList={{ error: error() }}>
+      <span class="seo-mark" aria-hidden="true">
+        {props.number ?? ''}
+      </span>
+      <span class="seo-level">{error() ? 'Error' : 'Warning'}</span>
+      <span class="seo-card-said">
+        <Marked text={props.finding.text} />
+      </span>
+      <Show when={props.finding.element}>
+        <code class="mono seo-card-tag">{props.finding.element}</code>
+      </Show>
+      <div class="seo-card-foot">
+        <Jump finding={props.finding} taskId={props.taskId} cwd={props.cwd} />
+        <Show when={props.ask}>
+          {(ask) => (
+            <button
+              type="button"
+              class="btn tiny ghost seo-fix"
+              disabled={!ask().can}
+              title={
+                ask().can
+                  ? `Sends this finding to ${ask().agent} with its tag and file, and asks for a fix`
+                  : `${ask().agent} is working. Ask when its turn ends.`
+              }
+              onClick={() => ask().fix([props.finding], keyOf(props.finding))}
+            >
+              {ask().asked(keyOf(props.finding)) ? 'Asked' : 'Ask agent to fix'}
+            </button>
+          )}
+        </Show>
+      </div>
+    </li>
+  );
+}
+
+function FindingCards(props: {
+  list: SeoFinding[];
+  label: string;
+  numberOf: (finding: SeoFinding) => number | null;
+  taskId: string;
+  cwd: string;
+  ask: AskFix | null;
+}): JSX.Element {
+  return (
+    <ul class="seo-cards" aria-label={props.label}>
       <For each={props.list}>
         {(finding) => (
-          <li classList={{ error: finding.level === 'error' }}>
-            <span class="tag" data-level={finding.level === 'error' ? 'breaking' : 'careful'}>
-              {finding.level === 'error' ? 'Error' : 'Warning'}
-            </span>
-            <span class="seo-said">
-              <Marked text={finding.text} />
-              <Show when={finding.element}>
-                <code class="mono api-name seo-tag">{finding.element}</code>
-              </Show>
-            </span>
-            <Place finding={finding} taskId={props.taskId} cwd={props.cwd} />
-          </li>
+          <FindingCard
+            finding={finding}
+            number={props.numberOf(finding)}
+            taskId={props.taskId}
+            cwd={props.cwd}
+            ask={props.ask}
+          />
         )}
       </For>
     </ul>
   );
 }
 
+/** The numbers of the findings a line of a search result is about. */
+function Pins(props: { marks: number[]; numbered: SeoFinding[] }): JSX.Element {
+  return (
+    <For each={props.marks}>
+      {(number) => (
+        <span class="seo-pin" classList={{ error: props.numbered[number - 1]?.level === 'error' }}>
+          <span class="sr-only">finding </span>
+          {number}
+        </span>
+      )}
+    </For>
+  );
+}
+
 /**
- * The list the SEO button opens: the findings of the page on show, or, under
- * "Without JavaScript", the page as the server sends it beside what is
- * missing from it.
+ * How the page stands in a list of search results: where it is, its title and its description,
+ * cut where results cut them, each with the numbers of the findings about it.
+ */
+function SearchResult(props: { result: SeoResult; host: string }): JSX.Element {
+  const snippet = () => seoSnippet(props.result, props.host);
+  const numbered = () => seoNumbered(props.result);
+  return (
+    <figure class="seo-result">
+      <figcaption>How a search result shows it</figcaption>
+      <span class="seo-result-at">{snippet().crumbs}</span>
+      <span class="seo-result-title" classList={{ none: snippet().title === null }}>
+        {snippet().title ?? 'No title: a search engine makes one up from the page.'}
+        <Pins marks={snippet().titleMarks} numbered={numbered()} />
+      </span>
+      <span class="seo-result-said" classList={{ none: snippet().description === null }}>
+        {snippet().description ?? 'No description: a search engine shows a piece of the page it picks.'}
+        <Pins marks={snippet().descriptionMarks} numbered={numbered()} />
+      </span>
+    </figure>
+  );
+}
+
+/**
+ * The SEO of the page on show, in the panel the SEO button opens under the frames: on the left
+ * where the page stands, with the buttons for all of it and the page as a search result shows it;
+ * on the right every finding, numbered, each with the way to where it was written. Under
+ * "Without JavaScript", the page as the server sends it beside what is missing from it.
  */
 export function SeoPanel(props: {
   seo: Seo;
@@ -355,14 +512,36 @@ export function SeoPanel(props: {
   cwd: string;
   /** The address the frames are served from, to find the styles and pictures of the page as sent. */
   origin: string | null;
+  /** Where the app of the task is served, as the address bar has it: what a search result names when no published site is known. */
+  app: string | null;
+  /** The agent a finding goes to, by name. `null` for a task done by hand. */
+  agentName: string | null;
+  /** Whether the agent can be asked now: not while it works. */
+  canAsk: boolean;
 }): JSX.Element {
   const seo = () => props.seo;
   const [handed, setHanded] = createSignal<string | null>(null);
   /** Whether what the base has too is unfolded. It stays so when the page is checked again. */
   const [beforeOpen, setBeforeOpen] = createSignal(false);
+  /** What was just asked of the agent, said on its button for a moment; and why asking failed. */
+  const [asked, setAsked] = createSignal<string | null>(null);
+  const [sent, setSent] = createSignal<string | null>(null);
+  const [askFailed, setAskFailed] = createSignal<string | null>(null);
+  let askedTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(askedTimer));
   const without = () => seo().mode() === 'without';
   const badge = () => seoBadge(seo().result());
   const lacks = () => seo().result()?.without?.lacks.length ?? 0;
+  const numbered = () => {
+    const found = seo().result();
+    return found ? seoNumbered(found) : [];
+  };
+  const numberOf = (finding: SeoFinding) => {
+    const at = numbered().indexOf(finding);
+    return at < 0 ? null : at + 1;
+  };
+  /** Where a search result says the page is: the published site when it is known, else the app here. */
+  const host = () => seo().kept()?.site || props.app || '';
 
   const show = (found: SeoResult) => {
     const made = without() ? withoutForAgent(found, props.cwd) : seoForAgent(found, props.cwd);
@@ -374,22 +553,42 @@ export function SeoPanel(props: {
     remember(TASK_DRAFT, { ...taskFromSeo(found, props.cwd, without()), taskId: props.taskId, what: 'found' });
     location.hash = '#/';
   };
-  /** Whether there is anything on show to hand on: a finding, or something missing without JavaScript. */
-  const hasAny = (found: SeoResult) => (without() ? (found.without?.lacks.length ?? 0) > 0 : found.findings.length > 0);
+  /** What is on show to hand on: the findings, or what is missing without JavaScript. */
+  const onShow = (found: SeoResult) => (without() ? (found.without?.lacks ?? []) : found.findings);
+  const fix = (findings: SeoFinding[], key: string) => {
+    const found = seo().result();
+    if (!found || findings.length === 0) return;
+    setAskFailed(null);
+    setAsked(key);
+    clearTimeout(askedTimer);
+    askedTimer = setTimeout(() => setAsked(null), 2500);
+    sendPrompt(props.taskId, seoFixPrompt(found, findings, props.cwd, without()))
+      .then(() =>
+        setSent(
+          findings.length === 1 ? 'One finding went to the agent.' : `${findings.length} findings went to the agent.`,
+        ),
+      )
+      .catch((error: unknown) => {
+        setAsked(null);
+        setAskFailed(said(error));
+      });
+  };
+  const ask = (): AskFix | null =>
+    props.agentName === null
+      ? null
+      : { agent: props.agentName, can: props.canAsk, asked: (key) => asked() === key, fix };
+  /** How the page stands, for the colour of the card: an error, warnings only, or nothing to fix. */
+  const tone = (found: SeoResult) => {
+    const list = onShow(found);
+    return list.some((one) => one.level === 'error') ? 'bad' : list.length > 0 ? 'warn' : 'good';
+  };
 
   return (
-    <section class="seo" aria-label="SEO of the page">
+    <section class="seo seo-page" aria-label="SEO of the page">
       <div class="db-head">
-        <h2 class="api-run-title">
-          <Show
-            when={seo().result()}
-            fallback={seo().checking() ? 'Checking the page' : 'The page was not checked yet'}
-          >
-            {/* Inside a tag, so that it is said anew when another check of the same page comes to another count. */}
-            {(found) => <>{seoHeadline(found())}</>}
-          </Show>
-        </h2>
-        <span class="grow" />
+        <span class="seo-of">
+          SEO of <span class="mono">{seo().result()?.path ?? '…'}</span>
+        </span>
         <div class="switcher" role="group" aria-label="How the page is looked at">
           <button
             type="button"
@@ -416,6 +615,7 @@ export function SeoPanel(props: {
             </Show>
           </button>
         </div>
+        <span class="grow" />
         <label class="fine seo-asks" for={`seo-robot-${props.taskId}`}>
           Asked as
         </label>
@@ -428,6 +628,7 @@ export function SeoPanel(props: {
         >
           <For each={SEO_ROBOTS}>{(one) => <option value={one.id}>{one.name}</option>}</For>
         </select>
+        <Show when={seo().checkedAt()}>{(at) => <span class="fine">Checked at {clock(at())}</span>}</Show>
         <button type="button" class="btn small ghost" disabled={seo().checking()} onClick={() => seo().check()}>
           {seo().checking() ? 'Checking' : 'Check again'}
         </button>
@@ -437,125 +638,264 @@ export function SeoPanel(props: {
           <span class="grow">{seo().problem()}</span>
         </p>
       </Show>
-      <Show when={seo().result()}>
-        {(found) => (
-          <>
-            <p class="fine" role="status" aria-label="What was read">
-              {seoReadLine(found(), frameLabel(seo().readOn() ?? 0))} {fetchedLine(found())}
-              <Show when={found().file}>
-                {' '}
-                The server sends the file <span class="mono">{found().file}</span> as this page.
-              </Show>
-              <Show when={seo().note()}> {seo().note()}</Show>
-            </p>
-            <Show
-              when={without()}
-              fallback={
-                <>
+      <div class="seo-body">
+        <div class="seo-side">
+          <Show
+            when={seo().result()}
+            fallback={
+              <section class="seo-stands" aria-label="Where SEO stands">
+                <h2 class="seo-stands-line">
+                  {seo().checking() ? 'Checking the page' : 'The page was not checked yet'}
+                </h2>
+              </section>
+            }
+          >
+            {(found) => (
+              <>
+                <section class="seo-stands" data-tone={tone(found())} aria-label="Where SEO stands">
+                  <span class="seo-stands-mark" aria-hidden="true">
+                    {tone(found()) === 'good' ? '✓' : '!'}
+                  </span>
+                  <div class="seo-stands-said">
+                    <h2 class="seo-stands-line">{without() ? withoutHeadline(found()) : seoHeadline(found())}</h2>
+                    <Show
+                      when={without()}
+                      fallback={
+                        <Show
+                          when={seoGravest(found())}
+                          fallback={
+                            <p class="fine">
+                              Looked at by rule: the title and the description, the canonical address, what robots are
+                              told, headings, the language and other languages, pictures, the tags for shared links, the
+                              viewport and schema.org.
+                            </p>
+                          }
+                        >
+                          {(gravest) => (
+                            <p class="seo-stands-most">
+                              <span class="seo-pin" classList={{ error: gravest().finding.level === 'error' }}>
+                                <span class="sr-only">finding </span>
+                                {gravest().number}
+                              </span>{' '}
+                              <Marked text={gravest().finding.text} />
+                              <Show when={gravest().since}> {gravest().since}</Show>
+                            </p>
+                          )}
+                        </Show>
+                      }
+                    >
+                      <Show
+                        when={found().without}
+                        fallback={
+                          <p class="notice" role="status">
+                            The page in the frame did not hand itself over as it stands, so there is nothing to set the
+                            server's HTML against. What is listed under “As rendered” was read from that HTML alone.
+                          </p>
+                        }
+                      >
+                        {(compared) => (
+                          <>
+                            <p class="seo-share" role="status" aria-label="How much of the text is in the HTML">
+                              {shareLine(compared())}
+                            </p>
+                            <Show when={movedLine(found())}>
+                              <p class="fine" role="status" aria-label="Against the base, without JavaScript">
+                                {movedLine(found())}
+                              </p>
+                              <Show when={(found().base.moved?.texts.length ?? 0) > 0}>
+                                <ul class="seo-moved" aria-label="Moved into the browser by this task">
+                                  <For each={found().base.moved!.texts}>{(one) => <li>“{one}”</li>}</For>
+                                  <Show when={found().base.moved!.more > 0}>
+                                    <li class="fine">and {found().base.moved!.more} more</li>
+                                  </Show>
+                                </ul>
+                              </Show>
+                            </Show>
+                          </>
+                        )}
+                      </Show>
+                    </Show>
+                    <div class="seo-acts">
+                      <Show when={ask() && onShow(found()).length > 0 ? ask() : null}>
+                        {(asking) => (
+                          <button
+                            type="button"
+                            class="btn small primary"
+                            disabled={!asking().can}
+                            title={
+                              asking().can
+                                ? `Sends every finding on show to ${asking().agent}, with its tag and file, and asks for a fix`
+                                : `${asking().agent} is working. Ask when its turn ends.`
+                            }
+                            onClick={() => fix(onShow(found()), 'all')}
+                          >
+                            {asked() === 'all'
+                              ? 'Asked'
+                              : onShow(found()).length === 1
+                                ? 'Ask agent to fix it'
+                                : `Ask agent to fix all ${onShow(found()).length}`}
+                          </button>
+                        )}
+                      </Show>
+                      <button
+                        type="button"
+                        class="btn small"
+                        disabled={onShow(found()).length === 0}
+                        title="Puts what was found into your next message, for you to say what to do with it"
+                        onClick={() => show(found())}
+                      >
+                        Show it to the agent
+                      </button>
+                      <button
+                        type="button"
+                        class="btn small ghost"
+                        disabled={onShow(found()).length === 0}
+                        onClick={() => writeTask(found())}
+                      >
+                        Write a task from this
+                      </button>
+                    </div>
+                    <Show when={handed() !== null}>
+                      <span class="fine" role="status">
+                        It goes along with your next message.
+                      </span>
+                    </Show>
+                    <Show when={sent()}>
+                      <span class="fine" role="status">
+                        {sent()} See the conversation.
+                      </span>
+                    </Show>
+                    <Show when={askFailed()}>
+                      <span class="fine seo-failed" role="alert">
+                        {askFailed()}
+                      </span>
+                    </Show>
+                  </div>
+                </section>
+                <Show when={!without()}>
+                  <SearchResult result={found()} host={host()} />
+                </Show>
+                <p class="fine" role="status" aria-label="What was read">
+                  {seoReadLine(found(), frameLabel(seo().readOn() ?? 0))} {fetchedLine(found())}
+                  <Show when={found().file}>
+                    {' '}
+                    The server sends the file <span class="mono">{found().file}</span> as this page.
+                  </Show>
+                  <Show when={seo().note()}> {seo().note()}</Show>
+                </p>
+                <Show when={!without()}>
                   <p class="fine" role="status" aria-label="Against the base">
                     {baseLine(found())}
                   </p>
-                  <Show when={found().findings.length === 0}>
-                    <p class="fine">
-                      Looked at by rule: the title and the description, the canonical address, what robots are told,
-                      headings, the language and other languages, pictures, the tags for shared links, the viewport and
-                      schema.org.
-                    </p>
-                  </Show>
-                  <For each={seoGroups(found()).filter((group) => !group.before)}>
-                    {(group) => (
-                      <section aria-label={group.name}>
-                        <h3 class="api-level">
-                          {group.name} <span class="fine">{group.findings.length}</span>
-                        </h3>
-                        <Show when={group.said}>
-                          <p class="fine">{group.said}</p>
-                        </Show>
-                        <Findings list={group.findings} taskId={props.taskId} cwd={props.cwd} label={group.name} />
-                      </section>
-                    )}
-                  </For>
-                  <Show when={found().fixed.length > 0}>
-                    <section aria-label="Fixed by this task">
-                      <h3 class="api-level">
-                        Fixed by this task <span class="fine">{found().fixed.length}</span>
-                      </h3>
-                      <p class="fine">The base has these; the page of this task has not.</p>
-                      <ul class="seo-list fixed" aria-label="Fixed by this task">
-                        <For each={found().fixed}>
-                          {(finding) => (
-                            <li>
-                              <span class="tag" data-tone="good">
-                                Fixed
-                              </span>
-                              <span class="seo-said">
-                                <Marked text={finding.text} />
-                              </span>
-                            </li>
-                          )}
-                        </For>
-                      </ul>
-                    </section>
-                  </Show>
-                  {/* What was wrong before the task is one press away: the list is about what the task did. */}
-                  <For each={seoGroups(found()).filter((group) => group.before)}>
-                    {(group) => (
-                      <details
-                        class="seo-before"
-                        open={beforeOpen()}
-                        onToggle={(event) => setBeforeOpen(event.currentTarget.open)}
-                      >
-                        <summary>
-                          <h3 class="api-level">
-                            {group.name} <span class="fine">{group.findings.length}</span>
-                          </h3>
-                          <span class="fine">{group.said}</span>
-                        </summary>
-                        <Findings list={group.findings} taskId={props.taskId} cwd={props.cwd} label={group.name} />
-                      </details>
-                    )}
-                  </For>
-                  <Show when={found().notAsked.length > 0}>
-                    <p class="fine">
-                      {found().notAsked.length === 1 ? 'One address' : `${found().notAsked.length} addresses`} on other
-                      sites {found().notAsked.length === 1 ? 'was' : 'were'} not asked whether{' '}
-                      {found().notAsked.length === 1 ? 'it answers' : 'they answer'}:{' '}
-                      <span class="mono">{found().notAsked.slice(0, 3).join(', ')}</span>
-                      {found().notAsked.length > 3 ? ' and more' : ''}. Other sites are asked only when you allow it
-                      below.
-                    </p>
-                  </Show>
-                </>
-              }
-            >
+                </Show>
+              </>
+            )}
+          </Show>
+        </div>
+        <div class="seo-main">
+          <Show when={seo().result()}>
+            {(found) => (
               <Show
-                when={found().without}
+                when={without()}
                 fallback={
-                  <p class="notice" role="status">
-                    The page in the frame did not hand itself over as it stands, so there is nothing to set the server's
-                    HTML against. What is listed under “As rendered” was read from that HTML alone.
-                  </p>
+                  <>
+                    <For each={seoGroups(found()).filter((group) => !group.before)}>
+                      {(group) => (
+                        <section class="seo-group" aria-label={group.name}>
+                          <h3 class="seo-group-name">
+                            {group.name} <span class="seo-n">{group.findings.length}</span>
+                          </h3>
+                          <Show when={group.said}>
+                            <p class="fine">{group.said}</p>
+                          </Show>
+                          <FindingCards
+                            list={group.findings}
+                            label={group.name}
+                            numberOf={numberOf}
+                            taskId={props.taskId}
+                            cwd={props.cwd}
+                            ask={ask()}
+                          />
+                        </section>
+                      )}
+                    </For>
+                    <Show when={found().fixed.length > 0}>
+                      <section class="seo-group" aria-label="Fixed by this task">
+                        <h3 class="seo-group-name">
+                          Fixed by this task <span class="seo-n">{found().fixed.length}</span>
+                        </h3>
+                        <p class="fine">The base has these; the page of this task has not.</p>
+                        <ul class="seo-cards fixed" aria-label="Fixed by this task">
+                          <For each={found().fixed}>
+                            {(finding) => (
+                              <li class="seo-card">
+                                <span class="seo-mark" aria-hidden="true">
+                                  ✓
+                                </span>
+                                <span class="seo-level">Fixed</span>
+                                <span class="seo-card-said">
+                                  <Marked text={finding.text} />
+                                </span>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                      </section>
+                    </Show>
+                    {/* What was wrong before the task is one press away: the list is about what the task did. */}
+                    <For each={seoGroups(found()).filter((group) => group.before)}>
+                      {(group) => (
+                        <details
+                          class="seo-before"
+                          open={beforeOpen()}
+                          onToggle={(event) => setBeforeOpen(event.currentTarget.open)}
+                        >
+                          <summary>
+                            <h3 class="seo-group-name">
+                              {group.name} <span class="seo-n">{group.findings.length}</span>
+                            </h3>
+                            <span class="fine">{group.said}</span>
+                          </summary>
+                          <FindingCards
+                            list={group.findings}
+                            label={group.name}
+                            numberOf={numberOf}
+                            taskId={props.taskId}
+                            cwd={props.cwd}
+                            ask={ask()}
+                          />
+                        </details>
+                      )}
+                    </For>
+                    <Show when={seoFine(found()).length > 0}>
+                      <details class="seo-fine">
+                        <summary>
+                          Looked at and fine <span class="seo-n">{seoFine(found()).length}</span>
+                        </summary>
+                        <p class="fine">
+                          {seoFine(found())
+                            .join(' · ')
+                            .replace(/^./, (first) => first.toUpperCase())}
+                        </p>
+                      </details>
+                    </Show>
+                    <Show when={found().notAsked.length > 0}>
+                      <p class="fine">
+                        {found().notAsked.length === 1 ? 'One address' : `${found().notAsked.length} addresses`} on
+                        other sites {found().notAsked.length === 1 ? 'was' : 'were'} not asked whether{' '}
+                        {found().notAsked.length === 1 ? 'it answers' : 'they answer'}:{' '}
+                        <span class="mono">{found().notAsked.slice(0, 3).join(', ')}</span>
+                        {found().notAsked.length > 3 ? ' and more' : ''}. Other sites are asked only when you allow it
+                        below.
+                      </p>
+                    </Show>
+                    <KeepSeo taskId={props.taskId} result={found()} />
+                  </>
                 }
               >
-                {(compared) => (
-                  <div class="seo-without">
-                    <div class="seo-lacks">
-                      <p class="seo-share" role="status" aria-label="How much of the text is in the HTML">
-                        {shareLine(compared())}
-                      </p>
-                      <Show when={movedLine(found())}>
-                        <p class="fine" role="status" aria-label="Against the base, without JavaScript">
-                          {movedLine(found())}
-                        </p>
-                        <Show when={(found().base.moved?.texts.length ?? 0) > 0}>
-                          <ul class="seo-moved" aria-label="Moved into the browser by this task">
-                            <For each={found().base.moved!.texts}>{(one) => <li>“{one}”</li>}</For>
-                            <Show when={found().base.moved!.more > 0}>
-                              <li class="fine">and {found().base.moved!.more} more</li>
-                            </Show>
-                          </ul>
-                        </Show>
-                      </Show>
+                <Show when={found().without}>
+                  {(compared) => (
+                    <>
                       <Show
                         when={compared().lacks.length > 0}
                         fallback={
@@ -565,115 +905,99 @@ export function SeoPanel(props: {
                           </p>
                         }
                       >
-                        <h3 class="api-level">
-                          Missing or different without JavaScript <span class="fine">{compared().lacks.length}</span>
-                        </h3>
-                        <Findings
-                          list={compared().lacks}
-                          taskId={props.taskId}
-                          cwd={props.cwd}
-                          label="Missing or different without JavaScript"
-                        />
+                        <section class="seo-group" aria-label="Missing or different without JavaScript">
+                          <h3 class="seo-group-name">
+                            Missing or different without JavaScript <span class="seo-n">{compared().lacks.length}</span>
+                          </h3>
+                          <FindingCards
+                            list={compared().lacks}
+                            label="Missing or different without JavaScript"
+                            numberOf={() => null}
+                            taskId={props.taskId}
+                            cwd={props.cwd}
+                            ask={ask()}
+                          />
+                        </section>
                       </Show>
-                    </div>
-                    <Show when={found().fetched && props.origin}>
-                      <figure class="seo-sent">
-                        <figcaption class="fine">
-                          The page as the server sends it to {robotName(found().robot)}, with no script run
-                        </figcaption>
-                        {/* Nothing runs in it: that is the whole point. Its styles and pictures come from the app, as they do for a robot that asks for them. */}
-                        <iframe
-                          title="The page without JavaScript"
-                          sandbox="allow-same-origin"
-                          srcdoc={pageWithoutScripts(found().fetched!.html, props.origin! + found().fetched!.landed)}
-                          style={{ width: `${seo().readOn() ?? 320}px` }}
-                        />
-                      </figure>
-                    </Show>
-                  </div>
-                )}
+                      <Show when={found().fetched && props.origin}>
+                        <figure class="seo-sent">
+                          <figcaption class="fine">
+                            The page as the server sends it to {robotName(found().robot)}, with no script run
+                          </figcaption>
+                          {/* Nothing runs in it: that is the whole point. Its styles and pictures come from the app, as they do for a robot that asks for them. */}
+                          <iframe
+                            title="The page without JavaScript"
+                            sandbox="allow-same-origin"
+                            srcdoc={pageWithoutScripts(found().fetched!.html, props.origin! + found().fetched!.landed)}
+                            style={{ width: `${seo().readOn() ?? 320}px` }}
+                          />
+                        </figure>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+                <KeepWithout taskId={props.taskId} result={found()} />
               </Show>
-            </Show>
-            <div class="api-send">
-              <button type="button" class="btn small" disabled={!hasAny(found())} onClick={() => show(found())}>
-                Show it to the agent
-              </button>
-              <button
-                type="button"
-                class="btn small ghost"
-                disabled={!hasAny(found())}
-                onClick={() => writeTask(found())}
-              >
-                Write a task from this
-              </button>
-              <Show when={handed() !== null}>
-                <span class="fine" role="status">
-                  It goes along with your next message.
-                </span>
-              </Show>
+            )}
+          </Show>
+          <details class="seo-kept">
+            <summary>What the page is compared with and what is asked</summary>
+            <div class="seo-fields">
+              <label for={`seo-base-${props.taskId}`}>A service that runs the base branch, on this computer</label>
+              <input
+                id={`seo-base-${props.taskId}`}
+                class="field mono"
+                type="text"
+                spellcheck={false}
+                placeholder={
+                  seo().kept()?.baseFrom === 'api'
+                    ? `${seo().kept()!.base}, as Run and the API view have it`
+                    : 'localhost:4000'
+                }
+                value={seo().kept()?.baseFrom === 'here' ? seo().kept()!.base : ''}
+                onChange={(event) => void seo().keep({ base: event.currentTarget.value })}
+              />
+              <label for={`seo-site-${props.taskId}`}>Where the site is published</label>
+              <input
+                id={`seo-site-${props.taskId}`}
+                class="field mono"
+                type="text"
+                spellcheck={false}
+                placeholder="shop.example"
+                value={seo().kept()?.site ?? ''}
+                onChange={(event) => void seo().keep({ site: event.currentTarget.value })}
+              />
             </div>
-            <Show when={without()} fallback={<KeepSeo taskId={props.taskId} result={found()} />}>
-              <KeepWithout taskId={props.taskId} result={found()} />
+            <p class="fine">
+              An address of the published site that the page names (its canonical, itself in another language) is then
+              taken for the site's own and asked on this task's service, not out there.
+            </p>
+            <label class="seo-outside">
+              <input
+                type="checkbox"
+                checked={seo().kept()?.outside === true}
+                onChange={(event) => void seo().keep({ outside: event.currentTarget.checked })}
+              />
+              Ask other sites whether the addresses this page names answer
+            </label>
+            <p class="fine">
+              Off, only this task's service and the base are asked. On, at most 6 addresses of a page are asked of other
+              sites, each with a wait of 5 seconds: the picture for shared links and the page in other languages,
+              nothing else.
+            </p>
+            <Show when={(seo().kept()?.pages.length ?? 0) > 0}>
+              <p class="fine">
+                {seo().kept()!.pages.length === 1 ? 'One page' : `${seo().kept()!.pages.length} pages`} of this task{' '}
+                {seo().kept()!.pages.length === 1 ? 'was' : 'were'} looked at, to tell when two have the same title or
+                description.{' '}
+                <button type="button" class="btn tiny" onClick={() => void seo().forget()}>
+                  Forget them
+                </button>
+              </p>
             </Show>
-          </>
-        )}
-      </Show>
-      <details class="seo-kept">
-        <summary>What the page is compared with and what is asked</summary>
-        <div class="seo-fields">
-          <label for={`seo-base-${props.taskId}`}>A service that runs the base branch, on this computer</label>
-          <input
-            id={`seo-base-${props.taskId}`}
-            class="field mono"
-            type="text"
-            spellcheck={false}
-            placeholder={
-              seo().kept()?.baseFrom === 'api'
-                ? `${seo().kept()!.base}, as Run and the API view have it`
-                : 'localhost:4000'
-            }
-            value={seo().kept()?.baseFrom === 'here' ? seo().kept()!.base : ''}
-            onChange={(event) => void seo().keep({ base: event.currentTarget.value })}
-          />
-          <label for={`seo-site-${props.taskId}`}>Where the site is published</label>
-          <input
-            id={`seo-site-${props.taskId}`}
-            class="field mono"
-            type="text"
-            spellcheck={false}
-            placeholder="shop.example"
-            value={seo().kept()?.site ?? ''}
-            onChange={(event) => void seo().keep({ site: event.currentTarget.value })}
-          />
+          </details>
         </div>
-        <p class="fine">
-          An address of the published site that the page names (its canonical, itself in another language) is then taken
-          for the site's own and asked on this task's service, not out there.
-        </p>
-        <label class="seo-outside">
-          <input
-            type="checkbox"
-            checked={seo().kept()?.outside === true}
-            onChange={(event) => void seo().keep({ outside: event.currentTarget.checked })}
-          />
-          Ask other sites whether the addresses this page names answer
-        </label>
-        <p class="fine">
-          Off, only this task's service and the base are asked. On, at most 6 addresses of a page are asked of other
-          sites, each with a wait of 5 seconds: the picture for shared links and the page in other languages, nothing
-          else.
-        </p>
-        <Show when={(seo().kept()?.pages.length ?? 0) > 0}>
-          <p class="fine">
-            {seo().kept()!.pages.length === 1 ? 'One page' : `${seo().kept()!.pages.length} pages`} of this task{' '}
-            {seo().kept()!.pages.length === 1 ? 'was' : 'were'} looked at, to tell when two have the same title or
-            description.{' '}
-            <button type="button" class="btn tiny" onClick={() => void seo().forget()}>
-              Forget them
-            </button>
-          </p>
-        </Show>
-      </details>
+      </div>
     </section>
   );
 }

@@ -273,7 +273,7 @@ export const Icon = {
   ),
 };
 
-/** An on-off button, the same as the ones of Automations. */
+/** An on-off button that says "On" or "Off", pressed while it is on. */
 export function Switch(props: {
   on: boolean;
   label: string;

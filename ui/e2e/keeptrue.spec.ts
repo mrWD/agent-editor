@@ -366,13 +366,13 @@ test.describe('What was found about the site of a task, kept true as a line of �
       await picture(app, `kt-08-line-${theme}`);
 
       await app.page.goto(`${app.core.url}/#/health`);
-      const set = app.page.getByRole('region', { name: 'Checks of the site' });
-      await set.locator('details', { hasText: made.name }).locator('summary').click();
+      await app.page.getByRole('button', { name: `Set up the checks of the site of ${made.name}` }).click();
+      const set = app.page.getByRole('region', { name: `Checks of the site of ${made.name}` });
       await set.getByRole('checkbox', { name: /^SEO of each page/ }).check();
       await set.getByRole('checkbox', { name: /^Speed of each page/ }).check();
       await set.getByRole('button', { name: 'Keep this set' }).click();
       await expect(set.getByRole('status')).toContainText('Kept.');
-      expect(await rules(['[aria-label="Checks of the site"]'])).toEqual([]);
+      expect(await rules(['.site-set', '.health-table'])).toEqual([]);
       await set.scrollIntoViewIfNeeded();
       await picture(app, `kt-08-set-${theme}`);
     });
@@ -446,10 +446,11 @@ test.describe('The set of checks of a project’s site', () => {
     const first = await app.createTask({ text: unique('Describe the limiter'), folder: made.dir });
 
     await app.page.goto(`${app.core.url}/#/health`);
-    const set = app.page.getByRole('region', { name: 'Checks of the site' });
-    const card = set.locator('details', { hasText: made.name });
-    await expect(card.locator('summary')).toContainText('none kept');
-    await card.locator('summary').click();
+    // The row of the site says none is kept; "Set up" opens the set under it.
+    const setUp = app.page.getByRole('button', { name: `Set up the checks of the site of ${made.name}` });
+    await expect(app.page.getByRole('cell').filter({ has: setUp })).toContainText('None kept');
+    await setUp.click();
+    const card = app.page.getByRole('region', { name: `Checks of the site of ${made.name}` });
     await card.getByRole('textbox', { name: /^The pages to check/ }).fill('/\n/tea');
     await card.getByRole('checkbox', { name: /^SEO of each page/ }).check();
     await card.getByRole('checkbox', { name: /^Indexing of the site/ }).check();
@@ -471,7 +472,10 @@ test.describe('The set of checks of a project’s site', () => {
       'vitals "/" mobile: LCP not slower than the base by more than 15 %, CLS ≤ 0.1',
       'vitals "/tea" mobile: LCP not slower than the base by more than 15 %, CLS ≤ 0.1',
     ]);
-    await expect(card.locator('summary')).toContainText('5 lines, for a task that changes the frontend');
+    const edit = app.page.getByRole('button', { name: `Edit the checks of the site of ${made.name}` });
+    await expect(app.page.getByRole('cell').filter({ has: edit })).toContainText(
+      '2 pages · SEO, indexing, speed · CLS at most 0.1 5 lines, for a task that changes the frontend',
+    );
     // A page that is no page of a site is refused in words, and what was kept stays.
     await card.getByRole('textbox', { name: /^The pages to check/ }).fill('tea');
     await card.getByRole('button', { name: 'Keep this set' }).click();

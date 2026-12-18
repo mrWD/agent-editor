@@ -22,7 +22,7 @@ use crate::tasks::{Manager, TaskInfo, TaskState, now_ms};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -155,6 +155,25 @@ fn own_events(events: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
+/// How each agent did in the races that were decided: how many it ran in, and how many
+/// of them it won. A race whose results were all thrown away was run and won by nobody;
+/// one that still waits for the user's choice is not counted yet.
+fn tally<'a>(records: impl IntoIterator<Item = &'a Record>) -> BTreeMap<String, (u64, u64)> {
+    let mut by_agent: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for record in records.into_iter().filter(|record| record.decided()) {
+        // An agent that ran twice in one race ran in one race.
+        let agents: BTreeSet<&str> = record.entrants.iter().map(|entrant| entrant.agent_id.as_str()).collect();
+        for agent in agents {
+            by_agent.entry(agent.to_string()).or_default().0 += 1;
+        }
+        let winner = record.entrants.iter().find(|entrant| record.picked.as_deref() == Some(entrant.task_id.as_str()));
+        if let Some(winner) = winner {
+            by_agent.entry(winner.agent_id.clone()).or_default().1 += 1;
+        }
+    }
+    by_agent
+}
+
 /// When an entrant got its first message and when its last turn ended.
 fn timing(events: &[Value]) -> (Option<u64>, Option<u64>) {
     let at = |event: &Value| event["at"].as_u64();
@@ -183,6 +202,18 @@ impl Manager {
         let race_id = self.store().setting(&pointer_key(task_id)).ok().flatten()?;
         let record = self.race_record(&race_id).ok()?;
         (!record.decided()).then(|| RaceRef { tasks: record.task_ids(), id: record.id })
+    }
+
+    /// For each agent that ran in a decided race: how many races it ran in, and how many it won.
+    /// Races are kept with their projects, so the races of a removed project are not counted.
+    pub fn races_by_agent(&self) -> Result<BTreeMap<String, (u64, u64)>> {
+        let records: Vec<Record> = self
+            .store()
+            .settings_like("project.%.race.%")?
+            .into_iter()
+            .filter_map(|(_, text)| serde_json::from_str(&text).ok())
+            .collect();
+        Ok(tally(&records))
     }
 
     /// The id of the race a task was started in, decided or not.
@@ -660,6 +691,50 @@ mod tests {
     }
     fn turn_end(at: u64) -> Value {
         json!({ "type": "turn_end", "at": at, "stopReason": "end_turn" })
+    }
+
+    fn race(agents: &[&str], picked: Option<usize>, discarded: bool) -> Record {
+        let entrants: Vec<Entrant> = agents
+            .iter()
+            .enumerate()
+            .map(|(at, agent)| Entrant {
+                task_id: format!("t{at}"),
+                agent_id: agent.to_string(),
+                cwd: String::new(),
+                branch: None,
+            })
+            .collect();
+        Record {
+            id: "p:1".into(),
+            project_id: "p".into(),
+            text: String::new(),
+            agent_ids: agents.iter().map(|agent| agent.to_string()).collect(),
+            picked: picked.map(|at| entrants[at].task_id.clone()),
+            entrants,
+            started_at: 0,
+            discarded,
+            decided_at: None,
+            waiting: vec![],
+        }
+    }
+
+    #[test]
+    fn an_agent_has_won_the_races_whose_result_was_picked_from_it() {
+        let races = [
+            race(&["claude", "codex"], Some(0), false),
+            race(&["claude", "codex", "gemini"], Some(1), false),
+            // Every result thrown away: run by both, won by neither.
+            race(&["claude", "gemini"], None, true),
+            // Still waiting for the user's choice: not counted yet.
+            race(&["claude", "codex"], None, false),
+            // The same agent twice ran in one race, and won it once.
+            race(&["codex", "codex"], Some(1), false),
+        ];
+        let tally = tally(&races);
+        assert_eq!(tally.get("claude"), Some(&(3, 1)));
+        assert_eq!(tally.get("codex"), Some(&(3, 2)));
+        assert_eq!(tally.get("gemini"), Some(&(2, 0)));
+        assert_eq!(tally.len(), 3);
     }
 
     #[test]

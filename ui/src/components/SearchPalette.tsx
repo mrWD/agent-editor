@@ -1,10 +1,13 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { go, route, taskHref, VIEWS } from '../app/router';
 import { showCommit } from '../core/commits';
+import { recall } from '../core/kept';
 import { onboardingOpen } from '../core/onboarding';
+import { everyPlace, foundWords, issueMarks, issuesOf, nextScope, type FoundIssue } from '../core/searchLook';
 import {
   agentOf,
   isByHand,
+  listIssues,
   projectName,
   searchChats,
   searchCommits,
@@ -18,12 +21,16 @@ import {
   type CommitHit,
   type FileHit,
   type FileHitIn,
+  type LinearMine,
+  type ProjectIssues,
   type Task,
   type TextHit,
   type TextHitIn,
 } from '../core/store';
 import { openInEditor, setBottomOpen, setWork } from '../core/work';
 import { ago, Chip, Icon, modKey, StateGlyph, stateLabel } from './bits';
+import { setWantedIssue } from './Previews';
+import { forgetLooks, Marked, SearchLook, type Look } from './SearchLook';
 
 const [open, setOpen] = createSignal(false);
 
@@ -32,17 +39,19 @@ export function openSearch() {
   setOpen(true);
 }
 
-type Kind = 'tasks' | 'files' | 'chats' | 'commits' | 'code' | 'commands';
+type Kind = 'tasks' | 'files' | 'code' | 'chats' | 'commits' | 'issues' | 'commands';
 /** The kinds of results, in the order their groups are shown. */
-const KINDS: Kind[] = ['tasks', 'files', 'chats', 'commits', 'code', 'commands'];
+const KINDS: Kind[] = ['tasks', 'files', 'code', 'chats', 'commits', 'issues', 'commands'];
 const kindNames: Record<Kind, string> = {
   tasks: 'Tasks',
   files: 'Files',
+  code: 'Code',
   chats: 'Chats',
   commits: 'Commits',
-  code: 'Code',
+  issues: 'Issues',
   commands: 'Commands',
 };
+const trackerName = { github: 'GitHub', gitlab: 'GitLab', linear: 'Linear' } as const;
 
 /** One row of results. `text` is what is shown, `marks` the characters to highlight in it. */
 type Row = {
@@ -53,8 +62,43 @@ type Row = {
   note: string;
   mono?: boolean;
   lead: () => JSX.Element;
+  /** What Enter does. */
   run: () => void;
+  /** The project it belongs to, for "found in 2 projects". */
+  projectId?: string;
+  /** What Cmd/Ctrl+Enter does: goes to the task it belongs to. */
+  toTask?: () => void;
+  /** What the preview beside the list shows while it is picked. */
+  look?: Look;
 };
+
+/** The open issues the search looks through, and when they were listed. */
+const [knownIssues, setKnownIssues] = createSignal<{ at: number; issues: FoundIssue[] } | null>(null);
+/** Listing issues asks the tracker of every project: a listing younger than this is good enough. */
+const ISSUES_FRESH_MS = 2 * 60_000;
+let listingIssues = false;
+
+/**
+ * Brings the issues up to date as the search opens: what the Issues screen
+ * read last, when that is newer than what the search has, and a listing of
+ * its own behind that when both are more than a couple of minutes old.
+ */
+function freshenIssues() {
+  const screenAt = recall<number>('issues.syncedAt');
+  const screen = recall<ProjectIssues[]>('issues.projects');
+  if (screen && screenAt !== null && screenAt > (knownIssues()?.at ?? 0)) {
+    setKnownIssues({ at: screenAt, issues: issuesOf(screen, recall<LinearMine>('issues.mine')) });
+  }
+  if (listingIssues || Date.now() - (knownIssues()?.at ?? 0) < ISSUES_FRESH_MS) return;
+  listingIssues = true;
+  const asked = Date.now();
+  void listIssues()
+    .then((listed) => setKnownIssues({ at: asked, issues: issuesOf(listed.projects, listed.linear) }))
+    .catch(() => {
+      // Everything else is still found; the Issues screen says what went wrong with a tracker.
+    })
+    .finally(() => (listingIssues = false));
+}
 
 /** What the core found, kept together with what it was found for: the query, and the task on screen. */
 type Found<T> = { query: string; here: string | undefined; hits: T[] };
@@ -105,22 +149,6 @@ function aroundMatch(line: string, column: number, length: number): { text: stri
   return { text, marks: Array.from({ length }, (_, i) => start + i) };
 }
 
-function Marked(props: { text: string; marks: number[] }): JSX.Element {
-  // Runs of marked and plain characters, so a long text is a handful of nodes, not one per letter.
-  const pieces = createMemo(() => {
-    const marked = new Set(props.marks);
-    const out: { text: string; on: boolean }[] = [];
-    Array.from(props.text).forEach((char, index) => {
-      const on = marked.has(index);
-      const last = out[out.length - 1];
-      if (last && last.on === on) last.text += char;
-      else out.push({ text: char, on });
-    });
-    return out;
-  });
-  return <For each={pieces()}>{(piece) => (piece.on ? <mark>{piece.text}</mark> : <>{piece.text}</>)}</For>;
-}
-
 const arrow = () => (
   <svg
     width="12"
@@ -153,12 +181,17 @@ const fileGlyph = () => (
 
 /**
  * The search over everything: tasks, files and code, things said in any task,
- * commits and commands. Opens with the search key.
+ * commits, open issues and commands. Opens with the search key.
  *
  * The task on screen is searched first, and its answer is quick. The other
  * tasks, of every project, are asked about apart from it: their files and
  * lines are added below when they arrive, each with the project and the task
  * it belongs to.
+ *
+ * What is found is grouped by kind, each group with how many it holds; the
+ * picked result is shown larger beside the list: a file at its lines, a
+ * commit with its files, a task, a thing said or an issue with what is known
+ * of it.
  */
 export function SearchPalette(): JSX.Element {
   const [query, setQuery] = createSignal('');
@@ -276,6 +309,7 @@ export function SearchPalette(): JSX.Element {
           note: row.note,
           lead: arrow,
           run: finish(row.run),
+          look: { kind: 'note' as const, text: 'A command. Enter runs it.' },
         },
       ];
     });
@@ -295,6 +329,9 @@ export function SearchPalette(): JSX.Element {
           note: `${projectName(task.info.projectId)} · ${stateLabel(task.info.state, isByHand(task))}`,
           lead: () => <StateGlyph state={task.info.state} byHand={isByHand(task)} />,
           run: finish(() => go(taskHref(task.info.id))),
+          projectId: task.info.projectId,
+          toTask: finish(() => go(taskHref(task.info.id))),
+          look: { kind: 'task', task } as const,
         },
       ];
     });
@@ -319,6 +356,9 @@ export function SearchPalette(): JSX.Element {
           mono: true,
           lead: fileGlyph,
           run: finish(() => showFile(task, hit.path)),
+          projectId: task.info.projectId,
+          toTask: finish(() => go(taskHref(task.info.id))),
+          look: { kind: 'file', task, path: hit.path, pathMarks: hit.positions } as const,
         }));
   });
 
@@ -337,6 +377,9 @@ export function SearchPalette(): JSX.Element {
           mono: true,
           lead: fileGlyph,
           run: finish(() => showFile(owner, hit.path)),
+          projectId: owner.info.projectId,
+          toTask: finish(() => go(taskHref(owner.info.id))),
+          look: { kind: 'file', task: owner, path: hit.path, pathMarks: hit.positions },
         },
       ];
     }),
@@ -360,6 +403,9 @@ export function SearchPalette(): JSX.Element {
         showCommit(task.info.id, hit.hash);
         go(taskHref(task.info.id, 'changes'));
       }),
+      projectId: task.info.projectId,
+      toTask: finish(() => go(taskHref(task.info.id))),
+      look: { kind: 'commit', task, hit } as const,
     }));
   });
 
@@ -383,13 +429,49 @@ export function SearchPalette(): JSX.Element {
               <Chip agentId={task.info.agentId} short={agent?.short ?? 'Ag'} flat />
             ),
           run: finish(() => go(taskHref(hit.taskId))),
+          projectId: task.info.projectId,
+          toTask: finish(() => go(taskHref(hit.taskId))),
+          look: { kind: 'chat', task, hit } as const,
         },
       ];
     }),
   );
 
+  /** Shows an issue at the right of the Issues screen, as its own row there would. */
+  const showIssue = (issue: FoundIssue) => {
+    setWantedIssue({ projectId: issue.projectId, key: issue.key, source: issue.source, at: Date.now() });
+    go('#/issues');
+  };
+
+  /** The open issues of every project's tracker, and the user's own in Linear, as last listed. */
+  const issueRows = createMemo<Row[]>(() => {
+    const text = parsed().text;
+    return (knownIssues()?.issues ?? []).flatMap((issue): Row[] => {
+      const marks = issueMarks(issue, text);
+      if (marks === null) return [];
+      const taskId = issue.taskId && state.tasks[issue.taskId] ? issue.taskId : null;
+      return [
+        {
+          kind: 'issues',
+          key: `issue:${issue.source ?? issue.projectId}:${issue.key}`,
+          text: issue.title,
+          marks,
+          note: [trackerName[issue.host], issue.projectId ? projectName(issue.projectId) : null, issue.state]
+            .filter(Boolean)
+            .join(' · '),
+          lead: () => <span class="hit-id">{issue.key}</span>,
+          run: finish(() => showIssue(issue)),
+          projectId: issue.projectId ?? undefined,
+          toTask: taskId ? finish(() => go(taskHref(taskId))) : undefined,
+          look: { kind: 'issue', issue, marks },
+        },
+      ];
+    });
+  });
+
   const codeRows = createMemo<Row[]>(() => {
     const task = here();
+    const text = parsed().text;
     const mine: Row[] = !task
       ? []
       : (code() ?? []).map((hit) => ({
@@ -400,6 +482,9 @@ export function SearchPalette(): JSX.Element {
           mono: true,
           lead: fileGlyph,
           run: finish(() => showFile(task, hit.path, hit.line, hit.column + 1, hit.length)),
+          projectId: task.info.projectId,
+          toTask: finish(() => go(taskHref(task.info.id))),
+          look: { kind: 'file', task, path: hit.path, line: hit.line, pathMarks: everyPlace(hit.path, text) } as const,
         }));
     const others = (codeElsewhere() ?? []).flatMap((hit): Row[] => {
       const owner = state.tasks[hit.taskId];
@@ -414,6 +499,9 @@ export function SearchPalette(): JSX.Element {
           mono: true,
           lead: fileGlyph,
           run: finish(() => showFile(owner, hit.path, hit.line, hit.column + 1, hit.length)),
+          projectId: owner.info.projectId,
+          toTask: finish(() => go(taskHref(owner.info.id))),
+          look: { kind: 'file', task: owner, path: hit.path, line: hit.line, pathMarks: everyPlace(hit.path, text) },
         },
       ];
     });
@@ -440,7 +528,8 @@ export function SearchPalette(): JSX.Element {
             : [...fileRows().slice(0, 6), ...fileRowsElsewhere().slice(0, here() ? 3 : 6)],
         chats: chatRows().slice(0, wanted === 'chats' ? 50 : 4),
         commits: commitRows().slice(0, wanted === 'commits' ? 50 : 4),
-        code: codeRows(),
+        code: wanted === 'code' ? codeRows() : codeRows().slice(0, 5),
+        issues: issueRows().slice(0, wanted === 'issues' ? 50 : 4),
         commands: commands().slice(0, wanted === 'commands' ? 50 : parsed().text ? 4 : 6),
       };
       const known = new Map(KINDS.flatMap((kind) => before[kind]).map((row) => [row.key, row]));
@@ -460,7 +549,7 @@ export function SearchPalette(): JSX.Element {
       }
       return all;
     },
-    { tasks: [], files: [], chats: [], commits: [], code: [], commands: [] },
+    { tasks: [], files: [], code: [], chats: [], commits: [], issues: [], commands: [] },
   );
 
   /**
@@ -524,6 +613,10 @@ export function SearchPalette(): JSX.Element {
       note: 'full text',
       lead: arrow,
       run: () => lookInCode(text, everywhere),
+      look: {
+        kind: 'note',
+        text: `Enter looks for “${text}” in every line of the code of ${where}. It takes a moment on a large project.`,
+      },
     });
     return [
       ...(task && code() === null ? [offer('code:offer', 'this task', false)] : []),
@@ -548,15 +641,41 @@ export function SearchPalette(): JSX.Element {
     const row = rows()[picked()];
     if (row && !offers().includes(row)) setPickedKey(row.key);
   };
-  const counts = createMemo<Record<Kind, number>>(() => ({
-    tasks: tasks().length,
-    files: fileRows().length + fileRowsElsewhere().length,
-    chats: chatRows().length,
-    commits: commitRows().length,
-    code: codeRows().length,
-    commands: commands().length,
+  /** Everything found, kind by kind, before a group is cut to its first few. */
+  const found = createMemo<Record<Kind, Row[]>>(() => ({
+    tasks: tasks(),
+    files: [...fileRows(), ...fileRowsElsewhere()],
+    code: codeRows(),
+    chats: chatRows(),
+    commits: commitRows(),
+    issues: issueRows(),
+    commands: commands(),
   }));
+  const counts = createMemo(
+    () => Object.fromEntries(KINDS.map((kind) => [kind, found()[kind].length])) as Record<Kind, number>,
+  );
   const total = () => Object.values(counts()).reduce((sum, n) => sum + n, 0);
+  /**
+   * What the field says was found: how many results, and in how many projects
+   * (commands belong to none). Of everything, or of the one kind a filter or a
+   * first character keeps.
+   */
+  const foundNow = createMemo(() => {
+    const wanted = scope();
+    const rows = wanted === 'all' ? KINDS.flatMap((kind) => found()[kind]) : found()[wanted];
+    const projects = new Set(rows.flatMap((row) => (row.projectId ? [row.projectId] : [])));
+    return foundWords(rows.length, projects.size);
+  });
+  /** How many more of a kind there are than its group shows among everything. */
+  const more = (kind: Kind) => (scope() === 'all' ? counts()[kind] - shown()[kind].length : 0);
+  /** Where a group looked, when that is not plain: the code, and the issues as last listed. */
+  const groupNote = (kind: Kind) => {
+    if (kind === 'code') return `full text, ${codeElsewhere() !== null ? 'every project' : 'this task'}`;
+    const issues = knownIssues();
+    if (kind === 'issues' && issues) return `open ones, listed ${ago(issues.at)}`;
+    return null;
+  };
+  const pickedRow = () => rows()[picked()];
 
   // Ask the core as the user types, a moment after the last key.
   createEffect(
@@ -610,6 +729,8 @@ export function SearchPalette(): JSX.Element {
       if (!isOpen) return;
       setQuery('');
       setFilter('all');
+      forgetLooks();
+      freshenIssues();
       queueMicrotask(() => input?.focus());
     }),
   );
@@ -625,6 +746,15 @@ export function SearchPalette(): JSX.Element {
     if (event.key === 'Escape') {
       event.preventDefault();
       close();
+      return;
+    }
+    // A button of the preview that has the keyboard answers its keys itself.
+    if (event.target instanceof Element && event.target.closest('.look')) return;
+    if (event.key === 'Tab' && event.target === input && !parsed().forced) {
+      // Tab in the field goes to the next filter, Shift+Tab to the one before.
+      event.preventDefault();
+      setFilter(nextScope(filters(), filter(), event.shiftKey));
+      setPickedKey(null);
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       if (count) setPicked((picked() + 1) % count);
@@ -633,7 +763,10 @@ export function SearchPalette(): JSX.Element {
       if (count) setPicked((picked() - 1 + count) % count);
     } else if (event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();
-      rows()[picked()]?.run();
+      const row = pickedRow();
+      // Cmd/Ctrl+Enter goes to the task the result belongs to; what belongs to none is opened as with Enter.
+      if ((event.metaKey || event.ctrlKey) && row?.toTask) row.toTask();
+      else row?.run();
     }
   };
 
@@ -656,10 +789,12 @@ export function SearchPalette(): JSX.Element {
     'all',
     'tasks',
     'files',
+    ...(code() || codeElsewhere() ? (['code'] as const) : []),
     'chats',
     // Commits are those of the task on screen and of its project; without a task there are none to look through.
     ...(here() ? (['commits'] as const) : []),
-    ...(code() || codeElsewhere() ? (['code'] as const) : []),
+    // Issues once a tracker has any: a project without one has nothing to look through.
+    ...((knownIssues()?.issues.length ?? 0) > 0 ? (['issues'] as const) : []),
     'commands',
   ];
   const rowIndex = (row: Row) => rows().indexOf(row);
@@ -680,9 +815,6 @@ export function SearchPalette(): JSX.Element {
       <span class="hit-note" title={row.note}>
         {row.note}
       </span>
-      <Show when={rowIndex(row) === picked()}>
-        <kbd>Enter</kbd>
-      </Show>
     </button>
   );
 
@@ -703,6 +835,11 @@ export function SearchPalette(): JSX.Element {
             value={query()}
             onInput={(event) => setQuery(event.currentTarget.value)}
           />
+          <Show when={parsed().text}>
+            <span class="palette-found" aria-live="polite">
+              {foundNow()}
+            </span>
+          </Show>
           <kbd>Esc</kbd>
         </div>
 
@@ -716,38 +853,70 @@ export function SearchPalette(): JSX.Element {
                   aria-pressed={filter() === kind}
                   onClick={() => (setFilter(kind), setPicked(0), input?.focus())}
                 >
-                  {kind === 'all' ? `All ${total()}` : `${kindNames[kind]} ${counts()[kind]}`}
+                  {kind === 'all' ? 'All' : kindNames[kind]}{' '}
+                  <span class="pill-count">{kind === 'all' ? total() : counts()[kind]}</span>
                 </button>
               )}
             </For>
+            <span class="palette-tab">
+              <kbd>Tab</kbd>next filter
+            </span>
           </div>
         </Show>
 
-        <div class="palette-list" ref={list}>
-          <For each={KINDS}>
-            {(kind) => (
-              <Show when={shown()[kind].length > 0}>
-                <h3>{kindNames[kind]}</h3>
-                <For each={shown()[kind]}>{renderRow}</For>
-              </Show>
-            )}
-          </For>
-          <Show when={searchingCode()}>
-            <p class="palette-empty">Looking through the code</p>
-          </Show>
-          <Show when={searchingElsewhere() && !searchingCode()}>
-            <p class="palette-empty">Looking through every project</p>
-          </Show>
-          <Show when={filter() === 'code' && codeRows().length === 0 && !searchingCode() && !searchingElsewhere()}>
-            <p class="palette-empty">
-              {codeElsewhere() ? 'Nothing in the code matches.' : 'Nothing in the code of this task matches.'}
-            </p>
-          </Show>
-          {/* The rows are drawn anew for every query, so none of them offers to look for an older one. */}
-          <For each={offers()}>{renderRow}</For>
-          <Show when={rows().length === 0 && filter() !== 'code' && !searchingCode() && !searchingElsewhere()}>
-            <p class="palette-empty">{parsed().text ? 'Nothing matches.' : 'Type to search.'}</p>
-          </Show>
+        <div class="palette-body">
+          <div class="palette-list" ref={list}>
+            <For each={KINDS}>
+              {(kind) => (
+                <Show when={shown()[kind].length > 0}>
+                  <div class="palette-group">
+                    <h3>{kindNames[kind]}</h3>
+                    <span class="palette-group-count">{counts()[kind]}</span>
+                    <Show when={groupNote(kind)}>{(note) => <span>· {note()}</span>}</Show>
+                  </div>
+                  <For each={shown()[kind]}>{renderRow}</For>
+                  <Show when={more(kind) > 0}>
+                    <button
+                      type="button"
+                      class="link-button palette-more"
+                      onClick={() => {
+                        setFilter(kind);
+                        setPickedKey(null);
+                        input?.focus();
+                      }}
+                    >
+                      Show {more(kind)} more in {kindNames[kind]}
+                    </button>
+                  </Show>
+                </Show>
+              )}
+            </For>
+            <Show when={searchingCode()}>
+              <p class="palette-empty">Looking through the code</p>
+            </Show>
+            <Show when={searchingElsewhere() && !searchingCode()}>
+              <p class="palette-empty">Looking through every project</p>
+            </Show>
+            <Show when={filter() === 'code' && codeRows().length === 0 && !searchingCode() && !searchingElsewhere()}>
+              <p class="palette-empty">
+                {codeElsewhere() ? 'Nothing in the code matches.' : 'Nothing in the code of this task matches.'}
+              </p>
+            </Show>
+            {/* The rows are drawn anew for every query, so none of them offers to look for an older one. */}
+            <For each={offers()}>{renderRow}</For>
+            <Show when={rows().length === 0 && filter() !== 'code' && !searchingCode() && !searchingElsewhere()}>
+              <p class="palette-empty">{parsed().text ? 'Nothing matches.' : 'Type to search.'}</p>
+            </Show>
+          </div>
+          <SearchLook
+            look={pickedRow()?.look}
+            query={parsed().text}
+            hereId={here()?.info.id}
+            open={() => pickedRow()?.run()}
+            toTask={pickedRow()?.toTask}
+            refocus={() => input?.focus()}
+            goToTask={(taskId) => finish(() => go(taskHref(taskId)))()}
+          />
         </div>
 
         <div class="palette-foot">
@@ -759,7 +928,10 @@ export function SearchPalette(): JSX.Element {
             <kbd>Enter</kbd>open
           </span>
           <span>
-            <kbd>{modKey}K</kbd>close
+            <kbd>{modKey}Enter</kbd>open its task
+          </span>
+          <span>
+            <kbd>Esc</kbd>close
           </span>
           <span class="grow" />
           <span>Start with &gt; for commands, @ for tasks, # for files</span>

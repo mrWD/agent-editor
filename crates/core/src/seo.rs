@@ -18,7 +18,8 @@
 //!
 //! From those come the findings of the page as it stands, each an error or a
 //! warning by one table (`findings`), each with the file and line it was
-//! written in when that is known (`source`); and what a robot that runs no
+//! written in when that is known (`source`), or else where the text it is about
+//! stands in the task's files (`lookup`); and what a robot that runs no
 //! scripts does not get of the page (`without`). With a base running on this
 //! computer, the same page of the base is read the same way, and every finding
 //! is marked as new with the task or as it was before; what the task fixed is
@@ -46,6 +47,7 @@ pub mod fetch;
 pub mod findings;
 pub mod indexing;
 pub mod llms;
+pub mod lookup;
 pub mod page;
 pub mod quotable;
 pub mod robots;
@@ -228,6 +230,13 @@ pub fn check(asking: Asking) -> Result<Value> {
     for finding in found.iter_mut().chain(without.iter_mut().flat_map(|without| without.lacks.iter_mut())) {
         finding.place = sources.place(finding);
     }
+    // What neither says, the text it is about may: looked for in the task's files.
+    lookup::place_by_text(
+        found.iter_mut().chain(without.iter_mut().flat_map(|without| without.lacks.iter_mut())),
+        judged,
+        &headers,
+        asking.root,
+    );
 
     // The same page of the base, read the same way.
     let mut fixed: Vec<Finding> = Vec::new();

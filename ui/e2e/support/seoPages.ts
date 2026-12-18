@@ -36,6 +36,40 @@ export const WHOLE_PAGE = `<!doctype html>
 </html>
 `;
 
+/** The whole page as a server sends it that leaves no trace of where its tags were written. */
+export const BARE_PAGE = WHOLE_PAGE.replace(/ data-source="[^"]*"/g, '');
+
+/**
+ * Where the bare page was written, as a task of an app made with Vite has it: the head in
+ * index.html, the rest in components. The title is written once, the picture in two files, and
+ * the heading "Cups" in none: the page has it from somewhere the code does not say. A test says
+ * the title too, and is no page.
+ */
+export const TEA_FILES: Record<string, string> = {
+  'index.html':
+    '<!doctype html>\n<html lang="en">\n  <head>\n    <meta charset="utf-8" />\n  </head>\n  <body>\n    <div id="root"></div>\n    <script type="module" src="/src/main.tsx"></script>\n  </body>\n</html>\n',
+  'src/pages/Tea.tsx': [
+    "import { useEffect } from 'react';",
+    '',
+    'export function Tea({ cups }: { cups: string }) {',
+    '  useEffect(() => {',
+    "    document.title = 'Tea shop';",
+    '  }, []);',
+    '  return (',
+    '    <main>',
+    '      <h1>Green tea</h1>',
+    '      <p>Picked in May on the slopes above the river.</p>',
+    '      <h3>{cups}</h3>',
+    '      <img src="/leaf.png" width={40} height={40} />',
+    '    </main>',
+    '  );',
+    '}',
+    '',
+  ].join('\n'),
+  'src/pages/Gallery.tsx': 'export const Gallery = () => <img src="/leaf.png" alt="" />;\n',
+  'src/pages/Tea.test.tsx': "expect(document.title).toBe('Tea shop');\n",
+};
+
 /** What the whole page says of itself once its five faults are mended, for a base or a later load. */
 export const mended = (page: string) =>
   page

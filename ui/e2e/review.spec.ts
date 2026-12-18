@@ -184,6 +184,7 @@ test.describe('A commit message from the agent', () => {
     await expect(box).toHaveValue(
       'Limit login attempts to five a minute\n\nThe limit comes from config now, so it can change without a release.',
     );
+    await expect(app.git.getByText('Practice agent wrote it from the changes. Edit it freely.')).toBeVisible();
     // The question and the answer are a turn of the conversation, like any other.
     await expect(app.messages.last()).toContainText('write a commit message for it');
     await expect(app.messages.last()).toContainText(`\`${DEMO_FILE}\``);

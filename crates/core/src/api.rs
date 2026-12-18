@@ -58,6 +58,7 @@ pub mod otlp;
 pub mod profile;
 pub mod sets;
 pub mod spec;
+pub mod timing;
 pub mod traces;
 
 use crate::gitops;
@@ -1164,6 +1165,8 @@ fn send(manager: &Manager, params: &Value) -> Result<Value> {
         "took": got.took.as_millis() as u64,
         // The time of each sending, and every status that came: only when it was sent more than once.
         "runs": if times > 1 { json!(runs) } else { Value::Null },
+        // The middle time and the 95th percentile of those times.
+        "timing": if times > 1 { json!(timing::of(&runs)) } else { Value::Null },
         "statuses": if times > 1 { json!(statuses) } else { Value::Null },
         "trace": trace,
         "errors": errors,
@@ -1246,6 +1249,9 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
 /// - `api.run { taskId, address, name, rounds?, base?, changing? }` sends the requests of a set, in
 ///   rounds; with `base`, to the service that runs the base as well, and compares the two.
 ///   `api.progress` is broadcast while it goes.
+/// - `api.differ { base: { status, body, cut? }, task: { status, body, cut? }, ignore? }` compares
+///   two answers to one request, the base's and the task's, as a set's run compares them: field by
+///   field for JSON, by the first line that parts for text.
 /// - `api.stop { taskId }` ends a run that is going after the request it is at.
 /// - `api.trace { taskId, trace }` gives where the time of a request went, by the trace
 ///   `api.send` named, once the service has sent it.
@@ -1288,6 +1294,7 @@ pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<V
         "api.keepSet" => sets::keep(&manager, &params),
         "api.dropSet" => sets::drop(&manager, &params),
         "api.run" => measure::run(&manager, &params),
+        "api.differ" => measure::differ(&params),
         "api.stop" => measure::stop(&params),
         "api.trace" => with_door(trace(&manager, &params)),
         "api.profile" => profile_of(&manager, &params),

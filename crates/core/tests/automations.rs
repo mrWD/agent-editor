@@ -132,3 +132,84 @@ async fn the_time_is_the_time_on_the_users_clock() {
     manager.automations_tick(SOME_DAY + 60 * MINUTE).await;
     assert_eq!(manager.list().unwrap().len(), 1, "03:00 for the user");
 }
+
+#[tokio::test]
+async fn a_weekday_automation_leaves_the_weekend_alone_and_says_when_it_runs_next() {
+    use ae_core::automations::Outcome;
+    let sandbox = Sandbox::new("automations-weekdays");
+    let manager = sandbox.manager();
+    manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    // Day 20 000 since 1970 is a Friday.
+    let friday = SOME_DAY;
+    let id = manager
+        .automation_save(
+            None,
+            "Look at the limiter",
+            When::Weekdays { at: "03:00".into() },
+            start("Look at it"),
+            vec![],
+        )
+        .unwrap();
+    let tasks = || manager.list().unwrap().len();
+    let next = |now: u64| -> Option<u64> {
+        let listed = manager.automations_listed(now);
+        let one = listed.iter().find(|one| one["id"] == id.as_str()).unwrap();
+        one["nextRun"].as_u64()
+    };
+    assert_eq!(next(friday), Some(friday + 180 * MINUTE));
+
+    manager.automations_tick(friday + 180 * MINUTE).await;
+    assert_eq!(tasks(), 1);
+    // Run on Friday: next on Monday. Saturday and Sunday pass without a task.
+    assert_eq!(next(friday + 181 * MINUTE), Some(friday + 3 * DAY + 180 * MINUTE));
+    manager.automations_tick(friday + DAY + 200 * MINUTE).await;
+    manager.automations_tick(friday + 2 * DAY + 200 * MINUTE).await;
+    assert_eq!(tasks(), 1);
+    manager.automations_tick(friday + 3 * DAY + 200 * MINUTE).await;
+    assert_eq!(tasks(), 2);
+
+    let own = manager.automations().into_iter().find(|one| one.id == id).unwrap();
+    assert_eq!(own.runs.len(), 2);
+    assert!(own.runs.iter().all(|run| run.outcome == Outcome::Done && run.tasks.len() == 1 && !run.by_hand));
+    // Built-in ones wait for something to happen: they have no next time.
+    assert!(
+        manager
+            .automations_listed(friday)
+            .iter()
+            .filter(|one| one["builtIn"] == true)
+            .all(|one| one["nextRun"].is_null())
+    );
+}
+
+#[tokio::test]
+async fn run_now_starts_its_task_at_once_and_leaves_its_time_alone() {
+    use ae_core::automations::Outcome;
+    let sandbox = Sandbox::new("automations-run-now");
+    let manager = sandbox.manager();
+    manager.add_project(&sandbox.project().to_string_lossy(), None).unwrap();
+    let id = manager.automation_save(None, "Morning look", daily("03:00"), start("What does it do?"), vec![]).unwrap();
+    // Off, it can still be run by hand.
+    manager.automation_turn(&id, false).unwrap();
+
+    manager.automation_run_now(&id).await.unwrap();
+    let started = manager.list().unwrap();
+    assert_eq!(started.len(), 1);
+    let own = manager.automations().into_iter().find(|one| one.id == id).unwrap();
+    let run = &own.runs[0];
+    assert_eq!((run.outcome, run.by_hand), (Outcome::Done, true));
+    assert_eq!(run.tasks, vec![started[0].row.id.clone()]);
+    assert_eq!(run.note, "Started “What does it do?” in project");
+    assert_eq!(own.ran_on_day, None, "its own time is left as it was");
+
+    // On again, it still runs at its time that day.
+    manager.automation_turn(&id, true).unwrap();
+    manager.automations_tick(SOME_DAY + 180 * MINUTE).await;
+    assert_eq!(manager.list().unwrap().len(), 2);
+    let own = manager.automations().into_iter().find(|one| one.id == id).unwrap();
+    assert_eq!(own.runs.iter().map(|run| run.by_hand).collect::<Vec<_>>(), [false, true]);
+
+    // One that waits for something to happen cannot be run now; one that is not there neither.
+    let error = manager.automation_run_now("clean-up").await.unwrap_err().to_string();
+    assert!(error.contains("by the clock"), "{error}");
+    assert!(manager.automation_run_now("nope").await.is_err());
+}

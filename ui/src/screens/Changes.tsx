@@ -1,6 +1,6 @@
 import { Grip } from '../components/Grip';
 import { sizeOf } from '../core/sizes';
-import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { createKept, remember } from '../core/kept';
 import { go, taskHref } from '../app/router';
@@ -45,6 +45,8 @@ import { stageWord } from '../core/stages';
 import { openInEditor, saveAll, setWork, workOf } from '../core/work';
 import { ChangesTabs, createSpan, SpanCenter, SpanFiles } from './Span';
 import { CommittedFiles } from './CommittedFiles';
+import { UncommittedFiles } from './UncommittedFiles';
+import { changedBy, type Ticked } from '../core/uncommitted';
 import { showCommit } from '../core/commits';
 import { barOf, changedFileItems, changeItems, commitItems, pressOwn } from '../menus/changes';
 import { showMenu } from '../menus/show';
@@ -153,6 +155,8 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
   const [off, setOff] = createStore<Off>({});
   const [text, setText] = createSignal('');
   const [touched, setTouched] = createSignal(false);
+  /** The message in the box is the one the agent wrote, untouched since. */
+  const [wrote, setWrote] = createSignal(false);
   const [after, setAfter] = createSignal<'stop' | 'push' | 'request'>('stop');
   const [host, setHost] = createKept<{ name: string; word: string } | null>(`task:${taskId}:changes.host`, null);
   const [amend, setAmend] = createSignal(false);
@@ -179,6 +183,8 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
   const ahead = createMemo(() => commits().filter((made) => !made.pushed));
   const pushed = createMemo(() => commits().filter((made) => made.pushed));
   const request = () => requests[taskId]?.request;
+  /** The request a push goes into, while it is open. */
+  const openRequest = () => (request()?.state === 'open' ? request() : undefined);
 
   /**
    * The part on show: the one that was picked, else the first that holds something. Held as a
@@ -249,6 +255,8 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
   createEffect(() => {
     if (!canAmend()) setAmend(false);
     if (!canPush() || (after() === 'request' && !host())) setAfter('stop');
+    // With a request open, a push goes into it: there is none to open.
+    else if (after() === 'request' && openRequest()) setAfter('push');
   });
 
   // Keep a file selected: the one picked, else the first that changed.
@@ -302,6 +310,20 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
   const tickedChanges = (file: GitFile) => (fileTicked(file.path) ? file.changes - offChanges(file.path).length : 0);
 
   const toggleFile = (path: string) => setOff(path, fileTicked(path) ? 'file' : undefined);
+  /** How much of a file goes into the commit. */
+  const fileTick = (path: string): Ticked =>
+    !fileTicked(path) ? 'none' : offChanges(path).length > 0 ? 'some' : 'all';
+  /** Puts files into the commit whole, or leaves them out, as the box of a folder does. */
+  const tickFiles = (paths: string[], into: boolean) =>
+    batch(() => {
+      for (const path of paths) setOff(path, into ? undefined : 'file');
+    });
+  /** What all the files that are not committed add and take away. */
+  const lines = () =>
+    files().reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), {
+      added: 0,
+      removed: 0,
+    });
   const toggleChange = (file: GitFile, index: number) => {
     const without = changeTicked(file.path, index)
       ? [...offChanges(file.path), index]
@@ -393,6 +415,7 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
         if (!info.request) await createRequest(taskId, info.defaults?.title ?? text(), info.defaults?.body ?? '');
       }
       setTouched(false);
+      setWrote(false);
       setAmend(false);
     });
 
@@ -417,11 +440,15 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
   };
   // ----- lines that another open task changes too -----
   const [overlaps, setOverlaps] = createKept<Overlap[]>(`task:${taskId}:changes.overlaps`, []);
+  /** The overlaps were read, so none means none, not "not known". */
+  const [overlapsRead, setOverlapsRead] = createSignal(false);
   const loadOverlaps = async () => {
     try {
       setOverlaps((await listOverlaps(taskId)).overlaps);
+      setOverlapsRead(true);
     } catch {
       // Finding overlaps is a help, not a need: without it the view works as before.
+      setOverlapsRead(false);
     }
   };
   const otherShort = (agentId: string) => state.agents.find((one) => one.id === agentId)?.short ?? '··';
@@ -482,30 +509,24 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
       if (message) {
         setText(message);
         setTouched(true);
+        setWrote(true);
       }
     }
     setAwaited(null);
   });
 
+  /** What is said under the message: who wrote it, or that it is being written. */
+  const messageHint = () => {
+    if (awaited() !== null) return `${agentName()} is writing it`;
+    if (wrote()) return `${agentName()} wrote it from the changes. Edit it freely.`;
+    return touched() ? '' : "Taken from the task's title. Edit it freely.";
+  };
+
   const where = (hunk: DiffHunk) =>
     hunk.fromLine === hunk.toLine ? `Line ${hunk.fromLine}` : `Lines ${hunk.fromLine} to ${hunk.toLine}`;
 
-  const reviewOf = (path: string) => props.task.changed.find((file) => file.path === path);
-  const badges = (path: string) => (
-    <>
-      <Show when={(reviewOf(path)?.agentLines ?? 0) > 0}>
-        <Chip
-          agentId={props.task.info.agentId}
-          short={agent()?.short ?? 'Ag'}
-          flat
-          label={`Changed by ${agentName()}`}
-        />
-      </Show>
-      <Show when={(reviewOf(path)?.yourLines ?? 0) > 0}>
-        <Chip agentId="you" short="You" flat label="Changed by you" />
-      </Show>
-    </>
-  );
+  /** Who changed each file, by the marks of who wrote its lines since the last review. */
+  const changers = createMemo(() => new Map(props.task.changed.map((file) => [file.path, changedBy(file)])));
 
   /** Asks the agent about one line of the diff: the line goes along with the next message. */
   const ask = (path: string, line: number, lineText: string) => {
@@ -724,6 +745,197 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
             </Show>
 
             <div class="git-tab" hidden={tab() !== 'head'}>
+              {/* The commit first: what it holds, its message, what happens after it, and the button. */}
+              <Show when={files().length > 0 || amend()}>
+                <section class="uncommitted-card" aria-labelledby={`uncommitted-${taskId}`}>
+                  <div class="uncommitted-words">
+                    <div class="uncommitted-top">
+                      <h2 id={`uncommitted-${taskId}`}>
+                        {files().length === 0
+                          ? 'Nothing new to commit'
+                          : `${plural(files().length, 'file')} ${files().length === 1 ? 'is' : 'are'} not committed`}
+                      </h2>
+                      <Show when={lines().added + lines().removed > 0}>
+                        <span class="mono small">
+                          <Show when={lines().added > 0}>
+                            <span class="plus">+{lines().added}</span>{' '}
+                          </Show>
+                          <Show when={lines().removed > 0}>
+                            <span class="minus">−{lines().removed}</span>
+                          </Show>
+                        </span>
+                      </Show>
+                    </div>
+                    <Show when={files().length > 0}>
+                      <p class="uncommitted-why">
+                        {files().length === 1 ? 'It is' : 'They are'} not on the branch until you commit{' '}
+                        {files().length === 1 ? 'it' : 'them'}.
+                      </p>
+                    </Show>
+                    <Show when={state().noCommits && files().length > 0}>
+                      <p class="fine">Git was just started here: there is no commit yet, and the first one is yours.</p>
+                    </Show>
+                  </div>
+
+                  <div class="uncommitted-message">
+                    <div class="uncommitted-line">
+                      <label class="uncommitted-label grow" for={`commit-${taskId}`}>
+                        Message
+                      </label>
+                      {/* Worked on by hand, the task has nobody to ask. */}
+                      <Show when={!isByHand(props.task)}>
+                        <button
+                          type="button"
+                          class="btn tiny ghost"
+                          disabled={Boolean(busy()) || !canAsk() || awaited() !== null}
+                          title={`${agentName()} reads the changes and writes the message. It is a turn of the conversation.`}
+                          onClick={() => void askForMessage()}
+                        >
+                          Ask {agentName()} to write it
+                        </button>
+                      </Show>
+                    </div>
+                    <textarea
+                      id={`commit-${taskId}`}
+                      aria-label="Commit message"
+                      class="git-message"
+                      rows="2"
+                      value={text()}
+                      onInput={(event) => {
+                        setTouched(true);
+                        setWrote(false);
+                        setText(event.currentTarget.value);
+                      }}
+                    />
+                    <Show when={messageHint()}>
+                      <span class="fine">{messageHint()}</span>
+                    </Show>
+                  </div>
+
+                  <fieldset class="uncommitted-after">
+                    <legend class="uncommitted-label">After the commit</legend>
+                    <div class="uncommitted-choice">
+                      <label>
+                        <input
+                          type="radio"
+                          name={`after-${taskId}`}
+                          checked={after() === 'stop'}
+                          aria-describedby={`after-stop-${taskId}`}
+                          onChange={() => setAfter('stop')}
+                        />
+                        Stop there
+                      </label>
+                      <span class="fine" id={`after-stop-${taskId}`}>
+                        stays on this computer
+                      </span>
+                    </div>
+                    <div class="uncommitted-choice" classList={{ dim: !canPush() }}>
+                      <label>
+                        <input
+                          type="radio"
+                          name={`after-${taskId}`}
+                          checked={after() === 'push'}
+                          disabled={!canPush()}
+                          aria-describedby={`after-push-${taskId}`}
+                          onChange={() => setAfter('push')}
+                        />
+                        Push
+                      </label>
+                      <span class="fine" id={`after-push-${taskId}`}>
+                        {!canPush()
+                          ? 'this project has no remote'
+                          : openRequest()
+                            ? `goes into ${requestName(openRequest()!)}`
+                            : `to ${state().remote}`}
+                      </span>
+                    </div>
+                    <Show when={canPush() && host()}>
+                      <div class="uncommitted-choice" classList={{ dim: Boolean(openRequest()) }}>
+                        <label>
+                          <input
+                            type="radio"
+                            name={`after-${taskId}`}
+                            checked={after() === 'request'}
+                            disabled={Boolean(openRequest())}
+                            aria-describedby={openRequest() ? `after-request-${taskId}` : undefined}
+                            onChange={() => setAfter('request')}
+                          />
+                          Push and open a {host()!.word}
+                        </label>
+                        <Show when={openRequest()}>
+                          {(open) => (
+                            <span class="fine" id={`after-request-${taskId}`}>
+                              {requestName(open())} is open
+                            </span>
+                          )}
+                        </Show>
+                      </div>
+                    </Show>
+                  </fieldset>
+
+                  <div class="uncommitted-go">
+                    <button
+                      type="button"
+                      class="btn primary tall"
+                      disabled={Boolean(busy()) || picks().length === 0 || text().trim() === ''}
+                      onClick={commit}
+                    >
+                      {busy() === 'commit' ? 'Committing' : commitLabel()}
+                    </button>
+                    <label class="git-amend" classList={{ dim: !canAmend() }}>
+                      <input
+                        type="checkbox"
+                        checked={amend()}
+                        disabled={!canAmend()}
+                        onChange={(event) => setAmend(event.currentTarget.checked)}
+                      />
+                      Add to the last commit, not a new one
+                    </label>
+                  </div>
+                </section>
+              </Show>
+
+              {/* The files, by who changed them, each with its box for the commit. */}
+              <Show
+                when={files().length > 0}
+                fallback={
+                  <section class="uncommitted-files" aria-label="The files that are not committed">
+                    <p class="fine">Everything is committed.</p>
+                  </section>
+                }
+              >
+                <UncommittedFiles
+                  taskId={taskId}
+                  files={files()}
+                  who={(path) => changers().get(path) ?? 'unmarked'}
+                  agent={{ id: props.task.info.agentId, short: agent()?.short ?? 'Ag', name: agentName() }}
+                  selected={selected()}
+                  onShow={setSelected}
+                  ticked={fileTick}
+                  changesIn={tickedChanges}
+                  onTick={tickFiles}
+                  revert={(file) => (
+                    <Sure
+                      label="Revert"
+                      sure="Really revert?"
+                      disabled={Boolean(busy()) || !canRevert()}
+                      title={revertTitle(file.path)}
+                      onSure={() => act('revert', () => gitRevert(taskId, file.path))}
+                    />
+                  )}
+                  onMenu={fileMenu}
+                />
+              </Show>
+
+              {/* Whether another open task changes the same lines, and if one does, which and where. */}
+              <Show when={files().length > 0 && overlapsRead() && overlaps().length === 0}>
+                <p class="uncommitted-alone">
+                  <span class="uncommitted-ok" aria-hidden="true">
+                    ✓
+                  </span>
+                  No other task changes these lines
+                </p>
+              </Show>
               <For each={overlaps()}>
                 {(overlap) => (
                   <section class="card overlap" aria-label={`Overlap in ${overlap.path}`}>
@@ -768,167 +980,7 @@ export function ChangesView(props: { task: Task; git: GitWatch }): JSX.Element {
                   </section>
                 )}
               </For>
-              <Show when={files().length > 0 || amend()}>
-                <section class="git-block">
-                  <label class="pane-title" for={`commit-${taskId}`}>
-                    Commit message
-                  </label>
-                  <textarea
-                    id={`commit-${taskId}`}
-                    class="git-message"
-                    rows="2"
-                    value={text()}
-                    onInput={(event) => {
-                      setTouched(true);
-                      setText(event.currentTarget.value);
-                    }}
-                  />
-                  <div class="git-head">
-                    <span class="grow fine">
-                      {awaited() !== null
-                        ? `${agentName()} is writing it`
-                        : touched()
-                          ? ''
-                          : "Taken from the task's title. Edit it freely."}
-                    </span>
-                    {/* Worked on by hand, the task has nobody to ask. */}
-                    <Show when={!isByHand(props.task)}>
-                      <button
-                        type="button"
-                        class="btn tiny ghost"
-                        disabled={Boolean(busy()) || !canAsk() || awaited() !== null}
-                        title={`${agentName()} reads the changes and writes the message. It is a turn of the conversation.`}
-                        onClick={() => void askForMessage()}
-                      >
-                        Ask {agentName()} to write it
-                      </button>
-                    </Show>
-                  </div>
-
-                  <fieldset class="git-after">
-                    <legend>After the commit</legend>
-                    <label>
-                      <input
-                        type="radio"
-                        name={`after-${taskId}`}
-                        checked={after() === 'stop'}
-                        onChange={() => setAfter('stop')}
-                      />
-                      Stop there
-                    </label>
-                    <label classList={{ dim: !canPush() }}>
-                      <input
-                        type="radio"
-                        name={`after-${taskId}`}
-                        checked={after() === 'push'}
-                        disabled={!canPush()}
-                        onChange={() => setAfter('push')}
-                      />
-                      Push
-                      <Show when={!canPush()}>
-                        <span class="fine">this project has no remote</span>
-                      </Show>
-                    </label>
-                    <Show when={canPush() && host()}>
-                      <label>
-                        <input
-                          type="radio"
-                          name={`after-${taskId}`}
-                          checked={after() === 'request'}
-                          onChange={() => setAfter('request')}
-                        />
-                        Push and open a {host()!.word}
-                      </label>
-                    </Show>
-                  </fieldset>
-
-                  <button
-                    type="button"
-                    class="btn primary tall"
-                    disabled={Boolean(busy()) || picks().length === 0 || text().trim() === ''}
-                    onClick={commit}
-                  >
-                    {busy() === 'commit' ? 'Committing' : commitLabel()}
-                  </button>
-                  <label class="git-amend" classList={{ dim: !canAmend() }}>
-                    <input
-                      type="checkbox"
-                      checked={amend()}
-                      disabled={!canAmend()}
-                      onChange={(event) => setAmend(event.currentTarget.checked)}
-                    />
-                    Add to the last commit, not a new one
-                  </label>
-                </section>
-              </Show>
-
-              <section class="git-block">
-                <div class="git-head">
-                  <h2 class="pane-title grow">Not committed</h2>
-                  <Show when={files().length > 0}>
-                    <span class="fine">
-                      {files().filter((file) => fileTicked(file.path)).length} of {files().length} ticked go into the
-                      commit
-                    </span>
-                  </Show>
-                </div>
-                <Show when={files().length === 0}>
-                  <p class="fine">Everything is committed.</p>
-                </Show>
-                <Show when={state().noCommits && files().length > 0}>
-                  <p class="fine">Git was just started here: there is no commit yet, and the first one is yours.</p>
-                </Show>
-                <For each={files()}>
-                  {(file) => (
-                    <div
-                      class="git-file"
-                      aria-current={file.path === selected() ? 'true' : undefined}
-                      onContextMenu={(event) => fileMenu(event, file)}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={fileTicked(file.path)}
-                        ref={(el) =>
-                          createEffect(
-                            () => (el.indeterminate = fileTicked(file.path) && offChanges(file.path).length > 0),
-                          )
-                        }
-                        aria-label={`Put ${file.path} into the commit`}
-                        onChange={() => toggleFile(file.path)}
-                      />
-                      <button type="button" class="git-file-name" onClick={() => setSelected(file.path)}>
-                        <span class="path">{file.path}</span>
-                        <span class="git-file-meta">
-                          <Show when={file.added > 0}>
-                            <span class="plus">+{file.added}</span>
-                          </Show>
-                          <Show when={file.removed > 0}>
-                            <span class="minus">−{file.removed}</span>
-                          </Show>
-                          <Show when={file.kind !== 'modified'}>
-                            <span class="word">{file.kind === 'added' ? 'new' : 'deleted'}</span>
-                          </Show>
-                          {badges(file.path)}
-                          <Show when={file.changes > 1 && fileTicked(file.path) && offChanges(file.path).length > 0}>
-                            <span class="word">
-                              {tickedChanges(file)} of {file.changes} changes ticked
-                            </span>
-                          </Show>
-                        </span>
-                      </button>
-                      <Sure
-                        label="Revert"
-                        sure="Really revert?"
-                        disabled={Boolean(busy()) || !canRevert()}
-                        title={revertTitle(file.path)}
-                        onSure={() => act('revert', () => gitRevert(taskId, file.path))}
-                      />
-                    </div>
-                  )}
-                </For>
-              </section>
             </div>
-
             <div class="git-tab" hidden={tab() !== 'ahead'}>
               {/* What waits for a push, and the push; under it the whole branch, and what the push sends. */}
               <section class="committed-push" aria-labelledby={`push-${taskId}`}>

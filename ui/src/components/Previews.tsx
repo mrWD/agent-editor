@@ -1,4 +1,4 @@
-import { onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { createSignal, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { taskHref } from '../app/router';
 import { core } from '../core/client';
 import type { Detail } from '../core/details';
@@ -29,6 +29,11 @@ export type Previews = {
 
 /** The least room left to the screen beside the previews. Where both do not leave it, only the newest stays open. */
 export const LEAST_BESIDE_PREVIEWS = 400;
+
+/** An issue picked in the search over everything, for the Issues screen to open at the right. `at`: when it was picked. */
+export type WantedIssue = { projectId: string | null; key: string; source?: 'linear'; at: number };
+const [wanted, setWanted] = createSignal<WantedIssue | null>(null);
+export { wanted as wantedIssue, setWanted as setWantedIssue };
 
 export function createPreviews(): Previews {
   const issue = createDetails();

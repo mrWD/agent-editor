@@ -1,4 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import AxeBuilder from '@axe-core/playwright';
+import type { Locator } from '@playwright/test';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import {
@@ -16,6 +18,7 @@ import {
   writeIn,
 } from './support/fixtures';
 import { DARK, LIGHT, openPreview, pageOf, Preview, startPage, type TestApp } from './support/previewPage';
+import { startMirrorPage } from './support/mirrorPage';
 
 /**
  * A dev script that really serves the test page and says where, as a dev server does.
@@ -92,21 +95,25 @@ test.describe('The Preview of a task', () => {
   }) => {
     const preview = await openPreview(app, (await project()).dir, shop.address);
 
-    // Phone and tablet to begin with; each page is laid out at exactly its width. The widths open under their button.
-    await expect(preview.widthsButton).toHaveText('320 · 768');
-    await expect(preview.widths).toHaveCount(0);
+    // Phone and tablet to begin with; each page is laid out at exactly its width. The bar names the widths on the
+    // screen; Add devices has all of them, ticked when on the screen.
+    await expect(preview.widthChips).toHaveText(['320', '768']);
+    await expect(preview.picker).toHaveCount(0);
     await preview.openWidths();
-    await expect(preview.chip(320)).toHaveAttribute('aria-pressed', 'true');
-    await expect(preview.chip(768)).toHaveAttribute('aria-pressed', 'true');
-    await expect(preview.chip(1024)).toHaveAttribute('aria-pressed', 'false');
+    await expect(preview.chip(320)).toBeChecked();
+    await expect(preview.chip(768)).toBeChecked();
+    await expect(preview.chip(1024)).not.toBeChecked();
+    // The widths offered without asking: phones, a tablet, laptops and desktops.
+    await expect(preview.widths.getByRole('checkbox')).toHaveCount(7);
     await expect(preview.pageIn('Phone 320').locator('#vw')).toHaveText('320');
     await expect(preview.pageIn('Tablet 768').locator('#vw')).toHaveText('768');
     await expect(preview.view.getByText(/^Shown at \d+%$/)).toBeVisible();
     await expect(preview.status).toContainText('Reloads when the code changes.');
 
     // More widths than fit at that size: the frames get smaller, the view still does not scroll sideways.
-    await preview.chip(1024).click();
-    await preview.chip(1600).click();
+    await preview.chip(1024).check();
+    await preview.chip(1600).check();
+    await preview.picker.getByRole('button', { name: 'Done' }).click();
     await expect(preview.pageIn('Laptop 1024').locator('#vw')).toHaveText('1024');
     await expect(preview.pageIn('Wide 1600').locator('#vw')).toHaveText('1600');
     const stage = preview.view.locator('.preview-stage');
@@ -122,12 +129,11 @@ test.describe('The Preview of a task', () => {
     // A width that is switched off leaves; the others stay as they were, without loading anew.
     const servedBefore = await preview.servedIn('Phone 320');
     await preview.openWidths();
-    await preview.chip(1600).click();
-    await expect(preview.widthsButton).toHaveText('320 · 768 · 1024');
-    // Escape closes the widths, and the button says what is on show.
+    await preview.chip(1600).uncheck();
+    await expect(preview.widthChips).toHaveText(['320', '768', '1024']);
+    // Escape closes Add devices.
     await preview.page.keyboard.press('Escape');
-    await expect(preview.widths).toHaveCount(0);
-    await expect(preview.widthsButton).toBeFocused();
+    await expect(preview.picker).toHaveCount(0);
     await expect(preview.frame('Wide 1600')).toHaveCount(0);
     await expect(preview.pageIn('Phone 320').locator('#vw')).toHaveText('320');
     expect(await preview.servedIn('Phone 320')).toBe(servedBefore);
@@ -141,25 +147,24 @@ test.describe('The Preview of a task', () => {
 
     const tabletServed = await preview.servedIn('Tablet 768');
     await preview.openWidths();
-    await preview.widths.getByRole('button', { name: 'Add width' }).click();
-    const box = preview.widths.getByRole('textbox', { name: 'Your width in pixels' });
-    await expect(box).toBeFocused();
+    const box = preview.picker.getByRole('textbox', { name: 'Your width in pixels' });
     // What is not a width is refused in words.
     await box.fill('wide');
     await box.press('Enter');
     await expect(preview.view.getByRole('alert')).toHaveText('Type a width from 200 to 3840 pixels.');
     await box.fill('414');
-    await box.press('Enter');
+    await preview.picker.getByRole('button', { name: 'Add width' }).click();
     await expect(preview.view.getByRole('alert')).toHaveCount(0);
+    await expect(box).toHaveValue('');
 
-    // A chip with a dashed border and a cross, and a frame of that width.
+    // A width of one's own, ticked, with a cross to remove it, and a frame of that width.
     const own = preview.chip(414);
-    await expect(own).toHaveAttribute('aria-pressed', 'true');
-    const border = await own.locator('xpath=..').evaluate((chip) => getComputedStyle(chip).borderTopStyle);
-    expect(border).toBe('dashed');
+    await expect(own).toBeChecked();
+    await expect(preview.picker.getByRole('group', { name: 'Your own widths' })).toContainText('414');
     await expect(preview.pageIn('Phone 414').locator('#vw')).toHaveText('414');
     // The new frame stands between the two that were there; neither of them loaded anew for it.
     expect(await preview.servedIn('Tablet 768')).toBe(tabletServed);
+    await expect(preview.widthChips).toHaveText(['320', '414', '768']);
     await preview.themeForAll('Dark').click();
     await expect.poll(() => preview.background('Phone 414')).toBe(DARK);
 
@@ -167,16 +172,16 @@ test.describe('The Preview of a task', () => {
     await app.page.reload();
     await expect(preview.addressBox).toHaveValue(`${shop.address}/login`);
     await preview.openWidths();
-    await expect(preview.chip(414)).toHaveAttribute('aria-pressed', 'true');
+    await expect(preview.chip(414)).toBeChecked();
     await expect(preview.themeForAll('Dark')).toHaveAttribute('aria-pressed', 'true');
     await expect(preview.pageIn('Phone 414').locator('#vw')).toHaveText('414');
     await expect.poll(() => preview.background('Phone 414')).toBe(DARK);
 
     // Its own width can be switched off like any other, and the cross takes it away for good.
-    await own.click();
+    await own.uncheck();
     await expect(preview.frame('Phone 414')).toHaveCount(0);
-    await expect(own).toHaveAttribute('aria-pressed', 'false');
-    await preview.widths.getByRole('button', { name: 'Remove your width 414' }).click();
+    await expect(own).not.toBeChecked();
+    await preview.picker.getByRole('button', { name: 'Remove your width 414' }).click();
     await expect(preview.chip(414)).toHaveCount(0);
     await app.page.reload();
     await expect(preview.pageIn('Phone 320').locator('#vw')).toHaveText('320');
@@ -184,7 +189,7 @@ test.describe('The Preview of a task', () => {
     await expect(preview.chip(414)).toHaveCount(0);
   });
 
-  test('PV-04 the theme for all reaches every page, one frame can differ, and "Same as all" brings it back', async ({
+  test('PV-04 the theme for all reaches every page, one frame can differ, and "As all" brings it back', async ({
     app,
     project,
   }) => {
@@ -196,7 +201,14 @@ test.describe('The Preview of a task', () => {
     expect(await preview.background('Phone 320')).toBe(LIGHT);
     await expect(preview.pageIn('Phone 320').locator('#js-theme')).toHaveText('light');
     expect(await preview.schemeColor('Phone 320')).toBe('rgb(1, 1, 1)');
-    await expect(tablet).toContainText('Follows the theme for all');
+    // A frame follows the theme for all: its "⋯" says "As all".
+    const looks = async (frame: string) =>
+      (await preview.menuOf(frame)).getByRole('group', { name: `How ${frame} looks` });
+    await expect((await looks('Tablet 768')).getByRole('button', { name: 'As all' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await preview.page.keyboard.press('Escape');
 
     await preview.themeForAll('Dark').click();
     for (const frame of ['Phone 320', 'Tablet 768']) {
@@ -208,23 +220,23 @@ test.describe('The Preview of a task', () => {
     // Nothing is said under a frame whose theme is simply shown.
     await expect(tablet.locator('.preview-frame-note')).toHaveCount(0);
 
-    // The phone alone in light.
-    await phone.getByRole('button', { name: 'Light theme on phone 320 only' }).click();
+    // The phone alone in light, from its "⋯"; its line says so.
+    await (await looks('Phone 320')).getByRole('button', { name: 'Light' }).click();
     await expect.poll(() => preview.background('Phone 320')).toBe(LIGHT);
     await expect(preview.pageIn('Phone 320').locator('#js-theme')).toHaveText('light');
     expect(await preview.background('Tablet 768')).toBe(DARK);
-    await expect(phone.getByRole('button', { name: 'Light theme on phone 320 only' })).toHaveAttribute(
+    await expect((await looks('Phone 320')).getByRole('button', { name: 'Light' })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
-    await expect(tablet.getByRole('button', { name: 'Dark theme on tablet 768 only' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(phone).toContainText('Browser · loaded · Light here');
+    await preview.page.keyboard.press('Escape');
+    await expect(tablet).not.toContainText('here');
 
-    await phone.getByRole('button', { name: 'Same as all' }).click();
+    await (await looks('Phone 320')).getByRole('button', { name: 'As all' }).click();
     await expect.poll(() => preview.background('Phone 320')).toBe(DARK);
-    await expect(phone).toContainText('Follows the theme for all');
+    await preview.page.keyboard.press('Escape');
+    await expect(phone).not.toContainText('Light here');
 
     // A page that loads anew is dark from its first script on: many pages ask once, at the start.
     const before = await preview.servedIn('Tablet 768');
@@ -671,7 +683,7 @@ test.describe('The Preview of a task', () => {
     await expect(rows).toHaveCount(2);
     const put = rows.filter({ hasText: '/api/limits' });
     const missing = rows.filter({ hasText: '/api/missing' });
-    await expect(put).toContainText(/PUT\s*\/api\/limits\s*\d+ ms\s*422/);
+    await expect(put).toContainText(/PUT\s*\/api\/limits\s*\d+(\.\d)? ms\s*422/);
     await expect(put.getByLabel('What PUT /api/limits was answered')).toHaveText(
       '{"errors":{"perMinute":["is not a number"]}}',
     );
@@ -718,7 +730,12 @@ test.describe('The Preview on a system set to dark', () => {
         await expect(preview.pageIn(frame).locator('#js-theme')).toHaveText('light');
         await expect.poll(() => preview.schemeColor(frame)).toBe('rgb(1, 1, 1)');
       }
-      await preview.frame('Tablet 768').getByRole('button', { name: 'Dark theme on tablet 768 only' }).click();
+      await (
+        await preview.menuOf('Tablet 768')
+      )
+        .getByRole('group', { name: 'How Tablet 768 looks' })
+        .getByRole('button', { name: 'Dark' })
+        .click();
       await expect.poll(() => preview.background('Tablet 768')).toBe(DARK);
       await expect(preview.pageIn('Tablet 768').locator('#js-theme')).toHaveText('dark');
       await expect.poll(() => preview.schemeColor('Tablet 768')).toBe('rgb(254, 254, 254)');
@@ -752,7 +769,9 @@ test.describe('Screenshots of the page', () => {
     // What a screenshot is, and what it is not, is said before one is taken.
     await expect(preview.shotLine).toHaveText(`A screenshot of phone 320 and tablet 768. ${FRESH}`);
     await preview.themeForAll('Dark').click();
-    await preview.frame('Tablet 768').getByRole('button', { name: 'Light theme on tablet 768 only' }).click();
+    const looks = (await preview.menuOf('Tablet 768')).getByRole('group', { name: 'How Tablet 768 looks' });
+    await looks.getByRole('button', { name: 'Light' }).click();
+    await preview.page.keyboard.press('Escape');
 
     await preview.tool('Screenshot').click();
     const waiting = preview.waitingPictures.getByRole('listitem');
@@ -872,9 +891,8 @@ test.describe('Screenshots of the page', () => {
     const preview = await openPreview(app, (await project()).dir, shop.address);
     await preview.openWidths();
     for (const width of [1024, 1200, 1600]) await preview.chip(width).click();
-    await preview.widths.getByRole('button', { name: 'Add width' }).click();
-    await preview.widths.getByRole('textbox', { name: 'Your width in pixels' }).fill('414');
-    await preview.widths.getByRole('textbox', { name: 'Your width in pixels' }).press('Enter');
+    await preview.picker.getByRole('textbox', { name: 'Your width in pixels' }).fill('414');
+    await preview.picker.getByRole('textbox', { name: 'Your width in pixels' }).press('Enter');
     await expect(preview.pageIn('Wide 1600').getByRole('heading', { name: 'Sign in' })).toBeVisible();
 
     const five = 'phone 320, phone 414, tablet 768, laptop 1024 and desktop 1200';
@@ -966,6 +984,26 @@ test.describe('Screenshots for an agent that takes no pictures', () => {
   });
 });
 
+/** Where a picture of a screen is drawn: it keeps its own shape inside its element. */
+async function drawnBox(screen: Locator) {
+  return screen.evaluate((img: HTMLImageElement) => {
+    const box = img.getBoundingClientRect();
+    const fit = Math.min(box.width / img.naturalWidth, box.height / img.naturalHeight);
+    const [width, height] = [img.naturalWidth * fit, img.naturalHeight * fit];
+    return {
+      x: box.left + (box.width - width) / 2,
+      y: box.top + (box.height - height) / 2,
+      width,
+      height,
+      natural: [img.naturalWidth, img.naturalHeight] as [number, number],
+    };
+  });
+}
+/** The middle of one pixel of a picture of a screen, on the page: a browser may round the line between two either way. */
+function pixel(box: Awaited<ReturnType<typeof drawnBox>>, x: number, y: number) {
+  return { x: box.x + ((x + 0.5) / box.natural[0]) * box.width, y: box.y + ((y + 0.5) / box.natural[1]) * box.height };
+}
+
 test.describe('The iOS simulator and the Android emulator', () => {
   // `xcrun` and `adb` are stand-ins that write down what they are asked: with a core of its own, a test sees only its own.
   test.use({ freshCore: true });
@@ -980,7 +1018,7 @@ test.describe('The iOS simulator and the Android emulator', () => {
   const PHONE = 'AAAA-1111';
   const PAD = 'BBBB-2222';
 
-  test('PV-15 the iOS simulator tab lists the simulators, starts the one that is picked, opens the app in it and shows its screen', async ({
+  test('PV-15 Add devices lists the simulators; one that is ticked is started, opens the app and shows its screen beside the pages', async ({
     app,
     core,
     project,
@@ -992,55 +1030,48 @@ test.describe('The iOS simulator and the Android emulator', () => {
     const preview = await openPreview(app, (await project()).dir, shop.address, '/login?next=1&tab=2');
     const asked = (start: string) => core.calls('xcrun').filter((call) => call.startsWith(start)).length;
 
-    await preview.only('iOS simulator');
-    await expect(preview.view.locator('iframe')).toHaveCount(0);
-    // What runs already comes first. Looking at the tab starts nothing.
-    const rows = preview.devices('iOS simulators').getByRole('listitem');
-    await expect(rows).toHaveText([
-      /^iPad AiriOS 27\.0 · runningShow$/,
-      /^iPhone 17 ProiOS 27\.0 · offStart and show$/,
-    ]);
-    await expect(preview.view).toContainText(
-      'One that is off is started here and shut down again when you leave this tab.',
+    // What runs already comes first, under the system it runs. Looking starts nothing.
+    await preview.openPicker();
+    const rows = preview.devices('iOS 27.0').getByRole('listitem');
+    await expect(rows).toHaveText([/^iPad Air\s*running$/, /^iPhone 17 Pro\s*off$/]);
+    await expect(preview.picker).toContainText(
+      'One that is off starts when you tick it, and shuts down again when you leave Preview. One that ran already is left alone.',
     );
     expect(core.calls('xcrun')).toEqual(['simctl list devices available -j']);
-    // The widths and the tools are the web page's; the address is still there to be changed.
-    await expect(preview.widths).toHaveCount(0);
-    await expect(preview.view.getByRole('group', { name: 'Tools' })).toHaveCount(0);
-    await expect(preview.addressBox).toHaveValue(`${shop.address}/login?next=1&tab=2`);
 
-    // The one that is off is started, and the app's own address is opened in it, page and all.
-    await rows.getByRole('button', { name: 'Start and show iPhone 17 Pro' }).click();
+    // The one that is off is started, and the app's own address is opened in it, page and all. The pages stay.
+    await preview.pick('iPhone 17 Pro').check();
+    await preview.picker.getByRole('button', { name: 'Done' }).click();
     const device = preview.device('iPhone 17 Pro', 'simulator');
-    await expect(device).toBeVisible();
+    const screen = device.getByRole('img', { name: 'The screen of iPhone 17 Pro' });
+    await expect(screen).toBeVisible();
     expect(simulatorRuns(core.toolsDir, PHONE)).toBe(true);
     expect(standInNote(core.toolsDir, 'xcrun', `${PHONE}.url`)).toBe(`http://${shop.address}/login?next=1&tab=2`);
-    await expect(device).toContainText(
-      "This is a picture of the simulator's screen, taken again every second. Press on it to tap, drag to swipe, and type in the field under it.",
-    );
-    await expect(device).toContainText(
-      'Agent Editor started this simulator and shuts it down when you leave this tab.',
+    await expect(preview.pageIn('Phone 320').getByRole('heading', { name: 'Sign in' })).toBeVisible();
+    await expect(device).toContainText('iOS 27.0 · running');
+    await expect(preview.bar.getByRole('button', { name: 'Show iPhone 17 Pro' })).toBeVisible();
+    const menu = await preview.menuOf('iPhone 17 Pro');
+    await expect(menu).toContainText(
+      'Started here: it shuts down when you leave Preview. Press on its picture to tap, drag to swipe.',
     );
 
     // What is shown is the picture the simulator gave of its screen, and it is taken again.
-    const screen = device.getByRole('img', { name: 'The screen of iPhone 17 Pro' });
-    await expect(screen).toBeVisible();
     await expect
       .poll(() => screen.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight]))
       .toEqual([60, 130]);
     const first = await screen.getAttribute('src');
     await expect.poll(() => screen.getAttribute('src')).not.toBe(first);
-    await expect(device).toContainText(/Picture taken at \d\d:\d\d:\d\d\./);
-    await expect(device).toContainText(`${shop.address}/login?next=1&tab=2 on iPhone 17 Pro`);
+    await expect(menu).toContainText(`${shop.address}/login?next=1&tab=2 on iPhone 17 Pro`);
+    await expect(menu).toContainText(/Picture taken at \d\d:\d\d:\d\d\./);
     expect(asked(`simctl io ${PHONE} screenshot --type=png /`)).toBeGreaterThanOrEqual(2);
 
     // PV-30: a press on the picture is a tap on the simulator, where it was made. This Mac has idb, which
     // counts in points: the picture has three pixels to one.
-    // (Pressed in the middle of a pixel of the picture, which is drawn at its own size: on the very
-    // line between two pixels a browser may round either way.)
-    await screen.click({ position: { x: 30.5, y: 65.5 } });
+    await preview.page.keyboard.press('Escape');
+    const tap = pixel(await drawnBox(screen), 30, 65);
+    await app.page.mouse.click(tap.x, tap.y);
     await expect.poll(() => core.calls('idb')).toContain(`ui tap --udid ${PHONE} 10 22`);
-    const keys = device.getByRole('group', { name: 'The buttons of iPhone 17 Pro' });
+    const keys = (await preview.menuOf('iPhone 17 Pro')).getByRole('group', { name: 'The buttons of iPhone 17 Pro' });
     await keys.getByRole('textbox', { name: 'Type on iPhone 17 Pro' }).fill('привет, it’s me');
     await keys.getByRole('button', { name: 'Type', exact: true }).click();
     await expect.poll(() => core.calls('idb')).toContain(`ui text --udid ${PHONE} -- привет, it’s me`);
@@ -1050,27 +1081,28 @@ test.describe('The iOS simulator and the Android emulator', () => {
     // An iPhone has no Back and no Recent.
     await expect(keys.getByRole('button', { name: 'Back' })).toHaveCount(0);
     // Dark is the simulator's own setting, and the button says which was asked for last.
-    const looks = keys.getByRole('group', { name: 'How iPhone 17 Pro looks' });
-    await expect(looks.getByRole('button', { name: 'Dark' })).toHaveAttribute('aria-pressed', 'false');
+    const looks = (await preview.menuOf('iPhone 17 Pro')).getByRole('group', { name: 'How iPhone 17 Pro looks' });
+    await expect(looks.getByRole('button', { name: 'As all' })).toHaveAttribute('aria-pressed', 'true');
     await looks.getByRole('button', { name: 'Dark' }).click();
     await expect.poll(() => asked(`simctl ui ${PHONE} appearance dark`)).toBe(1);
     await expect(looks.getByRole('button', { name: 'Dark' })).toHaveAttribute('aria-pressed', 'true');
 
     // The Simulator window is there as well: a button brings it forward.
-    await device.getByRole('button', { name: 'Bring the Simulator forward' }).click();
+    await (await preview.menuOf('iPhone 17 Pro')).getByRole('button', { name: 'Bring the Simulator forward' }).click();
     await expect.poll(() => asked(`open -a Simulator --args -CurrentDeviceUDID ${PHONE}`)).toBe(1);
+    await preview.page.keyboard.press('Escape');
 
-    // Reload opens the address again; another address is opened as soon as it is typed.
+    // Reload loads the pages anew and opens the address again; another address is opened as soon as it is typed.
     expect(asked(`simctl openurl ${PHONE}`)).toBe(1);
-    await preview.view.getByRole('button', { name: 'Open the address again' }).click();
+    await preview.reloadButton.click();
     await expect.poll(() => asked(`simctl openurl ${PHONE}`)).toBe(2);
     await preview.show(`${shop.address}/cart`);
     await expect.poll(() => standInNote(core.toolsDir, 'xcrun', `${PHONE}.url`)).toBe(`http://${shop.address}/cart`);
     expect(asked('simctl bootstatus')).toBe(1);
 
-    // Leaving the tab shuts down the simulator the core started, and no more pictures are taken.
-    await preview.only('Web');
-    await expect(preview.pageIn('Phone 320').getByRole('heading', { name: 'Sign in' })).toBeVisible();
+    // Taking it off the screen shuts down the simulator the core started, and no more pictures are taken.
+    await (await preview.menuOf('iPhone 17 Pro')).getByRole('button', { name: 'Remove from the screen' }).click();
+    await expect(device).toHaveCount(0);
     await expect.poll(() => simulatorRuns(core.toolsDir, PHONE)).toBe(false);
     const taken = asked('simctl io');
     await app.page.waitForTimeout(2500);
@@ -1093,28 +1125,34 @@ test.describe('The iOS simulator and the Android emulator', () => {
     const shutDown = () => core.calls('xcrun').filter((call) => call.startsWith('simctl shutdown')).length;
 
     // One that ran already: shown without being started, said to stay on, and left on.
-    await preview.only('iOS simulator');
-    await preview.devices('iOS simulators').getByRole('button', { name: 'Show iPad Air' }).click();
+    await preview.addDevices('iPad Air');
     const pad = preview.device('iPad Air', 'simulator');
     await expect(pad.getByRole('img', { name: 'The screen of iPad Air' })).toBeVisible();
-    await expect(pad).toContainText('It was running already, so it stays on when you leave this tab.');
+    await expect(await preview.menuOf('iPad Air')).toContainText(
+      'It was running already, so it stays on when you leave Preview.',
+    );
     expect(core.calls('xcrun').some((call) => call.startsWith('simctl bootstatus'))).toBe(false);
 
-    // "Another simulator" comes back to the list; the one that was shown is still running.
-    await pad.getByRole('button', { name: 'Another simulator' }).click();
-    await expect(preview.devices('iOS simulators').getByRole('listitem')).toHaveCount(2);
+    // Taken off the screen, it is still running.
+    await (await preview.menuOf('iPad Air')).getByRole('button', { name: 'Remove from the screen' }).click();
+    await expect(pad).toHaveCount(0);
     expect(simulatorRuns(core.toolsDir, PAD)).toBe(true);
 
     // One the core starts, and then the window is loaded anew, as when it is closed: the simulator goes off.
-    await preview.devices('iOS simulators').getByRole('button', { name: 'Start and show iPhone 17 Pro' }).click();
+    await preview.addDevices('iPhone 17 Pro');
     await expect(preview.device('iPhone 17 Pro', 'simulator').getByRole('img')).toBeVisible();
     expect(simulatorRuns(core.toolsDir, PHONE)).toBe(true);
     await app.page.reload();
     await expect.poll(() => simulatorRuns(core.toolsDir, PHONE)).toBe(false);
     expect(shutDown()).toBe(1);
     expect(simulatorRuns(core.toolsDir, PAD)).toBe(true);
-    // The window comes back on the web page, as on every visit.
+    // The window comes back with the pages and the simulator on the screen, off now: it waits for Start.
     await expect(preview.pageIn('Phone 320').getByRole('heading', { name: 'Sign in' })).toBeVisible();
+    const phone = preview.device('iPhone 17 Pro', 'simulator');
+    await expect(phone).toContainText('iPhone 17 Pro is off');
+    await phone.getByRole('button', { name: 'Start iPhone 17 Pro' }).click();
+    await expect(phone.getByRole('img', { name: 'The screen of iPhone 17 Pro' })).toBeVisible();
+    expect(simulatorRuns(core.toolsDir, PHONE)).toBe(true);
   });
 
   test('PV-27 a simulator that stops answering is said to, and its last picture is not left on show', async ({
@@ -1124,28 +1162,27 @@ test.describe('The iOS simulator and the Android emulator', () => {
   }) => {
     setSimulators(core.toolsDir, [{ udid: PAD, name: 'iPad Air', running: true }]);
     const preview = await openPreview(app, (await project()).dir, shop.address);
-    await preview.only('iOS simulator');
-    await preview.devices('iOS simulators').getByRole('button', { name: 'Show iPad Air' }).click();
-    const screen = preview.view.getByRole('img', { name: 'The screen of iPad Air' });
+    await preview.addDevices('iPad Air');
+    const device = preview.device('iPad Air', 'simulator');
+    const screen = device.getByRole('img', { name: 'The screen of iPad Air' });
     await expect(screen).toBeVisible();
 
-    // Somebody shuts the simulator down behind the tab's back.
+    // Somebody shuts the simulator down behind the frame's back.
     setSimulators(core.toolsDir, [{ udid: PAD, name: 'iPad Air' }]);
-    const said = preview.view.getByRole('alert');
+    const said = device.getByRole('alert');
     await expect(said).toHaveText(
       'iPad Air gave no picture of its screen: Unable to lookup in current state: Shutdown. Is it still running?',
     );
-    // The picture that was there is not its screen any more. After a few tries the tab is back at the list,
-    // which says how things stand now; nothing was shut down or started by the tab.
+    // The picture that was there is not its screen any more. After a few tries the frame says how it stands
+    // now; nothing was shut down or started by it.
     await expect(screen).toHaveCount(0);
-    await expect(preview.devices('iOS simulators').getByRole('listitem')).toHaveText([
-      /^iPad AiriOS 27\.0 · offStart and show$/,
-    ]);
+    await expect(device).toContainText('iPad Air is off');
+    await expect(device.getByRole('button', { name: 'Start iPad Air' })).toBeVisible();
     await expect(said).toHaveText(/iPad Air gave no picture of its screen/);
     expect(core.calls('xcrun').filter((call) => /^simctl (shutdown|bootstatus)/.test(call))).toEqual([]);
   });
 
-  test('PV-25 the Android emulator tab gives the emulator a way to the app, opens it there and shows its screen', async ({
+  test('PV-25 an Android emulator is given a way to the app, opens it and shows its screen; a phone on a cable is listed too', async ({
     app,
     core,
     project,
@@ -1154,40 +1191,46 @@ test.describe('The iOS simulator and the Android emulator', () => {
     const preview = await openPreview(app, (await project()).dir, shop.address, '/login?next=1&tab=2');
     const port = shop.address.split(':')[1]!;
 
-    await preview.only('Android emulator');
-    // The emulator under the name it was given. The phone on a cable is not an emulator and is not offered.
-    const rows = preview.devices('Android emulators').getByRole('listitem');
-    await expect(rows).toHaveText([/^Pixel 9 API 35Android 15 · runningShow$/]);
-    await expect(preview.view).toContainText('A press on the picture is a tap on the emulator.');
+    // The emulator under the name it was given, and the phone on a cable under its own heading.
+    await preview.openPicker();
+    await expect(preview.devices('Android emulators').getByRole('listitem')).toHaveText([
+      /^Pixel 9 API 35 Android 15\s*running$/,
+    ]);
+    await expect(preview.devices('Plugged in by USB').getByRole('listitem')).toHaveText([
+      /^A phone on a cable Android 15\s*running$/,
+    ]);
+    await preview.pick('Pixel 9 API 35').check();
+    await preview.picker.getByRole('button', { name: 'Done' }).click();
 
-    await rows.getByRole('button', { name: 'Show Pixel 9 API 35' }).click();
     const device = preview.device('Pixel 9 API 35', 'emulator');
     const screen = device.getByRole('img', { name: 'The screen of Pixel 9 API 35' });
     await expect(screen).toBeVisible();
     await expect
       .poll(() => screen.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight]))
       .toEqual([54, 120]);
-    await expect(device).toContainText(
-      "This is a picture of the emulator's screen, taken again every second. Press on it to tap, drag to swipe, and type in the field under it. It was running already, so it stays on when you leave this tab.",
+    const menu = await preview.menuOf('Pixel 9 API 35');
+    await expect(menu).toContainText(
+      'It was running already, so it stays on when you leave Preview. Press on its picture to tap, drag to swipe.',
     );
-    await expect(device.getByRole('button', { name: 'Bring the Simulator forward' })).toHaveCount(0);
+    await expect(menu.getByRole('button', { name: 'Bring the Simulator forward' })).toHaveCount(0);
+    await preview.page.keyboard.press('Escape');
 
     // PV-31: a press on the picture lands on the emulator where it was made, in the pixels of its screen;
     // a drag is a swipe from where it began to where it ended.
     const did = (call: string) => expect.poll(() => core.calls('adb')).toContain(`-s emulator-5554 shell ${call}`);
-    await screen.click({ position: { x: 27.5, y: 60.5 } });
+    const box = await drawnBox(screen);
+    const middle = pixel(box, 27, 60);
+    await app.page.mouse.click(middle.x, middle.y);
     await did('input tap 27 60');
-    const box = (await screen.boundingBox())!;
-    // The picture stands inside a frame ten pixels wide; each place is the middle of one of its pixels.
-    const [left, top] = [box.x + 10 + 27.5, box.y + 10];
-    await app.page.mouse.move(left, top + 90.5);
+    const [from, to] = [pixel(box, 27, 90), pixel(box, 27, 30)];
+    await app.page.mouse.move(from.x, from.y);
     await app.page.mouse.down();
-    await app.page.mouse.move(left, top + 60.5, { steps: 3 });
-    await app.page.mouse.move(left, top + 30.5, { steps: 3 });
+    await app.page.mouse.move(from.x, (from.y + to.y) / 2, { steps: 3 });
+    await app.page.mouse.move(to.x, to.y, { steps: 3 });
     await app.page.mouse.up();
     await did('input swipe 27 90 27 30 250');
     // Typed text goes with Enter in the field; the buttons are the emulator's own.
-    const keys = device.getByRole('group', { name: 'The buttons of Pixel 9 API 35' });
+    const keys = (await preview.menuOf('Pixel 9 API 35')).getByRole('group', { name: 'The buttons of Pixel 9 API 35' });
     const field = keys.getByRole('textbox', { name: 'Type on Pixel 9 API 35' });
     await expect(keys.getByRole('button', { name: 'Type', exact: true })).toBeDisabled();
     await field.fill('shop at 5');
@@ -1204,13 +1247,19 @@ test.describe('The iOS simulator and the Android emulator', () => {
       await keys.getByRole('button', { name: name!, exact: true }).click();
       await did(`input keyevent ${code}`);
     }
-    await keys.getByRole('button', { name: 'Dark' }).click();
+    await (
+      await preview.menuOf('Pixel 9 API 35')
+    )
+      .getByRole('group', { name: 'How Pixel 9 API 35 looks' })
+      .getByRole('button', { name: 'Dark' })
+      .click();
     await did('cmd uimode night yes');
     // What an emulator cannot take is said, and the text stays in the field to be changed.
     await field.fill('привет');
     await field.press('Enter');
     await expect(device.getByRole('alert')).toContainText('An emulator takes only plain Latin letters');
     await expect(field).toHaveValue('привет');
+    await preview.page.keyboard.press('Escape');
 
     // "localhost" on the emulator is the emulator: the app's port is passed on to this computer, and the
     // address is opened there as one word.
@@ -1224,8 +1273,8 @@ test.describe('The iOS simulator and the Android emulator', () => {
       .poll(() => core.calls('adb').filter((call) => call.endsWith('exec-out screencap -p')).length)
       .toBeGreaterThan(1);
 
-    // Leaving the tab takes the way to the port back.
-    await preview.only('iOS simulator');
+    // Leaving the Preview takes the way to the port back.
+    await app.showView('Code');
     await expect.poll(() => standInNote(core.toolsDir, 'adb', 'emulator-5554.reverse')).toBe('');
     expect(core.calls('adb')).toContain(`-s emulator-5554 reverse --remove tcp:${port}`);
   });
@@ -1236,57 +1285,62 @@ test.describe('The iOS simulator and the Android emulator', () => {
     project,
   }) => {
     const preview = await openPreview(app, (await project()).dir, shop.address);
-    const again = preview.view.getByRole('button', { name: 'Look again' });
+    const again = preview.picker.getByRole('button', { name: 'Look again' });
+    const ios = preview.picker.getByRole('region', { name: 'iOS simulators on this Mac' });
+    const android = preview.picker.getByRole('region', { name: 'Android virtual devices' });
 
     // Xcode is there and has no simulator.
-    await preview.only('iOS simulator');
-    await expect(preview.view.getByRole('heading', { name: 'No simulator to show' })).toBeVisible();
-    await expect(preview.view).toContainText(
+    await preview.openPicker();
+    await expect(ios).toContainText(
       'Xcode has no iOS simulator yet: add one in Xcode under Window, Devices and Simulators.',
     );
     // "Look again" finds one that was added meanwhile.
     setSimulators(core.toolsDir, [{ udid: PHONE, name: 'iPhone 17 Pro' }]);
     await again.click();
-    await expect(preview.devices('iOS simulators').getByRole('listitem')).toHaveCount(1);
-    // With a simulator and no app running, the tab says what the web page says: nothing is running.
+    await expect(preview.devices('iOS 27.0').getByRole('listitem')).toHaveCount(1);
+    // With no app running, a simulator put on the screen says so, and is not started for nothing.
     await preview.show('');
     await expect(preview.view.getByRole('heading', { name: 'Nothing is running' })).toBeVisible();
-    await expect(preview.devices('iOS simulators')).toHaveCount(0);
-    await expect(preview.view.getByRole('button', { name: 'Open the address again' })).toBeDisabled();
-    await preview.show(shop.address);
-    await expect(preview.devices('iOS simulators').getByRole('listitem')).toHaveCount(1);
+    await preview.pick('iPhone 17 Pro').check();
+    await preview.picker.getByRole('button', { name: 'Done' }).click();
+    const phone = preview.device('iPhone 17 Pro', 'simulator');
+    await expect(phone).toContainText('Nothing is running yet. It opens the app here once one runs.');
+    expect(simulatorRuns(core.toolsDir, PHONE)).toBe(false);
+    await expect(preview.reloadButton).toBeDisabled();
     // Xcode itself is not there.
     rmSync(path.join(core.toolsDir, 'xcrun'));
+    await preview.openPicker();
     await again.click();
-    await expect(preview.view).toContainText(
+    await expect(ios).toContainText(
       'The iOS simulator needs Xcode on this Mac: install it from the App Store and open it once.',
     );
     // PV-40: what to do about it stands under the sentence, step by step, with the command to copy.
-    const forIos = preview.view.getByRole('list', { name: 'How to get a simulator' });
+    const forIos = ios.getByRole('list', { name: 'How to get a simulator' });
     await expect(forIos.getByRole('listitem')).toHaveCount(3);
     await expect(forIos).toContainText('sudo xcode-select -s /Applications/Xcode.app/Contents/Developer');
 
     // No emulator runs and the Device Manager has none to start; then adb itself is not there.
-    await preview.only('Android emulator');
-    await expect(preview.view.getByRole('heading', { name: 'No emulator to show' })).toBeVisible();
-    await expect(preview.view).toContainText(
+    // A phone on a cable is listed under its own heading, and does not stand in for an emulator.
+    await expect(android).toContainText(
       'Android has no emulator yet: make one in the Device Manager of Android Studio.',
     );
+    await expect(preview.devices('Plugged in by USB').getByRole('listitem')).toHaveCount(1);
     rmSync(path.join(core.toolsDir, 'adb'));
     await again.click();
-    await expect(preview.view).toContainText(
+    await expect(android).toContainText(
       'The Android emulator needs adb, which comes with Android Studio (SDK Platform-Tools in its SDK Manager).',
     );
-    const forAndroid = preview.view.getByRole('list', { name: 'How to get an emulator' });
+    await expect(android).toContainText('None. A phone with USB debugging on shows here.');
+    const forAndroid = android.getByRole('list', { name: 'How to get an emulator' });
     await expect(forAndroid).toContainText('brew install --cask android-commandlinetools');
     await expect(forAndroid).toContainText('avdmanager create avd -n Pixel_7');
     await expect(
       forAndroid.getByRole('button', { name: 'Copy the command: sdkmanager "platform-tools" "emulator"' }),
     ).toBeVisible();
-    await expect(preview.view.getByRole('img')).toHaveCount(0);
+    await expect(preview.view.getByRole('img', { name: /^The screen of/ })).toHaveCount(0);
   });
 
-  test('PV-29 an Android emulator that is off is started from the tab and shut down again when the tab is left', async ({
+  test('PV-29 an Android emulator that is off is started when it is ticked and shut down again when it is taken off', async ({
     app,
     core,
     project,
@@ -1296,34 +1350,39 @@ test.describe('The iOS simulator and the Android emulator', () => {
     const preview = await openPreview(app, (await project()).dir, shop.address);
     const started = (call: string) => core.calls('emulator').filter((one) => one.startsWith(call)).length;
 
-    await preview.only('Android emulator');
     // The one that runs, then the one the Device Manager knows and nobody started. Looking starts nothing.
-    const rows = preview.devices('Android emulators').getByRole('listitem');
-    await expect(rows).toHaveText([
-      /^Pixel 9 API 35Android 15 · runningShow$/,
-      /^Tablet API 34Android · offStart and show$/,
+    await preview.openPicker();
+    await expect(preview.devices('Android emulators').getByRole('listitem')).toHaveText([
+      /^Pixel 9 API 35 Android 15\s*running$/,
+      /^Tablet API 34 Android\s*off$/,
     ]);
     expect(started('-avd')).toBe(0);
 
-    await rows.getByRole('button', { name: 'Start and show Tablet API 34' }).click();
+    await preview.pick('Tablet API 34').check();
+    await preview.picker.getByRole('button', { name: 'Done' }).click();
     const device = preview.device('Tablet API 34', 'emulator');
     await expect(device.getByRole('img', { name: 'The screen of Tablet API 34' })).toBeVisible();
-    await expect(device).toContainText('Agent Editor started this emulator and shuts it down when you leave this tab.');
+    await expect(await preview.menuOf('Tablet API 34')).toContainText(
+      'Started here: it shuts down when you leave Preview.',
+    );
+    await preview.page.keyboard.press('Escape');
     expect(core.calls('emulator')).toContain('-avd Tablet_API_34');
+    // Once up, the bar says it runs.
+    await expect(preview.status).toContainText('1 running');
     // Reload opens the address again on the emulator that runs by now: it is not started twice.
-    await preview.view.getByRole('button', { name: 'Open the address again' }).click();
+    await preview.reloadButton.click();
     await expect
       .poll(() => core.calls('adb').filter((call) => call.startsWith('-s emulator-5556 shell am start')).length)
       .toBe(2);
     expect(started('-avd')).toBe(1);
 
-    // Leaving the tab shuts down what the core started, and only that.
-    await preview.only('Web');
+    // Taking it off the screen shuts down what the core started, and only that.
+    await (await preview.menuOf('Tablet API 34')).getByRole('button', { name: 'Remove from the screen' }).click();
     await expect.poll(() => core.calls('adb')).toContain('-s emulator-5556 emu kill');
     expect(core.calls('adb')).not.toContain('-s emulator-5554 emu kill');
   });
 
-  test('PV-35 an app the task built for the simulator is found, installed on the simulator that is picked and started', async ({
+  test('PV-35 an app the task built for the simulator is found, installed on the simulator on the screen and started', async ({
     app,
     core,
     project,
@@ -1338,31 +1397,32 @@ test.describe('The iOS simulator and the Android emulator', () => {
     const folder = await app.folderOf(taskId);
     await app.showView('Preview');
     const preview = new Preview(app);
-    await preview.only('iOS simulator');
     const asked = (start: string) => core.calls('xcrun').filter((call) => call.startsWith(start)).length;
-
-    // A device shows the app that runs here until it is told otherwise, and none runs.
     await expect(preview.view.getByRole('heading', { name: 'Nothing is running' })).toBeVisible();
-    const shows = preview.view.getByRole('group', { name: 'What the simulator shows' });
-    await expect(shows.getByRole('button', { name: 'The running app' })).toHaveAttribute('aria-pressed', 'true');
-    await shows.getByRole('button', { name: 'A built app' }).click();
+    await preview.addDevices('iPhone 17 Pro');
+    const device = preview.device('iPhone 17 Pro', 'simulator');
 
-    // Nothing was built yet: the tab says where it looked and how one is built, and no device takes nothing.
-    const builds = preview.view.getByRole('group', { name: 'What to install' });
+    // A device shows the app that runs here until it is told otherwise, and none runs: it is not started.
+    await expect(device).toContainText('Nothing is running yet');
+    const shows = (await preview.menuOf('iPhone 17 Pro')).getByRole('group', { name: 'What iPhone 17 Pro shows' });
+    await expect(shows.getByRole('button', { name: 'Running app' })).toHaveAttribute('aria-pressed', 'true');
+    await shows.getByRole('button', { name: 'Built app' }).click();
+    await preview.page.keyboard.press('Escape');
+
+    // Nothing was built yet: the frame says where it looked and how one is built, and nothing can be installed.
+    const builds = device.getByRole('group', { name: 'What to install' });
     await expect(builds).toContainText('No app built for the simulator was found');
-    const rows = preview.devices('iOS simulators').getByRole('listitem');
-    await expect(rows).toHaveText([
-      /^iPad AiriOS 27\.0 · runningInstall and show$/,
-      /^iPhone 17 ProiOS 27\.0 · offStart, install and show$/,
-    ]);
-    await expect(rows.getByRole('button', { name: 'Install and show iPad Air' })).toBeDisabled();
-    await expect(preview.view).toContainText('Nothing is built here: the task, or you, build it first.');
+    const install = device.getByRole('button', { name: 'Install on iPhone 17 Pro' });
+    await expect(install).toHaveText('Start, install and show');
+    await expect(install).toBeDisabled();
+    await expect(device).toContainText('Nothing is built here: the task, or you, build it first.');
+    expect(simulatorRuns(core.toolsDir, PHONE)).toBe(false);
 
     // The task builds one, for a simulator and for a phone itself. Only the first is for a simulator.
     const products = 'build/Build/Products';
     const built = writeBuiltApp(folder, `${products}/Debug-iphonesimulator/Shop.app`, 'com.example.shop');
     writeBuiltApp(folder, `${products}/Debug-iphoneos/Shop.app`, 'com.example.shop');
-    await preview.view.getByRole('button', { name: 'Look again' }).click();
+    await device.getByRole('button', { name: 'Look again for builds for iPhone 17 Pro' }).click();
     const found = builds.getByRole('radio', { name: /^Shop\.app/ });
     await expect(found).toHaveCount(1);
     await expect(found).toBeChecked();
@@ -1371,19 +1431,18 @@ test.describe('The iOS simulator and the Android emulator', () => {
     expect(asked('simctl install')).toBe(0);
 
     // The simulator that is off is started, the build is installed on it and the app is started.
-    await rows.getByRole('button', { name: 'Start, install and show iPhone 17 Pro' }).click();
-    const device = preview.device('iPhone 17 Pro', 'simulator');
-    await expect(device).toBeVisible();
+    await install.click();
+    await expect(device.getByRole('img', { name: 'The screen of iPhone 17 Pro' })).toBeVisible();
     expect(simulatorRuns(core.toolsDir, PHONE)).toBe(true);
     expect(standInNote(core.toolsDir, 'xcrun', `${PHONE}.installed`)).toBe(built);
     expect(standInNote(core.toolsDir, 'xcrun', `${PHONE}.launched`)).toBe('com.example.shop');
     expect(asked('simctl openurl')).toBe(0);
-    await expect(device.getByRole('img', { name: 'The screen of iPhone 17 Pro' })).toBeVisible();
-    await expect(device).toContainText('Shop.app on iPhone 17 Pro');
-    await expect(device).toContainText('com.example.shop');
-    await expect(device).toContainText(
-      'Agent Editor started this simulator and shuts it down when you leave this tab. Shop.app stays installed on it.',
-    );
+    const menu = await preview.menuOf('iPhone 17 Pro');
+    await expect(menu).toContainText('Shop.app on iPhone 17 Pro');
+    await expect(menu).toContainText('com.example.shop');
+    await expect(menu).toContainText('Started here: it shuts down when you leave Preview.');
+    await expect(menu).toContainText('Shop.app stays installed on it.');
+    await preview.page.keyboard.press('Escape');
 
     // Reload is "install it again": what the task built since goes onto the simulator as it is.
     const again = preview.view.getByRole('button', { name: 'Install the app again' });
@@ -1393,26 +1452,33 @@ test.describe('The iOS simulator and the Android emulator', () => {
     await expect.poll(() => standInNote(core.toolsDir, 'xcrun', `${PHONE}.launches`)).toBe('2');
     expect(asked('simctl bootstatus')).toBe(1);
 
-    // Back at the list the choice still stands, and the simulator the core started is off again.
-    await device.getByRole('button', { name: 'Another simulator' }).click();
-    await expect(shows.getByRole('button', { name: 'A built app' })).toHaveAttribute('aria-pressed', 'true');
+    // Taken off the screen and put back, the choice still stands; the simulator the core started went off.
+    await (await preview.menuOf('iPhone 17 Pro')).getByRole('button', { name: 'Remove from the screen' }).click();
     await expect.poll(() => simulatorRuns(core.toolsDir, PHONE)).toBe(false);
     expect(asked('simctl uninstall')).toBe(0);
+    await preview.addDevices('iPhone 17 Pro');
+    await expect(device.getByRole('group', { name: 'What to install' })).toBeVisible();
 
-    // A path that was typed and is no build is refused in words, and nothing is installed for it.
+    // A path that was typed and is no build is refused in words, and nothing is started or installed for it.
     await builds.getByRole('textbox', { name: 'The path of an app built for the simulator' }).fill('README.md');
     await expect(builds.getByRole('radio', { name: 'Another, by its path' })).toBeChecked();
-    await rows.getByRole('button', { name: 'Install and show iPad Air' }).click();
-    await expect(preview.view.getByRole('alert')).toContainText(
+    await install.click();
+    await expect(device.getByRole('alert')).toContainText(
       'README.md is not an app built for the simulator: that is a folder whose name ends in .app, with an Info.plist right in it.',
     );
     expect(asked('simctl install')).toBe(2);
-    expect(simulatorRuns(core.toolsDir, PAD)).toBe(true);
+    expect(simulatorRuns(core.toolsDir, PHONE)).toBe(false);
 
     // The other choice is the app that runs here, and still none does.
-    await shows.getByRole('button', { name: 'The running app' }).click();
-    await expect(preview.view.getByRole('heading', { name: 'Nothing is running' })).toBeVisible();
-    await expect(preview.view.getByRole('button', { name: 'Open the address again' })).toBeDisabled();
+    await (
+      await preview.menuOf('iPhone 17 Pro')
+    )
+      .getByRole('group', { name: 'What iPhone 17 Pro shows' })
+      .getByRole('button', { name: 'Running app' })
+      .click();
+    await preview.page.keyboard.press('Escape');
+    await expect(device).toContainText('Nothing is running yet');
+    await expect(preview.reloadButton).toBeDisabled();
   });
 
   test('PV-44 an .apk the task built is installed on the emulator and started, and what adb refuses is said in its words', async ({
@@ -1429,20 +1495,23 @@ test.describe('The iOS simulator and the Android emulator', () => {
     writeBuiltApk(folder, 'android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk');
     await app.showView('Preview');
     const preview = new Preview(app);
-    await preview.only('Android emulator');
+    await preview.addDevices('Pixel 9 API 35');
     const asked = (part: string) => core.calls('adb').filter((call) => call.includes(part)).length;
+    const device = preview.device('Pixel 9 API 35', 'emulator');
 
-    await preview.view
-      .getByRole('group', { name: 'What the emulator shows' })
-      .getByRole('button', { name: 'A built app' })
+    await (
+      await preview.menuOf('Pixel 9 API 35')
+    )
+      .getByRole('group', { name: 'What Pixel 9 API 35 shows' })
+      .getByRole('button', { name: 'Built app' })
       .click();
-    const builds = preview.view.getByRole('group', { name: 'What to install' });
+    await preview.page.keyboard.press('Escape');
+    const builds = device.getByRole('group', { name: 'What to install' });
     await expect(builds.getByRole('radio')).toHaveCount(2);
     await expect(builds.getByRole('radio', { name: /^app-debug\.apk/ })).toBeChecked();
     await expect(builds).toContainText('android/app/build/outputs/apk/debug · built just now');
 
-    await preview.view.getByRole('button', { name: 'Install and show Pixel 9 API 35' }).click();
-    const device = preview.device('Pixel 9 API 35', 'emulator');
+    await device.getByRole('button', { name: 'Install on Pixel 9 API 35' }).click();
     await expect(device.getByRole('img', { name: 'The screen of Pixel 9 API 35' })).toBeVisible();
     expect(core.calls('adb')).toContain(`-s emulator-5554 install -r -t ${apk}`);
     expect(core.calls('adb')).toContain(
@@ -1450,10 +1519,12 @@ test.describe('The iOS simulator and the Android emulator', () => {
     );
     // An app that runs on the emulator itself needs no way to a port of this computer.
     expect(asked(' reverse tcp:')).toBe(0);
-    await expect(device).toContainText('app-debug.apk on Pixel 9 API 35');
-    await expect(device).toContainText(
-      'It was running already, so it stays on when you leave this tab. app-debug.apk stays installed on it.',
+    const menu = await preview.menuOf('Pixel 9 API 35');
+    await expect(menu).toContainText('app-debug.apk on Pixel 9 API 35');
+    await expect(menu).toContainText(
+      'It was running already, so it stays on when you leave Preview. Press on its picture to tap, drag to swipe. app-debug.apk stays installed on it.',
     );
+    await preview.page.keyboard.press('Escape');
 
     // The emulator refuses the next build: adb's own words, and the screen that was on show stays.
     writeFileSync(path.join(core.toolsDir, 'state', 'adb', 'will-not-install'), '');
@@ -1465,68 +1536,64 @@ test.describe('The iOS simulator and the Android emulator', () => {
     expect(asked(' uninstall')).toBe(0);
   });
 
-  test('PV-42 the page and the two devices are one tab, "App": each is turned on by itself and they stand side by side', async ({
+  test('PV-42 the pages and the devices are one tab, "App": every frame stands on one screen at one scale', async ({
     app,
     core,
     project,
   }) => {
     setSimulators(core.toolsDir, [{ udid: PAD, name: 'iPad Air', running: true }]);
+    setEmulators(core.toolsDir, [{ serial: 'emulator-5554', name: 'Pixel_9_API_35' }]);
     const preview = await openPreview(app, (await project()).dir, shop.address);
     const tabs = preview.view.getByRole('group', { name: 'What to preview on' });
-    const screens = preview.view.getByRole('group', { name: 'Where the app is shown' });
-    const on = screens.locator('[aria-pressed="true"]');
     // The kinds the project has something for, and behind "More" the ones it has nothing for.
     await expect(tabs.getByRole('button')).toHaveText(['App', 'API', 'Database', 'Jobs', 'Infra', 'More']);
     await expect(tabs.getByRole('button', { name: 'App' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(screens.getByRole('button')).toHaveText(['Web', 'iOS simulator', 'Android emulator']);
-    await expect(on).toHaveText(['Web']);
+    await expect(preview.bar).toContainText('Devices 2');
     await expect(preview.view.locator('iframe')).toHaveCount(2);
 
-    // The simulator is turned on beside the page: both are on show, each in a column of its own.
-    await preview.kind('iOS simulator').click();
-    await expect(on).toHaveText(['Web', 'iOS simulator']);
+    // The simulator and the emulator come beside the pages: all of them on the screen, none of it scrolling.
+    await preview.addDevices('iPad Air', 'Pixel 9 API 35');
+    await expect(preview.bar).toContainText('Devices 4');
+    await expect(preview.bar.getByRole('group', { name: 'On the screen' }).getByRole('button')).toHaveText([
+      '320',
+      '768',
+      'iPad Air',
+      'Pixel 9 API 35',
+    ]);
+    await expect(preview.device('iPad Air', 'simulator').getByRole('img')).toBeVisible();
+    await expect(preview.device('Pixel 9 API 35', 'emulator').getByRole('img')).toBeVisible();
     await expect(preview.view.locator('iframe')).toHaveCount(2);
-    const simulator = preview.view.getByRole('group', { name: 'iOS simulator', exact: true });
-    await expect(simulator.getByRole('listitem')).toHaveCount(1);
-    // Then the emulator: three side by side, in the order of the buttons, none under another.
-    await preview.kind('Android emulator').click();
-    await expect(on).toHaveText(['Web', 'iOS simulator', 'Android emulator']);
-    const panes = preview.view.locator('.preview-pane');
-    await expect(panes).toHaveCount(3);
-    const boxes = await panes.evaluateAll((all) => all.map((one) => one.getBoundingClientRect()));
-    expect(boxes[0].right).toBeLessThanOrEqual(boxes[1].left);
-    expect(boxes[1].right).toBeLessThanOrEqual(boxes[2].left);
-    expect(new Set(boxes.map((box) => Math.round(box.top))).size).toBe(1);
-    // The page still fits its column: its frames are scaled to the room the devices leave. The scale
-    // follows the column a moment after it narrows, so it is waited for.
+    await expect(preview.status).toContainText('2 running');
+    const stage = preview.view.locator('.preview-stage');
     await expect
-      .poll(() =>
-        preview.view.evaluate((view) => {
-          const column = view.querySelector('.preview-pane.web')!.getBoundingClientRect().right;
-          const frames = [...view.querySelectorAll('.preview-frame')].map((one) => one.getBoundingClientRect().right);
-          return frames.length > 0 && Math.max(...frames) <= column + 1;
-        }),
-      )
+      .poll(() => stage.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1))
       .toBe(true);
+    // One scale for all, named once.
+    await expect(preview.status.getByText(/^Shown at \d+%$/)).toBeVisible();
 
-    // Something else of the task is looked at: the three are not offered there. "App" comes back to the same three.
+    // Something else of the task is looked at: no bar, no frames. "App" comes back to the same.
     await tabs.getByRole('button', { name: 'API' }).click();
-    await expect(screens).toHaveCount(0);
+    await expect(preview.bar).toHaveCount(0);
     await tabs.getByRole('button', { name: 'App' }).click();
-    await expect(on).toHaveText(['Web', 'iOS simulator', 'Android emulator']);
+    await expect(preview.bar.getByRole('group', { name: 'On the screen' }).getByRole('button')).toHaveText([
+      '320',
+      '768',
+      'iPad Air',
+      'Pixel 9 API 35',
+    ]);
+    await expect(preview.device('iPad Air', 'simulator').getByRole('img')).toBeVisible();
 
-    // Each is taken away by itself; the last one stays, so there is always something to look at.
-    await preview.kind('Web').click();
-    await expect(on).toHaveText(['iOS simulator', 'Android emulator']);
+    // The pages can all go; the devices stay, and the tools of the page wait for a page.
+    await preview.openWidths();
+    await preview.chip(320).uncheck();
+    await preview.chip(768).uncheck();
+    await preview.picker.getByRole('button', { name: 'Done' }).click();
     await expect(preview.view.locator('iframe')).toHaveCount(0);
-    await preview.kind('Android emulator').click();
-    await expect(on).toHaveText(['iOS simulator']);
-    await preview.kind('iOS simulator').click();
-    await expect(on).toHaveText(['iOS simulator']);
-    await expect(simulator.getByRole('listitem')).toHaveCount(1);
+    await expect(preview.device('iPad Air', 'simulator').getByRole('img')).toBeVisible();
+    await expect(preview.tool('Pick an element')).toBeDisabled();
   });
 
-  test('PV-32 on a Mac without idb the simulator tab says what tapping needs, and its picture takes no press', async ({
+  test('PV-32 on a Mac without idb a simulator says what tapping needs, and its picture takes no press', async ({
     app,
     core,
     project,
@@ -1534,24 +1601,500 @@ test.describe('The iOS simulator and the Android emulator', () => {
     rmSync(path.join(core.toolsDir, 'idb'));
     setSimulators(core.toolsDir, [{ udid: PAD, name: 'iPad Air', running: true }]);
     const preview = await openPreview(app, (await project()).dir, shop.address);
-    await preview.only('iOS simulator');
-    await preview.devices('iOS simulators').getByRole('button', { name: 'Show iPad Air' }).click();
+    await preview.addDevices('iPad Air');
     const device = preview.device('iPad Air', 'simulator');
     const screen = device.getByRole('img', { name: 'The screen of iPad Air' });
     await expect(screen).toBeVisible();
-    await expect(device).toContainText('Tapping a simulator from here needs idb on this Mac');
-    await expect(device).toContainText("Until then, tap and type in the Simulator's own window.");
-    const keys = device.getByRole('group', { name: 'The buttons of iPad Air' });
-    await expect(keys.getByRole('button', { name: 'Home' })).toHaveCount(0);
-    await expect(keys.getByRole('textbox')).toHaveCount(0);
+    const menu = await preview.menuOf('iPad Air');
+    await expect(menu).toContainText('Tapping a simulator from here needs idb on this Mac');
+    await expect(menu).toContainText("Until then, tap and type in the Simulator's own window.");
+    await expect(menu.getByRole('group', { name: 'The buttons of iPad Air' })).toHaveCount(0);
+    // Turning it is idb's too.
+    await expect(menu.getByRole('button', { name: 'Rotate' })).toHaveCount(0);
+    await preview.page.keyboard.press('Escape');
     await screen.click();
     await expect(device.getByRole('alert')).toHaveCount(0);
     // How it looks is Xcode's own to change, with or without idb.
-    await keys.getByRole('button', { name: 'Light' }).click();
+    await (
+      await preview.menuOf('iPad Air')
+    )
+      .getByRole('group', { name: 'How iPad Air looks' })
+      .getByRole('button', { name: 'Light' })
+      .click();
     await expect.poll(() => core.calls('xcrun')).toContain(`simctl ui ${PAD} appearance light`);
-    await device.getByRole('button', { name: 'Bring the Simulator forward' }).click();
+    await (await preview.menuOf('iPad Air')).getByRole('button', { name: 'Bring the Simulator forward' }).click();
     await expect.poll(() => core.calls('xcrun')).toContain(`open -a Simulator --args -CurrentDeviceUDID ${PAD}`);
   });
+});
+
+test.describe('All devices on one screen', () => {
+  test.use({ freshCore: true });
+  let shop: TestApp;
+  test.beforeEach(async () => {
+    shop = await startPage();
+  });
+  test.afterEach(async () => {
+    await new Promise((resolve) => shop.server.close(resolve));
+  });
+
+  const PHONE = 'AAAA-1111';
+  const PAD = 'BBBB-2222';
+  /** The names of the frames on the screen, as the Devices bar says them, in the order they stand. */
+  const chips = (preview: Preview) => preview.bar.getByRole('group', { name: 'On the screen' }).getByRole('button');
+
+  test('DV-01 several simulators and an emulator stand on the screen at once, each pictured and let go by itself', async ({
+    app,
+    core,
+    project,
+  }) => {
+    setSimulators(core.toolsDir, [
+      { udid: PHONE, name: 'iPhone 17 Pro' },
+      { udid: PAD, name: 'iPad Air', running: true },
+    ]);
+    setEmulators(core.toolsDir, [{ serial: 'emulator-5554', name: 'Pixel_9_API_35' }]);
+    const preview = await openPreview(app, (await project()).dir, shop.address);
+    const pictures = (udid: string) =>
+      core.calls('xcrun').filter((call) => call.startsWith(`simctl io ${udid} screenshot`)).length;
+
+    await preview.addDevices('iPhone 17 Pro', 'iPad Air', 'Pixel 9 API 35');
+    for (const [name, kind] of [
+      ['iPhone 17 Pro', 'simulator'],
+      ['iPad Air', 'simulator'],
+      ['Pixel 9 API 35', 'emulator'],
+    ] as const) {
+      await expect(preview.device(name, kind).getByRole('img', { name: `The screen of ${name}` })).toBeVisible();
+    }
+    // Each device has a picture of its own, asked for again and again.
+    await expect.poll(() => pictures(PHONE)).toBeGreaterThan(1);
+    await expect.poll(() => pictures(PAD)).toBeGreaterThan(1);
+    await expect
+      .poll(() => core.calls('adb').filter((call) => call.endsWith('exec-out screencap -p')).length)
+      .toBeGreaterThan(1);
+    // The bar names each in the order it stands, and the line under the frames how they stand.
+    await expect(chips(preview)).toHaveText(['320', '768', 'iPhone 17 Pro', 'iPad Air', 'Pixel 9 API 35']);
+    await expect(preview.status).toContainText('3 running');
+    await expect(preview.bar).toContainText('Devices 5');
+
+    // A hidden frame keeps its place and its device, and takes no pictures while it is hidden.
+    await (await preview.menuOf('iPhone 17 Pro')).getByRole('button', { name: 'Hide from the screen' }).click();
+    await expect(preview.device('iPhone 17 Pro', 'simulator')).toBeHidden();
+    await expect(preview.bar).toContainText('Devices 4');
+    const hiddenAt = pictures(PHONE);
+    await app.page.waitForTimeout(2500);
+    expect(pictures(PHONE)).toBeLessThanOrEqual(hiddenAt + 1);
+    expect(simulatorRuns(core.toolsDir, PHONE)).toBe(true);
+    // Its chip brings it back.
+    await preview.bar.getByRole('button', { name: 'Show iPhone 17 Pro' }).click();
+    await expect(preview.device('iPhone 17 Pro', 'simulator').getByRole('img')).toBeVisible();
+    await expect.poll(() => pictures(PHONE)).toBeGreaterThan(hiddenAt + 1);
+
+    // One taken off the screen is let go; the others go on.
+    await (await preview.menuOf('iPad Air')).getByRole('button', { name: 'Remove from the screen' }).click();
+    await expect(preview.device('iPad Air', 'simulator')).toHaveCount(0);
+    const phoneNow = pictures(PHONE);
+    await expect.poll(() => pictures(PHONE)).toBeGreaterThan(phoneNow);
+    expect(simulatorRuns(core.toolsDir, PAD)).toBe(true);
+
+    // Leaving the Preview lets every device go: the one the core started goes off, the others stay as they were.
+    await app.showView('Code');
+    await expect.poll(() => simulatorRuns(core.toolsDir, PHONE)).toBe(false);
+    expect(simulatorRuns(core.toolsDir, PAD)).toBe(true);
+    expect(core.calls('adb')).not.toContain('-s emulator-5554 emu kill');
+  });
+
+  test('DV-02 Add devices offers the widths, every simulator by its system, the emulators and what is on a cable', async ({
+    app,
+    core,
+    project,
+  }) => {
+    setSimulators(core.toolsDir, [
+      { udid: 'OLD-16', name: 'iPhone 16', running: true, runtime: 'iOS-18-6' },
+      { udid: 'NEW-18', name: 'iPhone 18 Pro' },
+      { udid: 'WATCH-1', name: 'Apple Watch Series 11 (46mm)', running: true, runtime: 'watchOS-12-0' },
+    ]);
+    setEmulators(core.toolsDir, [{ serial: 'emulator-5554', name: 'Pixel_9' }]);
+    setAvds(core.toolsDir, ['Pixel_9', 'Pixel_Tablet']);
+    const preview = await openPreview(app, (await project()).dir, shop.address);
+    await preview.openPicker();
+
+    // The widths: phones, tablet, laptop, desktops and wide.
+    await expect(preview.widths.getByRole('checkbox')).toHaveCount(7);
+    // The simulators under the system they run, the newest first, a watch after the phones.
+    const ios = preview.picker.getByRole('region', { name: 'iOS simulators on this Mac' });
+    await expect(ios.getByRole('list')).toHaveCount(3);
+    await expect(ios.locator('h4')).toHaveText(['iOS 27.0', 'iOS 18.6', 'watchOS 12.0']);
+    await expect(preview.devices('Android emulators').getByRole('listitem')).toHaveText([
+      /^Pixel 9 Android 15\s*running$/,
+      /^Pixel Tablet Android\s*off$/,
+    ]);
+    await expect(preview.devices('Plugged in by USB').getByRole('listitem')).toHaveCount(1);
+    await expect(preview.picker).toContainText('2 on screen');
+
+    // Finding narrows every list at once.
+    await preview.picker.getByRole('searchbox', { name: 'Find a device or a width' }).fill('watch');
+    await expect(preview.picker.getByRole('checkbox')).toHaveCount(1);
+    await preview.picker.getByRole('searchbox', { name: 'Find a device or a width' }).fill('');
+
+    // A watch has no browser: it is started and its own screen is shown, nothing is opened on it.
+    await preview.pick('Apple Watch Series 11 (46mm)').check();
+    await preview.chip(375).check();
+    await expect(preview.picker).toContainText('4 on screen');
+    await preview.picker.getByRole('button', { name: 'Done' }).click();
+    const watch = preview.device('Apple Watch Series 11 (46mm)', 'simulator');
+    await expect(watch.getByRole('img', { name: 'The screen of Apple Watch Series 11 (46mm)' })).toBeVisible();
+    expect(core.calls('xcrun').filter((call) => call.startsWith('simctl openurl'))).toEqual([]);
+    await expect(
+      (await preview.menuOf('Apple Watch Series 11 (46mm)')).getByRole('group', {
+        name: 'What Apple Watch Series 11 (46mm) shows',
+      }),
+    ).toContainText('Its own screen');
+    await preview.page.keyboard.press('Escape');
+    await expect(preview.pageIn('Phone 375').locator('#vw')).toHaveText('375');
+
+    // Unticked, it leaves the screen.
+    await preview.openPicker();
+    await preview.pick('Apple Watch Series 11 (46mm)').uncheck();
+    await expect(watch).toHaveCount(0);
+  });
+
+  test('DV-03 what is on the screen is saved as a set of the project and shown again, in place of what is there or added to it', async ({
+    app,
+    core,
+    project,
+  }) => {
+    setSimulators(core.toolsDir, [{ udid: PAD, name: 'iPad Air', running: true }]);
+    const proj = await project();
+    const preview = await openPreview(app, proj.dir, shop.address);
+    await preview.addDevices('iPad Air');
+    await preview.bar.getByRole('button', { name: 'Sets' }).click();
+    const sets = preview.view.getByRole('dialog', { name: 'Sets of devices' });
+    await expect(sets).toContainText('3 now: 2 widths, 1 Apple');
+    await sets.getByRole('textbox', { name: 'Save what is on screen as a set' }).fill('Small screens');
+    await sets.getByRole('button', { name: 'Save set' }).click();
+    const saved = sets.getByRole('list', { name: 'Saved sets' }).getByRole('listitem');
+    await expect(saved).toHaveText([/^Small screens\s*All 3 that are on screen\s*On screen/]);
+
+    // Another screen: the wide page alone, saved as a set of its own.
+    await preview.openWidths();
+    await preview.chip(1600).check();
+    await preview.chip(320).uncheck();
+    await preview.chip(768).uncheck();
+    await preview.pick('iPad Air').uncheck();
+    await preview.picker.getByRole('button', { name: 'Done' }).click();
+    await expect(chips(preview)).toHaveText(['1600']);
+    await preview.bar.getByRole('button', { name: 'Sets' }).click();
+    await sets.getByRole('textbox', { name: 'Save what is on screen as a set' }).fill('Wide');
+    await sets.getByRole('button', { name: 'Save set' }).click();
+    await expect(saved).toHaveCount(2);
+    await expect(saved.nth(0)).toContainText('320, 768, iPad Air');
+
+    // Shown in place of what is there: the set's frames, and only them.
+    await sets.getByRole('button', { name: 'Show the set Small screens' }).click();
+    await expect(chips(preview)).toHaveText(['320', '768', 'iPad Air']);
+    await expect(preview.device('iPad Air', 'simulator').getByRole('img')).toBeVisible();
+    // Added to what is there.
+    await sets
+      .getByRole('group', { name: 'When you show a set' })
+      .getByRole('button', { name: 'Add it to these' })
+      .click();
+    await sets.getByRole('button', { name: 'Show the set Wide' }).click();
+    await expect(chips(preview)).toHaveText(['320', '768', '1600', 'iPad Air']);
+
+    // The sets are the project's: another task of it has them too.
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), project: proj.name });
+    await app.showView('Preview');
+    const other = new Preview(app);
+    await other.bar.getByRole('button', { name: 'Sets' }).click();
+    const theirs = other.view.getByRole('dialog', { name: 'Sets of devices' });
+    await expect(theirs.getByRole('list', { name: 'Saved sets' }).getByRole('listitem')).toHaveCount(2);
+    await theirs.getByRole('button', { name: 'Remove the set Wide' }).click();
+    await expect(theirs.getByRole('list', { name: 'Saved sets' }).getByRole('listitem')).toHaveText([/^Small screens/]);
+  });
+
+  test('DV-04 frames are moved by their handle, with the mouse or the arrow keys, pinned first or hidden, and the order is the project’s', async ({
+    app,
+    core,
+    project,
+  }) => {
+    setSimulators(core.toolsDir, [{ udid: PAD, name: 'iPad Air', running: true }]);
+    const proj = await project();
+    const preview = await openPreview(app, proj.dir, shop.address);
+    await preview.addDevices('iPad Air');
+    await expect(chips(preview)).toHaveText(['320', '768', 'iPad Air']);
+
+    // With the keyboard: the handle, then an arrow. The handle keeps the keyboard, and the move is said.
+    const handle = preview.device('iPad Air', 'simulator').getByRole('button', { name: 'Move iPad Air' });
+    await handle.focus();
+    await app.page.keyboard.press('ArrowLeft');
+    await expect(chips(preview)).toHaveText(['320', 'iPad Air', '768']);
+    await expect(handle).toBeFocused();
+    await expect(preview.status.getByRole('status')).toHaveText('iPad Air is now 2 of 3');
+
+    // With the mouse: Phone 320 is dragged by its handle past Tablet 768.
+    const grip = preview.frame('Phone 320').getByRole('button', { name: 'Move Phone 320' });
+    const from = (await grip.boundingBox())!;
+    const past = (await preview.frame('Tablet 768').boundingBox())!;
+    await app.page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await app.page.mouse.down();
+    await app.page.mouse.move(past.x + past.width * 0.8, past.y + past.height / 2, { steps: 8 });
+    await expect(preview.view.getByText('Put after Tablet 768')).toBeVisible();
+    await app.page.mouse.up();
+    await expect(chips(preview)).toHaveText(['iPad Air', '768', '320']);
+
+    // The order beside the frames: pinned first, then the rest; a hidden frame keeps its place.
+    await preview.bar.getByRole('button', { name: 'Order', exact: true }).click();
+    const order = preview.view.getByRole('complementary', { name: 'Order on screen' });
+    await expect(order.getByRole('list', { name: 'In this order' }).getByRole('listitem')).toHaveCount(3);
+    await order.getByRole('button', { name: 'Pin Tablet 768' }).click();
+    await expect(chips(preview)).toHaveText(['768', 'iPad Air', '320']);
+    await expect(order.getByRole('list', { name: 'Pinned first' })).toContainText('768');
+    await order.getByRole('button', { name: 'Hide iPad Air' }).click();
+    await expect(preview.device('iPad Air', 'simulator')).toBeHidden();
+    await expect(order.getByRole('list', { name: 'Hidden' })).toContainText('iPad Air');
+    await expect(preview.bar).toContainText('Devices 2');
+    await order.getByRole('button', { name: 'Show iPad Air' }).click();
+    await expect(preview.device('iPad Air', 'simulator')).toBeVisible();
+    // By kind: the widths, then Apple, then Android; the pinned one stays first.
+    await order.getByRole('button', { name: 'By kind' }).click();
+    await expect(chips(preview)).toHaveText(['768', '320', 'iPad Air']);
+    await order.getByRole('button', { name: 'Done' }).click();
+    await expect(order).toHaveCount(0);
+
+    // The order is the project's: another task of it shows its frames the same way.
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), project: proj.name });
+    await app.showView('Preview');
+    const other = new Preview(app);
+    await other.show(shop.address);
+    await expect(other.pageIn('Phone 320').getByRole('heading', { name: 'Sign in' })).toBeVisible();
+    await expect(chips(other)).toHaveText(['768', '320']);
+  });
+
+  test('DV-05 Mirror repeats what is done in the frame that leads in the frames that follow, by the element and never by the place', async ({
+    app,
+    project,
+  }) => {
+    const settings = await startMirrorPage();
+    try {
+      const preview = await openPreview(app, (await project()).dir, shop.address);
+      await preview.show(`${settings.address}/settings/security`);
+      await preview.openWidths();
+      await preview.chip(1200).check();
+      await preview.picker.getByRole('button', { name: 'Done' }).click();
+      for (const frame of ['Phone 320', 'Tablet 768', 'Desktop 1200']) {
+        await expect(preview.pageIn(frame).getByRole('heading', { name: 'Security settings' })).toBeVisible();
+      }
+      const did = (frame: string) => preview.pageIn(frame).locator('#did');
+
+      await preview.bar.getByRole('button', { name: 'Mirror', exact: true }).click();
+      const mirror = preview.view.getByRole('region', { name: 'Mirror' });
+      await expect(mirror).toContainText('Phone 320 leads');
+      await expect(mirror).toContainText(
+        'Mirror repeats in browser frames; simulators and emulators follow later, and a native app is left out.',
+      );
+      await expect(preview.frame('Tablet 768').getByRole('checkbox', { name: 'Tablet 768 follows' })).toBeChecked();
+      await expect(preview.status).toContainText('Phone 320 leads · 2 follow');
+
+      // The narrow page puts its rows in another order: the Edit of Password policy is found by its row.
+      const phone = preview.pageIn('Phone 320');
+      await phone.locator('section', { hasText: 'Password policy' }).getByRole('button', { name: 'Edit' }).click();
+      await expect(did('Tablet 768')).toHaveText('edit Password policy');
+      await expect(did('Desktop 1200')).toHaveText('edit Password policy');
+      await expect(mirror.getByRole('status')).toContainText('Clicked Edit on Password policy · repeated on 2 of 2');
+      // What is typed and ticked is done in the same field; what was typed is not said.
+      await phone.getByRole('spinbutton', { name: 'Minimum length' }).fill('16');
+      await expect(preview.pageIn('Tablet 768').getByRole('spinbutton', { name: 'Minimum length' })).toHaveValue('16');
+      await expect(mirror.getByRole('status')).toContainText('Typed in Minimum length');
+      // The line starts with the time it happened, which may hold the same digits: it is left out.
+      const said = async () =>
+        (await mirror.getByRole('status').innerText()).replace(/^\s*\d{1,2}:\d{2}(:\d{2})?\s*/, '');
+      await expect.poll(said).not.toContain('16');
+      await phone.getByRole('checkbox', { name: 'A digit' }).check();
+      await expect(preview.pageIn('Desktop 1200').getByRole('checkbox', { name: 'A digit' })).toBeChecked();
+
+      // A frame that does not follow is kept as it was, to compare with.
+      await preview.frame('Desktop 1200').getByRole('checkbox', { name: 'Desktop 1200 follows' }).uncheck();
+      await phone.getByRole('button', { name: 'Save' }).click();
+      await expect(did('Tablet 768')).toContainText('saved Password policy');
+      await expect(mirror.getByRole('status')).toContainText('Clicked Save on Password policy · repeated on 1 of 1');
+      await expect(did('Desktop 1200')).not.toContainText('saved');
+
+      // Another frame leads. What only it has is not there in the others, and they say so.
+      await preview.frame('Desktop 1200').getByRole('button', { name: 'Lead from Desktop 1200' }).click();
+      await expect(mirror).toContainText('Desktop 1200 leads');
+      await preview.pageIn('Desktop 1200').getByRole('button', { name: 'Export sign-ins' }).click();
+      await expect(mirror.getByRole('status')).toContainText('repeated on 0 of 2');
+      await expect(mirror.getByRole('status')).toContainText('Phone 320: no such button');
+      await expect(mirror.getByRole('status')).toContainText('Tablet 768: no such button');
+      // Another page of the app, reached without loading anew, is reached in the others too.
+      await preview.pageIn('Desktop 1200').getByRole('link', { name: 'Members' }).click();
+      await expect(did('Phone 320')).toContainText('members');
+      await expect.poll(() => phone.locator('body').evaluate(() => location.pathname)).toBe('/settings/members');
+      await mirror.getByRole('button', { name: /^History/ }).click();
+      await expect(mirror.getByRole('list', { name: 'What was repeated' }).getByRole('listitem')).not.toHaveCount(0);
+
+      // Paused, nothing is repeated; stopped, the frames are on their own again.
+      await mirror.getByRole('button', { name: 'Pause' }).click();
+      await preview
+        .pageIn('Desktop 1200')
+        .locator('section', { hasText: 'Session length' })
+        .getByRole('button', { name: 'Edit' })
+        .click();
+      await app.page.waitForTimeout(800);
+      await expect(did('Tablet 768')).not.toContainText('Session length');
+      await mirror.getByRole('button', { name: 'Stop' }).click();
+      await expect(mirror).toHaveCount(0);
+      await expect(preview.frame('Tablet 768').getByRole('checkbox', { name: 'Tablet 768 follows' })).toHaveCount(0);
+    } finally {
+      await new Promise((resolve) => settings.server.close(resolve));
+    }
+  });
+
+  test('DV-06 the frames are fitted all on the screen, in one row to scroll sideways, or one at a time', async ({
+    app,
+    core,
+    project,
+  }) => {
+    setSimulators(core.toolsDir, [{ udid: PAD, name: 'iPad Air', running: true }]);
+    const preview = await openPreview(app, (await project()).dir, shop.address);
+    await preview.addDevices('iPad Air');
+    await expect(preview.device('iPad Air', 'simulator').getByRole('img')).toBeVisible();
+    await expect(preview.fit('All on screen')).toHaveAttribute('aria-pressed', 'true');
+    const tops = () =>
+      preview.view
+        .locator('.preview-frame:not([hidden])')
+        .evaluateAll((all) => all.map((one) => Math.round(one.getBoundingClientRect().bottom)));
+
+    // One row: every frame side by side, their screens on one line.
+    await preview.fit('One row, scroll sideways').click();
+    await expect.poll(async () => new Set(await tops()).size).toBe(1);
+
+    // One at a time: one frame, with the way to the one before and after.
+    await preview.fit('One at a time').click();
+    await expect(preview.status).toContainText('1 of 3');
+    await expect(preview.frame('Phone 320')).toBeVisible();
+    await expect(preview.frame('Tablet 768')).toBeHidden();
+    await preview.status.getByRole('button', { name: 'The frame after' }).click();
+    await expect(preview.frame('Tablet 768')).toBeVisible();
+    await expect(preview.frame('Phone 320')).toBeHidden();
+    // A page stays loaded while it is not shown.
+    const served = await preview.servedIn('Phone 320');
+    // A chip of the bar shows its frame.
+    await preview.bar.getByRole('button', { name: 'Show iPad Air' }).click();
+    await expect(preview.device('iPad Air', 'simulator')).toBeVisible();
+    await expect(preview.status).toContainText('3 of 3');
+
+    // All on screen again: every frame, nothing to scroll; "See it big" in a frame's own buttons shows it alone.
+    await preview.fit('All on screen').click();
+    await expect(preview.view.locator('.preview-frame:not([hidden])')).toHaveCount(3);
+    await (await preview.menuOf('Tablet 768')).getByRole('button', { name: 'See it big' }).click();
+    await expect(preview.fit('One at a time')).toHaveAttribute('aria-pressed', 'true');
+    await expect(preview.status).toContainText('2 of 3');
+    await expect(preview.frame('Tablet 768')).toBeVisible();
+    await preview.fit('All on screen').click();
+    await expect(preview.view.locator('.preview-frame:not([hidden])')).toHaveCount(3);
+    expect(await preview.servedIn('Phone 320')).toBe(served);
+    await expect(preview.status.getByText(/^Shown at \d+%$/)).toBeVisible();
+  });
+
+  test('DV-07 a device is turned from its buttons, and a simulator that folds is folded there', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const DUO = 'DDDD-DUO';
+    setSimulators(core.toolsDir, [
+      { udid: PAD, name: 'iPad Air', running: true },
+      { udid: DUO, name: 'iPhone Duo', running: true, folds: 180 },
+    ]);
+    setEmulators(core.toolsDir, [{ serial: 'emulator-5554', name: 'Pixel_9_API_35' }]);
+    const preview = await openPreview(app, (await project()).dir, shop.address);
+    await preview.addDevices('iPad Air', 'iPhone Duo', 'Pixel 9 API 35');
+    await expect(preview.device('Pixel 9 API 35', 'emulator').getByRole('img')).toBeVisible();
+
+    // An emulator turns by its own console; a simulator by idb, a quarter at a time.
+    await (await preview.menuOf('Pixel 9 API 35')).getByRole('button', { name: 'Rotate' }).click();
+    await expect.poll(() => core.calls('adb')).toContain('-s emulator-5554 emu rotate');
+    await preview.page.keyboard.press('Escape');
+    await expect(preview.device('iPad Air', 'simulator').getByRole('img')).toBeVisible();
+    const pad = await preview.menuOf('iPad Air');
+    await pad.getByRole('button', { name: 'Rotate' }).click();
+    await expect.poll(() => core.calls('idb')).toContain(`rotation --udid ${PAD} LANDSCAPE_LEFT`);
+    // The iPad does not fold: no fold is offered for it.
+    await expect(pad.getByRole('group', { name: 'How far iPad Air is open' })).toHaveCount(0);
+    await preview.page.keyboard.press('Escape');
+
+    // The Duo folds: how far it is open is read, and set to Device Hub's own places.
+    await expect(preview.device('iPhone Duo', 'simulator').getByRole('img')).toBeVisible();
+    const fold = (await preview.menuOf('iPhone Duo')).getByRole('group', { name: 'How far iPhone Duo is open' });
+    await expect(fold.getByRole('button', { name: 'Open', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await fold.getByRole('button', { name: 'Half open' }).click();
+    await expect.poll(() => core.calls('idb')).toContain(`hinge --udid ${DUO} 130`);
+    await expect(fold.getByRole('button', { name: 'Half open' })).toHaveAttribute('aria-pressed', 'true');
+  });
+});
+
+test.describe('All devices on one screen, read by the accessibility rules', () => {
+  test.use({ freshCore: true });
+  // Both themes are read: the same markup in other colours is another answer to "can this be read?".
+  for (const theme of ['dark', 'light'] as const) {
+    test(`DV-08 the Devices bar, Add devices, a frame's buttons, the order and the Mirror pass the accessibility rules, in the ${theme} theme`, async ({
+      app,
+      core,
+      project,
+      browserName,
+    }) => {
+      test.skip(browserName !== 'chromium', 'the markup is the same in every engine');
+      if (theme === 'light') await app.page.addInitScript(() => localStorage.setItem('ae.theme', 'light'));
+      const shop = await startPage();
+      try {
+        setSimulators(core.toolsDir, [
+          { udid: 'BBBB-2222', name: 'iPad Air', running: true },
+          { udid: 'AAAA-1111', name: 'iPhone 17 Pro' },
+        ]);
+        setEmulators(core.toolsDir, [{ serial: 'emulator-5554', name: 'Pixel_9_API_35' }]);
+        const preview = await openPreview(app, (await project()).dir, shop.address);
+        /** What axe finds wrong in what the Preview draws around the pages; the pages are the app's own. */
+        const problems = async () => {
+          const found = await new AxeBuilder({ page: app.page })
+            .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+            .include('section.preview')
+            .exclude('iframe')
+            .analyze();
+          return found.violations.flatMap((rule) =>
+            rule.nodes.map((node) => `${rule.id}: ${rule.help} — ${node.target.join(' ')}`),
+          );
+        };
+        await preview.openPicker();
+        await expect(preview.devices('iOS 27.0').getByRole('listitem')).toHaveCount(2);
+        expect.soft(await problems(), 'Add devices').toEqual([]);
+        await preview.pick('iPad Air').check();
+        await preview.pick('iPhone 17 Pro').check();
+        await preview.pick('Pixel 9 API 35').check();
+        await preview.picker.getByRole('button', { name: 'Done' }).click();
+        await expect(preview.device('iPad Air', 'simulator').getByRole('img')).toBeVisible();
+        expect.soft(await problems(), 'Frames of pages and devices').toEqual([]);
+        await preview.menuOf('iPad Air');
+        expect.soft(await problems(), "A device's buttons").toEqual([]);
+        await app.page.keyboard.press('Escape');
+        await preview.bar.getByRole('button', { name: 'Order', exact: true }).click();
+        await preview.view
+          .getByRole('complementary', { name: 'Order on screen' })
+          .getByRole('button', { name: 'Hide iPad Air' })
+          .click();
+        expect.soft(await problems(), 'The order, with a hidden frame').toEqual([]);
+        await preview.bar.getByRole('button', { name: 'Sets' }).click();
+        expect.soft(await problems(), 'Sets').toEqual([]);
+        await preview.view.getByRole('button', { name: 'Close the sets' }).click();
+        await preview.bar.getByRole('button', { name: 'Mirror', exact: true }).click();
+        await expect(preview.view.getByRole('region', { name: 'Mirror' })).toBeVisible();
+        expect.soft(await problems(), 'The Mirror').toEqual([]);
+      } finally {
+        await new Promise((resolve) => shop.server.close(resolve));
+      }
+    });
+  }
 });
 
 test.describe('Where the branch is deployed', () => {

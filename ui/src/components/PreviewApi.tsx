@@ -5,8 +5,13 @@ import {
   ANY,
   answerForAgent,
   answerTone,
+  atBaseWords,
   bodyProblem,
+  contractForAgent,
   contractWords,
+  differencePlace,
+  differenceWords,
+  doubtWords,
   deployedWords,
   draftOf,
   errorsWords,
@@ -19,19 +24,29 @@ import {
   operationName,
   operationShown,
   profileChange,
+  requestChangesData,
   requestHeaders,
   requestPath,
   runsWords,
+  serverTiming,
+  serverTimingWords,
   shownBody,
+  sinceWords,
   sizeWords,
   statusesWords,
   statusWords,
   streamWords,
   taskFromMeasure,
   tasksFromMeasure,
+  timingWords,
   tookWords,
+  unchangedWords,
   valueKey,
+  whyOf,
+  msWords,
   type ApiAnswer,
+  type ApiAtBase,
+  type ApiCompared,
   type ApiDeployed,
   type ApiDraft,
   type ApiOperation,
@@ -39,6 +54,7 @@ import {
   type ApiState,
   type ApiTrace,
   type ContractChange,
+  middleOf,
   describeWords,
   type DescribeRun,
 } from '../core/api';
@@ -108,6 +124,21 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     {},
   );
   const [comparing, setComparing] = createSignal(false);
+  /**
+   * The same request sent to the service that runs the base, beside the answer of the task: by the
+   * answer it was sent beside, which `of` names by when that answer's request went.
+   */
+  const [atBase, setAtBase] = createKept<Record<string, ApiAtBase>>(`task:${taskId}:api.atBase`, {});
+  const [toBase, setToBase] = createSignal(false);
+  /** When the contract was last compared with the base, by this view. */
+  const [comparedAt, setComparedAt] = createSignal<number | null>(null);
+  const [rereading, setRereading] = createSignal(false);
+  /** What was last put before the agent from the contract, to say so beside the button. */
+  const [contractHanded, setContractHanded] = createSignal<string | null>(null);
+  /** The time it is, a minute at a time: "compared 2 min ago" moves on by itself. */
+  const [now, setNow] = createSignal(Date.now());
+  const ticking = setInterval(() => setNow(Date.now()), 30_000);
+  onCleanup(() => clearInterval(ticking));
   /** Which of the project's own code each answer's time went to, once the sampler in the service has said: by when the request went. */
   const [profiles, setProfiles] = createKept<Record<string, { profile: ApiProfile | null; of: number }>>(
     `task:${taskId}:api.profiles`,
@@ -161,8 +192,13 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     }
     reading = true;
     try {
-      setApi(await core.request<ApiState>('api.get', { taskId, guess }));
+      const read = await core.request<ApiState>('api.get', { taskId, guess });
+      setApi(read);
       setProblem(null);
+      if (read.contract) {
+        setComparedAt(Date.now());
+        setNow(Date.now());
+      }
     } catch (error) {
       setProblem(said(error));
     } finally {
@@ -329,6 +365,68 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     } finally {
       setComparing(false);
     }
+  };
+
+  /** How the same request went at the base, beside the answer on show. `null` until it was sent there. */
+  const baseAnswer = (): ApiAtBase | null => {
+    const [got, found] = [answer(), atBase()[key()]];
+    return got?.at && found?.of === String(got.at.from) ? found : null;
+  };
+  /**
+   * Sends the request of the answer on show to the service that runs the base, as many times as it
+   * went to the task, and has the core compare the two answers field by field.
+   */
+  const sendToBase = async () => {
+    const [got, address, at] = [answer(), api()?.address, key()];
+    if (!got?.at || !address || toBase()) return;
+    const sent = sentWith()[at] ?? { headers: [], body: '' };
+    const of = String(got.at.from);
+    setToBase(true);
+    setSendProblem(null);
+    try {
+      const there = await core.request<ApiAnswer>('api.send', {
+        taskId,
+        address,
+        base: true,
+        grpc: Boolean(got.grpc),
+        method: got.sent.method,
+        path: got.sent.url.replace(/^https?:\/\/[^/]+/, ''),
+        headers: sent.headers,
+        body: sent.body,
+        times: Math.max(1, (got.runs ?? []).length),
+      });
+      // What is not text is not compared: its body is not given.
+      const compared =
+        got.kind === 'binary' || there.kind === 'binary'
+          ? null
+          : await core.request<ApiCompared>('api.differ', {
+              base: { status: there.status, body: there.body, cut: there.cut },
+              task: { status: got.status, body: got.body, cut: got.cut },
+            });
+      setAtBase((before) => ({ ...before, [at]: { answer: there, compared, of } }));
+    } catch (error) {
+      setSendProblem(said(error));
+    } finally {
+      setToBase(false);
+    }
+  };
+
+  /** Reads the API again, and with it compares the contract with the base anew. */
+  const compareAgain = async () => {
+    if (rereading()) return;
+    setRereading(true);
+    try {
+      await load();
+    } finally {
+      setRereading(false);
+    }
+  };
+  const showContract = (only: string | null) => {
+    const contract = api()?.contract;
+    if (!contract) return;
+    const made = contractForAgent(only ? { against: contract.against, changes: changesOf(only) } : contract, only);
+    addShown(taskId, made.title, made.text);
+    setContractHanded(made.title);
   };
 
   const request = createMemo(() => {
@@ -639,6 +737,14 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
     );
   };
 
+  /** Under a change of the contract: what changed field by field, and why it matters to a client. */
+  const ChangeMore = (props: { change: ContractChange }) => (
+    <span class="api-change-more">
+      <Show when={props.change.delta}>{(delta) => <code class="mono api-delta">{delta()}</code>}</Show>
+      <span class="fine">{whyOf(props.change)}</span>
+    </span>
+  );
+
   const Contract = () => (
     <section class="api-one" aria-label="What the task changes in the contract">
       <Show
@@ -656,6 +762,23 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
               {contractWords(contract().changes)}
               <span class="fine"> against {contract().against}</span>
             </h2>
+            <div class="api-send">
+              <button type="button" class="btn small" disabled={rereading()} onClick={() => void compareAgain()}>
+                {rereading() ? 'Comparing' : 'Compare again'}
+              </button>
+              <Show when={comparedAt()}>
+                {(when) => <span class="fine">Compared {sinceWords(when(), now())}</span>}
+              </Show>
+              <span class="grow" />
+              <Show when={contractHanded() && !contractHanded()!.startsWith('What the task changed in')}>
+                <span class="fine">It goes along with your next message.</span>
+              </Show>
+              <Show when={contract().changes.length > 0}>
+                <button type="button" class="btn small ghost" onClick={() => showContract(null)}>
+                  Show the contract to the agent
+                </button>
+              </Show>
+            </div>
             <Show when={contract().changes.length === 0}>
               <p class="soft">A client written against {contract().against} sees the same API in this task.</p>
             </Show>
@@ -688,6 +811,7 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                             </button>
                           </Show>
                           <Marked text={one.text} />
+                          <ChangeMore change={one} />
                         </li>
                       )}
                     </For>
@@ -695,11 +819,108 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                 </Show>
               )}
             </For>
+            <Show when={contract().changes.length > 0 && unchangedWords(operations(), contract().against)}>
+              {(words) => <p class="fine api-unchanged">{words()}</p>}
+            </Show>
           </>
         )}
       </Show>
     </section>
   );
+
+  /**
+   * How fast the answer on show came: of many sendings, the middle time and the 95th percentile;
+   * and, with a base that runs here, the same request at the base beside it, with whether the two
+   * answers say the same.
+   */
+  const Speed = (props: { got: ApiAnswer }) => {
+    const there = () => baseAnswer();
+    const against = () => (there() ? atBaseWords(there()!.answer, props.got) : null);
+    const compared = () => there()?.compared ?? null;
+    return (
+      <section class="api-speed" aria-label="Speed">
+        <div class="api-send">
+          <span class="api-speed-time mono">{msWords(middleOf(props.got))}</span>
+          <Show when={props.got.timing}>{(timing) => <span class="fine mono">{timingWords(timing())}</span>}</Show>
+          <Show when={against()}>
+            {(words) => (
+              <>
+                <span>{words().was}</span>
+                <Show when={words().change}>
+                  {(change) => (
+                    <span class="api-run-change" data-way={change().way}>
+                      {change().words}
+                      <Show when={change().doubt}>{(doubt) => <span class="fine"> ({doubtWords[doubt()]})</span>}</Show>
+                    </span>
+                  )}
+                </Show>
+              </>
+            )}
+          </Show>
+          <span class="grow" />
+          <Show when={api()?.compareWith}>
+            <button type="button" class="btn small ghost" disabled={toBase()} onClick={() => void sendToBase()}>
+              {toBase() ? 'Waiting for the base' : there() ? 'Send to the base again' : 'Send to the base too'}
+            </button>
+          </Show>
+        </div>
+        <Show when={!there() && api()?.compareWith}>
+          <p class="fine">
+            Sends the same request{' '}
+            {Math.max(1, (props.got.runs ?? []).length) === 1 ? 'once' : `${props.got.runs!.length} times`} to{' '}
+            <span class="mono">{api()!.compareWith}</span>, where the base runs, and compares the answers field by
+            field.
+            {requestChangesData({ method: props.got.sent.method, body: sentWith()[key()]?.body ?? '' })
+              ? ' It changes data: the base’s data changes too.'
+              : ''}
+          </p>
+        </Show>
+        <Show when={there()}>
+          {(found) => (
+            <>
+              <Show when={found().answer.status !== props.got.status}>
+                <p class="fine">
+                  The base answered {statusWords(found().answer)}; the task {statusWords(props.got)}.
+                </p>
+              </Show>
+              <Show when={compared()} fallback={<p class="fine">The answers are not text, and were not compared.</p>}>
+                {(one) => (
+                  <Show
+                    when={one().differences.length > 0}
+                    fallback={
+                      <p class="fine">
+                        {one().answers === 'same'
+                          ? 'The answer is the same as the base’s.'
+                          : (one().note ?? 'The answers were not compared.')}
+                      </p>
+                    }
+                  >
+                    <ul class="api-differences" aria-label="Where the answer differs from the base’s">
+                      <For each={one().differences}>
+                        {(difference) => (
+                          <li>
+                            <code class="mono api-name">{differencePlace(difference)}</code>
+                            <span>{differenceWords(difference)}</span>
+                          </li>
+                        )}
+                      </For>
+                      <Show when={one().more > 0}>
+                        <li class="fine">and {one().more} more</li>
+                      </Show>
+                    </ul>
+                    <p class="fine">
+                      Each was sent once here, so a field that changes by itself from call to call shows as a difference
+                      too. A set sent in rounds tells the two apart.
+                    </p>
+                  </Show>
+                )}
+              </Show>
+            </>
+          )}
+        </Show>
+      </section>
+    );
+  };
 
   const Request = () => (
     <section class="api-one" aria-label="Request">
@@ -762,10 +983,19 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                         <span class="mono api-change-op">{change.of}</span>
                       </Show>
                       <Marked text={change.text} />
+                      <ChangeMore change={change} />
                     </li>
                   )}
                 </For>
               </ul>
+              <div class="api-send">
+                <button type="button" class="btn small ghost" onClick={() => showContract(one().id)}>
+                  Show these changes to the agent
+                </button>
+                <Show when={contractHanded() === `What the task changed in ${one().id}`}>
+                  <span class="fine">It goes along with your next message.</span>
+                </Show>
+              </div>
             </Show>
             <Show when={one().parameters.length > 0}>
               <div class="api-params">
@@ -987,6 +1217,30 @@ export function ApiView(props: { taskId: string; guess: string[] }): JSX.Element
                 Show it to the agent
               </button>
             </div>
+            <Show when={got().timing || baseAnswer() || api()?.compareWith}>
+              <Speed got={got()} />
+            </Show>
+            <Show when={serverTiming(got().headers).length > 0}>
+              <section class="api-trace api-server-timing" aria-label="Where the time went, as the service said">
+                <h3 class="api-run-title">
+                  Where the time went
+                  <span class="fine"> as the service said in its Server-Timing header</span>
+                </h3>
+                <ul class="api-parts" aria-label={serverTimingWords(serverTiming(got().headers))}>
+                  <For each={serverTiming(got().headers)}>
+                    {(one) => (
+                      <li>
+                        <span>{one.about || one.name}</span>
+                        <Show when={one.about}>
+                          <span class="fine mono">{one.name}</span>
+                        </Show>
+                        <span class="mono">{one.ms === null ? 'no time given' : msWords(one.ms)}</span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </section>
+            </Show>
             <Show when={(got().errors ?? []).length > 0}>
               <div class="banner danger api-errors" role="alert">
                 <span class="grow">

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   AGENT_LINE,
@@ -22,7 +22,12 @@ const END_NEW = '  return `order ${order.id} costs ${order.total}`;';
 const APP_TWO_CHANGES = APP_TEXT.replace(TOP_OLD, TOP_NEW).replace(END_OLD, END_NEW);
 
 const fileBox = (app: App, file: string) => app.git.getByRole('checkbox', { name: `Put ${file} into the commit` });
-const fileRow = (app: App, file: string) => app.git.locator('.git-file', { hasText: file });
+/** The row of a file that is not committed: its name and its folder are apart, so it is found by its box. */
+const fileRow = (app: App, file: string) =>
+  app.git.locator('.git-file').filter({ has: app.page.getByRole('checkbox', { name: `Put ${file} into the commit` }) });
+/** The button that shows a file's lines in the middle: named by the file's name, its folder after it. */
+const showFile = (app: App, file: string) =>
+  fileRow(app, file).getByRole('button', { name: new RegExp(`^${file.split('/').pop()!.replace(/\./g, '\\.')}`) });
 const commitButton = (app: App) => app.git.getByRole('button', { name: /^(Commit|Add) \d+ files?/ });
 const commits = (app: App) => app.git.locator('.git-commit');
 
@@ -49,12 +54,17 @@ test.describe('Changes: what goes into a commit', () => {
     await expect(fileRow(app, 'notes/todo.md')).toContainText('+2');
     await expect(fileRow(app, 'notes/todo.md')).toContainText('new');
     await expect(fileRow(app, DEMO_FILE)).toContainText('+1−1');
-    await expect(fileRow(app, DEMO_FILE).getByRole('img', { name: 'Changed by Practice agent' })).toBeVisible();
+    // The agent's file is in the agent's group.
+    await expect(
+      app.git
+        .getByRole('group', { name: 'Practice agent · 1 file' })
+        .getByRole('checkbox', { name: `Put ${DEMO_FILE} into the commit` }),
+    ).toBeVisible();
     const views = app.page.getByRole('navigation', { name: 'Views of this task' });
     await expect(views.getByRole('link', { name: /^Changes/ }).getByTitle('files that are not committed')).toHaveText(
       '3',
     );
-    await expect(app.git.getByText('3 of 3 ticked go into the commit')).toBeVisible();
+    await expect(app.git.getByText('All 3 go into the commit')).toBeVisible();
     // Three files wait for a commit; nothing is committed or pushed yet.
     await expect(app.changesTab('Not committed')).toHaveText('Not committed3');
     await expect(app.changesTab('Not committed')).toHaveAttribute('aria-pressed', 'true');
@@ -62,7 +72,7 @@ test.describe('Changes: what goes into a commit', () => {
     await expect(app.git.getByText('No commits yet since main.')).toBeAttached();
 
     // The diff of one file: what was taken out and put in, with the numbers of the lines and who wrote them.
-    await app.git.getByRole('button', { name: new RegExp(`^${DEMO_FILE}`) }).click();
+    await showFile(app, DEMO_FILE).click();
     await expect(app.page.getByRole('heading', { level: 2, name: DEMO_FILE })).toBeVisible();
     await expect(app.page.locator('.diff-head')).toContainText('1 change, in the commit');
     await expect(app.page.locator('.hunk-bar')).toContainText('Line 3, written by Practice agent');
@@ -219,7 +229,7 @@ test.describe('Changes: what goes into a commit', () => {
     writeIn(folder, APP_FILE, APP_TWO_CHANGES);
     writeIn(folder, DEMO_FILE, DEMO_TEXT.replace('limit: 5,', 'limit: 6,'));
     await app.showView('Changes');
-    await app.git.getByRole('button', { name: new RegExp(`^${APP_FILE}`) }).click();
+    await showFile(app, APP_FILE).click();
     const bars = app.page.locator('.hunk-bar');
     await expect(bars).toHaveCount(2);
 
@@ -277,17 +287,178 @@ test.describe('Changes: what goes into a commit', () => {
     expect(readIn(folder, DEMO_FILE)).toBe(DEMO_TEXT);
 
     // The button over the diff: a first press for one file does not count for the file picked next.
-    await app.git.getByRole('button', { name: new RegExp(`^${APP_FILE}`) }).click();
+    await showFile(app, APP_FILE).click();
     await expect(app.page.getByRole('heading', { level: 2, name: APP_FILE })).toBeVisible();
     await app.page.getByRole('button', { name: 'Revert this file' }).click();
     await expect(app.page.getByRole('button', { name: 'Really revert?' })).toBeVisible();
-    await app.git.getByRole('button', { name: /^README\.md/ }).click();
+    await showFile(app, 'README.md').click();
     await expect(app.page.getByRole('heading', { level: 2, name: 'README.md' })).toBeVisible();
     await expect(app.page.getByRole('button', { name: 'Really revert?' })).toHaveCount(0);
     await app.page.getByRole('button', { name: 'Revert this file' }).click();
     await expect(app.page.getByRole('button', { name: 'Really revert?' })).toBeVisible();
     expect(readIn(folder, 'README.md')).toBe('# Changed\n');
     expect(readIn(folder, APP_FILE)).toBe(APP_TWO_CHANGES);
+  });
+});
+
+/** Saves a file as the editor does: its new lines are the user's. */
+async function saveByHand(app: App, taskId: string, file: string, text: string) {
+  await app.core.request('files.write', { taskId, path: file, text, version: null });
+}
+
+test.describe('Changes: the files by who changed them', () => {
+  test('L-23 the commit comes first; the files are grouped by who changed them, each with its box, counts and Revert', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    // The agent changes two files; the user writes in one of them too, and in one of their own.
+    await app.letAgentEdit('Change the limit');
+    await app.letAgentEdit(`Change ${APP_FILE}`);
+    await saveByHand(app, taskId, APP_FILE, `${readIn(folder, APP_FILE)}// checked by hand\n`);
+    await saveByHand(app, taskId, 'README.md', `${readIn(folder, 'README.md')}One more line.\n`);
+    // A picture: no line of it can be marked with who wrote it.
+    writeFileSync(path.join(folder, 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 1, 2, 3]));
+
+    await app.showView('Changes');
+    // The card of the commit: what it holds, then the message, what comes after and the button.
+    const card = app.git.getByRole('region', { name: '4 files are not committed' });
+    await expect(card).toContainText('+4 −1');
+    await expect(card).toContainText('They are not on the branch until you commit them.');
+    await expect(card.getByRole('textbox', { name: 'Commit message' })).toBeVisible();
+    await expect(card.getByRole('radio', { name: 'Stop there' })).toBeChecked();
+    await expect(card.getByRole('radio', { name: 'Push', exact: true })).toBeDisabled();
+    await expect(commitButton(app)).toHaveText('Commit 4 files');
+
+    // Under it the files, by who changed them: the agent, the agent and you, you, and nobody marked.
+    const files = app.git.getByRole('region', { name: 'The files that are not committed' });
+    await expect(files.getByRole('heading', { level: 3 })).toHaveText([
+      /Practice agent · 1 file$/,
+      /Practice agent and you · 1 file$/,
+      /You, by hand · 1 file$/,
+      /Not marked · 1 file$/,
+    ]);
+    const inGroup = (group: string, file: string) =>
+      files.getByRole('group', { name: group }).getByRole('checkbox', { name: `Put ${file} into the commit` });
+    await expect(inGroup('Practice agent · 1 file', DEMO_FILE)).toBeChecked();
+    await expect(inGroup('Practice agent and you · 1 file', APP_FILE)).toBeChecked();
+    await expect(inGroup('You, by hand · 1 file', 'README.md')).toBeChecked();
+    await expect(inGroup('Not marked · 1 file', 'logo.png')).toBeChecked();
+    await expect(files.getByRole('group', { name: 'Practice agent · 1 file' }).locator('.chip')).toHaveText('Pr');
+    // A file: its name, its folder under it, its counts; "new" for one git did not have.
+    await expect(fileRow(app, DEMO_FILE)).toContainText('rateLimit.tssrc/middleware+1−1');
+    await expect(fileRow(app, 'logo.png')).toContainText('new');
+    await expect(files).toContainText('All 4 go into the commit');
+
+    // Revert is there on the row under the pointer, or in focus, and on the file on show.
+    await showFile(app, 'README.md').click();
+    await expect(app.page.getByRole('heading', { level: 2, name: 'README.md' })).toBeVisible();
+    await app.git.getByRole('heading', { name: '4 files are not committed' }).click();
+    const revert = fileRow(app, DEMO_FILE).getByRole('button', { name: 'Revert' });
+    await expect(revert).toHaveCSS('opacity', '0');
+    await expect(fileRow(app, 'README.md').getByRole('button', { name: 'Revert' })).toHaveCSS('opacity', '1');
+    await fileRow(app, DEMO_FILE).hover();
+    await expect(revert).toHaveCSS('opacity', '1');
+    await app.git.getByRole('heading', { name: '4 files are not committed' }).hover();
+    await expect(revert).toHaveCSS('opacity', '0');
+    await fileBox(app, DEMO_FILE).focus();
+    await expect(revert).toHaveCSS('opacity', '1');
+    await showFile(app, DEMO_FILE).click();
+    await expect(app.page.getByRole('heading', { level: 2, name: DEMO_FILE })).toBeVisible();
+    // Away from the pointer and out of focus, the file on show keeps it.
+    await app.git.getByRole('heading', { name: '4 files are not committed' }).click();
+    await expect(revert).toHaveCSS('opacity', '1');
+
+    // A box leaves its file out; nothing else is said of another task, as none changes these lines.
+    await fileBox(app, 'logo.png').uncheck();
+    await expect(files).toContainText('3 of 4 go into the commit');
+    await expect(commitButton(app)).toHaveText('Commit 3 files');
+    await expect(app.git.getByText('No other task changes these lines')).toBeVisible();
+
+    // Once committed, a file's lines are nobody's change any more: what was left out keeps its group.
+    await app.commit('Take the limit from config');
+    await expect(files.getByRole('heading', { level: 3 })).toHaveText([/Not marked · 1 file$/]);
+    await expect(app.git.getByRole('heading', { name: '1 file is not committed' })).toBeVisible();
+    // The box left unticked stays so.
+    await expect(files).toContainText('It stays out of the commit');
+  });
+
+  test('L-24 the files show as a list or as a tree under each group; a folder folds, counts and ticks what is under it; the choice is kept', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    await app.letAgentEdit('Change the limit');
+    mkdirSync(path.join(folder, 'src/limits'), { recursive: true });
+    mkdirSync(path.join(folder, 'docs/notes'), { recursive: true });
+    await saveByHand(app, taskId, APP_FILE, `${APP_TEXT}\n// a note\n`);
+    await saveByHand(app, taskId, 'src/limits/login.ts', 'export const login = 6;\n');
+    await saveByHand(app, taskId, 'docs/notes/todo.md', 'one\ntwo\n');
+    await app.showView('Changes');
+
+    const files = app.git.getByRole('region', { name: 'The files that are not committed' });
+    const mine = files.getByRole('group', { name: 'You, by hand · 3 files' });
+    const agents = files.getByRole('group', { name: 'Practice agent · 1 file' });
+    const as = files.getByRole('group', { name: 'Show the files as' });
+    // A list first: each file by its name, with its folder under it.
+    await expect(as.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(mine.locator('.git-file')).toHaveText([
+      /^todo\.mddocs\/notes\+2new/,
+      /^app\.tssrc\+2/,
+      /^login\.tssrc\/limits\+1new/,
+    ]);
+
+    // A tree under each group: folders first, a folder of one folder on one row, each with how many of its files changed.
+    await as.getByRole('button', { name: 'Tree' }).click();
+    const folderRow = (group: typeof mine, name: string) =>
+      group.getByRole('button', { name: new RegExp(`^${name}\\s*\\d+ files?$`) });
+    await expect(folderRow(mine, 'docs/notes')).toHaveText('docs/notes1 file');
+    await expect(folderRow(mine, 'src')).toHaveText('src2 files');
+    await expect(folderRow(mine, 'limits')).toHaveText('limits1 file');
+    await expect(folderRow(agents, 'src/middleware')).toHaveText('src/middleware1 file');
+    // Its files by name alone, each with its box, counts and Revert.
+    await expect(mine.locator('.git-file')).toHaveText([/^todo\.md\+2new/, /^login\.ts\+1new/, /^app\.ts\+2/]);
+    await expect(fileRow(app, APP_FILE).getByRole('button', { name: 'Revert' })).toBeAttached();
+    await showFile(app, APP_FILE).click();
+    await expect(app.page.getByRole('heading', { level: 2, name: APP_FILE })).toBeVisible();
+
+    // A folder's box ticks or unticks everything under it, and shows a dash while only some of it goes in.
+    const srcBox = mine.getByRole('checkbox', { name: 'Put everything in src into the commit' });
+    await expect(srcBox).toBeChecked();
+    await srcBox.uncheck();
+    await expect(fileBox(app, APP_FILE)).not.toBeChecked();
+    await expect(fileBox(app, 'src/limits/login.ts')).not.toBeChecked();
+    await expect(files).toContainText('2 of 4 go into the commit');
+    await fileBox(app, APP_FILE).check();
+    await expect(srcBox).not.toBeChecked();
+    expect(await srcBox.evaluate((box: HTMLInputElement) => box.indeterminate)).toBe(true);
+    await srcBox.check();
+    await expect(fileBox(app, 'src/limits/login.ts')).toBeChecked();
+    await expect(files).toContainText('All 4 go into the commit');
+
+    // A folder folds and opens; the same folder of another group does not fold with it.
+    await folderRow(mine, 'src').click();
+    await expect(folderRow(mine, 'src')).toHaveAttribute('aria-expanded', 'false');
+    await expect(mine.locator('.git-file')).toHaveText([/^todo\.md/]);
+    await expect(fileBox(app, DEMO_FILE)).toBeVisible();
+    await folderRow(mine, 'src').click();
+    await expect(mine.locator('.git-file')).toHaveCount(3);
+
+    // The choice outlives a reload, apart from the one of the commits.
+    await app.page.reload();
+    await expect(as.getByRole('button', { name: 'Tree' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(folderRow(mine, 'src')).toBeVisible();
+    expect(await app.page.evaluate(() => localStorage.getItem('ae.uncommitted.as'))).toBe('tree');
+    expect(await app.page.evaluate(() => localStorage.getItem('ae.committed.as'))).toBeNull();
+    await as.getByRole('button', { name: 'List' }).click();
+    await expect(mine.locator('.git-file').first()).toHaveText(/^todo\.mddocs\/notes/);
+    expect(await app.page.evaluate(() => localStorage.getItem('ae.uncommitted.as'))).toBeNull();
   });
 });
 

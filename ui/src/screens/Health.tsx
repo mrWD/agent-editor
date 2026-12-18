@@ -1,11 +1,26 @@
 import { SiteSetCard } from '../components/SiteSet';
-import { SonarCard } from '../components/SonarCard';
-import { createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { SonarRow } from '../components/SonarCard';
+import { Mark } from '../components/HealthMark';
+import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from 'solid-js';
 import { createKept } from '../core/kept';
 import { go, taskHref } from '../app/router';
 import { ChoiceSelects, createChoices } from '../components/AgentChoices';
 import { whenLabel } from '../components/bits';
 import { core } from '../core/client';
+import {
+  findingsOf,
+  kindsOf,
+  missingSummary,
+  NOTICED,
+  placeOf,
+  SECTIONS,
+  siteSummary,
+  toFixLabel,
+  type Place,
+  type Row,
+  type Section,
+  type Word,
+} from '../core/health';
 import {
   auditHealth,
   createTask,
@@ -13,6 +28,7 @@ import {
   getHealth,
   ignoreFinding,
   projectName,
+  showFindingAgain,
   state,
   turnProjectCheck,
   type Finding,
@@ -23,21 +39,38 @@ import { showMenu } from '../menus/show';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** "Four things your projects are missing", with small numbers as words. */
-export function missingHeadline(count: number): string {
-  const words = ['Nothing', 'One thing', 'Two things', 'Three things', 'Four things', 'Five things', 'Six things'];
-  if (count === 0) return 'Nothing is missing that the editor can see';
-  const what = words[count] ?? `${count} things`;
-  return `${what} your projects ${count === 1 ? 'is' : 'are'} missing`;
+/** The width of the column of what the editor looks for, and the least a project's column takes. */
+const WHAT_WIDTH = 330;
+const PROJECT_WIDTH = 300;
+
+/** Words and names from the project's files, one after the other. */
+function Words(props: { words: Word[] }): JSX.Element {
+  return (
+    <span class="health-words">
+      <For each={props.words}>
+        {(word, at) => (
+          <>
+            {at() > 0 ? ' ' : ''}
+            {typeof word === 'string' ? word : <code class="mono">{word.code}</code>}
+          </>
+        )}
+      </For>
+    </span>
+  );
 }
 
-/** What each project is missing, and the checks every task of it must pass. */
+/**
+ * Health, by kind: one row for each thing the editor looks for in a project's files, one column for each
+ * project. A place says what is in place by its name in the files, or what is missing, with Fix and Ignore.
+ */
 export function Health(): JSX.Element {
   // What was read last time is shown at once; it is read again behind that.
   const [health, setHealth] = createKept<HealthState | null>('health', null);
   const [problem, setProblem] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal<string | null>(null);
   const [agentId, setAgentId] = createSignal('');
+  /** The project whose set of checks of its site is open under the row of the site. */
+  const [siteOpen, setSiteOpen] = createSignal<string | null>(null);
 
   const agents = () => state.agents.filter((agent) => agent.available);
   const chosenAgent = () => agentId() || defaultAgentId();
@@ -60,13 +93,20 @@ export function Health(): JSX.Element {
     onCleanup(stop);
   });
 
+  const findings = () => health()?.findings ?? [];
+  /** The projects by id, the columns of the table. By id, so a column, what is typed and pressed in it, stays
+      when Health is read again. */
+  const projectIds = createMemo(() => (health()?.projects ?? []).map((one) => one.projectId), [] as string[], {
+    equals: (before, now) => before.length === now.length && before.every((id, at) => id === now[at]),
+  });
   const projectOf = (projectId: string) => health()?.projects.find((one) => one.projectId === projectId);
-  /** The projects whose set of checks of a site is known. What was read before the editor knew of sets has none. */
-  const withSets = createMemo(
-    () => (health()?.projects ?? []).filter((one) => one.site).map((one) => one.projectId),
-    [] as string[],
-    { equals: (before, now) => before.length === now.length && before.every((id, at) => id === now[at]) },
-  );
+  const columns = () => projectIds().length;
+  const noticed = () => findingsOf(findings(), ['noticed']);
+  const summary = () =>
+    missingSummary(
+      findings(),
+      projectIds().map((id) => ({ id, name: projectName(id) })),
+    );
 
   const act = async (name: string, work: () => Promise<unknown>) => {
     if (busy()) return;
@@ -85,32 +125,308 @@ export function Health(): JSX.Element {
     act(finding.id, async () =>
       go(taskHref(await createTask(finding.projectId, chosenAgent(), finding.fix, choices.choices()))),
     );
+  const ignore = (finding: Finding) => act('ignore', () => ignoreFinding(finding.id).then(load));
+  const menuOf = (finding: Finding) => (event: MouseEvent) =>
+    showMenu(
+      event,
+      findingItems(
+        finding,
+        { busy: Boolean(busy()), agentChosen: chosenAgent() !== '' },
+        { fix: () => fix(finding), ignore: () => ignore(finding) },
+      ),
+      finding.title,
+    );
+
+  /** Fix and Ignore of one finding. Their names say what and where, for a reader that hears only the button. */
+  const FindingButtons = (props: { finding: Finding; serious: boolean }) => {
+    const where = () => `${props.finding.title}, in ${projectName(props.finding.projectId)}`;
+    return (
+      <span class="health-acts">
+        <button
+          type="button"
+          class="btn tiny"
+          classList={{ primary: props.serious }}
+          aria-label={`Fix: ${where()}`}
+          disabled={Boolean(busy()) || chosenAgent() === ''}
+          title={`Starts a task in ${projectName(props.finding.projectId)} and tells ${agentName()} what is missing`}
+          onClick={() => void fix(props.finding)}
+        >
+          {busy() === props.finding.id ? 'Starting' : 'Fix'}
+        </button>
+        <button
+          type="button"
+          class="btn tiny ghost"
+          aria-label={`Ignore: ${where()}`}
+          disabled={Boolean(busy())}
+          onClick={() => void ignore(props.finding)}
+        >
+          Ignore
+        </button>
+      </span>
+    );
+  };
+
+  /** What a place says: its mark, its words, a note, and Fix and Ignore when something is missing, or Show
+      again when it is ignored. `row` names the place for a reader that hears only that button. */
+  const PlaceView = (props: { place: Place; row?: string; projectId?: string }) => {
+    const finding = () => ('finding' in props.place ? props.place.finding : null);
+    return (
+      <div class="health-cv" onContextMenu={(event) => finding() && menuOf(finding()!)(event)}>
+        <Mark mark={props.place.mark} />
+        <span class="health-said" title={finding()?.detail}>
+          <span classList={{ 'health-strong': props.place.mark === 'missing' || props.place.mark === 'serious' }}>
+            <Words words={props.place.words} />
+          </span>
+          <Show when={props.place.note}>
+            <span class="fine"> {props.place.note}</span>
+          </Show>
+        </span>
+        <Show when={finding()}>
+          {(one) => <FindingButtons finding={one()} serious={props.place.mark === 'serious'} />}
+        </Show>
+        <Show when={props.place.mark === 'ignored' ? props.place.again : null}>
+          {(id) => (
+            <button
+              type="button"
+              class="btn tiny ghost health-push"
+              aria-label={`Show again: ${props.row}, in ${projectName(props.projectId ?? '')}`}
+              disabled={Boolean(busy())}
+              onClick={() => act('ignore', () => showFindingAgain(id()).then(load))}
+            >
+              Show again
+            </button>
+          )}
+        </Show>
+      </div>
+    );
+  };
+
+  const placeClass = (place: Place) => ({
+    'health-missing': place.mark === 'missing',
+    'health-serious': place.mark === 'serious',
+  });
+
+  /** A row the table draws from what the core read: one place for each project. */
+  const PlainRow = (props: { row: Row }) => (
+    <tr>
+      <th scope="row">
+        {props.row.title}
+        {/* When the package managers were asked, beside what they said. */}
+        <Show when={props.row.id === 'audit' && health()?.auditedAt}>
+          {(at) => <span class="fine health-row-note">Last asked {whenLabel(at())}</span>}
+        </Show>
+      </th>
+      <For each={projectIds()}>
+        {(projectId) => {
+          const place = () => {
+            const project = projectOf(projectId);
+            return project ? placeOf(props.row, project, findings()) : null;
+          };
+          return (
+            <td classList={place() ? placeClass(place()!) : {}}>
+              <Show when={place()}>
+                {(one) => <PlaceView place={one()} row={props.row.title} projectId={projectId} />}
+              </Show>
+            </td>
+          );
+        }}
+      </For>
+    </tr>
+  );
+
+  /** The checks every task of a project gets, each with its switch. */
+  const ChecksRow = (props: { row: Row }) => (
+    <tr>
+      <th scope="row">{props.row.title}</th>
+      <For each={projectIds()}>
+        {(projectId) => {
+          const checks = () => projectOf(projectId)?.checks ?? [];
+          return (
+            <td>
+              <Show
+                when={checks().length > 0}
+                fallback={
+                  <div class="health-cv">
+                    <Mark mark="none" />
+                    <span class="health-said">
+                      None found in its files
+                      <span class="fine"> a lint or test command in the project becomes one</span>
+                    </span>
+                  </div>
+                }
+              >
+                <ul class="health-checks" aria-label={`The checks of ${projectName(projectId)}`}>
+                  <For each={checks()}>
+                    {(check) => (
+                      <li class="health-cv">
+                        <button
+                          type="button"
+                          role="switch"
+                          class="health-switch"
+                          aria-checked={check.on}
+                          aria-label={`${check.title} in ${projectName(projectId)}`}
+                          disabled={Boolean(busy())}
+                          onClick={() => act('turn', () => turnProjectCheck(projectId, check.id, !check.on).then(load))}
+                        >
+                          <span />
+                        </button>
+                        <span class="health-said">
+                          <span classList={{ 'health-strong': check.on, soft: !check.on }}>{check.title}</span>
+                          {/* A line of the site's set is long, and said in the row of the site. */}
+                          <Show
+                            when={check.from !== "the project's set"}
+                            fallback={<span class="fine"> from the set of the site</span>}
+                          >
+                            {' '}
+                            <code class="mono fine">{check.command}</code>
+                          </Show>
+                          <Show when={check.from === 'you'}>
+                            <span class="fine"> added by you</span>
+                          </Show>
+                        </span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            </td>
+          );
+        }}
+      </For>
+    </tr>
+  );
+
+  /** The set of checks of each project's site, in a few words, with the press that opens it below. */
+  const SiteRow = (props: { row: Row }) => (
+    <>
+      <tr>
+        <th scope="row">{props.row.title}</th>
+        <For each={projectIds()}>
+          {(projectId) => {
+            const project = () => projectOf(projectId);
+            const lines = () =>
+              (project()?.checks ?? []).filter((check) => check.from === "the project's set").map((one) => one.command);
+            const said = () => (project()?.site ? siteSummary(project()!.site, lines().length) : null);
+            return (
+              <td>
+                {/* What was read before the editor knew of sets has none. */}
+                <Show when={project()?.site}>
+                  <div class="health-cv">
+                    <Mark mark={said() ? 'ok' : 'none'} />
+                    <span class="health-said">
+                      {said()?.words || 'None kept'}
+                      <Show when={said()}>
+                        <span class="fine"> {said()!.note}</span>
+                      </Show>
+                    </span>
+                    <button
+                      type="button"
+                      class="btn tiny ghost health-push"
+                      aria-expanded={siteOpen() === projectId}
+                      aria-label={`${said() ? 'Edit' : 'Set up'} the checks of the site of ${projectName(projectId)}`}
+                      onClick={() => setSiteOpen(siteOpen() === projectId ? null : projectId)}
+                    >
+                      {said() ? 'Edit' : 'Set up'}
+                    </button>
+                  </div>
+                </Show>
+              </td>
+            );
+          }}
+        </For>
+      </tr>
+      {/* The set that is open, by the project's id: what is typed in it stays when Health is read again. */}
+      <Show when={siteOpen() && projectOf(siteOpen()!)?.site ? siteOpen() : null} keyed>
+        {(projectId) => (
+          <tr class="health-open">
+            <td colspan={columns() + 1}>
+              <SiteSetCard
+                projectId={projectId}
+                name={projectName(projectId)}
+                set={projectOf(projectId)!.site}
+                lines={(projectOf(projectId)?.checks ?? [])
+                  .filter((check) => check.from === "the project's set")
+                  .map((one) => one.command)}
+                crawlers={health()?.crawlers ?? []}
+                frontend={health()?.frontend ?? []}
+                onKept={() => void load()}
+                onClose={() => setSiteOpen(null)}
+              />
+            </td>
+          </tr>
+        )}
+      </Show>
+    </>
+  );
+
+  /** What SonarQube found in a project: one line for each finding. */
+  const sonarKinds = SECTIONS.flatMap((section) => section.rows).find((row) => row.id === 'sonar')!.kinds;
+  const SonarFound = (props: { projectId: string }) => (
+    <For each={findingsOf(findings(), sonarKinds, props.projectId)}>
+      {(finding) => {
+        const place = (): Place => ({
+          mark: finding.category === 'Security' ? 'serious' : 'missing',
+          words: [finding.title],
+          note: finding.detail,
+          finding,
+        });
+        return (
+          <div class="health-found" classList={placeClass(place())}>
+            <PlaceView place={place()} />
+          </div>
+        );
+      }}
+    </For>
+  );
+
+  /** The head of a part of the table: its name, what it is about, and how much there is to fix in it. */
+  const SectionHead = (props: {
+    section: Omit<Section, 'rows'>;
+    count: number;
+    note?: string;
+    children?: JSX.Element;
+  }) => (
+    <tr class="health-section">
+      <th colspan={columns() + 1} scope="rowgroup">
+        <div class="health-cv">
+          <span class="health-section-name">{props.section.name}</span>
+          <span class="fine health-section-note">{props.note ?? props.section.note}</span>
+          <span class="health-count" classList={{ none: props.count === 0 }}>
+            {toFixLabel(props.count)}
+          </span>
+          {props.children}
+        </div>
+      </th>
+    </tr>
+  );
 
   return (
-    <main class="page">
-      <div class="page-inner wide">
-        <div class="issues-status">
-          <span class="soft">
-            <Show when={health()?.auditedAt} fallback="The package managers have not been asked for an audit yet.">
-              {(at) => <>Last audit of the dependencies: {whenLabel(at())}.</>}
-            </Show>
-          </span>
-          <button
-            type="button"
-            class="btn small"
-            disabled={Boolean(busy())}
-            title="Asks each project's package manager for known vulnerabilities, and SonarQube when it is connected. This reaches the network."
-            onClick={() => act('audit', async () => setHealth(await auditHealth()))}
-          >
-            {busy() === 'audit' ? 'Checking' : 'Check now'}
-          </button>
+    <main class="page health-page">
+      <div class="page-inner health-inner">
+        <div class="health-top">
+          <div class="health-heading">
+            <h1 class="headline">Health</h1>
+            <p class="soft">
+              {health() ? summary() : 'Looking at the projects'}
+              <Show when={health() && projectIds().length > 0}>
+                {' '}
+                Each row is one thing the editor looks for in a project's files. Fix starts a task for an agent.
+              </Show>
+            </p>
+          </div>
+          <Show when={findings().length > 0 && agents().length > 0}>
+            <div class="issues-agent health-fix-with">
+              <label class="issues-agent">
+                Fix with
+                <select value={chosenAgent()} onChange={(event) => setAgentId(event.currentTarget.value)}>
+                  <For each={agents()}>{(agent) => <option value={agent.id}>{agent.name}</option>}</For>
+                </select>
+              </label>
+              <ChoiceSelects of={choices} what="the task that fixes it" />
+            </div>
+          </Show>
         </div>
 
-        <h1 class="headline">{health() ? missingHeadline(health()!.findings.length) : 'Looking at the projects'}</h1>
-        <p class="soft">
-          Found by looking at each project's own files, and by agents that noticed something while they worked. Fix
-          starts a task for an agent.
-        </p>
         <Show when={problem()}>
           <p class="banner danger flush" role="alert">
             <span class="grow">{problem()}</span>
@@ -120,165 +436,136 @@ export function Health(): JSX.Element {
           </p>
         </Show>
 
-        <Show when={(health()?.findings.length ?? 0) > 0 && agents().length > 0}>
-          <div class="issues-agent">
-            <label class="issues-agent">
-              Fix with
-              <select value={chosenAgent()} onChange={(event) => setAgentId(event.currentTarget.value)}>
-                <For each={agents()}>{(agent) => <option value={agent.id}>{agent.name}</option>}</For>
-              </select>
-            </label>
-            <ChoiceSelects of={choices} what="the task that fixes it" />
+        <Show when={health() && projectIds().length === 0}>
+          <p class="stage stage-row plain">No projects yet.</p>
+        </Show>
+
+        <Show when={projectIds().length > 0}>
+          <div class="health-scroll">
+            <table
+              class="health-table"
+              aria-label="What the editor looks for"
+              style={{ 'min-width': `${WHAT_WIDTH + columns() * PROJECT_WIDTH}px` }}
+            >
+              <colgroup>
+                <col style={{ width: `${WHAT_WIDTH}px` }} />
+                <For each={projectIds()}>{() => <col />}</For>
+              </colgroup>
+              <thead>
+                <tr>
+                  <th scope="col" class="health-corner">
+                    What the editor looks for
+                  </th>
+                  <For each={projectIds()}>
+                    {(projectId) => {
+                      const count = () => findings().filter((one) => one.projectId === projectId).length;
+                      return (
+                        <th scope="col">
+                          <div class="health-cv">
+                            <span class="health-project">{projectName(projectId)}</span>
+                            <Show when={projectOf(projectId)?.seen?.host}>
+                              {(host) => <span class="fine mono health-host">{host()}</span>}
+                            </Show>
+                            <span class="health-count" classList={{ none: count() === 0 }}>
+                              {toFixLabel(count())}
+                            </span>
+                          </div>
+                        </th>
+                      );
+                    }}
+                  </For>
+                </tr>
+              </thead>
+              <For each={SECTIONS}>
+                {(section) => (
+                  <tbody>
+                    <SectionHead
+                      section={section}
+                      count={findingsOf(findings(), kindsOf(section)).length}
+                      note={
+                        section.id === 'quality' && health()?.sonar.connected
+                          ? 'What SonarQube finds in the code, read with Check now. It is only read: it closes a finding itself, with its next analysis of the fixed code.'
+                          : undefined
+                      }
+                    >
+                      <Show when={section.id === 'dependencies'}>
+                        <button
+                          type="button"
+                          class="btn tiny"
+                          disabled={Boolean(busy())}
+                          title="Asks each project's package manager for known vulnerabilities, and SonarQube when it is connected. This reaches the network."
+                          onClick={() => act('audit', async () => setHealth(await auditHealth()))}
+                        >
+                          {busy() === 'audit' ? 'Checking' : 'Check now'}
+                        </button>
+                      </Show>
+                    </SectionHead>
+                    <For each={section.rows}>
+                      {(row) => (
+                        <Switch fallback={<PlainRow row={row} />}>
+                          <Match when={row.id === 'checks'}>
+                            <ChecksRow row={row} />
+                          </Match>
+                          <Match when={row.id === 'site'}>
+                            <SiteRow row={row} />
+                          </Match>
+                          <Match when={row.id === 'sonar' && health()?.sonar}>
+                            {(sonar) => (
+                              <SonarRow
+                                status={sonar()}
+                                projectIds={projectIds()}
+                                foundIn={(projectId) => findingsOf(findings(), sonarKinds, projectId).length}
+                                found={(projectId) => <SonarFound projectId={projectId} />}
+                                onChanged={() => void load()}
+                              />
+                            )}
+                          </Match>
+                        </Switch>
+                      )}
+                    </For>
+                  </tbody>
+                )}
+              </For>
+              <Show when={noticed().length > 0}>
+                <tbody>
+                  <SectionHead section={NOTICED} count={noticed().length} />
+                  <For each={noticed()}>
+                    {(finding) => (
+                      <tr>
+                        <th scope="row">{finding.title}</th>
+                        <For each={projectIds()}>
+                          {(projectId) => (
+                            <td classList={{ 'health-missing': projectId === finding.projectId }}>
+                              <Show when={projectId === finding.projectId}>
+                                <PlaceView place={{ mark: 'missing', words: [finding.detail], finding }} />
+                              </Show>
+                            </td>
+                          )}
+                        </For>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              </Show>
+            </table>
           </div>
         </Show>
 
-        <section class="stage" aria-label="What is missing">
-          <For each={health()?.findings ?? []}>
-            {(finding) => (
-              <div
-                class="stage-row finding"
-                onContextMenu={(event) =>
-                  showMenu(
-                    event,
-                    findingItems(
-                      finding,
-                      { busy: Boolean(busy()), agentChosen: chosenAgent() !== '' },
-                      {
-                        fix: () => fix(finding),
-                        ignore: () => act('ignore', () => ignoreFinding(finding.id).then(load)),
-                      },
-                    ),
-                    finding.title,
-                  )
-                }
-              >
-                <div class="finding-what">
-                  <span class="finding-top">
-                    <span class={`tag finding-${finding.category.toLowerCase()}`}>{finding.category}</span>
-                    <span class="project-tag">{projectName(finding.projectId)}</span>
-                  </span>
-                  <span class="name">{finding.title}</span>
-                  <span class="soft">{finding.detail}</span>
-                </div>
-                <button
-                  type="button"
-                  class="btn small primary"
-                  disabled={Boolean(busy()) || chosenAgent() === ''}
-                  title={`Starts a task in ${projectName(finding.projectId)} and tells ${agentName()} what is missing`}
-                  onClick={() => void fix(finding)}
-                >
-                  {busy() === finding.id ? 'Starting' : 'Fix'}
-                </button>
-                <button
-                  type="button"
-                  class="btn small ghost"
-                  disabled={Boolean(busy())}
-                  onClick={() => act('ignore', () => ignoreFinding(finding.id).then(load))}
-                >
-                  Ignore
-                </button>
-              </div>
-            )}
-          </For>
-          <Show when={(health()?.ignored ?? 0) > 0}>
-            <p class="stage-row plain">
-              <span class="grow">
-                {health()!.ignored === 1 ? 'One finding is ignored.' : `${health()!.ignored} findings are ignored.`}
-              </span>
-              <button
-                type="button"
-                class="btn tiny"
-                disabled={Boolean(busy())}
-                onClick={() => act('ignore', () => ignoreFinding().then(load))}
-              >
-                Show them again
-              </button>
-            </p>
-          </Show>
-        </section>
-
-        <Show when={health()?.sonar}>{(sonar) => <SonarCard status={sonar()} onChanged={() => void load()} />}</Show>
-
-        <section class="stage" aria-label="Checks on every task">
-          <div class="stage-head">
-            <h2 class="stage-title">Checks on every task</h2>
-            <span class="stage-note">
-              A failed check stands in the way of "Merge now". Each project brings its own from its files.
+        <Show when={(health()?.ignored ?? 0) > 0}>
+          <p class="health-foot">
+            <span class="grow soft">
+              {health()!.ignored === 1 ? 'One finding is ignored.' : `${health()!.ignored} findings are ignored.`}
             </span>
-          </div>
-          <Show when={health() && health()!.projects.length === 0}>
-            <p class="stage-row plain">No projects yet.</p>
-          </Show>
-          <For each={health()?.projects ?? []}>
-            {(project) => (
-              <>
-                <Show
-                  when={project.checks.length > 0}
-                  fallback={
-                    <p class="stage-row plain">
-                      <span class="project-tag">{projectName(project.projectId)}</span>
-                      No check was found in its files. A lint or test command in the project becomes one.
-                    </p>
-                  }
-                >
-                  <For each={project.checks}>
-                    {(check) => (
-                      <div class="stage-row health-check">
-                        <span class="project-tag">{projectName(project.projectId)}</span>
-                        <span class="name">{check.title}</span>
-                        <code class="mono muted">{check.command}</code>
-                        <span class="grow" />
-                        <button
-                          type="button"
-                          class="btn small"
-                          classList={{ primary: check.on }}
-                          aria-pressed={check.on}
-                          aria-label={`${check.title} in ${projectName(project.projectId)}: ${check.on ? 'on' : 'off'}`}
-                          disabled={Boolean(busy())}
-                          onClick={() =>
-                            act('turn', () => turnProjectCheck(project.projectId, check.id, !check.on).then(load))
-                          }
-                        >
-                          {check.on ? 'On' : 'Off'}
-                        </button>
-                      </div>
-                    )}
-                  </For>
-                </Show>
-              </>
-            )}
-          </For>
-        </section>
-
-        <section class="stage" aria-label="Checks of the site">
-          <div class="stage-head">
-            <h2 class="stage-title">Checks of the site</h2>
-            <span class="stage-note">
-              For a project that serves a site: the pages to check, how strictly, and which tasks get the lines in "Done
-              when" without anybody adding them. The editor checks them itself, on the task's own service.
-            </span>
-          </div>
-          <Show when={health() && health()!.projects.length === 0}>
-            <p class="stage-row plain">No projects yet.</p>
-          </Show>
-          {/* By the name of the project, not by what was read of it: a card that is open stays open, with
-              what is typed in it, when the health is read again. */}
-          <For each={withSets()}>
-            {(projectId) => (
-              <SiteSetCard
-                projectId={projectId}
-                name={projectName(projectId)}
-                set={projectOf(projectId)!.site}
-                lines={projectOf(projectId)!
-                  .checks.filter((check) => check.from === "the project's set")
-                  .map((one) => one.command)}
-                crawlers={health()?.crawlers ?? []}
-                frontend={health()?.frontend ?? []}
-                onKept={() => void load()}
-              />
-            )}
-          </For>
-        </section>
+            <button
+              type="button"
+              class="btn tiny"
+              disabled={Boolean(busy())}
+              onClick={() => act('ignore', () => ignoreFinding().then(load))}
+            >
+              Show them again
+            </button>
+          </p>
+        </Show>
       </div>
     </main>
   );

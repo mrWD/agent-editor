@@ -55,6 +55,11 @@ export function foldersOf<T>(tree: readonly ChangedNode<T>[]): string[] {
   return tree.flatMap((node) => (node.kind === 'folder' ? [node.path, ...foldersOf(node.children)] : []));
 }
 
+/** The files a node stands for: a file itself, or what a folder holds, in it and in the folders under it. */
+export function filesIn<T>(node: ChangedNode<T>): T[] {
+  return node.kind === 'file' ? [node.file] : node.children.flatMap((child) => filesIn(child));
+}
+
 /** How many files a folder holds, in it and in the folders under it. A file counts as one. */
 export function filesUnder<T>(node: ChangedNode<T>): number {
   return node.kind === 'file' ? 1 : node.children.reduce((sum, child) => sum + filesUnder(child), 0);
@@ -63,6 +68,8 @@ export function filesUnder<T>(node: ChangedNode<T>): number {
 const KEY = 'ae.changed.as';
 /** Where the choice is kept for what the commits that are not pushed change, in the Changes view. */
 export const COMMITTED_AS_KEY = 'ae.committed.as';
+/** Where the choice is kept for the files that are not committed, in the Changes view. */
+export const UNCOMMITTED_AS_KEY = 'ae.uncommitted.as';
 export type ChangedAs = 'list' | 'tree';
 
 /**

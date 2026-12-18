@@ -470,6 +470,18 @@ async fn picking_a_result_removes_every_other_entrant() {
     }
     assert!(decided && archived == 2, "decided: {decided}, archived: {archived}");
 
+    // Agents shows who won: red ran in one race and won it; green and blue ran in it and lost.
+    let summary = track.manager.usage_summary(0, 0).unwrap();
+    let races = |id: &str| {
+        let agent = summary["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == id).unwrap();
+        (agent["racesRun"].as_u64(), agent["racesWon"].as_u64())
+    };
+    assert_eq!(
+        (races("red"), races("green"), races("blue")),
+        ((Some(1), Some(1)), (Some(1), Some(0)), (Some(1), Some(0)))
+    );
+    assert_eq!(races("grey"), (Some(0), Some(0)), "an agent that never raced ran in none");
+
     // A decided race stays decided.
     let again = refusal(track.ask("race.pick", json!({ "raceId": race_id, "taskId": tasks[0] })).await);
     assert!(again.contains("This race is already decided"), "{again}");
@@ -498,6 +510,16 @@ async fn discarding_a_race_leaves_nothing_behind() {
     );
     assert_eq!(race["entrants"], json!([]));
     assert!(track.manager.list().unwrap().is_empty(), "every entrant is archived");
+    // Both ran in a race and neither won it.
+    let summary = track.manager.usage_summary(0, 0).unwrap();
+    for agent in summary["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|agent| ["red", "green"].contains(&agent["id"].as_str().unwrap()))
+    {
+        assert_eq!((agent["racesRun"].as_u64(), agent["racesWon"].as_u64()), (Some(1), Some(0)), "{}", agent["id"]);
+    }
     assert_eq!((track.copies().len(), track.branches().len()), (0, 0), "no copy and no branch is left");
     assert_eq!(git(&track.repo, &["for-each-ref", "refs/ae/checkpoints"]), "", "nor a checkpoint");
     track.until_running(0).await;

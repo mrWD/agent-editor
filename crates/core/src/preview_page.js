@@ -5,7 +5,9 @@
 // dark theme, lets the user pick an element, and lets the user draw on the page.
 // It also notes what the page asks its services for, to say so when asked,
 // writes the page out as it stands, for the checks a search robot would make,
-// and finds the elements a measurement of the page's speed named.
+// finds the elements a measurement of the page's speed named, and, while the
+// Mirror is on, tells what is done in the frame that leads and does the same in
+// the frames that follow.
 // It talks to the interface in messages between windows and to nobody else.
 //
 // Plain JavaScript without anything newer than every current browser engine
@@ -62,7 +64,15 @@
         setTool(message.tool);
         setMark(message.mark);
         setInk(message.ink || []);
+        setMirror(message.mirror);
         tellInfo();
+        break;
+      case 'mirror':
+        setMirror(message.role);
+        break;
+      case 'repeat':
+        // Done in another frame of the same page: done here too, to the same element.
+        repeat(message.seq, message.action);
         break;
       case 'theme':
         setTheme(message.theme);
@@ -1630,6 +1640,390 @@
     while (el.parentElement && el.parentElement !== document.documentElement && fits(el.parentElement))
       el = el.parentElement;
     return describe(el);
+  }
+
+  // ---------- the mirror: what is done in one frame is done in the others ----------
+  //
+  // One frame leads. A click there, what is typed into a field, a box ticked, a choice made, a form
+  // sent and a move to another page of the app are told to the interface, which has every frame
+  // that follows do the same. The element is found again by what it is (its id, its test id, its
+  // label, its role and name), never by where it stands on the screen: the frames have other widths.
+  // A frame that follows tells nothing of its own, and nothing it repeats is told back.
+
+  // mirror-kit:start
+  /**
+   * How an element is described in one frame and found again in another. Plain functions of
+   * elements, without the window: the tests of the interface run them on elements of their own.
+   */
+  function aeMirrorKit() {
+    var MAX_TEXT = 80;
+    /** Elements whose own id says nothing lasting: frameworks number them as they are made. */
+    var MADE_ID = /[:\s]|^\d|^(radix|headlessui|mui|rc|react-aria|ember|ext|downshift|mantine|chakra)[-_]/i;
+    var CONTEXTS = /^(section|article|form|fieldset|li|tr|dialog|details)$/;
+    var CONTEXT_ROLES = /^(group|dialog|listitem|row|region|tabpanel|form)$/;
+
+    function attr(el, name) {
+      var value = el && el.getAttribute ? el.getAttribute(name) : null;
+      return value === null || value === undefined ? '' : String(value);
+    }
+    function squash(text) {
+      return String(text || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, MAX_TEXT);
+    }
+    function tagOf(el) {
+      return String((el && el.tagName) || '').toLowerCase();
+    }
+    function roleOf(el) {
+      var own = attr(el, 'role').split(' ')[0];
+      if (own) return own;
+      var tag = tagOf(el);
+      var type = attr(el, 'type').toLowerCase();
+      if (tag === 'a') return attr(el, 'href') ? 'link' : '';
+      if (tag === 'button' || tag === 'summary') return 'button';
+      if (tag === 'select') return 'combobox';
+      if (tag === 'textarea') return 'textbox';
+      if (tag === 'input') {
+        if (type === 'checkbox' || type === 'radio') return type;
+        if (/^(submit|button|reset|image)$/.test(type)) return 'button';
+        if (type === 'range') return 'slider';
+        if (type === 'hidden') return '';
+        return 'textbox';
+      }
+      if (/^h[1-6]$/.test(tag)) return 'heading';
+      return '';
+    }
+    function nameOf(el) {
+      var label = squash(attr(el, 'aria-label'));
+      if (label) return label;
+      var tag = tagOf(el);
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+        var labels = el.labels;
+        if (labels && labels.length) return squash(labels[0].textContent);
+        if (/^(submit|button|reset)$/.test(attr(el, 'type').toLowerCase())) return squash(attr(el, 'value'));
+        return squash(attr(el, 'placeholder') || attr(el, 'title'));
+      }
+      return squash(el.textContent) || squash(attr(el, 'title')) || squash(attr(el, 'alt'));
+    }
+    function testIdOf(el) {
+      return attr(el, 'data-testid') || attr(el, 'data-test-id') || attr(el, 'data-test') || attr(el, 'data-cy');
+    }
+    function idOf(el) {
+      var id = attr(el, 'id');
+      return id && !MADE_ID.test(id) ? id : '';
+    }
+    /** The name of what an element stands in: the nearest part around it with a label, or with a heading of its own. */
+    function contextOf(el) {
+      var at = el && el.parentElement;
+      for (var depth = 0; at && depth < 12; at = at.parentElement, depth++) {
+        var named = squash(attr(at, 'aria-label'));
+        if (named) return named;
+        if (CONTEXTS.test(tagOf(at)) || CONTEXT_ROLES.test(attr(at, 'role'))) {
+          var head = at.querySelector ? at.querySelector('legend, h1, h2, h3, h4, h5, h6, [role="heading"]') : null;
+          var said = head && head !== el ? squash(head.textContent) : '';
+          if (said) return said;
+        }
+      }
+      return '';
+    }
+
+    /** The ways an element is looked for, the surest first. Each gives the elements of a list that it fits. */
+    var WAYS = {
+      testid: function (desc, list) {
+        return desc.testid
+          ? list.filter(function (el) {
+              return testIdOf(el) === desc.testid;
+            })
+          : [];
+      },
+      label: function (desc, list) {
+        return desc.label
+          ? list.filter(function (el) {
+              return squash(attr(el, 'aria-label')) === desc.label && (!desc.role || roleOf(el) === desc.role);
+            })
+          : [];
+      },
+      role: function (desc, list) {
+        return desc.role && desc.name
+          ? list.filter(function (el) {
+              return roleOf(el) === desc.role && nameOf(el) === desc.name;
+            })
+          : [];
+      },
+      field: function (desc, list) {
+        return desc.field
+          ? list.filter(function (el) {
+              return tagOf(el) === desc.tag && attr(el, 'name') === desc.field;
+            })
+          : [];
+      },
+    };
+    var ORDER = ['testid', 'label', 'role', 'field'];
+
+    /** Of several that fit, the ones in the same part of the page, when that narrows them. */
+    function narrowed(found, context) {
+      if (found.length < 2 || !context) return found;
+      var same = found.filter(function (el) {
+        return contextOf(el) === context;
+      });
+      return same.length > 0 ? same : found;
+    }
+
+    /**
+     * What an element is, as another frame can find it: `list` is every element of its page that
+     * could be acted on. `null` for an element that has nothing to be found by.
+     */
+    function describe(el, list) {
+      var desc = {
+        id: idOf(el),
+        testid: testIdOf(el),
+        label: squash(attr(el, 'aria-label')),
+        role: roleOf(el),
+        name: nameOf(el),
+        tag: tagOf(el),
+        field: attr(el, 'name'),
+        context: contextOf(el),
+        by: '',
+        index: 0,
+      };
+      for (var i = 0; i < ORDER.length; i++) {
+        var found = narrowed(WAYS[ORDER[i]](desc, list), desc.context);
+        var at = found.indexOf(el);
+        if (at >= 0) {
+          desc.by = ORDER[i];
+          desc.index = at;
+          return desc;
+        }
+      }
+      return desc.id ? desc : null;
+    }
+
+    /**
+     * The element of this page a description names: `list` is every element that could be acted on,
+     * `byId` finds one by its id. Gives `{ el }`, or `{ el: null, why }` in a few words.
+     */
+    function find(desc, list, byId) {
+      if (!desc) return { el: null, why: 'nothing to find it by' };
+      if (desc.id && byId) {
+        var own = byId(desc.id);
+        if (own && (!desc.role || roleOf(own) === desc.role)) return { el: own };
+      }
+      // The way it was told by first, then the others.
+      var ways = desc.by ? [desc.by].concat(ORDER.filter(function (one) { return one !== desc.by; })) : ORDER;
+      for (var i = 0; i < ways.length; i++) {
+        var found = narrowed(WAYS[ways[i]](desc, list), desc.context);
+        if (found.length === 0) continue;
+        var index = ways[i] === desc.by ? Math.min(desc.index || 0, found.length - 1) : 0;
+        return { el: found[index] };
+      }
+      return { el: null, why: 'no such ' + kindWord(desc.role) };
+    }
+
+    /** "button", "field", "link": an element as it is spoken of. */
+    function kindWord(role) {
+      if (role === 'textbox' || role === 'combobox' || role === 'slider') return 'field';
+      if (role === 'checkbox') return 'box to tick';
+      if (role === 'radio') return 'choice';
+      if (role === 'link' || role === 'button' || role === 'tab' || role === 'heading') return role;
+      if (role === 'menuitem' || role === 'option') return 'item';
+      return 'element';
+    }
+
+    return { describe: describe, find: find, roleOf: roleOf, nameOf: nameOf, contextOf: contextOf, kindWord: kindWord };
+  }
+  // mirror-kit:end
+
+  var mirrorKit = aeMirrorKit();
+  /** 'lead' while this frame's actions are repeated in the others, 'follow' while it repeats theirs, else 'off'. */
+  var mirrorRole = 'off';
+  /**
+   * Until when what happens in this frame is what a repeated action set off, not the person: it is
+   * not told back. A frame that is made to lead is the person's from that moment.
+   */
+  var repeatingUntil = 0;
+  var REPEAT_TAIL = 300;
+  function repeating() {
+    return Date.now() < repeatingUntil;
+  }
+  /** The element the last click was on, to tell the click that sends a form from a form sent by Enter. */
+  var lastClick = null;
+  var lastPath = window.location.pathname + window.location.search + window.location.hash;
+  var ACTABLE =
+    'a[href], button, input, select, textarea, summary, label, [role], [data-testid], [data-test-id], [data-test], [data-cy], [aria-label], [id], [onclick], [tabindex], [contenteditable="true"]';
+  var CLICKABLE =
+    'a[href], button, summary, label, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="option"], [role="switch"], [data-testid], [data-test-id], [data-test], [data-cy], [onclick]';
+
+  function setMirror(role) {
+    var next = role === 'lead' || role === 'follow' ? role : 'off';
+    if (next === 'lead' && mirrorRole !== 'lead') repeatingUntil = 0;
+    mirrorRole = next;
+    lastPath = window.location.pathname + window.location.search + window.location.hash;
+  }
+
+  /** Every element of the page that could be acted on, without what we draw over it. */
+  function actable() {
+    var all = document.querySelectorAll(ACTABLE);
+    var list = [];
+    for (var i = 0; i < all.length && list.length < 4000; i++) {
+      if (!all[i].closest('[data-ae-preview]')) list.push(all[i]);
+    }
+    return list;
+  }
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  /** Tells the interface what was done here, while this frame leads and a person did it. */
+  function told(event, kind, el, extra) {
+    if (mirrorRole !== 'lead' || repeating() || !event.isTrusted || tool !== 'none') return;
+    if (!el || el.closest('[data-ae-preview]')) return;
+    var target = mirrorKit.describe(el, actable());
+    if (!target) return;
+    var action = { kind: kind, target: target };
+    for (var key in extra || {}) action[key] = extra[key];
+    say('mirrored', { action: action });
+  }
+
+  /** A field that takes what is typed, rather than a press. */
+  function isField(el) {
+    var tag = el.tagName;
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag !== 'INPUT') return false;
+    return !/^(submit|button|reset|image)$/i.test(el.type || '');
+  }
+
+  document.addEventListener(
+    'click',
+    function (event) {
+      var hit = event.target && event.target.closest ? event.target.closest(CLICKABLE) : null;
+      if (!hit && event.target && event.target.nodeType === 1) hit = event.target;
+      if (!hit) return;
+      // A field takes what is typed, a box is ticked: those are told by what changed, not by the press.
+      if (isField(hit)) return;
+      // A label that ticks a box or puts the cursor in a field: what changes is told instead.
+      if (hit.tagName === 'LABEL' && hit.control) return;
+      lastClick = { el: hit, at: Date.now() };
+      told(event, 'click', hit);
+    },
+    true,
+  );
+  document.addEventListener(
+    'input',
+    function (event) {
+      var el = event.target;
+      if (!el || !isField(el) || /^(checkbox|radio)$/i.test(el.type || '') || el.tagName === 'SELECT') return;
+      told(event, 'input', el, { value: String(el.value).slice(0, 2000) });
+    },
+    true,
+  );
+  document.addEventListener(
+    'change',
+    function (event) {
+      var el = event.target;
+      if (!el || !isField(el)) return;
+      if (/^(checkbox|radio)$/i.test(el.type || '')) told(event, 'check', el, { checked: el.checked === true });
+      else if (el.tagName === 'SELECT') told(event, 'choose', el, { value: String(el.value).slice(0, 2000) });
+    },
+    true,
+  );
+  document.addEventListener(
+    'submit',
+    function (event) {
+      var form = event.target;
+      if (!form || form.tagName !== 'FORM') return;
+      // Sent by a press on its button: that press is told already, and sends it in the other frames too.
+      if (event.submitter && lastClick && lastClick.el === event.submitter && Date.now() - lastClick.at < 1000) return;
+      told(event, 'submit', form);
+    },
+    true,
+  );
+
+  /** Another page of the app, reached without loading anew: told while this frame leads. */
+  function moved() {
+    var now = window.location.pathname + window.location.search + window.location.hash;
+    if (now === lastPath) return;
+    lastPath = now;
+    if (mirrorRole !== 'lead' || repeating()) return;
+    say('mirrored', { action: { kind: 'route', path: now } });
+  }
+  window.addEventListener('popstate', moved);
+  window.addEventListener('hashchange', moved);
+  ['pushState', 'replaceState'].forEach(function (name) {
+    var own = history[name];
+    if (typeof own !== 'function') return;
+    history[name] = function () {
+      var result = own.apply(this, arguments);
+      try {
+        moved();
+      } catch (error) {
+        // Only telling failed: the page moved as it asked.
+      }
+      return result;
+    };
+  });
+
+  /** Sets a field's value the way typing does, so the page's own code (React's included) hears it. */
+  function typeInto(el, value) {
+    var kind = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement : el.tagName === 'SELECT' ? HTMLSelectElement : HTMLInputElement;
+    var setter = Object.getOwnPropertyDescriptor(kind.prototype, 'value');
+    if (setter && setter.set) setter.set.call(el, value);
+    else el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  /** Does here what was done in the frame that leads, and says whether it could. */
+  function repeat(seq, action) {
+    if (mirrorRole !== 'follow' || !action) return;
+    var answer = function (ok, why) {
+      say('repeated', { seq: seq, ok: ok, why: why || null });
+    };
+    repeatingUntil = Date.now() + REPEAT_TAIL;
+    try {
+      if (action.kind === 'route') {
+        var path = String(action.path || '');
+        // A press repeated a moment ago may have brought this frame there already.
+        setTimeout(function () {
+          var now = window.location.pathname + window.location.search + window.location.hash;
+          if (now !== path && path.charAt(0) === '/' && mirrorRole === 'follow') {
+            repeatingUntil = Date.now() + REPEAT_TAIL;
+            history.pushState(null, '', path);
+            window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+            lastPath = path;
+          }
+          answer(true);
+        }, 250);
+        return;
+      }
+      var found = mirrorKit.find(action.target, actable(), byId);
+      if (!found.el) {
+        answer(false, found.why);
+        return;
+      }
+      var el = found.el;
+      if (el.disabled) {
+        answer(false, 'the ' + mirrorKit.kindWord(action.target.role) + ' is turned off here');
+        return;
+      }
+      if (action.kind === 'click') el.click();
+      else if (action.kind === 'input' || action.kind === 'choose') {
+        if (el.focus) el.focus({ preventScroll: true });
+        typeInto(el, String(action.value == null ? '' : action.value));
+      } else if (action.kind === 'check') {
+        if (el.checked !== (action.checked === true)) el.click();
+      } else if (action.kind === 'submit') {
+        if (el.requestSubmit) el.requestSubmit();
+        else el.submit();
+      }
+      answer(true);
+    } catch (error) {
+      answer(false, String((error && error.message) || error).slice(0, 120));
+    } finally {
+      // What the repeated action sets off a moment later (a move to another page) is not this frame's own.
+      repeatingUntil = Date.now() + REPEAT_TAIL;
+    }
   }
 
   // The first word: only that the script is here. Whoever frames the page learns nothing more

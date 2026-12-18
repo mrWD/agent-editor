@@ -21,7 +21,9 @@ import { addPictures, pictureCount } from '../components/Pictures';
 import { ApiView } from '../components/PreviewApi';
 import { MetricsView } from '../components/PreviewMetrics';
 import { DatabaseView } from '../components/PreviewDatabase';
-import { DeviceView } from '../components/PreviewDevice';
+import { DeviceFrame } from '../components/PreviewDeviceFrame';
+import { AddDevices, DevicesBar, OrderPanel, SetsBox, type FrameInfo } from '../components/PreviewDevicesBar';
+import { createGate, Handle, MoreMenu } from '../components/PreviewFrames';
 import { EmailsView } from '../components/PreviewEmails';
 import { NotThere } from '../components/PreviewNotThere';
 import { InfraView } from '../components/PreviewInfra';
@@ -34,23 +36,57 @@ import { ScreenRequests } from '../components/ScreenRequests';
 import { core } from '../core/client';
 import { MAX_PICTURES } from '../core/pictures';
 import { isFailed, keepSame, readRequests, type PageRequest } from '../core/screen';
+import {
+  deviceBox,
+  frameWidth,
+  layoutAll,
+  moved,
+  movedBy,
+  noArrangement,
+  placed,
+  PLACEHOLDER,
+  pollEvery,
+  readArrangement,
+  readKey,
+  readShownDevices,
+  shownOf,
+  statesLine,
+  widthKey,
+  widthName,
+  type Arrangement,
+  type Box,
+  type DeviceSet,
+  type Fit,
+  type FrameKey,
+  type ShownDevice,
+} from '../core/devices';
+import {
+  actionWords,
+  ANSWER_WITHIN_MS,
+  HISTORY,
+  readAction,
+  standingLine,
+  stepLine,
+  type MirrorStep,
+} from '../core/mirror';
 import { seoBadge } from '../core/seo';
 import { speedBadge } from '../core/vitals';
 import {
   BEZEL,
   cornerRadius,
   deviceName,
+  type Device,
   type DeviceKind,
+  type Devices,
   type DeviceShows,
-  frameHeight,
   frameLabel,
   FROM_PAGE,
   joinAddress,
-  layoutFrames,
   markLabel,
   MAX_SHOT_HEIGHT,
   parseWidth,
   PRESET_WIDTHS,
+  readDevices,
   readElement,
   readSettings,
   readShots,
@@ -76,13 +112,15 @@ import { addDrawing, parentAsked, pointedOf, setLive, setPicked, setShooter } fr
 import { agentOf, isByHand, runStart, runState, type RunState, type Task } from '../core/store';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const two = (n: number) => String(n).padStart(2, '0');
+/** "14:32:07": what the Mirror did is told to the second. */
+const toTheSecond = (at: number) => {
+  const date = new Date(at);
+  return `${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`;
+};
 
 type Relay = { port: number; target: string };
 type Tool = 'none' | 'pick' | 'draw';
-/** Where the running app is looked at: as a page, or on one of the two devices. Any of them, side by side. */
-type Screen = 'web' | 'ios' | 'android';
-/** The order they stand in, left to right. */
-const SCREENS: readonly Screen[] = ['web', 'ios', 'android'];
 type Kind = 'app' | 'api' | 'db' | 'jobs' | 'infra' | 'emails' | 'perf' | 'package' | 'metrics';
 
 /** What is known about the page in one frame. */
@@ -186,22 +224,6 @@ const Glyph = (props: { children: JSX.Element }) => (
     {props.children}
   </svg>
 );
-const Caret = () => (
-  <svg
-    width="12"
-    height="12"
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.5"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M4 6l4 4 4-4" />
-  </svg>
-);
-
 /** The panels the tools open under the frames, one at a time. */
 type Drawer = 'requests' | 'seo' | 'speed';
 
@@ -227,24 +249,15 @@ export function PreviewView(props: { task: Task }): JSX.Element {
   const [problem, setProblem] = createSignal<string | null>(null);
   // What was looked at last is what opens next: a task on a service is not looked at as a page.
   const [kind, setKind] = createKept<Kind>(`task:${taskId}:preview.kind`, 'app');
-  // The page and the two devices are one thing to look at, the app, and they are looked at together:
-  // each is turned on or off by itself, and what is on stands side by side, to be compared.
-  const [screens, setScreens] = createKept<Screen[]>(`task:${taskId}:preview.screens`, ['web']);
   /** Whether what is on show is data of the task's service or files of its project, not a screen of its app. */
   const isData = () => kind() !== 'app';
-  /** Whether the page is on show. */
-  const webOn = () => !isData() && screens().includes('web');
-  /** The devices that are on show, in the order they stand. */
-  const devicesOn = createMemo(() =>
-    isData() ? [] : SCREENS.filter((one): one is 'ios' | 'android' => one !== 'web' && screens().includes(one)),
-  );
-  const toggleScreen = (which: Screen) => {
-    const now = screens();
-    // The last one stays on: there is always something of the app to look at.
-    if (now.includes(which)) {
-      if (now.length > 1) setScreens(now.filter((one) => one !== which));
-    } else setScreens(SCREENS.filter((one) => one === which || now.includes(one)));
-  };
+  /** Whether a page is on show: the App kind, with a browser width on the screen. */
+  const webOn = () => !isData() && settings.widths.length > 0;
+  /** The keys of the devices on the screen, in the order they were put there. Strings, so their frames stay. */
+  const deviceKeys = createMemo(() => (isData() ? [] : settings.devices.map((device) => device.key)), [] as string[], {
+    equals: (a, b) => a.join(' ') === b.join(' '),
+  });
+  const deviceOf = (key: FrameKey) => settings.devices.find((device) => device.key === key) ?? null;
   /**
    * Whether the project builds something or has a benchmark: Perf is offered only then. It is asked
    * when the view opens and when the core is reached anew: a build script does not come and go.
@@ -283,7 +296,6 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       .catch(() => {});
   };
   const [tool, setTool] = createSignal<Tool>('none');
-  const [adding, setAdding] = createSignal(false);
   /**
    * Whether there is a package to look at: the README has examples to run, or the task changed what
    * the code hands out. Asked when the view opens, and again a moment after the task's files change.
@@ -344,25 +356,15 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     );
   };
   const [widthProblem, setWidthProblem] = createSignal<string | null>(null);
-  /** Whether the widths are open under their button, to be turned on and off, and added. */
-  const [widthsOpen, setWidthsOpen] = createSignal(false);
-  let widthsMenu: HTMLDivElement | undefined;
-  let widthsButton: HTMLButtonElement | undefined;
-  // A press anywhere else closes the widths. A press in a page is not heard here: the window gives
-  // its focus to the frame instead.
-  createEffect(() => {
-    if (!widthsOpen()) return;
-    const away = (event: PointerEvent) => {
-      if (!widthsMenu?.contains(event.target as Node)) setWidthsOpen(false);
-    };
-    const leave = () => setWidthsOpen(false);
-    document.addEventListener('pointerdown', away, true);
-    window.addEventListener('blur', leave);
-    onCleanup(() => {
-      document.removeEventListener('pointerdown', away, true);
-      window.removeEventListener('blur', leave);
-    });
-  });
+  /** Which of the panels of the Devices bar is open: Add devices, Sets, or the Order beside the frames. */
+  const [addOpen, setAddOpen] = createSignal(false);
+  const [setsOpen, setSetsOpen] = createSignal(false);
+  const [orderOpen, setOrderOpen] = createSignal(false);
+  /** How the frames are fitted to the stage, and the one shown when they are shown one at a time. */
+  const [fit, setFit] = createKept<Fit>(`task:${taskId}:preview.fit`, 'all');
+  const [focus, setFocus] = createKept<FrameKey | null>(`task:${taskId}:preview.focus`, null);
+  /** Whether a set that is shown takes the place of what is on the screen, or is added to it. */
+  const [setMode, setSetMode] = createKept<'replace' | 'add'>(`task:${taskId}:preview.setMode`, 'replace');
   const [starting, setStarting] = createSignal<string | null>(null);
   /**
    * Whether there are numbers to look at: the project keeps a file of metrics, or the task touched a
@@ -398,16 +400,34 @@ export function PreviewView(props: { task: Task }): JSX.Element {
   const [shooting, setShooting] = createSignal(false);
   /** What the last screenshot came to, said next to the tools for as long as nothing has changed since (`when`). */
   const [shotSaid, setShotSaid] = createSignal<{ text: string; failed: boolean; when: string } | null>(null);
-  /** Goes up with each press of Reload on a device tab: the address is opened on the device again. */
+  /** Goes up with each press of Reload: the address is opened on the devices again. */
   const [deviceReloads, setDeviceReloads] = createSignal(0);
-  // What each device shows: the address of the app that runs here, or an app the task built for it.
-  const [deviceShows, setDeviceShows] = createKept<Record<DeviceKind, DeviceShows>>(
+  // What each device shows, by its key: the address of the app that runs here, or an app the task built for it.
+  const [deviceShows, setDeviceShows] = createKept<Record<string, DeviceShows>>(
     `task:${taskId}:preview.deviceShows`,
-    { ios: 'address', android: 'address' },
+    {},
   );
+  const showsOf = (key: FrameKey): DeviceShows => deviceShows()[key] ?? 'address';
   /** Whether a device on show takes the address, and whether one takes a build: Reload does for each what is its. */
-  const addressOnDevice = () => devicesOn().some((device) => deviceShows()[device] === 'address');
-  const buildOnDevice = () => devicesOn().some((device) => deviceShows()[device] === 'build');
+  const addressOnDevice = () => deviceKeys().some((key) => showsOf(key) === 'address' && deviceOf(key)?.browser);
+  const buildOnDevice = () => deviceKeys().some((key) => showsOf(key) === 'build');
+  /** What the core found of each kind of device. `null` until it was asked. */
+  const [lists, setLists] = createSignal<{ ios: Devices | null; android: Devices | null }>({
+    ios: null,
+    android: null,
+  });
+  /** Devices that were just put on the screen: one of them that is off is started at once. */
+  const [justAdded, setJustAdded] = createSignal<FrameKey[]>([]);
+  /** The size of each device's screen in its own points, as its last picture said. */
+  const [points, setPoints] = createStore<Record<string, [number, number] | null>>({});
+  /** How each device on the screen stands as its frame knows it: running once shown, starting while it starts. */
+  const [live, setLive_] = createStore<Record<string, 'running' | 'starting' | null>>({});
+  /** The frames that are in view, by key: only their devices are asked for pictures. */
+  const [inView, setInView] = createStore<Record<string, boolean>>({});
+  /** How the frames of the project stand: their order, the one pinned, the hidden ones, the sets. */
+  const [arrangement, setArrangement] = createSignal<Arrangement>(noArrangement());
+  /** The pictures of all devices pass one gate: only so many are on their way at once. */
+  const gate = createGate();
   const [stage, setStage] = createSignal({ width: 0, height: 0 });
   /** Counts the times the core was reached anew, so the relay is asked for again after a restart. */
   const [links, setLinks] = createSignal(0);
@@ -424,7 +444,23 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     stageWatch.observe(el);
   };
   onCleanup(() => stageWatch.disconnect());
-  let widthInput: HTMLInputElement | undefined;
+  /** The element of each frame, by key: to find where a dragged one lands, and to bring one into view. */
+  const frameEls = new Map<FrameKey, HTMLElement>();
+  const viewWatch = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      const key = (entry.target as HTMLElement).dataset.key;
+      if (key) setInView(key, entry.isIntersecting);
+    }
+  });
+  onCleanup(() => viewWatch.disconnect());
+  const frameRef = (key: FrameKey) => (el: HTMLElement) => {
+    frameEls.set(key, el);
+    viewWatch.observe(el);
+    onCleanup(() => {
+      viewWatch.unobserve(el);
+      if (frameEls.get(key) === el) frameEls.delete(key);
+    });
+  };
 
   // ----- what is remembered -----
 
@@ -497,6 +533,8 @@ export function PreviewView(props: { task: Task }): JSX.Element {
 
   const origin = () => (relay() ? `http://${frameHost}:${relay()!.port}` : null);
   const pageUrl = () => (origin() && parts() ? origin()! + parts()!.path : null);
+  /** Whether a page is on the screen to pick in, draw on and measure: a width, and the app's page through the relay. */
+  const pagesOn = () => webOn() && pageUrl() !== null;
 
   const commitAddress = (text: string) => {
     const typed = text.trim().replace(/^http:\/\//i, '');
@@ -504,18 +542,19 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     update({ address: typed === '' || typed === served() ? null : typed });
   };
 
-  // ----- widths and themes -----
+  // ----- widths, devices and themes -----
 
   const shown = createMemo(() => [...settings.widths].sort((a, b) => a - b));
   const isShown = (width: number) => settings.widths.includes(width);
   const toggleWidth = (width: number) => {
     update({ widths: isShown(width) ? settings.widths.filter((one) => one !== width) : [...settings.widths, width] });
   };
-  const addWidth = (text: string) => {
+  /** Adds a width of the user's own and shows it. Says whether it could. */
+  const addWidth = (text: string): boolean => {
     const width = parseWidth(text);
     if (width === null) {
       setWidthProblem(`Type a width from ${MIN_WIDTH} to ${MAX_WIDTH} pixels.`);
-      return;
+      return false;
     }
     const preset = (PRESET_WIDTHS as readonly number[]).includes(width);
     update({
@@ -523,8 +562,8 @@ export function PreviewView(props: { task: Task }): JSX.Element {
         preset || settings.custom.includes(width) ? settings.custom : [...settings.custom, width].sort((a, b) => a - b),
       widths: isShown(width) ? settings.widths : [...settings.widths, width],
     });
-    setAdding(false);
     setWidthProblem(null);
+    return true;
   };
   const removeCustom = (width: number) => {
     const themes = { ...settings.themes };
@@ -535,18 +574,291 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       themes,
     });
   };
-  const setOwnTheme = (width: number, theme: Theme | null) => {
+  const setOwnTheme = (key: string, theme: Theme | null) => {
     const themes = { ...settings.themes };
-    if (theme === null) delete themes[String(width)];
-    else themes[String(width)] = theme;
+    if (theme === null) delete themes[key];
+    else themes[key] = theme;
     update({ themes });
+  };
+
+  /** Asks the core which simulators, emulators and devices on a cable there are, and how each stands. */
+  let listing = 0;
+  const loadLists = async () => {
+    const mine = ++listing;
+    const ask = (kind: DeviceKind) =>
+      core
+        .request('devices.list', { taskId, kind })
+        .then(readDevices)
+        .catch((error) => ({ needs: message(error), devices: [] }) as Devices);
+    const [ios, android] = await Promise.all([ask('ios'), ask('android')]);
+    if (mine === listing) setLists({ ios, android });
+  };
+  /** Asks for the lists again a moment after a device started or stopped: several frames may say so at once. */
+  let listTimer: ReturnType<typeof setTimeout> | undefined;
+  const listSoon = () => {
+    clearTimeout(listTimer);
+    listTimer = setTimeout(() => void loadLists(), 300);
+  };
+  onCleanup(() => clearTimeout(listTimer));
+  /** The device as the core listed it last: `undefined` before the list came, `null` when it is not there. */
+  const listedOf = (device: ShownDevice): Device | null | undefined => {
+    const list = lists()[device.kind];
+    if (!list) return undefined;
+    return list.devices.find((one) => one.key === device.id) ?? null;
+  };
+  /** Puts a listed device on the screen, or takes it off. One that is put there and is off starts at once. */
+  const toggleDevice = (kind: DeviceKind, device: Device) => {
+    const shownDevice = shownOf(kind, device);
+    if (deviceOf(shownDevice.key)) {
+      removeDevice(shownDevice.key);
+      return;
+    }
+    setJustAdded((now) => [...now, shownDevice.key]);
+    update({ devices: [...settings.devices, shownDevice] });
+  };
+  const removeDevice = (key: FrameKey) => {
+    const themes = { ...settings.themes };
+    delete themes[key];
+    update({ devices: settings.devices.filter((one) => one.key !== key), themes });
+  };
+  /** Takes a frame off the screen: a width is switched off, a device let go. */
+  const removeFrame = (key: FrameKey) => {
+    const read = readKey(key);
+    if (read && 'width' in read) toggleWidth(read.width);
+    else removeDevice(key);
+  };
+
+  // ----- how the frames stand -----
+
+  /** Every frame on the screen, by key: the widths that have a page, then the devices. */
+  const onScreen = createMemo(() => [...(pageUrl() ? shown().map(widthKey) : []), ...deviceKeys()], [] as string[], {
+    equals: (a, b) => a.join(' ') === b.join(' '),
+  });
+  /** The keys of every frame that can be on the screen, page or not: what a set is made of. */
+  const allKeys = () => [...shown().map(widthKey), ...deviceKeys()];
+  const order = createMemo(() => placed(onScreen(), arrangement()));
+  const isHidden = (key: FrameKey) => arrangement().hidden.includes(key);
+  /** The frames that are drawn: not hidden, and in "One at a time" only the one shown. */
+  const drawn = createMemo(() => {
+    const visible = order().filter((key) => !isHidden(key));
+    if (fit() !== 'one') return visible;
+    const one = visible.includes(focus() ?? '') ? focus()! : visible[0];
+    return one ? [one] : [];
+  });
+  /** What a frame is called. */
+  const nameOf = (key: FrameKey) => {
+    const read = readKey(key);
+    if (read && 'width' in read) return widthName(read.width);
+    return deviceOf(key)?.name ?? key;
+  };
+  const frameInfo = (key: FrameKey): FrameInfo => {
+    const read = readKey(key);
+    if (read && 'width' in read) {
+      return { key, name: widthName(read.width), sub: 'Browser', type: 'width', state: 'page', width: read.width };
+    }
+    const device = deviceOf(key)!;
+    const listed = device ? listedOf(device) : null;
+    return {
+      key,
+      name: device?.name ?? key,
+      sub: device?.system ?? '',
+      type: device?.kind ?? 'ios',
+      state: live[key] ?? (listed ? listed.state : 'unknown'),
+    };
+  };
+  const frameInfos = createMemo(() => order().map(frameInfo));
+
+  const loadArrangement = () => {
+    core
+      .request('devices.layout', { taskId })
+      .then((answer) => setArrangement(readArrangement(answer)))
+      // An older core keeps no order: the frames stand as they came.
+      .catch(() => {});
+  };
+  /** Changes how the frames stand, at once here, and for the project in the core. */
+  const arrange = (change: Partial<Pick<Arrangement, 'order' | 'pinned' | 'hidden' | 'byKind'>>) => {
+    setArrangement({ ...arrangement(), ...change });
+    core
+      .request('devices.arrange', { taskId, ...change })
+      .then((answer) => setArrangement(readArrangement(answer)))
+      .catch((error) => setProblem(message(error)));
+  };
+  const moveTo = (key: FrameKey, to: number) => {
+    const next = moved(order(), key, to);
+    // A move takes the frame out of "By kind": the order is as placed from then on.
+    arrange({
+      order: next,
+      byKind: false,
+      pinned: arrangement().pinned === key && to > 0 ? null : arrangement().pinned,
+    });
+    announce(`${nameOf(key)} is now ${next.indexOf(key) + 1} of ${next.length}`);
+  };
+  const step = (key: FrameKey, by: number) => {
+    const next = movedBy(order(), key, by);
+    if (next.join(' ') === order().join(' ')) return;
+    moveTo(key, next.indexOf(key));
+    // The handle keeps the keyboard: it is moved with its frame, not made anew.
+    queueMicrotask(() => frameEls.get(key)?.querySelector<HTMLButtonElement>('.frame-handle')?.focus());
+  };
+  const hide = (key: FrameKey, hidden: boolean) =>
+    arrange({ hidden: hidden ? [...arrangement().hidden, key] : arrangement().hidden.filter((one) => one !== key) });
+
+  /** Brings a frame into view: shown again when it was hidden, the one shown when they are shown one at a time. */
+  const reveal = (key: FrameKey) => {
+    if (isHidden(key)) hide(key, false);
+    if (fit() === 'one') setFocus(key);
+    queueMicrotask(() => {
+      const el = frameEls.get(key);
+      el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      el?.classList.add('flash');
+      setTimeout(() => el?.classList.remove('flash'), 900);
+    });
+  };
+  const seeBig = (key: FrameKey) => {
+    setFocus(key);
+    setFit('one');
+  };
+  /** Moves "One at a time" to the frame before or after. */
+  const turn = (by: number) => {
+    const visible = order().filter((key) => !isHidden(key));
+    if (visible.length === 0) return;
+    const at = Math.max(0, visible.indexOf(drawn()[0] ?? ''));
+    setFocus(visible[(at + by + visible.length) % visible.length]!);
+  };
+
+  /** What is said to a screen reader after a move. */
+  const [said, setSaid] = createSignal('');
+  const announce = (text: string) => setSaid(text);
+
+  // ----- dragging a frame by its handle -----
+
+  /** The frame being dragged, and where it would land: before or after another, in the order. */
+  const [dragging, setDragging] = createSignal<{
+    key: FrameKey;
+    x: number;
+    y: number;
+    to: number;
+    after: string;
+  } | null>(null);
+  /**
+   * Follows the pointer from a handle until it is let go. `rows` says how the places are told: by the
+   * frames on the stage (side by side, in rows), or by the rows of the order's list (one under another).
+   */
+  const grab = (key: FrameKey, event: PointerEvent, list: 'frames' | 'rows') => {
+    const targets = () => {
+      if (list === 'frames')
+        return order().flatMap((one) => (frameEls.get(one) ? [{ key: one, el: frameEls.get(one)! }] : []));
+      const rows = document.querySelectorAll<HTMLElement>('.order-panel .order-row');
+      return [...rows].map((el) => ({ key: el.dataset.key!, el }));
+    };
+    const landing = (x: number, y: number) => {
+      const boxes = targets()
+        .filter((one) => one.key !== key && one.el.offsetParent !== null)
+        .map((one) => ({ key: one.key, box: one.el.getBoundingClientRect() }));
+      if (boxes.length === 0) return { to: 0, after: '' };
+      let best = boxes[0]!;
+      let far = Infinity;
+      for (const one of boxes) {
+        const cx = one.box.left + one.box.width / 2;
+        const cy = one.box.top + one.box.height / 2;
+        const distance = list === 'rows' ? Math.abs(y - cy) : Math.hypot((x - cx) / 2, y - cy);
+        if (distance < far) [best, far] = [one, distance];
+      }
+      const after = list === 'rows' ? y > best.box.top + best.box.height / 2 : x > best.box.left + best.box.width / 2;
+      const without = order().filter((one) => one !== key);
+      const at = without.indexOf(best.key) + (after ? 1 : 0);
+      return { to: at, after: at === 0 ? 'first' : nameOf(without[at - 1]!) };
+    };
+    const first = landing(event.clientX, event.clientY);
+    setDragging({ key, x: event.clientX, y: event.clientY, ...first });
+    const moveTo_ = (move: PointerEvent) => {
+      setDragging({ key, x: move.clientX, y: move.clientY, ...landing(move.clientX, move.clientY) });
+    };
+    const drop = () => {
+      const now = dragging();
+      setDragging(null);
+      window.removeEventListener('pointermove', moveTo_);
+      window.removeEventListener('pointerup', drop);
+      window.removeEventListener('keydown', cancel, true);
+      if (now && moved(order(), key, now.to).join(' ') !== order().join(' ')) moveTo(key, now.to);
+    };
+    const cancel = (key_: KeyboardEvent) => {
+      if (key_.key !== 'Escape') return;
+      key_.stopPropagation();
+      setDragging(null);
+      window.removeEventListener('pointermove', moveTo_);
+      window.removeEventListener('pointerup', drop);
+      window.removeEventListener('keydown', cancel, true);
+    };
+    window.addEventListener('pointermove', moveTo_);
+    window.addEventListener('pointerup', drop);
+    window.addEventListener('keydown', cancel, true);
+  };
+
+  // ----- sets -----
+
+  const saveSet = async (name: string): Promise<string | null> => {
+    try {
+      const answer = await core.request('devices.saveSet', {
+        taskId,
+        name,
+        items: allKeys().map((key) => ({ key, name: nameOf(key) })),
+      });
+      setArrangement(readArrangement(answer));
+      return null;
+    } catch (error) {
+      return message(error);
+    }
+  };
+  const dropSet = (name: string) => {
+    core
+      .request('devices.dropSet', { taskId, name })
+      .then((answer) => setArrangement(readArrangement(answer)))
+      .catch((error) => setProblem(message(error)));
+  };
+  /** Shows the widths and devices of a set: in place of what is on the screen, or added to it. */
+  const showSet = (set: DeviceSet) => {
+    const widths: number[] = [];
+    const devices: ShownDevice[] = [];
+    for (const item of set.items) {
+      const read = readKey(item.key);
+      if (!read) continue;
+      if ('width' in read) widths.push(read.width);
+      else {
+        const listed = lists()[read.kind]?.devices.find((one) => one.key === read.id);
+        devices.push(
+          listed
+            ? shownOf(read.kind, listed)
+            : readShownDevices([{ kind: read.kind, id: read.id, name: item.name }])[0]!,
+        );
+      }
+    }
+    const replace = setMode() === 'replace';
+    const nextWidths = replace ? widths : [...new Set([...settings.widths, ...widths])];
+    const nextDevices = replace ? devices : [...settings.devices, ...devices.filter((one) => !deviceOf(one.key))];
+    const custom = widths.filter(
+      (width) => !(PRESET_WIDTHS as readonly number[]).includes(width) && !settings.custom.includes(width),
+    );
+    update({
+      widths: nextWidths,
+      devices: nextDevices,
+      custom: [...settings.custom, ...custom].sort((a, b) => a - b),
+    });
   };
 
   // ----- the frames -----
 
-  const layout = createMemo(() => layoutFrames(shown(), stage().width));
-  /** The height of a page in its own pixels: the frame fills what the stage has under the frame's heading and note. */
-  const pageHeight = createMemo(() => frameHeight(stage().height, layout().rows.length, layout().scale));
+  /** What is laid out: the frames that are drawn, each at its own size, pages and devices at one scale. */
+  const boxes = createMemo<Box[]>(() =>
+    drawn().map((key) => {
+      const read = readKey(key);
+      return read && 'width' in read ? { key, width: read.width, height: null } : deviceBox(key, points[key] ?? null);
+    }),
+  );
+  const laid = createMemo(() => layoutAll(boxes(), stage(), fit()));
+  const scale = () => laid().scale;
+  /** The height of a page in its own pixels: as tall as the tallest device beside it, or what the stage has. */
+  const pageHeight = () => laid().pageHeight;
 
   const post = (width: number, body: Record<string, unknown>) => {
     const to = origin();
@@ -661,6 +973,79 @@ export function PreviewView(props: { task: Task }): JSX.Element {
   /** The page that is measured: the one the frame the SEO check reads is on. */
   const speed = createSpeed({ taskId, origin, path: () => seoFrame()?.path ?? null, frames: speedFrames });
 
+  // ----- the mirror: what is done in one frame is done in the others -----
+
+  const [mirror, setMirror] = createStore<{
+    on: boolean;
+    paused: boolean;
+    /** The width whose frame leads. */
+    lead: number | null;
+    /** The widths whose frames do not follow: kept as they were, to compare with. */
+    off: number[];
+    /** What the frame that leads did, the latest last. */
+    steps: MirrorStep[];
+    history: boolean;
+  }>({ on: false, paused: false, lead: null, off: [], steps: [], history: false });
+  let mirrorSeq = 0;
+  /** What a frame does in the Mirror: it leads, it follows, or it is left as it is. */
+  const roleOf = (width: number): 'lead' | 'follow' | 'off' => {
+    if (!mirror.on || mirror.paused) return 'off';
+    if (mirror.lead === width) return 'lead';
+    return mirror.off.includes(width) ? 'off' : 'follow';
+  };
+  const startMirror = () => {
+    const first = order().find((key) => key.startsWith('w:') && !isHidden(key));
+    const read = first ? readKey(first) : null;
+    setMirror({
+      on: true,
+      paused: false,
+      lead: read && 'width' in read ? read.width : (shown()[0] ?? null),
+      steps: [],
+    });
+  };
+  const stopMirror = () => setMirror({ on: false, paused: false, lead: null, off: [], steps: [], history: false });
+  const lastStep = () => mirror.steps[mirror.steps.length - 1] ?? null;
+  // Each page is told what it does whenever that changes.
+  createEffect(() => {
+    for (const width of shown()) {
+      void frames[String(width)]?.loads;
+      post(width, { type: 'mirror', role: roleOf(width) });
+    }
+  });
+  // A frame that leads and is taken off the screen hands the lead to the first that is left.
+  createEffect(() => {
+    if (mirror.on && mirror.lead !== null && !shown().includes(mirror.lead)) setMirror('lead', shown()[0] ?? null);
+  });
+  /** The frame that leads did something: every frame that follows is asked to do the same. */
+  const mirrored = (width: number, raw: unknown) => {
+    if (roleOf(width) !== 'lead') return;
+    const action = readAction(raw);
+    if (!action) return;
+    const seq = ++mirrorSeq;
+    const asked = shown().filter((one) => roleOf(one) === 'follow');
+    const answers: MirrorStep['answers'] = {};
+    for (const one of asked) {
+      if (frames[String(one)]?.ready) post(one, { type: 'repeat', seq, action });
+      else answers[widthKey(one)] = { ok: false, why: 'still loading' };
+    }
+    const next: MirrorStep = {
+      seq,
+      at: Date.now(),
+      words: actionWords(action),
+      asked: asked.map(widthKey),
+      answers,
+      late: false,
+    };
+    setMirror('steps', (steps) => [...steps, next].slice(-HISTORY));
+    setTimeout(() => setMirror('steps', (one) => one.seq === seq, 'late', true), ANSWER_WITHIN_MS);
+  };
+  const repeated = (width: number, data: Record<string, unknown>) => {
+    const seq = typeof data.seq === 'number' ? data.seq : -1;
+    const answer =
+      data.ok === true ? { ok: true as const } : { ok: false as const, why: String(data.why ?? 'could not') };
+    setMirror('steps', (one) => one.seq === seq, 'answers', widthKey(width), answer);
+  };
+
   // ----- the panels under the frames -----
 
   /** The panel open under the frames. The tools on the rail open one each; another closes it. */
@@ -747,6 +1132,12 @@ export function PreviewView(props: { task: Task }): JSX.Element {
           });
         }
         break;
+      case 'mirrored':
+        mirrored(width, data.action);
+        break;
+      case 'repeated':
+        repeated(width, data);
+        break;
       case 'problem':
         // Our script failed at something inside the page. Worth a line for whoever looks into it.
         console.warn(`Preview, ${frameLabel(width)}: ${String(data.text).slice(0, 300)}`);
@@ -768,6 +1159,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       ink: pointed.drawings
         .filter((drawing) => drawing.width === width)
         .map((drawing) => ({ n: drawing.n, d: drawing.d })),
+      mirror: roleOf(width),
     };
   };
 
@@ -797,10 +1189,10 @@ export function PreviewView(props: { task: Task }): JSX.Element {
    * Has the core take a picture of the page at each width shown and puts the pictures into the unsent
    * message. The core loads the page anew for it: each frame's own page, in each frame's own theme.
    */
-  const takeShots = async (): Promise<string> => {
-    const plan = shotPlan(shown(), shotRoom());
+  const takeShots = async (of: number[] = shown()): Promise<string> => {
+    const plan = shotPlan(of, shotRoom());
     const typed = parts()?.path ?? '/';
-    if (plan.take.length === 0) throw new Error(shotWords(shown(), shotRoom(), MAX_PICTURES));
+    if (plan.take.length === 0) throw new Error(shotWords(of, shotRoom(), MAX_PICTURES));
     const answer = await core.request<{ browser: string; shots: unknown }>('shots.take', {
       taskId,
       shots: plan.take.map((width) => ({
@@ -827,12 +1219,12 @@ export function PreviewView(props: { task: Task }): JSX.Element {
   };
 
   /** The Screenshot tool: the pictures wait above the message box, where each can be left out. */
-  const shoot = async () => {
+  const shoot = async (of: number[] = shown()) => {
     if (shooting() || shotRefused() !== null) return;
     setShooting(true);
     setShotSaid(null);
     try {
-      const text = await takeShots();
+      const text = await takeShots(of);
       setShotSaid({ text, failed: false, when: shotMoment() });
     } catch (error) {
       setShotSaid({ text: message(error), failed: true, when: shotMoment() });
@@ -860,7 +1252,9 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     void (async () => {
       try {
         const stored = await core.request<{ relay: Relay | null; settings: unknown }>('preview.state', { taskId });
-        setSettings(readSettings(stored.settings));
+        const devices = readShownDevices((stored.settings as Record<string, unknown> | null)?.devices);
+        setSettings({ ...readSettings(stored.settings), devices });
+        if (devices.length > 0) void loadLists();
       } catch (error) {
         setProblem(message(error));
       }
@@ -870,14 +1264,18 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     loadShotTool();
     loadInfra();
     loadEmails();
+    loadArrangement();
 
     let infraTimer: ReturnType<typeof setTimeout> | undefined;
+    // eslint-disable-next-line solid/reactivity -- what is on the screen is read when the event comes, which is the point
     const stopEvents = core.onEvent((event) => {
       if (event.event === 'link.open') {
         void loadRun();
         loadShotTool();
         loadInfra();
         loadEmails();
+        loadArrangement();
+        if (deviceKeys().length > 0) void loadLists();
         setLinks((n) => n + 1);
         return;
       }
@@ -895,7 +1293,11 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       }
     });
     // A dev script says where it serves a moment after it starts; the app answers a moment after that.
+    // How the devices on the screen stand is asked again now and then: one may start or stop elsewhere.
+    let ticks = 0;
     const timer = setInterval(() => {
+      ticks += 1;
+      if (ticks % 10 === 0 && deviceKeys().length > 0 && !document.hidden) void loadLists();
       if (waiting() || starting()) void loadRun();
       for (const width of shown()) {
         if (frames[String(width)]?.problem === 'unreachable' && settings.address === null && served())
@@ -907,6 +1309,16 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && tool() !== 'none') setTool('none');
     };
+    // What a device frame says goes stale with the list: it is asked for when the picker opens.
+    createEffect(
+      on(
+        addOpen,
+        (open) => {
+          if (open) void loadLists();
+        },
+        { defer: true },
+      ),
+    );
     window.addEventListener('keydown', onKey);
 
     onCleanup(() => {
@@ -1025,11 +1437,11 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     // eslint-disable-next-line solid/reactivity -- a frame is made anew for another width, so the width never changes under it
     const width = frameProps.width;
     const key = String(width);
-    const name = `${deviceName(width)} ${width}`;
+    const frameKey = widthKey(width);
+    const name = widthName(width);
     const theme = () => themeOf(settings, width);
-    const own = () => settings.themes[key] !== undefined;
+    const own = () => settings.themes[key] ?? null;
     const state = () => frames[key];
-    const scale = () => layout().scale;
     // A frame is named after its theme when it is made, so the page's script knows the theme before
     // the page's first script runs. Later changes travel as messages, and the script renames the frame.
     const firstName = `ae-preview:${themeOf(settings, width)}`;
@@ -1067,45 +1479,152 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       if (picked && picked.width !== width && now.found === false) return 'The picked element is not on this width.';
       return themeNote(theme(), now.ready, now.report);
     };
+    /** "Browser · loaded": how the page in it stands. */
+    const stateWord = () => {
+      const now = state();
+      if (!now) return 'loading';
+      if (now.problem === 'unreachable') return 'nothing answers';
+      if (now.silent) return 'loaded, without our script';
+      return now.ready ? 'loaded' : 'loading';
+    };
+    const role = () => roleOf(width);
 
     return (
       <section
+        ref={frameRef(frameKey)}
         class="preview-frame"
+        classList={{ dragging: dragging()?.key === frameKey, leads: role() === 'lead' }}
         aria-label={name}
-        style={{ width: `${Math.floor((width + 2 * BEZEL) * scale())}px` }}
+        data-key={frameKey}
+        hidden={!drawn().includes(frameKey)}
+        style={{ order: order().indexOf(frameKey), width: `${frameWidth(width, scale())}px` }}
       >
-        <div class="preview-frame-head">
-          <h3 class="grow">
-            {deviceName(width)} <span class="mono">{width}</span>
-          </h3>
-          <Show when={own()} fallback={<span class="fine preview-follows">Follows the theme for all</span>}>
-            <button type="button" class="btn tiny ghost" onClick={() => setOwnTheme(width, null)}>
-              Same as all
-            </button>
-          </Show>
-          <div class="preview-theme" role="group" aria-label={`Theme of ${frameLabel(width)}`}>
-            <button
-              type="button"
-              aria-pressed={theme() === 'light'}
-              aria-label={`Light theme on ${frameLabel(width)} only`}
-              onClick={() => setOwnTheme(width, 'light')}
-            >
-              <Sun />
-            </button>
-            <button
-              type="button"
-              aria-pressed={theme() === 'dark'}
-              aria-label={`Dark theme on ${frameLabel(width)} only`}
-              onClick={() => setOwnTheme(width, 'dark')}
-            >
-              <Moon />
-            </button>
+        <div class="preview-frame-top">
+          <div class="preview-frame-head">
+            <Handle
+              name={name}
+              onStep={(by) => step(frameKey, by)}
+              onGrab={(event) => grab(frameKey, event, 'frames')}
+            />
+            <h3 class="grow">
+              {deviceName(width)} <span class="mono">{width}</span>
+            </h3>
+            <MoreMenu name={name}>
+              {(close) => (
+                <div class="frame-menu-body">
+                  <p class="frame-menu-title">
+                    <strong>{name}</strong> <span class="fine">Browser, {width} pixels wide</span>
+                  </p>
+                  <div class="frame-menu-actions">
+                    <button
+                      type="button"
+                      class="btn small ghost"
+                      onClick={() => {
+                        close();
+                        seeBig(frameKey);
+                      }}
+                    >
+                      See it big
+                    </button>
+                    <button type="button" class="btn small ghost" onClick={() => reload(width, false)}>
+                      Reload this frame
+                    </button>
+                    <button
+                      type="button"
+                      class="btn small ghost"
+                      disabled={shotRefused() !== null || shooting()}
+                      title={shotRefused() ?? shotWords([width], shotRoom(), MAX_PICTURES)}
+                      onClick={() => {
+                        close();
+                        void shoot([width]);
+                      }}
+                    >
+                      Screenshot
+                    </button>
+                  </div>
+                  <div class="frame-menu-row">
+                    <span class="fine">Looks</span>
+                    <div class="switcher" role="group" aria-label={`How ${name} looks`}>
+                      <button type="button" aria-pressed={own() === null} onClick={() => setOwnTheme(key, null)}>
+                        As all
+                      </button>
+                      <button type="button" aria-pressed={own() === 'light'} onClick={() => setOwnTheme(key, 'light')}>
+                        Light
+                      </button>
+                      <button type="button" aria-pressed={own() === 'dark'} onClick={() => setOwnTheme(key, 'dark')}>
+                        Dark
+                      </button>
+                    </div>
+                  </div>
+                  <div class="frame-menu-foot">
+                    <button
+                      type="button"
+                      class="btn small ghost"
+                      onClick={() => {
+                        close();
+                        hide(frameKey, true);
+                      }}
+                    >
+                      Hide from the screen
+                    </button>
+                    <button type="button" class="btn small ghost" onClick={() => removeFrame(frameKey)}>
+                      Remove from the screen
+                    </button>
+                  </div>
+                </div>
+              )}
+            </MoreMenu>
           </div>
+          <div class="fine preview-frame-sub">
+            <Show
+              when={mirror.on}
+              fallback={
+                <span>
+                  Browser · {stateWord()}
+                  {own() ? ` · ${own() === 'dark' ? 'Dark' : 'Light'} here` : ''}
+                </span>
+              }
+            >
+              <Show
+                when={role() !== 'lead'}
+                fallback={
+                  <span class="mirror-leads">
+                    Leads · <span class="fine">what you do here repeats</span>
+                  </span>
+                }
+              >
+                <label class="mirror-follows">
+                  <input
+                    type="checkbox"
+                    aria-label={`${name} follows`}
+                    checked={!mirror.off.includes(width)}
+                    onChange={(event) =>
+                      setMirror('off', (off) =>
+                        event.currentTarget.checked ? off.filter((one) => one !== width) : [...off, width],
+                      )
+                    }
+                  />
+                  Follows
+                </label>
+                <button
+                  type="button"
+                  class="btn tiny ghost"
+                  aria-label={`Lead from ${name}`}
+                  onClick={() => setMirror({ lead: width, off: mirror.off.filter((one) => one !== width) })}
+                >
+                  Lead
+                </button>
+                <Show when={mirror.off.includes(width)}>
+                  <span> · kept as it was</span>
+                </Show>
+              </Show>
+            </Show>
+          </div>
+          <SpeedMarks speed={speed} width={width} />
+          <Show when={note()}>
+            <p class="fine preview-frame-note">{note()}</p>
+          </Show>
         </div>
-        <SpeedMarks speed={speed} width={width} />
-        <Show when={note()}>
-          <p class="fine preview-frame-note">{note()}</p>
-        </Show>
         <div
           class="preview-device-box"
           style={{
@@ -1139,18 +1658,29 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     );
   }
 
-  /** What the button of the widths says: the widths on show, the first few of them. */
-  const widthsWords = () => {
-    const list = shown();
-    if (list.length === 0) return 'No width';
-    return list.length <= 3 ? list.join(' · ') : `${list.slice(0, 2).join(' · ')} +${list.length - 2}`;
-  };
   /** Whether the app answers at its address, as the frames found: a dot beside the address says so. */
   const answers = (): 'up' | 'down' | null => {
     if (!webOn() || !pageUrl()) return null;
     const states = shown().map((width) => frames[String(width)]);
     if (states.some((one) => one?.problem === 'unreachable')) return 'down';
     return states.some((one) => one?.ready) ? 'up' : null;
+  };
+  /** What Reload does: the pages load anew, the address opens on the devices again, a build is installed again. */
+  const reloadWords = () => {
+    if (webOn() && pageUrl()) {
+      return {
+        label: 'Reload the preview',
+        title:
+          deviceKeys().length === 0
+            ? 'Load every frame anew'
+            : 'Load every frame anew, and open the address or install the build on the devices again',
+      };
+    }
+    if (address() && addressOnDevice()) {
+      return { label: 'Open the address again', title: 'Open the address on the devices again' };
+    }
+    if (buildOnDevice()) return { label: 'Install the app again', title: 'Install the build on the devices again' };
+    return { label: 'Reload the preview', title: 'Load every frame anew' };
   };
   const agentName = () => (isByHand(props.task) ? null : (agentOf(props.task)?.name ?? 'the agent'));
   const canAsk = () => props.task.info.state === 'idle' || props.task.info.state === 'asleep';
@@ -1216,36 +1746,6 @@ export function PreviewView(props: { task: Task }): JSX.Element {
             </button>
           </Show>
         </div>
-        <Show when={!isData()}>
-          <div class="switcher several" role="group" aria-label="Where the app is shown">
-            <For
-              each={
-                [
-                  ['web', 'Web'],
-                  ['ios', 'iOS simulator'],
-                  ['android', 'Android emulator'],
-                ] as const
-              }
-            >
-              {([which, words]) => (
-                <button
-                  type="button"
-                  aria-pressed={screens().includes(which)}
-                  title={
-                    screens().includes(which)
-                      ? screens().length > 1
-                        ? `Take ${words} away; the rest stays`
-                        : 'The only one on show: turn another on to compare'
-                      : `Show ${words} beside what is on show`
-                  }
-                  onClick={() => toggleScreen(which)}
-                >
-                  {words}
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
         <Show when={loaded() && !isData()}>
           <span class="grow" />
           <span class="preview-address">
@@ -1272,166 +1772,138 @@ export function PreviewView(props: { task: Task }): JSX.Element {
             {/* One press for all that is on show: the frames are loaded anew, a device opens the address again. */}
             <button
               type="button"
-              aria-label={
-                webOn() ? 'Reload the preview' : addressOnDevice() ? 'Open the address again' : 'Install the app again'
-              }
-              title={
-                !webOn()
-                  ? addressOnDevice()
-                    ? 'Open the address on the device again'
-                    : 'Install the build on the device again'
-                  : devicesOn().length === 0
-                    ? 'Load every frame anew'
-                    : addressOnDevice()
-                      ? 'Load every frame anew, and open the address on the devices again'
-                      : 'Load every frame anew, and install the build on the device again'
-              }
-              disabled={webOn() && devicesOn().length === 0 ? !pageUrl() : !address() && !buildOnDevice()}
+              aria-label={reloadWords().label}
+              title={reloadWords().title}
+              disabled={webOn() && deviceKeys().length === 0 ? !pageUrl() : !address() && !buildOnDevice()}
               onClick={() => {
                 if (webOn() && pageUrl()) reloadAll(false);
-                if (devicesOn().length > 0) setDeviceReloads((n) => n + 1);
+                if (deviceKeys().length > 0) setDeviceReloads((n) => n + 1);
               }}
             >
               <ReloadIcon />
             </button>
           </span>
+          <span class="fine preview-every">Every frame opens this page</span>
           <span class="grow" />
-          <Show when={webOn()}>
-            {/* The widths open under their button: each is a frame of its own, turned on and off there. */}
-            <div
-              class="preview-widths-menu"
-              ref={widthsMenu}
-              onKeyDown={(event) => {
-                if (event.key !== 'Escape' || !widthsOpen()) return;
-                setWidthsOpen(false);
-                widthsButton?.focus();
-              }}
+          <span class="fine">Looks for all</span>
+          <div class="switcher preview-theme-all" role="group" aria-label="Theme for all">
+            <button
+              type="button"
+              aria-pressed={settings.theme === 'light'}
+              aria-label="Light"
+              title="Light, in every frame and device that does not look its own way"
+              onClick={() => update({ theme: 'light' })}
             >
-              <button
-                ref={widthsButton}
-                type="button"
-                class="btn small preview-widths-button"
-                aria-haspopup="true"
-                aria-expanded={widthsOpen()}
-                aria-label={`Widths ${widthsWords()}`}
-                title="The widths the page is shown at, each in a frame of its own"
-                onClick={() => setWidthsOpen(!widthsOpen())}
-              >
-                <span class="mono">{widthsWords()}</span>
-                <Caret />
-              </button>
-              <Show when={widthsOpen()}>
-                <div class="preview-widths-pop">
-                  <div class="preview-widths" role="group" aria-label="Widths">
-                    <For each={PRESET_WIDTHS}>
-                      {(width) => (
-                        <button
-                          type="button"
-                          class="preview-chip mono"
-                          aria-pressed={isShown(width)}
-                          title={`${deviceName(width)}, ${width} pixels wide`}
-                          onClick={() => toggleWidth(width)}
-                        >
-                          {width}
-                        </button>
-                      )}
-                    </For>
-                    <For each={settings.custom}>
-                      {(width) => (
-                        <span class="preview-chip custom" classList={{ on: isShown(width) }}>
-                          <button
-                            type="button"
-                            class="mono"
-                            aria-pressed={isShown(width)}
-                            title={`Your width, ${width} pixels`}
-                            onClick={() => toggleWidth(width)}
-                          >
-                            {width}
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Remove your width ${width}`}
-                            onClick={() => removeCustom(width)}
-                          >
-                            <Icon.Close />
-                          </button>
-                        </span>
-                      )}
-                    </For>
-                    <Show
-                      when={adding()}
-                      fallback={
-                        <button
-                          type="button"
-                          class="preview-chip add"
-                          onClick={() => {
-                            setAdding(true);
-                            queueMicrotask(() => widthInput?.focus());
-                          }}
-                        >
-                          <Icon.Plus />
-                          Add width
-                        </button>
-                      }
-                    >
-                      <form
-                        class="preview-add"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          addWidth(widthInput?.value ?? '');
-                        }}
-                      >
-                        <input
-                          ref={widthInput}
-                          class="mono"
-                          type="text"
-                          inputmode="numeric"
-                          aria-label="Your width in pixels"
-                          placeholder="414"
-                          onKeyDown={(event) => {
-                            if (event.key === 'Escape') {
-                              // Only the width being typed is let go: the widths stay open.
-                              event.stopPropagation();
-                              setAdding(false);
-                              setWidthProblem(null);
-                            }
-                          }}
-                        />
-                        <button type="submit" class="btn tiny">
-                          Add
-                        </button>
-                      </form>
-                    </Show>
-                  </div>
-                  <p class="fine">
-                    Each width is a frame of its own, side by side. A dashed one is yours, and goes with its cross.
-                  </p>
-                </div>
-              </Show>
-            </div>
-            <div class="switcher preview-theme-all" role="group" aria-label="Theme for all">
-              <button
-                type="button"
-                aria-pressed={settings.theme === 'light'}
-                aria-label="Light"
-                title="Light, in every frame that does not have its own theme"
-                onClick={() => update({ theme: 'light' })}
-              >
-                <Sun />
-              </button>
-              <button
-                type="button"
-                aria-pressed={settings.theme === 'dark'}
-                aria-label="Dark"
-                title="Dark, in every frame that does not have its own theme"
-                onClick={() => update({ theme: 'dark' })}
-              >
-                <Moon />
-              </button>
-            </div>
-          </Show>
+              <Sun />
+              Light
+            </button>
+            <button
+              type="button"
+              aria-pressed={settings.theme === 'dark'}
+              aria-label="Dark"
+              title="Dark, in every frame and device that does not look its own way"
+              onClick={() => update({ theme: 'dark' })}
+            >
+              <Moon />
+              Dark
+            </button>
+          </div>
         </Show>
       </div>
+      <Show when={loaded() && !isData()}>
+        <DevicesBar
+          frames={frameInfos()}
+          hidden={arrangement().hidden}
+          onReveal={reveal}
+          addOpen={addOpen()}
+          onAdd={() => {
+            setSetsOpen(false);
+            setAddOpen(!addOpen());
+          }}
+          setsOpen={setsOpen()}
+          onSets={() => {
+            setAddOpen(false);
+            setSetsOpen(!setsOpen());
+          }}
+          orderOpen={orderOpen()}
+          onOrder={() => setOrderOpen(!orderOpen())}
+          mirrorOn={mirror.on}
+          onMirror={() => (mirror.on ? stopMirror() : startMirror())}
+        />
+        <Show when={mirror.on}>
+          <section class="mirror-strip" aria-label="Mirror">
+            <div class="mirror-line">
+              <span class="mirror-name">Mirror</span>
+              <strong>{mirror.lead !== null ? `${widthName(mirror.lead)} leads` : 'No frame leads'}</strong>
+              <span class="grow mirror-said" role="status">
+                <Show
+                  when={lastStep()}
+                  fallback={
+                    <span class="fine">
+                      {mirror.paused
+                        ? 'Paused: nothing is repeated until you go on.'
+                        : 'Do something in the frame that leads: the frames that follow do the same.'}
+                    </span>
+                  }
+                >
+                  {(last) => (
+                    <>
+                      <span class="mono fine">{toTheSecond(last().at)}</span> {last().words}
+                      <span class="fine"> · {stepLine(last(), nameOf).repeated}</span>
+                      <For each={stepLine(last(), nameOf).problems}>
+                        {(problem) => <span class="mirror-problem">{problem}</span>}
+                      </For>
+                    </>
+                  )}
+                </Show>
+              </span>
+              <button
+                type="button"
+                class="btn small"
+                aria-pressed={mirror.paused}
+                onClick={() => setMirror('paused', !mirror.paused)}
+              >
+                {mirror.paused ? 'Go on' : 'Pause'}
+              </button>
+              <button
+                type="button"
+                class="btn small ghost"
+                aria-expanded={mirror.history}
+                disabled={mirror.steps.length === 0}
+                onClick={() => setMirror('history', !mirror.history)}
+              >
+                History <span class="mono">{mirror.steps.length}</span>
+              </button>
+              <button type="button" class="btn small ghost" onClick={stopMirror}>
+                Stop
+              </button>
+            </div>
+            <p class="fine">
+              <strong>How it works:</strong> it repeats by the element, not by the point on the screen: the same button
+              or field, found by its name, so it works across sizes. Hover and drawing are not repeated. Mirror repeats
+              in browser frames; simulators and emulators follow later, and a native app is left out.
+            </p>
+            <Show when={mirror.history && mirror.steps.length > 0}>
+              <ol class="mirror-history" aria-label="What was repeated">
+                <For each={[...mirror.steps].reverse()}>
+                  {(one) => (
+                    <li>
+                      <span class="mono fine">{toTheSecond(one.at)}</span> {one.words}
+                      <span class="fine">
+                        {' '}
+                        · {stepLine(one, nameOf).repeated}
+                        {stepLine(one, nameOf).problems.length > 0
+                          ? ` · ${stepLine(one, nameOf).problems.join(' · ')}`
+                          : ''}
+                      </span>
+                    </li>
+                  )}
+                </For>
+              </ol>
+            </Show>
+          </section>
+        </Show>
+      </Show>
       <Show when={!isData() && (widthProblem() ?? problem())}>
         <p class="banner danger flush" role="alert">
           <span class="grow">{widthProblem() ?? problem()}</span>
@@ -1471,7 +1943,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
         <seo.BaseFrame />
       </Show>
       <div class="preview-app" hidden={isData()}>
-        <Show when={webOn() && loaded()}>
+        <Show when={!isData() && loaded()}>
           {/* The tools of the page, down the left: each says what it knows in a number. */}
           <div class="preview-rail" role="group" aria-label="Tools">
             <button
@@ -1480,7 +1952,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               aria-pressed={tool() === 'pick'}
               aria-label="Pick an element"
               title="Pick an element of the page to talk about it"
-              disabled={!pageUrl()}
+              disabled={!pagesOn()}
               onClick={() => setTool(tool() === 'pick' ? 'none' : 'pick')}
             >
               <Glyph>
@@ -1494,7 +1966,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               aria-pressed={tool() === 'draw'}
               aria-label="Draw on the page"
               title="Draw on the page of one width: the drawing goes along with your next message"
-              disabled={!pageUrl()}
+              disabled={!pagesOn()}
               onClick={() => setTool(tool() === 'draw' ? 'none' : 'draw')}
             >
               <Glyph>
@@ -1509,7 +1981,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               aria-pressed={drawer() === 'requests'}
               aria-label={requestsLabel()}
               title="What the page asks its services for: every request it makes, on one line of time"
-              disabled={!pageUrl()}
+              disabled={!pagesOn()}
               onClick={() => toggleDrawer('requests')}
             >
               <Glyph>
@@ -1529,7 +2001,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               aria-pressed={drawer() === 'seo'}
               aria-label={seoLabel()}
               title="What a search robot finds wrong with the page on show, and what it does not get of it without JavaScript"
-              disabled={!pageUrl()}
+              disabled={!pagesOn()}
               onClick={() => toggleDrawer('seo')}
             >
               <Glyph>
@@ -1556,7 +2028,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               aria-busy={speed.going() !== null}
               aria-label={speedLabel()}
               title="How fast the page on show loads in a real browser: when its largest thing is drawn, what moves, how long scripts hold it up"
-              disabled={!pageUrl()}
+              disabled={!pagesOn()}
               onClick={() => toggleDrawer('speed')}
             >
               <Glyph>
@@ -1582,7 +2054,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               type="button"
               class="rail-tool"
               disabled={
-                !pageUrl() || shotRefused() !== null || shooting() || shotPlan(shown(), shotRoom()).take.length === 0
+                !pagesOn() || shotRefused() !== null || shooting() || shotPlan(shown(), shotRoom()).take.length === 0
               }
               aria-busy={shooting()}
               title={shotRefused() ?? shotWords(shown(), shotRoom(), MAX_PICTURES)}
@@ -1598,7 +2070,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
           </div>
         </Show>
         <div class="preview-main">
-          <Show when={webOn() && loaded()}>
+          <Show when={!isData() && loaded() && (hint() || webOn())}>
             <div class="preview-tool-line">
               <Show when={hint()}>{(said) => <span class="fine on">{said()}</span>}</Show>
               <span
@@ -1611,64 +2083,174 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               </span>
             </div>
           </Show>
-          <div class="preview-stage">
-            <Show when={loaded()} fallback={<p class="bottom-note">Reading the preview of this task</p>}>
-              <Show when={!isData()}>
-                {/* What is on show stands side by side: the page first, then each device in a column of its own. */}
-                <div class="preview-panes">
-                  <Show when={webOn()}>
-                    <div class="preview-pane web" ref={watchStage}>
-                      <Switch>
-                        <Match when={!address()}>
-                          <NothingRuns />
-                        </Match>
-                        <Match when={!pageUrl()}>
-                          <Show when={!problem()}>
-                            <p class="bottom-note">Opening the preview</p>
-                          </Show>
-                        </Match>
-                        <Match when={shown().length === 0}>
-                          <div class="center-note">
-                            <h2>No width is chosen</h2>
-                            <p>Pick a width above to see the page.</p>
-                          </div>
-                        </Match>
-                        <Match when={true}>
-                          <div class="preview-frames">
-                            <For each={shown()}>{(width) => <Frame width={width} />}</For>
-                          </div>
-                        </Match>
-                      </Switch>
+          <div class="preview-work">
+            <div class="preview-stage" ref={watchStage} data-fit={fit()} classList={{ dragging: dragging() !== null }}>
+              <Show when={loaded()} fallback={<p class="bottom-note">Reading the preview of this task</p>}>
+                <Show when={!isData()}>
+                  <Show when={webOn() || deviceKeys().length === 0}>
+                    <Switch>
+                      <Match when={!address()}>
+                        <NothingRuns />
+                      </Match>
+                      <Match when={!pageUrl()}>
+                        <Show when={!problem()}>
+                          <p class="bottom-note">Opening the preview</p>
+                        </Show>
+                      </Match>
+                    </Switch>
+                  </Show>
+                  <Show when={settings.widths.length === 0 && deviceKeys().length === 0}>
+                    <div class="center-note">
+                      <h2>Nothing is on the screen</h2>
+                      <p>Add a browser width, a simulator or an emulator to see the app.</p>
+                      <div class="actions">
+                        <button type="button" class="btn small" onClick={() => setAddOpen(true)}>
+                          Add devices
+                        </button>
+                      </div>
                     </div>
                   </Show>
-                  <For each={devicesOn()}>
-                    {(device) => (
-                      <div
-                        class="preview-pane"
-                        role="group"
-                        aria-label={device === 'ios' ? 'iOS simulator' : 'Android emulator'}
-                      >
-                        <DeviceView
-                          taskId={taskId}
-                          kind={device}
-                          address={address()}
-                          reloads={deviceReloads()}
-                          shows={deviceShows()[device]}
-                          onShows={(shows) => setDeviceShows({ ...deviceShows(), [device]: shows })}
-                        >
-                          {/* How to start the app is said once, by the page beside; alone, a device says it itself. */}
-                          <Show when={webOn()} fallback={<NothingRuns />}>
-                            <div class="center-note">
-                              <h2>{device === 'ios' ? 'iOS simulator' : 'Android emulator'}</h2>
-                              <p>Nothing is running yet. It opens the app here once one runs.</p>
-                            </div>
-                          </Show>
-                        </DeviceView>
-                      </div>
+                  {/* Every frame stays where it was made: moving a page's frame would load it anew. Where each
+                      stands is its CSS order, so a frame that is moved, hidden or shown alone keeps its page. */}
+                  <div class="preview-frames" data-fit={fit()}>
+                    <Show when={pageUrl()}>
+                      <For each={shown()}>{(width) => <Frame width={width} />}</For>
+                    </Show>
+                    <For each={deviceKeys()}>
+                      {(key) => {
+                        const device = deviceOf(key)!;
+                        return (
+                          <DeviceFrame
+                            taskId={taskId}
+                            device={device}
+                            listed={listedOf(device)}
+                            address={address()}
+                            reloads={deviceReloads()}
+                            startNow={justAdded().includes(key)}
+                            onStarted={() => setJustAdded((now) => now.filter((one) => one !== key))}
+                            shows={showsOf(key)}
+                            onShows={(shows) => setDeviceShows({ ...deviceShows(), [key]: shows })}
+                            themeForAll={settings.theme}
+                            own={settings.themes[key] ?? null}
+                            onOwn={(theme) => setOwnTheme(key, theme)}
+                            scale={scale()}
+                            box={{
+                              width: points[key]?.[0] ?? PLACEHOLDER.width,
+                              height: points[key]?.[1] ?? PLACEHOLDER.height,
+                            }}
+                            onPoints={(now) => {
+                              const before = points[key];
+                              if (now?.[0] !== before?.[0] || now?.[1] !== before?.[1]) setPoints(key, now);
+                            }}
+                            onLive={(state) => setLive_(key, state)}
+                            onChanged={listSoon}
+                            onView={drawn().includes(key) && inView[key] !== false}
+                            every={pollEvery(
+                              drawn().filter((one) => !one.startsWith('w:') && inView[one] !== false).length,
+                            )}
+                            gate={gate}
+                            order={order().indexOf(key)}
+                            hidden={!drawn().includes(key)}
+                            mirrorOn={mirror.on}
+                            pictureRefusal={() =>
+                              props.task.info.config?.images === false
+                                ? `${agentOf(props.task)?.name ?? props.task.info.agentId} does not take pictures`
+                                : shotRoom() <= 0
+                                  ? `A message takes ${MAX_PICTURES} pictures at most. Leave one out to make room.`
+                                  : null
+                            }
+                            onSeeBig={() => seeBig(key)}
+                            onHide={() => hide(key, true)}
+                            onRemove={() => removeDevice(key)}
+                            onStep={(by) => step(key, by)}
+                            onGrab={(event) => grab(key, event, 'frames')}
+                            ref={frameRef(key)}
+                          />
+                        );
+                      }}
+                    </For>
+                  </div>
+                  <Show when={dragging()}>
+                    {(now) => (
+                      <span class="drag-label" style={{ left: `${now().x + 14}px`, top: `${now().y + 14}px` }}>
+                        {now().after === 'first' ? 'Put first' : `Put after ${now().after}`}
+                      </span>
                     )}
-                  </For>
-                </div>
+                  </Show>
+                </Show>
               </Show>
+            </div>
+            <Show when={orderOpen() && !isData()}>
+              <OrderPanel
+                frames={frameInfos()}
+                pinned={arrangement().pinned}
+                hidden={arrangement().hidden}
+                byKind={arrangement().byKind}
+                moving={dragging()?.key ?? null}
+                onPin={(key) => arrange({ pinned: key })}
+                onHide={hide}
+                onStep={step}
+                onGrab={(key, event) => grab(key, event, 'rows')}
+                onByKind={(byKind) => arrange({ byKind })}
+                onSaveSet={() => {
+                  setAddOpen(false);
+                  setSetsOpen(true);
+                }}
+                onClose={() => setOrderOpen(false)}
+              />
+            </Show>
+            <Show when={addOpen() && !isData()}>
+              <AddDevices
+                presets={PRESET_WIDTHS}
+                custom={settings.custom}
+                widths={settings.widths}
+                onToggleWidth={toggleWidth}
+                onAddWidth={addWidth}
+                onRemoveCustom={removeCustom}
+                lists={lists()}
+                onLookAgain={() => void loadLists()}
+                onScreen={allKeys()}
+                onToggleDevice={toggleDevice}
+                onClose={() => setAddOpen(false)}
+              >
+                <SetsBox
+                  sets={arrangement().sets}
+                  onScreen={allKeys()}
+                  onSave={saveSet}
+                  onShow={showSet}
+                  onDrop={dropSet}
+                  mode={setMode()}
+                  onMode={setSetMode}
+                />
+              </AddDevices>
+            </Show>
+            <Show when={setsOpen() && !isData()}>
+              <div
+                class="sets-pop"
+                role="dialog"
+                aria-label="Sets of devices"
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') setSetsOpen(false);
+                }}
+              >
+                <button
+                  type="button"
+                  class="icon-button sets-close"
+                  aria-label="Close the sets"
+                  onClick={() => setSetsOpen(false)}
+                >
+                  <Icon.Close />
+                </button>
+                <SetsBox
+                  sets={arrangement().sets}
+                  onScreen={allKeys()}
+                  onSave={saveSet}
+                  onShow={showSet}
+                  onDrop={dropSet}
+                  mode={setMode()}
+                  onMode={setSetMode}
+                />
+              </div>
             </Show>
           </div>
           <Show when={webOn() && loaded() && pageUrl() && drawer()}>
@@ -1702,30 +2284,102 @@ export function PreviewView(props: { task: Task }): JSX.Element {
                   />
                 </Match>
                 <Match when={drawer() === 'seo'}>
-                  <SeoPanel seo={seo} taskId={taskId} cwd={props.task.info.cwd} origin={origin()} />
+                  <SeoPanel
+                    seo={seo}
+                    taskId={taskId}
+                    cwd={props.task.info.cwd}
+                    origin={origin()}
+                    app={address()}
+                    agentName={agentName()}
+                    canAsk={canAsk()}
+                  />
                 </Match>
                 <Match when={drawer() === 'speed'}>
-                  <SpeedPanel speed={speed} taskId={taskId} cwd={props.task.info.cwd} />
+                  <SpeedPanel
+                    speed={speed}
+                    taskId={taskId}
+                    cwd={props.task.info.cwd}
+                    agentName={agentName()}
+                    canAsk={canAsk()}
+                  />
                 </Match>
               </Switch>
             </div>
           </Show>
         </div>
       </div>
-      <Show when={webOn() && pageUrl() && shown().length > 0}>
+      <Show when={loaded() && !isData() && onScreen().length > 0}>
         <div class="statusline">
-          <span>
-            {joinAddress(relay()!.target, parts()!.path)}
-            {settings.address === null ? ', the dev server of this task' : ''}
-          </span>
-          <span>
-            {shown().every((width) => frames[String(width)]?.hot)
-              ? 'The page reloads itself when the code changes.'
-              : 'Reloads when the code changes.'}
-          </span>
-          <Show when={reloadedAt()}>{(at) => <span>Reloaded at {clock(at())} after a change.</span>}</Show>
+          <Show when={webOn() && pageUrl()}>
+            <span class="mono">
+              {joinAddress(relay()!.target, parts()!.path)}
+              {settings.address === null ? ', the dev server of this task' : ''}
+            </span>
+            <span>
+              {shown().every((width) => frames[String(width)]?.hot)
+                ? 'The page reloads itself when the code changes.'
+                : 'Reloads when the code changes.'}
+            </span>
+            <Show when={reloadedAt()}>{(at) => <span>Reloaded at {clock(at())} after a change.</span>}</Show>
+          </Show>
+          <Show
+            when={statesLine(
+              frameInfos()
+                .filter((one) => one.type !== 'width')
+                .map((one) => (one.state === 'page' ? 'unknown' : one.state)),
+            )}
+          >
+            {(line) => <span>{line()}</span>}
+          </Show>
+          <Show when={mirror.on}>
+            <span>
+              {standingLine(
+                mirror.lead !== null ? widthName(mirror.lead) : null,
+                shown()
+                  .filter((width) => roleOf(width) === 'follow')
+                  .map(widthName),
+                shown()
+                  .filter((width) => mirror.off.includes(width) && width !== mirror.lead)
+                  .map(widthName),
+              )}
+            </span>
+          </Show>
           <span class="grow" />
-          <span>{scaleLabel(layout().scale)}</span>
+          <span class="sr-only" role="status">
+            {said()}
+          </span>
+          <span class="preview-fit-row">
+            <Show when={fit() === 'one'}>
+              <button type="button" class="btn tiny ghost" aria-label="The frame before" onClick={() => turn(-1)}>
+                ‹
+              </button>
+              <span class="mono">
+                {Math.max(
+                  1,
+                  order()
+                    .filter((key) => !isHidden(key))
+                    .indexOf(drawn()[0] ?? '') + 1,
+                )}{' '}
+                of {order().filter((key) => !isHidden(key)).length}
+              </span>
+              <button type="button" class="btn tiny ghost" aria-label="The frame after" onClick={() => turn(1)}>
+                ›
+              </button>
+            </Show>
+            <span class="fine">Fit</span>
+            <div class="switcher preview-fit" role="group" aria-label="Fit">
+              <button type="button" aria-pressed={fit() === 'all'} onClick={() => setFit('all')}>
+                All on screen
+              </button>
+              <button type="button" aria-pressed={fit() === 'row'} onClick={() => setFit('row')}>
+                One row, scroll sideways
+              </button>
+              <button type="button" aria-pressed={fit() === 'one'} onClick={() => setFit('one')}>
+                One at a time
+              </button>
+            </div>
+            <span class="mono">{scaleLabel(scale())}</span>
+          </span>
         </div>
       </Show>
     </section>

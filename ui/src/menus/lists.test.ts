@@ -88,6 +88,22 @@ describe('the menus of the other lists', () => {
     expect(shape(automationItems({ on: false, builtIn: false }, { busy: false }, does))).toBe('Turn on | Remove');
   });
 
+  it('list one that goes by the clock with Run now', () => {
+    const done: string[] = [];
+    const does = { turn: noop, remove: noop, runNow: () => done.push('run') };
+    const items = automationItems({ on: true, builtIn: false, byClock: true }, { busy: false }, does);
+    expect(shape(items)).toBe('Run now | Turn off | Remove');
+    byName(items, 'Run now').run();
+    expect(done).toEqual(['run']);
+    expect(
+      byName(automationItems({ on: true, builtIn: false, byClock: true }, { busy: true }, does), 'Run now').disabled,
+    ).toBeTruthy();
+    // One that waits for something to happen has nothing to run now.
+    expect(shape(automationItems({ on: true, builtIn: false, byClock: false }, { busy: false }, does))).toBe(
+      'Turn off | Remove',
+    );
+  });
+
   it('list an issue with the buttons of its row', () => {
     const done: string[] = [];
     const issue = {

@@ -22,6 +22,19 @@ import {
   type Trial,
   type TrialStep,
   filledWords,
+  backWords,
+  lockHolds,
+  lockStops,
+  migrationForAgent,
+  migrationVerdict,
+  safeForAgent,
+  shortCount,
+  stepMarks,
+  stepTable,
+  touched,
+  type DbTable,
+  type MigrationStep,
+  type PgLock,
 } from './database';
 
 const database = (over: Partial<TaskDatabase>): TaskDatabase => ({
@@ -275,5 +288,185 @@ describe('the snapshot put into the new database of a task by itself', () => {
     // In, and the migrations over it failed: that is wrong, and said as it was.
     const half = { ...filled, ok: false, note: 'The snapshot is in, and the migrations over it failed: boom' };
     expect(filledWords(half, 'just now')).toEqual({ text: half.note, bad: true });
+  });
+});
+
+describe('a migration under review', () => {
+  const lock = (
+    mode: string,
+    stops: PgLock['stops'],
+    holds: PgLock['holds'],
+    instead: string | null = null,
+  ): PgLock => ({
+    mode,
+    stops,
+    holds,
+    instead,
+  });
+  const index: MigrationStep = {
+    text: 'Adds index `ix_orders_month` on `orders`',
+    danger: null,
+    locks: 'Nothing can write to the table until the index is built. On a large table, build it concurrently.',
+    kind: 'create-index',
+    table: 'orders',
+    line: 20,
+    code: 'CREATE INDEX ix_orders_month ON orders (created_at)',
+    pg: lock(
+      'SHARE',
+      'writes',
+      'builds',
+      'Build it CONCURRENTLY, outside a transaction: reads and writes go on meanwhile.',
+    ),
+    risk: null,
+  };
+  const retype: MigrationStep = {
+    text: 'Changes the type of `orders.total` to numeric(12, 2)',
+    danger: 'The table may be rewritten, and values that do not fit the new type make it fail.',
+    locks: 'The table is rewritten, and nothing reads or writes it until that is done.',
+    kind: 'retype',
+    table: 'orders',
+    line: 24,
+    code: 'ALTER TABLE orders ALTER COLUMN total TYPE numeric(12, 2)',
+    pg: lock('ACCESS EXCLUSIVE', 'everything', 'rewrites', 'Add a column of the new type, fill it in batches.'),
+    risk: 'retypes',
+  };
+  const add: MigrationStep = {
+    text: 'Adds `orders.export_status` (text)',
+    danger: null,
+    locks: null,
+    kind: 'add-column',
+    table: 'orders',
+    line: 25,
+    code: 'ALTER TABLE orders ADD COLUMN export_status text',
+    pg: lock('ACCESS EXCLUSIVE', 'everything', 'moment'),
+    risk: null,
+  };
+  const drop: MigrationStep = {
+    text: 'Drops `orders.note`',
+    danger: 'What it held is gone, and code that still reads it breaks.',
+    locks: null,
+    kind: 'drop-column',
+    table: 'orders',
+    line: 26,
+    code: 'ALTER TABLE orders DROP COLUMN note',
+    pg: lock('ACCESS EXCLUSIVE', 'everything', 'moment'),
+    risk: 'loses',
+  };
+  const month: Migration = {
+    path: 'migrations/versions/0042_orders_month.py',
+    name: '0042_orders_month',
+    change: 'added',
+    steps: [index, retype, add],
+    wayBack: true,
+    back: { path: null, line: 28, steps: [{ ...drop, text: 'Drops `orders.export_status`', line: 29 }] },
+  };
+  const orders = { rows: 2_400_000, bytes: 1.1 * 1024 ** 3 };
+  const sizeOf = (table: string) => (table === 'orders' ? orders : null);
+
+  it('says the lock of each step in the words of PostgreSQL, and how long it is held', () => {
+    expect(lockStops(index.pg!)).toBe('reads go on, nothing can write');
+    expect(lockStops(retype.pg!)).toBe('nothing can read or write it');
+    expect(lockStops(lock('ROW EXCLUSIVE', 'nothing', 'rows'))).toBe(
+      'reads and other writes go on; the rows it changes wait',
+    );
+    expect(lockHolds(index.pg!, 'orders', orders)).toBe(
+      'While it builds the index over every row of orders (about 2.4 M rows, 1.1 GB)',
+    );
+    expect(lockHolds(add.pg!, 'orders', orders)).toBe(
+      'A moment, once the queries running on it end; new ones wait behind it',
+    );
+    expect([940, 12_345, 2_400_000, 9_800_000].map(shortCount)).toEqual(['940', '12 k', '2.4 M', '9.8 M']);
+  });
+
+  it('marks each step, and calls safe only what is known to take a lock for a moment', () => {
+    const labels = (one: MigrationStep, engine: TaskDatabase['engine'] = 'postgres') =>
+      stepMarks(one, engine).map((mark) => mark.label);
+    expect(labels(index)).toEqual(['Takes a lock']);
+    expect(labels(retype)).toEqual(['Takes a lock', 'Rewrites the table']);
+    expect(labels(add)).toEqual(['Safe']);
+    expect(labels(drop)).toEqual(['Cannot be undone']);
+    // Another database is not PostgreSQL: its lock is said as the core reads it, without a mode.
+    expect(labels(index, 'sqlite')).toEqual(['Stops the table']);
+    // What is written by hand is never called safe.
+    expect(labels({ ...add, kind: 'by-hand', pg: null, risk: 'by-hand' })).toEqual(['Written by hand']);
+    expect(labels({ ...add, kind: 'alter-column', pg: null })).toEqual([]);
+  });
+
+  it('comes to a verdict in four cells and a sentence, with the size of the table from the catalogue', () => {
+    const verdict = migrationVerdict(month, 'postgres', null, sizeOf);
+    expect(verdict.cells.map((cell) => [cell.label, cell.steps.length])).toEqual([
+      ['Safe', 1],
+      ['Takes a lock', 2],
+      ['Rewrites the table', 1],
+      ['Cannot be undone', 0],
+    ]);
+    expect(verdict.tone).toBe('warn');
+    expect(verdict.headline).toBe('Stops reads and writes of `orders` (about 2.4 M rows) and rewrites `orders`');
+    expect(verdict.more).toBe(
+      'Nothing can read or write `orders` while that runs. Each can be done without holding the lock so long: the step says how.',
+    );
+    expect(verdict.sized).toBe(true);
+    const losing = migrationVerdict({ ...month, steps: [add, drop] }, 'postgres', null, () => null);
+    expect([losing.tone, losing.headline]).toEqual(['bad', 'Loses what it drops for good']);
+    const fine = migrationVerdict({ ...month, steps: [add] }, 'postgres', null, () => null);
+    expect([fine.tone, fine.headline]).toEqual(['good', 'Nothing in it stops a table or loses data']);
+    const fails = migrationVerdict(
+      { ...month, steps: [{ ...add, danger: 'It cannot be empty.', risk: 'fails' }] },
+      'postgres',
+      null,
+      sizeOf,
+    );
+    expect([fails.tone, fails.headline]).toEqual(['bad', 'Fails on `orders`, which has about 2.4 M rows']);
+  });
+
+  it('finds the table of a dropped index among the tables there are', () => {
+    const tables: DbTable[] = [
+      { name: 'orders', columns: [], indexes: [{ name: 'ix_old', on: '(sku)', unique: false }] },
+    ];
+    expect(stepTable({ text: 'Drops index `ix_old`', danger: null, locks: null, table: null }, tables)).toBe('orders');
+    expect(stepTable({ text: 'Drops index `ix_gone`', danger: null, locks: null, table: null }, tables)).toBeNull();
+  });
+
+  it("knows the columns and indexes the task's migrations add and change", () => {
+    const renamed: MigrationStep = {
+      ...add,
+      text: 'Renames `orders.buyer` to `customer`',
+      kind: 'rename-column',
+      risk: 'renames',
+    };
+    const found = touched([month, { ...month, change: 'unchanged', steps: [drop] }, { ...month, steps: [renamed] }]);
+    expect([...found.tables]).toEqual(['orders']);
+    expect([...found.added]).toEqual(['orders.export_status']);
+    expect([...found.changed].sort()).toEqual(['orders.customer', 'orders.total']);
+    expect([...found.indexes]).toEqual(['orders.ix_orders_month']);
+  });
+
+  it('hands the review to the agent, and asks it to make the migration safe', () => {
+    expect(backWords(month)).toBe('Drops `orders.export_status`');
+    expect(backWords({ ...month, back: null, wayBack: false })).toBe('No way back is written.');
+    const review = migrationForAgent(month, 'postgres', null, sizeOf);
+    expect(review.title).toBe('the migration 0042_orders_month');
+    expect(review.text.split('\n').slice(0, 8)).toEqual([
+      'migrations/versions/0042_orders_month.py',
+      '',
+      'Stops reads and writes of orders (about 2.4 M rows) and rewrites orders.',
+      'Nothing can read or write orders while that runs. Each can be done without holding the lock so long: the step says how.',
+      '',
+      'What it runs:',
+      '1. line 20: Adds index ix_orders_month on orders',
+      '   CREATE INDEX ix_orders_month ON orders (created_at)',
+    ]);
+    expect(review.text).toContain(
+      '   Lock: SHARE on orders, reads go on, nothing can write. While it builds the index over every row of orders (about 2.4 M rows, 1.1 GB).',
+    );
+    expect(review.text).toContain(
+      '   Instead: Build it CONCURRENTLY, outside a transaction: reads and writes go on meanwhile.',
+    );
+    expect(review.text).toContain('Its way back: Drops orders.export_status');
+    const ask = safeForAgent(month, 'postgres', null, sizeOf);
+    expect(ask.title).toBe('make 0042_orders_month safe');
+    expect(ask.text).toMatch(
+      /^Make migrations\/versions\/0042_orders_month.py safe to run on a database that is in use/,
+    );
   });
 });

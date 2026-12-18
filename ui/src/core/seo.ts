@@ -12,6 +12,25 @@ export type SeoLevel = 'error' | 'warning';
 /** Where a thing of the page was written, as far as that is known. */
 export type SeoPlace = { file: string; line: number | null; column: number | null; nearby: boolean };
 
+/**
+ * Where the text a finding is about stands in the task's files, when the core looked for it there
+ * because the page did not say where it was written (see `lookup` in the core).
+ */
+export type SeoSought = {
+  /** What was looked for: the title, the address of a picture, the words of a heading. */
+  text: string;
+  /** "text" for the thing itself, "head" for the head a missing thing would be written in. */
+  what: 'text' | 'head';
+  /** Every place it stands, up to eight. */
+  places: SeoPlace[];
+  /** How many places besides those named. */
+  more: number;
+  /** Whether the places write the thing, and do not only hold the same words. */
+  sure: boolean;
+  /** Whether the task has more files than are read for a check, so "nowhere" is nowhere in those read. */
+  cut: boolean;
+};
+
 /** One thing that is wrong with a page, or that is missing from it without JavaScript. */
 export type SeoFinding = {
   /** Which rule it is, such as "title.missing". */
@@ -23,6 +42,8 @@ export type SeoFinding = {
   /** The tag it is about, as written. `null` for something that is missing. */
   element: string | null;
   place: SeoPlace | null;
+  /** Where its text stands in the task's files, when it was looked for there. Lists of other checks leave it out. */
+  sought?: SeoSought | null;
   /** Whether the base has it too, once the page was set against the base. */
   against: 'new' | 'before' | null;
 };
@@ -71,6 +92,9 @@ export type SeoBase = {
 
 export type SeoResult = {
   path: string;
+  /** The title and the description of the page, as a robot reads them. Empty when it has none. */
+  title: string;
+  description: string;
   /** What the findings were read from: the page as it stands, or as the server sends it. */
   read: 'shown' | 'sent';
   robot: string;
@@ -107,6 +131,24 @@ function readPlace(raw: unknown): SeoPlace | null {
   };
 }
 
+function readSought(raw: unknown): SeoSought | null {
+  const data = record(raw);
+  if (!data) return null;
+  return {
+    text: text(data.text, 200),
+    what: data.what === 'head' ? 'head' : 'text',
+    places: list(data.places)
+      .slice(0, 20)
+      .flatMap((one) => {
+        const place = readPlace(one);
+        return place ? [place] : [];
+      }),
+    more: count(data.more),
+    sure: data.sure === true,
+    cut: data.cut === true,
+  };
+}
+
 function readFindings(raw: unknown): SeoFinding[] {
   return list(raw).flatMap((one) => {
     const data = record(one);
@@ -119,6 +161,7 @@ function readFindings(raw: unknown): SeoFinding[] {
         subject: text(data.subject, 600),
         element: textOrNull(data.element, 400),
         place: readPlace(data.place),
+        sought: readSought(data.sought),
         against: data.against === 'new' || data.against === 'before' ? data.against : null,
       } satisfies SeoFinding,
     ];
@@ -175,6 +218,8 @@ export function readSeo(raw: unknown): SeoResult | null {
   const without = record(data.without);
   return {
     path: text(data.path),
+    title: text(data.title, 600),
+    description: text(data.description, 2000),
     read: data.read === 'shown' ? 'shown' : 'sent',
     robot: text(data.robot, 40) || 'browser',
     fetched: readFetched(data.fetched),
@@ -376,13 +421,171 @@ export function placeOf(place: SeoPlace, cwd: string): { path: string; label: st
   return { path, label: place.line ? `${path}, line ${place.line}` : path, opens: canOpen(path) };
 }
 
+/** A place as its button names it: "src/app.ts:5". */
+export function openLabel(place: SeoPlace, cwd: string): string {
+  const path = sourcePath(place.file, cwd);
+  return place.line ? `${path}:${place.line}` : path;
+}
+
+/** Where a finding was written, in words for the agent: the place, or where its text stands. */
+function whereForAgent(finding: SeoFinding, cwd: string): string {
+  if (finding.place) return `${finding.place.nearby ? 'near ' : ''}${placeOf(finding.place, cwd).label}`;
+  const sought = finding.sought;
+  if (!sought || sought.places.length === 0) return 'no file is known';
+  const named = sought.places.map((one) => placeOf(one, cwd).label).join('; ');
+  const more = sought.more > 0 ? ` and ${sought.more} more` : '';
+  if (sought.what === 'head') return `near the head of the page, which is written in ${named}${more}`;
+  return sought.sure
+    ? `“${sought.text}” is in ${named}${more}`
+    : `the same words “${sought.text}” stand in ${named}${more}`;
+}
+
 /** One finding as a line for the agent: what, on which tag, in which file. */
 function findingForAgent(finding: SeoFinding, cwd: string): string {
-  const where = finding.place
-    ? `${finding.place.nearby ? 'near ' : ''}${placeOf(finding.place, cwd).label}`
-    : 'no file is known';
   const tag = finding.element ? ` Tag: ${finding.element}.` : '';
-  return `- [${finding.level}] ${finding.text.replace(/`/g, '')}${tag} Where: ${where}.`;
+  return `- [${finding.level}] ${finding.text.replace(/`/g, '')}${tag} Where: ${whereForAgent(finding, cwd)}.`;
+}
+
+/** How the jump to where a finding was written is shown: one place to open, several, or none. */
+export type SeoJump =
+  | { kind: 'one'; place: SeoPlace; nearby: boolean }
+  | { kind: 'several'; said: string; places: SeoPlace[]; more: number }
+  | { kind: 'none'; said: string | null };
+
+export function seoJump(finding: SeoFinding): SeoJump {
+  if (finding.place) return { kind: 'one', place: finding.place, nearby: finding.place.nearby };
+  const sought = finding.sought;
+  if (!sought) return { kind: 'none', said: null };
+  if (sought.places.length === 0) {
+    const said = sought.cut
+      ? `“${sought.text}” is in none of the files that were read: the task has more than are read for a check.`
+      : `“${sought.text}” is in none of the task's files.`;
+    return { kind: 'none', said: sought.what === 'head' ? null : said };
+  }
+  const all = sought.places.length + sought.more;
+  const said =
+    sought.what === 'head'
+      ? `Around it: the head is written in ${many(all, 'place', 'places')}`
+      : sought.sure
+        ? `“${sought.text}” is in ${many(all, 'place', 'places')}`
+        : `The same words “${sought.text}” stand in ${many(all, 'place', 'places')}`;
+  return { kind: 'several', said, places: sought.places, more: sought.more };
+}
+
+/** The findings as they are listed, to be numbered from 1: what the task brought first, then what the base has too. */
+export function seoNumbered(result: SeoResult): SeoFinding[] {
+  const groups = seoGroups(result);
+  return [...groups.filter((group) => !group.before), ...groups.filter((group) => group.before)].flatMap(
+    (group) => group.findings,
+  );
+}
+
+/** Where search results cut a title and a description, as the core counts them. */
+const TITLE_CUT = 60;
+const DESCRIPTION_CUT = 160;
+
+const cutAt = (said: string, most: number) => {
+  const signs = Array.from(said);
+  return signs.length <= most ? said : `${signs.slice(0, most).join('').trimEnd()}…`;
+};
+
+/** How a list of search results shows the page: where it is, its title and its description. */
+export type SeoSnippet = {
+  /** "shop.example › pricing › plans". */
+  crumbs: string;
+  /** The title as a result shows it, cut where results cut it. `null` when the page has none. */
+  title: string | null;
+  description: string | null;
+  /** The numbers of the findings about each, as they are listed. */
+  titleMarks: number[];
+  descriptionMarks: number[];
+};
+
+/** `host` is where the site is published when that is known, else where the task serves it. */
+export function seoSnippet(result: SeoResult, host: string): SeoSnippet {
+  // The host alone: an address bar may hold a page of the site too.
+  const at = host.replace(/^https?:\/\//, '').split(/[/?#]/)[0] ?? '';
+  const parts = (result.path.split(/[?#]/)[0] ?? '').split('/').filter(Boolean);
+  const numbered = seoNumbered(result);
+  const marks = (start: string) => numbered.flatMap((one, index) => (one.kind.startsWith(start) ? [index + 1] : []));
+  return {
+    crumbs: [at, ...parts].filter(Boolean).join(' › '),
+    title: result.title ? cutAt(result.title, TITLE_CUT) : null,
+    description: result.description ? cutAt(result.description, DESCRIPTION_CUT) : null,
+    titleMarks: marks('title.'),
+    descriptionMarks: marks('description.'),
+  };
+}
+
+/** The rules of the table a page is looked at by, each with the kinds of finding it has. */
+const RULES: [string, (kind: string) => boolean][] = [
+  ['title', (kind) => kind.startsWith('title.')],
+  ['description', (kind) => kind.startsWith('description.')],
+  ['canonical address', (kind) => kind.startsWith('canonical.')],
+  ['what robots are told', (kind) => kind.startsWith('robots.')],
+  ['one main heading', (kind) => kind.startsWith('h1.')],
+  ['headings in order', (kind) => kind === 'headings.jump'],
+  ['language', (kind) => kind === 'lang.missing'],
+  ['pictures described', (kind) => kind === 'img.alt'],
+  ['tags for shared links', (kind) => kind.startsWith('og.') || kind.startsWith('twitter.')],
+  ['viewport', (kind) => kind.startsWith('viewport.')],
+];
+
+/** What was looked at and found fine: the answer, and every rule the page has no finding of. */
+export function seoFine(result: SeoResult): string[] {
+  const kinds = result.findings.map((one) => one.kind);
+  const fine: string[] = [];
+  if (result.fetched?.status === 200) fine.push('answers 200');
+  if (result.fetched && result.fetched.hops.length === 0 && !result.fetched.leaves) fine.push('no redirects');
+  for (const [name, of] of RULES) if (!kinds.some(of)) fine.push(name);
+  return fine;
+}
+
+/** What matters most of a page: its gravest finding, and whether the task brought it. `null` when nothing was found. */
+export function seoGravest(result: SeoResult): { finding: SeoFinding; number: number; since: string | null } | null {
+  const numbered = seoNumbered(result);
+  const finding = numbered.find((one) => one.level === 'error') ?? numbered[0];
+  if (!finding) return null;
+  const since =
+    finding.against === 'new'
+      ? 'It came with this task.'
+      : finding.against === 'before'
+        ? 'The base has it too.'
+        : null;
+  return { finding, number: numbered.indexOf(finding) + 1, since };
+}
+
+/** "3 things missing or different on /pricing without JavaScript". */
+export function withoutHeadline(result: SeoResult): string {
+  const lacks = result.without?.lacks.length ?? 0;
+  return lacks === 0
+    ? `Nothing is missing on ${result.path} without JavaScript`
+    : `${many(lacks, 'thing', 'things')} missing or different on ${result.path} without JavaScript`;
+}
+
+/**
+ * What an agent is asked when it is asked to fix findings of a page: each of them with its tag and
+ * where it was written, and what fixed means. `without` says they are what a robot without scripts lacks.
+ */
+export function seoFixPrompt(result: SeoResult, findings: SeoFinding[], cwd: string, without: boolean): string {
+  const one = findings.length === 1;
+  const lines = without
+    ? [
+        `A robot that runs no scripts gets too little of the page ${result.path} of the app. ${result.without ? shareLine(result.without) : ''}`.trim(),
+        '',
+        `Missing or different without JavaScript, read off the page in the Preview:`,
+        ...findings.map((finding) => findingForAgent(finding, cwd)),
+        '',
+        `Make the server send ${one ? 'it' : 'them'} in the HTML, not only after JavaScript. Keep the page looking and working as it did, then say what you changed.`,
+      ]
+    : [
+        `The page ${result.path} of the app has ${one ? 'this finding' : `these ${findings.length} findings`} for search robots, read off the page in the Preview:`,
+        '',
+        ...findings.map((finding) => findingForAgent(finding, cwd)),
+        '',
+        `Fix ${one ? 'it' : 'them'} in the code. Keep the page looking and working as it did, then say what you changed.`,
+      ];
+  return lines.join('\n');
 }
 
 /** The findings of a page, for the agent: what goes along with the next message. */

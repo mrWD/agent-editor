@@ -471,6 +471,7 @@ impl Chrome {
         let mut measured: Loaded = serde_json::from_str(noted).context("What was noted in the page cannot be read")?;
         measured.status = requests.status();
         measured.requests = requests.list();
+        measured.time_requests();
         measured.quiet = quiet;
         let _ = line.tell(None, "Target.closeTarget", json!({ "targetId": target })).await;
         Ok(measured)

@@ -1,9 +1,20 @@
+import type { Locator } from '@playwright/test';
 import { expect, test, unique, type App } from './support/fixtures';
 
 const open = async (app: App, section: 'Agents' | 'Automations' | 'Health') => {
   await app.page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: section }).click();
   await expect(app.page.getByRole('heading', { level: 1 })).toBeVisible();
 };
+
+/** Opens one of the parts under the daily budget on Agents, unless it is open already. */
+const openUnderBudget = async (app: App, part: RegExp) => {
+  const button = app.page.getByRole('button', { name: part });
+  await expect(button).toBeVisible();
+  if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click();
+};
+
+/** The second practice agent, as the core with `twoAgents` names it. */
+const SECOND = 'Second practice agent';
 
 test.describe('Agents: who is doing what', () => {
   // What an agent is doing depends on every task there is, so this test shares its core with nobody.
@@ -15,14 +26,25 @@ test.describe('Agents: who is doing what', () => {
   }) => {
     const shop = await project();
     await app.openHome();
-    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const title = unique('Describe the limiter');
+    await app.createTask({ text: title, folder: shop.dir });
     await open(app, 'Agents');
 
+    // A card for the agent at work: idle now, its task waits for the user, it costs nothing.
     const practice = app.page.getByRole('region', { name: 'Practice agent', exact: true });
-    await expect(practice).toContainText(/Idle, (one open task|\d+ open tasks)/);
+    await expect(practice).toContainText('Idle');
+    await expect(practice).toContainText('Nothing. One task waits on others.');
+    await expect(practice).toContainText(`${title} waits for your next message.`);
+    await expect(practice).toContainText('Tasks · 1');
+    await expect(practice.getByRole('img', { name: 'Your turn' })).toBeVisible();
+    await expect(practice.getByRole('link', { name: title })).toHaveAttribute('href', /#\/task\//);
     await expect(practice).toContainText('costs nothing');
-    const claude = app.page.getByRole('region', { name: 'Claude', exact: true });
-    await expect(claude).toContainText('Not installed');
+    // The agents that are not installed have no card: they are named under the cards, with why.
+    await expect(app.page.getByRole('region', { name: 'Claude', exact: true })).toHaveCount(0);
+    await expect(app.page.getByText('Claude, Codex and Gemini, which are not installed.')).toContainText(
+      'Needs Node.js: the npx command was not found.',
+    );
+    await openUnderBudget(app, /^Cost by task/);
     await expect(app.page.getByText('No task has cost anything today.')).toBeVisible();
     await expect(app.page.getByRole('heading', { level: 1 })).toContainText('nothing spent today');
   });
@@ -47,6 +69,10 @@ test.describe('Agents: cost and the daily budget', () => {
     const practice = app.page.getByRole('region', { name: 'Practice agent', exact: true });
     await expect(practice).toContainText('Today$0.25');
     await expect(practice).toContainText('This week$0.25');
+    // The task on its card says what it cost today.
+    await expect(practice.getByRole('listitem').filter({ hasText: title })).toContainText('$0.25');
+    // Cost by task opens under the budget, and stays open when the screen is opened again.
+    await openUnderBudget(app, /^Cost by task/);
     const row = app.page.locator('.cost-row', { hasText: title });
     await expect(row).toContainText('$0.25');
     await expect(app.page.locator('.cost-row.total')).toContainText('$0.25');
@@ -55,8 +81,10 @@ test.describe('Agents: cost and the daily budget', () => {
     const budget = app.page.getByRole('textbox', { name: 'Daily budget, in dollars' });
     await budget.fill('0.2');
     await budget.press('Enter');
+    await expect(app.page.getByRole('region', { name: 'Daily budget' })).toContainText('$0.05 over the budget today');
     await app.page.reload();
     await expect(app.page.getByRole('textbox', { name: 'Daily budget, in dollars' })).toHaveValue('0.2');
+    await expect(app.page.getByRole('button', { name: 'Cost by task' })).toHaveAttribute('aria-expanded', 'true');
 
     await app.goHome();
     await app.page.getByRole('textbox', { name: 'New task' }).fill(unique('One more look'));
@@ -111,6 +139,126 @@ test.describe('Handing a task to another agent', () => {
   });
 });
 
+test.describe('Agents: limits, what waits for a decision, and races', () => {
+  // Both practice agents say each turn cost a quarter, so either can take a task the other's limit stopped.
+  test.use({ twoAgents: true, practiceCost: 0.25 });
+
+  test('W-23 an agent near its limit is said on top, with its window on its card; new tasks can start with another agent', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    // The practice agent then leaves the note Claude leaves: 84% of this week's Opus limit is used.
+    await app.createTask({ text: unique('Come close to your limit'), folder: shop.dir });
+    await open(app, 'Agents');
+
+    const near = app.page.getByRole('status').filter({ hasText: 'has used 84%' });
+    await expect(near).toContainText("Practice agent has used 84% of this week's Opus limit.");
+    await expect(near).toContainText(/It resets (tomorrow|on \w+) at \d\d:\d\d\./);
+    const practice = app.page.getByRole('region', { name: 'Practice agent', exact: true });
+    const opus = practice.getByRole('meter', { name: 'This week, opus' });
+    await expect(opus).toHaveAttribute('aria-valuetext', '84% used');
+    await expect(practice).toContainText(/resets \w{3} \d\d:\d\d/);
+    await expect(practice).toContainText('As Practice agent told it just now.');
+    // Near is not over: nothing stopped, and the agent is not said to have hit its limit.
+    await expect(practice).toContainText('Idle');
+    await expect(app.page.getByRole('heading', { level: 1 })).toContainText('No agent is working, $0.25 spent today');
+
+    // New tasks start with the practice agent, the first installed: they can start with the other one instead.
+    await near.getByRole('button', { name: `Start new tasks with ${SECOND}` }).click();
+    await expect(near).toContainText(`New tasks start with ${SECOND}.`);
+    await expect(near.getByRole('button')).toHaveCount(0);
+    expect((await core.request<{ defaultAgent: string | null }>('settings.get')).defaultAgent).toBe('mock-2');
+    await app.goHome();
+    await expect(app.page.getByLabel('Agent', { exact: true }).locator('option:checked')).toHaveText(SECOND);
+  });
+
+  test("W-24 tasks an agent's limit stopped wait for a decision: Wait puts it off, Continue hands them to another agent", async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    // The practice agent then leaves the note of a limit that refused it for the next hour.
+    const first = unique('Use up your limit');
+    const firstId = await app.createTask({ text: first, folder: shop.dir });
+    await open(app, 'Agents');
+    await expect(app.page.getByRole('heading', { level: 1 })).toHaveText('Practice agent hit its limit');
+    const decide = app.page.getByRole('region', { name: 'Practice agent hit its limit' });
+    await expect(decide).toContainText(`Practice agent hit its limit and stopped “${first}”.`);
+    await expect(decide).toContainText(/It resets (at|tomorrow at) \d\d:\d\d\./);
+    const practice = app.page.getByRole('region', { name: 'Practice agent', exact: true });
+    await expect(practice).toContainText('Hit its limit');
+    await expect(practice).toContainText('Nothing. Its limit stopped a task.');
+    await expect(practice.getByRole('listitem').filter({ hasText: first }).getByRole('img')).toHaveAccessibleName(
+      'Stopped at its limit',
+    );
+    await expect(practice.getByRole('meter', { name: '5-hour window' })).toHaveAttribute('aria-valuetext', '100% used');
+
+    // Waiting puts the question away, here and after a reload; the card still says what stopped.
+    await decide.getByRole('button', { name: 'Wait' }).click();
+    await expect(decide).toBeHidden();
+    await app.page.reload();
+    await expect(practice).toContainText('Tasks · 1');
+    await expect(decide).toBeHidden();
+
+    // A task stopped later asks again, for both.
+    await app.goHome();
+    const second = unique('Use up your limit');
+    const secondId = await app.createTask({ text: second, project: shop.name });
+    await open(app, 'Agents');
+    await expect(decide).toContainText('Practice agent hit its limit; 2 tasks stopped.');
+    await decide.getByRole('button', { name: `Continue both with ${SECOND}` }).click();
+    await expect(decide).toBeHidden();
+
+    // Both are the second agent's now; it was told what was said and goes on.
+    await expect
+      .poll(async () =>
+        (await core.request<{ id: string; agentId: string }[]>('tasks.list'))
+          .filter((task) => task.id === firstId || task.id === secondId)
+          .map((task) => task.agentId),
+      )
+      .toEqual(['mock-2', 'mock-2']);
+    const other = app.page.getByRole('region', { name: SECOND, exact: true });
+    await expect(other).toContainText('Tasks · 2');
+    // Each task's new session counts from zero: the second agent's first turn in each is its own quarter.
+    await expect(other).toContainText('Today$0.50');
+    await expect(other.getByRole('listitem').filter({ hasText: first })).toContainText('$0.25');
+    await expect(practice).toContainText('Today$0.50');
+    // The limit itself holds until its window starts again: it is still said on top, with no question in it.
+    await expect(app.page.getByRole('heading', { level: 1 })).toHaveText('Practice agent hit its limit');
+    await expect(
+      app.page.getByRole('status').filter({ hasText: 'Practice agent hit its 5-hour limit.' }),
+    ).toBeVisible();
+    await app.page.goto(`${app.core.url}/#/task/${firstId}/code`);
+    const pane = app.page.getByRole('complementary', { name: `Conversation with ${SECOND}` });
+    await expect(pane).toContainText(`The task was handed from Practice agent to ${SECOND}.`);
+    await expect(pane).toContainText('Go on with this task where it stopped.');
+    await expect(pane.getByText(`${SECOND} finished this turn.`)).toBeVisible();
+  });
+
+  test('W-25 a card says how many races its agent won', async ({ app, core, project }) => {
+    const shop = await project();
+    const projectId = await app.addProject(shop.dir);
+    await app.openHome();
+    const started = await core.request<{ race: { id: string; tasks: string[] } }>('race.start', {
+      projectId,
+      agentIds: ['mock', 'mock-2'],
+      text: unique('Describe the limiter'),
+    });
+    // The user takes the second agent's result; the first agent's task is cleaned up.
+    await core.request('race.pick', { raceId: started.race.id, taskId: started.race.tasks[1] });
+    await open(app, 'Agents');
+    await expect(app.page.getByRole('region', { name: SECOND, exact: true })).toContainText('Won the one race it ran');
+    await expect(app.page.getByRole('region', { name: 'Practice agent', exact: true })).toContainText(
+      'Lost the one race it ran',
+    );
+  });
+});
+
 test.describe('Automations', () => {
   test("W-05 W-06 the built-in ones are listed and off; a switch is kept; one of the user's own is added and removed", async ({
     app,
@@ -121,12 +269,18 @@ test.describe('Automations', () => {
     await app.openHome();
     await open(app, 'Automations');
 
-    const merged = app.page.locator('.auto-item', { hasText: 'When a merge request is merged' });
-    await expect(merged).toContainText('Archive the task and delete its working copy and branch.');
-    await expect(merged).toContainText('Built in');
-    await expect(merged).toContainText('Never ran');
-    const opens = app.page.locator('.auto-item', { hasText: 'When a merge request opens' });
-    await expect(opens).toContainText('Start the end-to-end tests of the task');
+    const rules = app.page.getByRole('complementary', { name: 'Automations' });
+    const merged = rules.locator('.auto-item', { hasText: 'When a merge request is merged' });
+    await expect(merged).toContainText('archive the task and delete its working copy and branch');
+    await expect(merged).toContainText('All projects · never ran');
+    // Opened, a built-in one says what it does in words: it is only turned on and off.
+    await merged.getByRole('button', { name: /^When a merge request is merged,/ }).click();
+    const builtIn = app.page.getByRole('form', { name: 'When a merge request is merged' });
+    await expect(builtIn).toContainText('Built in');
+    await expect(builtIn).toContainText('It holds back when files are not committed');
+    await expect(builtIn.getByRole('textbox')).toHaveCount(0);
+    const opens = rules.locator('.auto-item', { hasText: 'When a merge request opens' });
+    await expect(opens).toContainText('start the end-to-end tests of the task');
 
     const turn = opens.getByRole('button', { name: /^When a merge request opens: o(n|ff)$/ });
     const before = await turn.getAttribute('aria-pressed');
@@ -135,6 +289,7 @@ test.describe('Automations', () => {
     await app.page.reload();
     await expect(
       app.page
+        .getByRole('complementary', { name: 'Automations' })
         .locator('.auto-item', { hasText: 'When a merge request opens' })
         .getByRole('button', { name: /: o(n|ff)$/ }),
     ).toHaveAttribute('aria-pressed', before === 'true' ? 'false' : 'true');
@@ -142,24 +297,34 @@ test.describe('Automations', () => {
     // One of the user's own. A form with nothing in it says what is missing.
     await app.page.getByRole('button', { name: 'New automation' }).click();
     const form = app.page.getByRole('form', { name: 'New automation' });
-    await form.getByRole('button', { name: 'Add the automation' }).click();
+    await form.getByRole('button', { name: 'Create and turn on' }).click();
     await expect(app.page.getByRole('alert')).toContainText('Give the automation a name');
     const name = unique('Bugs get a test');
     await form.getByRole('textbox', { name: 'Name' }).fill(name);
-    await form.getByLabel('When', { exact: true }).selectOption({ label: 'A new issue has a label' });
+    await form.getByRole('radio', { name: 'A new issue has a label' }).check();
     await form.getByRole('textbox', { name: 'Label' }).fill('bug');
     await form
       .getByRole('textbox', { name: 'What to tell it after the issue itself' })
       .fill('Write a failing test first');
     await form.getByRole('checkbox', { name: shop.name }).check();
-    await form.getByRole('button', { name: 'Add the automation' }).click();
+    // The foot reads the rule as one sentence before it is made.
+    await expect(form).toContainText(
+      `When a new issue in ${shop.name} has the label bug, Practice agent starts a task on it.`,
+    );
+    await form.getByRole('button', { name: 'Create and turn on' }).click();
 
-    const own = app.page.locator('.auto-item', { hasText: name });
-    await expect(own).toContainText('When a new issue has the label bug');
-    await expect(own).toContainText('Write a failing test first');
-    await expect(own).toContainText('Practice agent');
+    const own = rules.locator('.auto-item', { hasText: name });
+    await expect(own).toContainText('When a new issue has the label bug, start a task on it with Practice agent');
     await expect(own).toContainText(shop.name);
-    await own.getByRole('button', { name: 'Remove' }).click();
+    await expect(own.getByRole('button', { name: 'When a new issue has the label bug: on' })).toBeVisible();
+    // What was made is open beside the list, as it was typed.
+    const made = app.page.getByRole('form', { name: 'When a new issue has the label bug' });
+    await expect(made.getByRole('textbox', { name: 'Name' })).toHaveValue(name);
+    await expect(made.getByRole('textbox', { name: 'What to tell it after the issue itself' })).toHaveValue(
+      'Write a failing test first',
+    );
+    await expect(made.getByRole('region', { name: 'What it did' })).toContainText('It has not run yet.');
+    await made.getByRole('button', { name: 'Remove' }).click();
     await expect(own).toHaveCount(0);
   });
 
@@ -181,11 +346,14 @@ test.describe('Automations', () => {
     await form.getByLabel('Time of day').fill(now);
     await form.getByRole('textbox', { name: 'What to tell it' }).fill(what);
     await form.getByRole('checkbox', { name: shop.name }).check();
-    await form.getByRole('button', { name: 'Add the automation' }).click();
+    await form.getByRole('button', { name: 'Create and turn on' }).click();
 
     const own = app.page.locator('.auto-item', { hasText: name });
     await expect(own).toContainText(`Every day at ${now}`);
-    await expect(own).toContainText(`Ran just now: Started “${what}” in ${shop.name}`, { timeout: 20_000 });
+    await expect(own).toContainText('1 run in 7 days', { timeout: 20_000 });
+    const did = app.page.getByRole('region', { name: 'What it did' });
+    await expect(did).toContainText(`Started “${what}” in ${shop.name}`);
+    await expect(did.locator('.auto-outcome').first()).toHaveText('Done');
     // What it started is a task like any other.
     await app.goHome();
     await expect(app.homeTasks.filter({ hasText: what })).toBeVisible();
@@ -193,7 +361,113 @@ test.describe('Automations', () => {
     await app.page.waitForTimeout(4000);
     await expect(app.homeTasks.filter({ hasText: what })).toHaveCount(1);
   });
+
+  test('W-20 a rule of your own is changed beside the list; Run now starts its task and leaves its time; what it did opens the task', async ({
+    app,
+    project,
+  }) => {
+    // Its time is 23:59 on this browser's clock: later today, so it does not run by itself while the test runs.
+    const late = await app.page.evaluate(() => new Date().getHours() * 60 + new Date().getMinutes() >= 23 * 60 + 50);
+    test.skip(late, 'a rule for 23:59 would be due while the test runs');
+    const shop = await project();
+    await app.addProject(shop.dir);
+    await app.openHome();
+    await open(app, 'Automations');
+    await app.page.getByRole('button', { name: 'New automation' }).click();
+    const form = app.page.getByRole('form', { name: 'New automation' });
+    const name = unique('Late look');
+    const what = unique('Look at the limiter late');
+    await form.getByRole('textbox', { name: 'Name' }).fill(name);
+    await form.getByLabel('Time of day').fill('23:59');
+    await form.getByRole('textbox', { name: 'What to tell it' }).fill(what);
+    await form.getByRole('checkbox', { name: shop.name }).check();
+    await expect(form).toContainText(`Every day at 23:59, Practice agent starts a task in ${shop.name}.`);
+    await form.getByRole('button', { name: 'Create and turn on' }).click();
+
+    const own = app.page.getByRole('complementary', { name: 'Automations' }).locator('.auto-item', { hasText: name });
+    const opened = app.page.getByRole('form', { name: 'Every day at 23:59' });
+    await expect(opened).toContainText('On');
+    await expect(opened).toContainText('Next: today at 23:59');
+    await expect(opened.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+
+    // Changed to weekdays: saved in place, under the same name.
+    await opened.getByRole('radio', { name: 'Every weekday at a time' }).check();
+    await expect(opened).toContainText(`Every weekday at 23:59, Practice agent starts a task in ${shop.name}.`);
+    await opened.getByRole('button', { name: 'Save changes' }).click();
+    const weekdays = app.page.getByRole('form', { name: 'Every weekday at 23:59' });
+    await expect(own).toContainText('Every weekday at 23:59, start a task with Practice agent');
+    const day = await app.page.evaluate(() => new Date().getDay());
+    const next = day === 0 ? 'tomorrow' : day === 6 ? 'Monday' : 'today';
+    await expect(weekdays).toContainText(`Next: ${next} at 23:59`);
+    await expect(weekdays.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+    // What is typed and not saved can be taken back.
+    await weekdays.getByRole('textbox', { name: 'Name' }).fill('Something else');
+    await weekdays.getByRole('button', { name: 'Undo changes' }).click();
+    await expect(weekdays.getByRole('textbox', { name: 'Name' })).toHaveValue(name);
+
+    // Run now starts its task at once; its own time stays as it was.
+    await weekdays.getByRole('button', { name: 'Run now' }).click();
+    const did = weekdays.getByRole('region', { name: 'What it did' });
+    await expect(did).toContainText(`Started “${what}” in ${shop.name} · run by hand`);
+    await expect(own).toContainText('1 run in 7 days');
+    await expect(weekdays).toContainText(`Next: ${next} at 23:59`);
+    // The task it started opens from there.
+    await did.getByRole('link', { name: `Open “${what}”` }).click();
+    await app.page.waitForURL(/#\/task\/[^/]+\/code$/);
+    await expect(app.messages.first()).toContainText(what);
+
+    await open(app, 'Automations');
+    await own.getByRole('button', { name: /^Every weekday at 23:59,/ }).click();
+    await weekdays.getByRole('button', { name: 'Remove' }).click();
+    await expect(own).toHaveCount(0);
+  });
+
+  test('W-21 a rule being made stays in the list while another is looked at; Cancel drops it', async ({ app }) => {
+    await app.openHome();
+    await open(app, 'Automations');
+    const rules = app.page.getByRole('complementary', { name: 'Automations' });
+    await app.page.getByRole('button', { name: 'New automation' }).click();
+    const form = app.page.getByRole('form', { name: 'New automation' });
+    const name = unique('Tests on merge');
+    await form.getByRole('textbox', { name: 'Name' }).fill(name);
+    await form.getByRole('radio', { name: 'A merge request is merged' }).check();
+    // A request acts on its task: no agent and no text, but which checks.
+    await expect(form.getByRole('textbox', { name: /What to tell it/ })).toHaveCount(0);
+    await form.getByRole('radio', { name: 'Start the end-to-end tests of the task' }).check();
+    await expect(form).toContainText('When a merge request is merged, the end-to-end tests of its task start.');
+    const draft = rules.locator('.auto-item.draft');
+    await expect(draft).toContainText('When a merge request is merged, start the end-to-end tests of the task');
+    await expect(draft).toContainText('New · not saved yet');
+
+    // Another rule is looked at; the draft waits in the list, as it was typed.
+    await rules
+      .getByRole('button', { name: /^When a merge request opens,/ })
+      .first()
+      .click();
+    await expect(app.page.getByRole('form', { name: 'When a merge request opens' })).toBeVisible();
+    await expect(draft).toContainText('New · not saved yet');
+    await draft.getByRole('button').click();
+    await expect(form.getByRole('textbox', { name: 'Name' })).toHaveValue(name);
+    await expect(form.getByRole('radio', { name: 'Start the end-to-end tests of the task' })).toBeChecked();
+
+    await form.getByRole('button', { name: 'Cancel' }).click();
+    await expect(draft).toHaveCount(0);
+    await expect(rules.locator('.auto-item', { hasText: name })).toHaveCount(0);
+    await expect(app.page.getByRole('form', { name: 'When a merge request is merged' })).toBeVisible();
+  });
 });
+
+/** The place of a project in a row of Health: the cell of the row under the project's column. */
+const placeIn = async (table: Locator, row: string, project: string) => {
+  const heads = await table
+    .getByRole('columnheader')
+    .evaluateAll((all) => all.map((one) => one.querySelector('.health-project')?.textContent ?? ''));
+  expect(heads).toContain(project);
+  return table
+    .getByRole('row', { name: new RegExp(`^${row}`) })
+    .getByRole('cell')
+    .nth(heads.indexOf(project) - 1);
+};
 
 test.describe('Health: what the projects are missing', () => {
   test('W-08 W-09 findings are read from the files; Fix starts a task with what is missing; Ignore hides one', async ({
@@ -205,34 +479,90 @@ test.describe('Health: what the projects are missing', () => {
     await app.addProject(shop.dir);
     await app.openHome();
     await app.page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Health' }).click();
+    // Every project of the test core is read, and a busy machine takes its time over dozens of them.
+    await expect(app.page.getByRole('main').getByText('Looking at the projects')).toBeHidden({ timeout: 60_000 });
 
-    const missing = app.page.getByRole('region', { name: 'What is missing' });
-    const row = missing.locator('.finding', { hasText: shop.name });
-    await expect(row).toContainText('There is no lint command');
-    await expect(row).toContainText('Tests');
-    await expect(app.page.getByRole('heading', { level: 1 })).toContainText(/your projects (is|are) missing$/);
+    // A row for each thing the editor looks for, a place in it for each project.
+    const table = app.page.getByRole('table', { name: 'What the editor looks for' });
+    const fix = app.page.getByRole('button', { name: `Fix: There is no lint command, in ${shop.name}` });
+    const place = table.getByRole('cell').filter({ has: fix });
+    await expect(place).toContainText('None in its files');
+    await expect(table.getByRole('row').filter({ has: fix })).toContainText('A command runs lint');
+    await expect(table.getByRole('rowgroup').filter({ has: fix })).toContainText('Tests');
+    await expect(app.page.getByRole('main')).toContainText(/(thing is|things are) missing/);
+    // What is in place is named as the project's files name it.
+    await expect(await placeIn(table, 'A command runs the tests', shop.name)).toContainText(
+      'npm run test from package.json',
+    );
 
     // The checks of the project, with their switches.
-    const checks = app.page.getByRole('region', { name: 'Checks on every task' });
-    const unit = checks.getByRole('button', { name: `Unit tests pass in ${shop.name}: on` });
-    await expect(unit).toHaveAttribute('aria-pressed', 'true');
+    const unit = table.getByRole('switch', { name: `Unit tests pass in ${shop.name}` });
+    await expect(unit).toHaveAttribute('aria-checked', 'true');
     await unit.click();
-    await expect(checks.getByRole('button', { name: `Unit tests pass in ${shop.name}: off` })).toBeVisible();
+    await expect(unit).toHaveAttribute('aria-checked', 'false');
     // With no test command that is on... the command is still there, so nothing new is missing.
-    await expect(row).toHaveCount(1);
+    await expect(fix).toHaveCount(1);
 
-    // Ignore takes the finding off the list and says how many are hidden; they can be shown again.
-    await row.getByRole('button', { name: 'Ignore' }).click();
-    await expect(row).toHaveCount(0);
-    await expect(missing).toContainText(/(One finding is|\d+ findings are) ignored\./);
-    await missing.getByRole('button', { name: 'Show them again' }).click();
-    await expect(row).toHaveCount(1);
+    // Ignore takes the finding off its place, says so there and how many are hidden; they can be shown again.
+    await table.getByRole('button', { name: `Ignore: There is no lint command, in ${shop.name}` }).click();
+    await expect(fix).toHaveCount(0);
+    const again = app.page.getByRole('button', { name: `Show again: A command runs lint, in ${shop.name}` });
+    await expect(table.getByRole('cell').filter({ has: again })).toContainText('Ignored');
+    await expect(app.page.getByRole('main')).toContainText(/(One finding is|\d+ findings are) ignored\./);
+    await app.page.getByRole('button', { name: 'Show them again' }).click();
+    await expect(fix).toHaveCount(1);
 
     // Fix starts a task in that project and tells the agent what is missing.
-    await row.getByRole('button', { name: 'Fix' }).click();
+    await fix.click();
     await app.page.waitForURL(/#\/task\/[^/]+\/code$/);
     await expect(app.messages.first()).toContainText('This project has no lint command.');
     await expect(app.page.locator('.subbar .project')).toHaveText(shop.name);
+  });
+
+  test('W-22 a place says what is in place by the name it has in the files, and one ignored is shown again by itself', async ({
+    app,
+    project,
+  }) => {
+    // A pipeline of GitLab with two jobs; the lint runs in one, the tests in none. The project lives on GitLab.
+    const shop = await project({ scripts: { lint: 'eslint .', test: 'vitest run' } });
+    shop.write(
+      '.gitlab-ci.yml',
+      'stages: [check]\nlint:\n  image: node:latest\n  script: npm run lint\nbuild:\n  image: node:latest\n  script: npm run build\n',
+    );
+    shop.git(['add', '.']);
+    shop.git(['commit', '-qm', 'Pipeline']);
+    shop.git(['remote', 'add', 'origin', `https://gitlab.com/group/${shop.name}.git`]);
+    await app.addProject(shop.dir);
+    await app.page.goto(`${app.core.url}/#/health`);
+
+    const table = app.page.getByRole('table', { name: 'What the editor looks for' });
+    // Where it lives is said over its column.
+    await expect(table.getByRole('columnheader', { name: new RegExp(`^${shop.name} `) })).toContainText(
+      `group/${shop.name}`,
+    );
+    const fix = app.page.getByRole('button', { name: `Fix: Tests do not run before merging, in ${shop.name}` });
+    const tests = table.getByRole('cell').filter({ has: fix });
+    await expect(tests).toContainText('Never runs them');
+    // The other places of the same column: what is in place, by its name in the files.
+    const place = (row: string) => placeIn(table, row, shop.name);
+    await expect(await place('A pipeline checks merge requests')).toHaveText('.gitlab-ci.yml 2 jobs');
+    // The lint runs in the job "lint"; "latest" in the name of an image is no test.
+    await expect(await place('It runs lint')).toHaveText('job lint');
+    await expect(await place('A .gitignore keeps local files out')).toHaveText('.gitignore');
+    await expect(await place('Dependencies are locked')).toContainText('None');
+    await expect(await place('Known vulnerabilities')).toHaveText('No package-lock.json to audit');
+    // The part says how much there is to fix in it.
+    await expect(table.getByRole('rowgroup').filter({ has: fix }).getByRole('row').first()).toContainText(
+      /Pipeline.*\d+ to fix/,
+    );
+
+    // Ignored, the place says so with a press of its own that shows it again; the rest stays ignored.
+    await table.getByRole('button', { name: `Ignore: Tests do not run before merging, in ${shop.name}` }).click();
+    const again = app.page.getByRole('button', { name: `Show again: It runs the tests, in ${shop.name}` });
+    await expect(table.getByRole('cell').filter({ has: again })).toContainText('Ignored');
+    await again.click();
+    await expect(fix).toBeVisible();
+    await expect(again).toHaveCount(0);
   });
 });
 
@@ -254,26 +584,28 @@ test.describe("The editor's own tools for agents", () => {
 
     await app.say('Please report a problem you noticed');
     await app.page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Health' }).click();
-    const row = app.page
-      .getByRole('region', { name: 'What is missing' })
-      .locator('.finding', { hasText: 'POST /register has no rate limit' })
-      .filter({ hasText: shop.name });
-    await expect(row).toContainText('Noticed');
+    // By its name the button is the one of this project; filters below look for it inside a row.
+    const fix = app.page.getByRole('button', { name: `Fix: POST /register has no rate limit, in ${shop.name}` });
+    const row = app.page.getByRole('row').filter({ has: fix });
+    await expect(row).toContainText('POST /register has no rate limit');
     await expect(row).toContainText(`Noticed by Practice agent while it worked on “${title}”.`);
+    await expect(app.page.getByRole('rowgroup').filter({ has: fix })).toContainText('Noticed by agents');
   });
 });
 
 test.describe('Rows are as tall as what they say', () => {
   test('W-14 a finding of Health and an automation take no more room than their words', async ({ app, project }) => {
-    // A project with a test command and no pipeline: Health finds something to say about it.
+    // A project with a test command and no lint: Health finds something to say about it.
     const shop = await project({ scripts: { test: 'node --test' } });
     await app.addProject(shop.dir);
     await app.openHome();
 
     await open(app, 'Health');
-    const finding = app.page.locator('.finding').first();
+    const finding = app.page
+      .getByRole('cell')
+      .filter({ has: app.page.getByRole('button', { name: `Fix: There is no lint command, in ${shop.name}` }) });
     await expect(finding).toBeVisible();
-    // A title over one line of detail, with its buttons beside them: well under a hundred pixels.
+    // A line of words with its buttons beside them: well under a hundred pixels.
     expect((await finding.boundingBox())!.height).toBeLessThan(100);
 
     await open(app, 'Automations');

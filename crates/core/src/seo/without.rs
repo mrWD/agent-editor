@@ -49,6 +49,7 @@ fn lack(level: Level, kind: &'static str, subject: &str, text: String) -> Findin
         element: None,
         at: None,
         place: None,
+        sought: None,
         against: None,
         near: false,
     }

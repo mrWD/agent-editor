@@ -214,7 +214,13 @@ test.describe('Changes: three parts along the path of a change', () => {
     await tabs(app)
       .getByRole('button', { name: /^Not committed/ })
       .click();
+    // With the request open, a push goes into it, and there is no other to open.
+    await expect(app.git.getByRole('radio', { name: 'Push', exact: true })).toBeChecked();
+    await expect(app.git.getByText('goes into PR #128')).toBeVisible();
+    await expect(app.git.getByRole('radio', { name: 'Push and open a pull request' })).toBeDisabled();
+    await expect(app.git.getByText('PR #128 is open')).toBeVisible();
     await app.git.getByRole('radio', { name: 'Stop there' }).check();
+    await expect(app.git.getByText('stays on this computer')).toBeVisible();
     await commit(app, 'Take the limits from config');
     await expect(shown(app)).toHaveText('Committed1');
     const newest = (await app.core.request<{ commits: { short: string }[] }>('git.state', { taskId })).commits[0]!;

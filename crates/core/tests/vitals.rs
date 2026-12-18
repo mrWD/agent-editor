@@ -328,6 +328,27 @@ async fn a_page_is_measured_in_a_real_browser_and_its_numbers_make_sense() {
     assert!(of_kind("picture")["bytes"].as_u64().unwrap() > 400_000, "noise does not pack: {weight}");
     assert!(weight["bytes"].as_u64().unwrap() > of_kind("picture")["bytes"].as_u64().unwrap());
 
+    // The load whose weight is told, on a line of time by the page's own clock: the page first,
+    // asked for at 0, then its script and its picture, each taking as long as the server held it.
+    let line = &result["timeline"];
+    let on_line = line["requests"].as_array().unwrap();
+    let span_of = |name: &str| {
+        let one = on_line.iter().find(|one| one["name"] == name).unwrap_or_else(|| panic!("no {name} in {line:#}"));
+        (one["start"].as_f64().unwrap(), one["end"].as_f64().unwrap())
+    };
+    assert_eq!((&on_line[0]["name"], &on_line[0]["start"]), (&json!("/tea"), &json!(0.0)), "{line:#}");
+    let (picture, script) = (span_of("/hero.png"), span_of("/head.js"));
+    assert!(picture.1 - picture.0 >= 75.0, "the picture is held back 80 ms: {picture:?}");
+    assert!(script.1 - script.0 >= 35.0, "the script is held back 40 ms: {script:?}");
+    // The picture is drawn once it has come, and the line reaches past both.
+    let largest = line["largest"].as_f64().unwrap();
+    assert!(picture.1 <= largest + 1.0, "the picture came at {} and was drawn at {largest}", picture.1);
+    assert!(line["end"].as_f64().unwrap() >= largest.max(picture.1));
+    // What moved in that load and what held it up are on the line too, with the numbers they make.
+    assert!(line["shifts"].as_array().unwrap().iter().any(|shift| shift["value"].as_f64().unwrap() > 0.0));
+    assert!(line["tasks"].as_array().unwrap().iter().any(|task| task["duration"].as_f64().unwrap() >= 290.0));
+    assert!(line["blocking"].as_f64().unwrap() >= 200.0, "{line:#}");
+
     // And the usual causes it shows, each with the thing it is about.
     assert_eq!(kinds(&result["causes"]), ["picture.unsized", "blocking.script", "picture.format"]);
     assert_eq!(result["causes"][0]["items"][0]["selector"], "#hero");
@@ -378,6 +399,10 @@ async fn the_base_is_loaded_in_turns_with_the_task_and_the_task_is_set_against_i
     assert_eq!(causes[1]["items"][0]["against"], "new");
     assert_eq!(causes[2]["items"][0]["against"], "before");
     assert_eq!(result["base"]["largest"]["element"]["selector"], "#hero");
+    // The base asks for the same page, script and picture: on the line of time nothing is new.
+    let on_line = result["timeline"]["requests"].as_array().unwrap();
+    assert!(on_line.len() >= 3 && on_line.iter().all(|one| one["against"] == "before"), "{on_line:#?}");
+    assert!(result["base"]["timeline"]["largest"].as_f64().unwrap() > 0.0, "the base's moments: {:#}", result["base"]);
 
     // A base that is the task's own service is refused, in words, and the page is measured alone.
     let same = json!({ "taskId": task_id, "base": format!("localhost:{port}") });

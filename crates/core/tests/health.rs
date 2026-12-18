@@ -104,13 +104,20 @@ async fn findings_are_ignored_and_brought_back_and_checks_are_turned_per_project
     let project = manager.add_project(&repo.to_string_lossy(), None).unwrap();
     let health = manager.health().unwrap();
     assert_eq!(titles(&health), ["There is no lint command"]);
+    let id = health["findings"][0]["id"].as_str().unwrap().to_string();
 
-    manager.health_ignore(health["findings"][0]["id"].as_str()).unwrap();
+    manager.health_ignore(Some(&id)).unwrap();
     let health = manager.health().unwrap();
     assert!(titles(&health).is_empty());
     assert_eq!(health["ignored"], 1);
     manager.health_ignore(None).unwrap();
     assert_eq!(titles(&manager.health().unwrap()).len(), 1);
+    // One is shown again by itself, where it is missing.
+    manager.health_ignore(Some(&id)).unwrap();
+    assert_eq!(manager.health().unwrap()["projects"][0]["ignored"], json!(["no-lint"]));
+    manager.health_show_again(&id).unwrap();
+    let health = manager.health().unwrap();
+    assert_eq!((titles(&health).len(), health["ignored"].clone()), (1, json!(0)));
 
     // Turning a check off here turns it off for every task of the project.
     let mut events = manager.subscribe();
@@ -155,4 +162,114 @@ async fn the_audit_of_the_package_manager_becomes_a_finding() {
     manager.health_audit_with(&|_: &Path| None).unwrap();
     assert!(titles(&manager.health().unwrap()).is_empty());
     assert_eq!(ae_core::health::read_npm_audit("not json"), None);
+}
+
+#[tokio::test]
+async fn what_is_in_place_is_said_by_the_names_it_has_in_the_files() {
+    let sandbox = Sandbox::new("health-seen");
+    let repo = git_project(&sandbox);
+    std::fs::write(
+        repo.join("package.json"),
+        json!({ "scripts": { "lint": "eslint .", "test": "vitest run" }, "dependencies": { "express": "5" } })
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(repo.join("package-lock.json"), "{}").unwrap();
+    std::fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+    // Three jobs and a template; "latest" in an image is no test, and an included file is not counted.
+    std::fs::write(
+        repo.join(".gitlab-ci.yml"),
+        "include:\n  - local: more.yml\nstages: [check]\n.node:\n  image: node:latest\nbuild:\n  image: node:latest\n  script: npm run build\nlint:\n  extends: .node\n  script: npm run lint\nunit:\n  script:\n    - npm ci\n    - npm test\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "Set up"]);
+    git(&repo, &["remote", "add", "origin", "https://gitlab.com/group/frontend.git"]);
+    let manager = sandbox.manager();
+    manager.add_project(&repo.to_string_lossy(), None).unwrap();
+
+    let health = manager.health().unwrap();
+    assert!(titles(&health).is_empty());
+    let project = &health["projects"][0];
+    assert_eq!(
+        project["seen"],
+        json!({
+            "code": true,
+            "test": { "command": "npm run test", "from": "package.json" },
+            "lint": { "command": "npm run lint", "from": "package.json" },
+            "host": "group/frontend",
+            "pipeline": [{ "file": ".gitlab-ci.yml", "jobs": 3, "includes": true }],
+            "runsLint": { "job": "lint" },
+            "runsTests": { "job": "unit" },
+            "git": true,
+            "secrets": [],
+            "gitignore": true,
+            "lock": "package-lock.json",
+            "wantsLock": true,
+            "auditable": true,
+        })
+    );
+    assert_eq!((project["audit"].clone(), project["ignored"].clone()), (json!({ "state": "notAsked" }), json!([])));
+
+    // The audit, read and ignored: the place says what was found, and that the user ignores it.
+    let answer = |_: &Path| {
+        Some(json!({ "metadata": { "vulnerabilities": { "high": 1, "critical": 0, "total": 2 } } }).to_string())
+    };
+    manager.health_audit_with(&answer).unwrap();
+    let health = manager.health().unwrap();
+    assert_eq!(health["projects"][0]["audit"], json!({ "state": "read", "total": 2, "high": 1, "critical": 0 }));
+    assert_eq!(
+        (health["findings"][0]["kind"].as_str(), health["findings"][0]["category"].as_str()),
+        (Some("audit"), Some("Security"))
+    );
+    manager.health_ignore(health["findings"][0]["id"].as_str()).unwrap();
+    let health = manager.health().unwrap();
+    assert_eq!((health["projects"][0]["ignored"].clone(), health["ignored"].clone()), (json!(["audit"]), json!(1)));
+
+    // A project of Python on GitHub, added after the audit: its workflow runs the lint and no tests, whatever
+    // the machine it runs on is called; its lock file is uv's, and npm cannot audit it.
+    let other = Sandbox::new("health-seen-py");
+    let api = other.project();
+    git(&api, &["init", "-q", "-b", "main"]);
+    std::fs::write(api.join("pyproject.toml"), "[project]\nname = \"api\"\n\n[tool.ruff]\nline-length = 100\n")
+        .unwrap();
+    std::fs::write(api.join("uv.lock"), "version = 1\n").unwrap();
+    std::fs::create_dir_all(api.join(".github/workflows")).unwrap();
+    std::fs::write(
+        api.join(".github/workflows/ci.yml"),
+        "on: push\njobs:\n  checks:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: ruff check .\n",
+    )
+    .unwrap();
+    git(&api, &["remote", "add", "origin", "git@github.com:acme/api.git"]);
+    manager.add_project(&api.to_string_lossy(), None).unwrap();
+    let health = manager.health().unwrap();
+    let seen = health["projects"].as_array().unwrap().iter().find(|one| one["seen"]["host"] == "acme/api").unwrap();
+    assert_eq!(seen["audit"], json!({ "state": "notAsked" }));
+    let seen = &seen["seen"];
+    assert_eq!(seen["test"], Value::Null);
+    assert_eq!(seen["lint"], json!({ "command": "ruff check .", "from": "pyproject.toml" }));
+    assert_eq!(seen["pipeline"], json!([{ "file": ".github/workflows/ci.yml", "jobs": 1, "includes": false }]));
+    assert_eq!((seen["runsLint"].clone(), seen["runsTests"].clone()), (json!({ "job": "checks" }), Value::Null));
+    assert_eq!(
+        (seen["lock"].as_str(), seen["wantsLock"].as_bool(), seen["auditable"].as_bool()),
+        (Some("uv.lock"), Some(false), Some(false))
+    );
+    assert_eq!((seen["gitignore"].as_bool(), seen["secrets"].clone()), (Some(false), json!([])));
+    let kinds: Vec<&str> = health["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|one| one["projectId"] != health["projects"][0]["projectId"])
+        .map(|one| one["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["no-tests", "no-gitignore"]);
+
+    // Asked again, npm gives no answer for it: it has no package-lock.json.
+    manager
+        .health_audit_with(&|root: &Path| answer(root).filter(|_| root.join("package-lock.json").is_file()))
+        .unwrap();
+    let health = manager.health().unwrap();
+    let audits: Vec<&str> =
+        health["projects"].as_array().unwrap().iter().map(|one| one["audit"]["state"].as_str().unwrap()).collect();
+    assert_eq!(audits, ["read", "noAnswer"]);
 }

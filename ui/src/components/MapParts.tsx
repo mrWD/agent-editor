@@ -153,16 +153,20 @@ export function Stage(props: {
     frame.scrollTop = 0;
     const box = event.target as HTMLElement;
     if (!movable() || !box.dataset.box) return;
-    const size = scale();
-    const left = box.offsetLeft * size;
-    const top = box.offsetTop * size;
-    const right = left + box.offsetWidth * size;
-    const bottom = top + box.offsetHeight * size;
-    let { x, y } = shift();
-    if (right + x > room()) x = room() - right - 8;
-    if (left + x < 0) x = 8 - left;
-    if (bottom + y > shownHeight()) y = shownHeight() - bottom - 8;
-    if (top + y < 0) y = 8 - top;
+    // Where the box stands in the frame now, as drawn: a box inside a column or a group has its
+    // offsets counted from that, not from the picture, so they cannot say where it is.
+    const at = frame.getBoundingClientRect();
+    const drawn = box.getBoundingClientRect();
+    const left = drawn.left - at.left - frame.clientLeft;
+    const top = drawn.top - at.top - frame.clientTop;
+    const right = left + drawn.width;
+    const bottom = top + drawn.height;
+    const was = shift();
+    let { x, y } = was;
+    if (right > room()) x = was.x - (right - room()) - 8;
+    if (left + (x - was.x) < 0) x = was.x - left + 8;
+    if (bottom > shownHeight()) y = was.y - (bottom - shownHeight()) - 8;
+    if (top + (y - was.y) < 0) y = was.y - top + 8;
     setShift(within(x, y));
   };
 

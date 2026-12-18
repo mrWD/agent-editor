@@ -68,7 +68,7 @@ impl Metric {
         }
     }
 
-    fn rounded(self, value: f64) -> f64 {
+    pub(crate) fn rounded(self, value: f64) -> f64 {
         match self {
             Metric::Cls => (value * 10_000.0).round() / 10_000.0,
             _ => (value * 10.0).round() / 10.0,

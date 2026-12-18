@@ -685,7 +685,9 @@ test.describe('The menus of Changes, the Plan and the lists of tasks', () => {
     const { folder } = await taskIn(app, project);
     writeIn(folder, DEMO_FILE, DEMO_TEXT.replace('limit: 5,', 'limit: 9,'));
     await app.showView('Changes');
-    const file = app.git.locator('.git-file', { hasText: DEMO_FILE });
+    const file = app.git
+      .locator('.git-file')
+      .filter({ has: app.page.getByRole('checkbox', { name: `Put ${DEMO_FILE} into the commit` }) });
     await expect(file).toBeVisible();
 
     await rightClick(file.locator('.path'));

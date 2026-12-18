@@ -49,7 +49,7 @@ const numberOr = (text: string): number | null => {
  * The set of checks of a project's site: the pages to check, the thresholds,
  * which kinds of line every task gets, and which tasks those are. The lines
  * are written by the core from what is kept here, and shown under the form
- * as they stand in "Done when".
+ * as they stand in "Done when". Health opens it under the row of the site.
  */
 export function SiteSetCard(props: {
   projectId: string;
@@ -61,6 +61,7 @@ export function SiteSetCard(props: {
   crawlers: string[];
   frontend: string[];
   onKept: () => void;
+  onClose: () => void;
 }): JSX.Element {
   // What is typed over the kept set, until it is kept in its turn.
   const [edited, setEdited] = createSignal<SiteSet | null>(null);
@@ -104,16 +105,15 @@ export function SiteSetCard(props: {
   };
 
   return (
-    <details class="site-set">
-      <summary class="stage-row">
-        <span class="project-tag">{props.name}</span>
-        <span class="name">Checks of the site</span>
-        <span class="fine">
-          {props.lines.length === 0
-            ? 'none kept'
-            : `${props.lines.length} ${props.lines.length === 1 ? 'line' : 'lines'}, for ${props.set.everyTask ? 'every task' : 'a task that changes the frontend'}`}
-        </span>
-      </summary>
+    <section class="site-set" aria-labelledby={id('title')}>
+      <div class="site-set-head">
+        <h3 id={id('title')} class="site-set-title">
+          Checks of the site of {props.name}
+        </h3>
+        <button type="button" class="btn tiny ghost" onClick={() => props.onClose()}>
+          Close
+        </button>
+      </div>
       <div class="site-set-form">
         <label for={id('routes')}>The pages to check, one on a line, from the site's own top</label>
         <textarea
@@ -293,6 +293,6 @@ export function SiteSetCard(props: {
           </ul>
         </Show>
       </div>
-    </details>
+    </section>
   );
 }

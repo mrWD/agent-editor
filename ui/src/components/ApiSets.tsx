@@ -12,32 +12,40 @@ import {
 import {
   answersSummary,
   answersWord,
+  budgetSet,
   budgetWords,
   differencePlace,
   differenceWords,
   doubtWords,
   errorsWords,
+  leaveOutPath,
   msWords,
   parseIgnore,
+  partCount,
+  partsWords,
   queriesChange,
   rangeWords,
   requestChangesData,
   requestShown,
   rowShown,
   runForAgent,
+  runSummary,
   runWords,
   screenRunWords,
   shownName,
   splitWords,
   spread,
   timeChange,
+  timeParts,
   timesSummary,
+  type ApiBreakdown,
   type ApiRun,
   type ApiRunRow,
   type ApiSet,
   type ApiSide,
   type ApiState,
 } from '../core/api';
+import { checksOf, runChecks, watchChecks, type Check } from '../core/checks';
 import { core } from '../core/client';
 import { createKept } from '../core/kept';
 import { addShown } from '../core/previewState';
@@ -77,6 +85,116 @@ function Times(props: { side: ApiSide }): JSX.Element {
           </>
         )}
       </Show>
+    </Show>
+  );
+}
+
+/** A run in four numbers: how many the task answered, the slowest, the times and the answers against the base. */
+function RunTiles(props: { went: ApiRun }): JSX.Element {
+  const summary = () => runSummary(props.went);
+  return (
+    <dl class="api-tiles" aria-label="The run in short">
+      <div class="api-tile">
+        <dt class="api-tile-label">Answered</dt>
+        <dd class="api-tile-value" data-tone={summary().answered.ok === summary().answered.of ? 'good' : 'failed'}>
+          {summary().answered.ok} of {summary().answered.of}
+        </dd>
+        <dd class="fine">{summary().answered.words}</dd>
+      </div>
+      <Show when={summary().slowest}>
+        {(slowest) => (
+          <div class="api-tile">
+            <dt class="api-tile-label">{slowest().label}</dt>
+            <dd class="api-tile-value mono">{msWords(slowest().ms)}</dd>
+            <dd class="fine mono">{slowest().name}</dd>
+          </div>
+        )}
+      </Show>
+      <Show when={summary().against}>
+        {(against) => (
+          <div class="api-tile">
+            <dt class="api-tile-label">Against the base</dt>
+            <dd class="api-tile-value">{against().head}</dd>
+            <dd class="fine">{against().rest}</dd>
+          </div>
+        )}
+      </Show>
+      <Show when={summary().answers}>
+        {(answers) => (
+          <div class="api-tile">
+            <dt class="api-tile-label">Answers</dt>
+            <dd class="api-tile-value" data-tone={answers().tone ?? undefined}>
+              {answers().head}
+            </dd>
+            <dd class="fine mono">{answers().rest}</dd>
+          </div>
+        )}
+      </Show>
+    </dl>
+  );
+}
+
+/**
+ * Where the time of the slowest request of a run went in the task, as the service measured it in
+ * the last round: only for a service that sends traces. Nothing is reckoned here.
+ */
+function SlowestSplit(props: { went: ApiRun }): JSX.Element {
+  const slowest = () => {
+    let found: { row: ApiRunRow; ms: number } | null = null;
+    for (const row of props.went.rows) {
+      const ms = spread(row.task.times)?.median;
+      if (ms !== undefined && (!found || ms > found.ms)) found = { row, ms };
+    }
+    return found?.row.task.split ? found : null;
+  };
+  const parts = () => {
+    const split = slowest()!.row.task.split!;
+    const breakdown: ApiBreakdown = {
+      ...split,
+      name: '',
+      byQuery: [],
+      moreQueries: 0,
+      byCall: [],
+      moreCalls: 0,
+      findings: [],
+    };
+    return timeParts(breakdown);
+  };
+  return (
+    <Show when={slowest()}>
+      {(found) => (
+        <section class="api-trace" aria-label="Where the time went in the slowest">
+          <p class="api-run-title">
+            Where the time went in the slowest
+            <span class="mono"> {shownName(rowShown(found().row))}</span>
+            <span class="fine">
+              {' '}
+              {msWords(found().row.task.split!.total)} in the last round, as the service measured
+            </span>
+          </p>
+          <div class="api-shares" role="img" aria-label={partsWords(parts())}>
+            <For each={parts()}>
+              {(part) => (
+                <span class="api-share" data-part={part.key} style={{ 'flex-grow': Math.max(part.ms, 0.01) }} />
+              )}
+            </For>
+          </div>
+          <ul class="api-parts">
+            <For each={parts()}>
+              {(part) => (
+                <li>
+                  <span class="api-part-dot" data-part={part.key} />
+                  <span>{part.label}</span>
+                  <span class="mono">{msWords(part.ms)}</span>
+                  <span class="fine">
+                    {part.share} %{partCount(part) ? ` · ${partCount(part)}` : ''}
+                  </span>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      )}
     </Show>
   );
 }
@@ -128,8 +246,31 @@ export function ApiSets(props: {
       if (event.event !== 'api.progress' || event.data?.taskId !== taskId) return;
       setProgress({ done: Number(event.data.done), of: Number(event.data.of) });
     });
-    onCleanup(stop);
+    // Whether the set on show is a check of "Done when", and how its last run went.
+    const unwatch = watchChecks(taskId);
+    onCleanup(() => {
+      stop();
+      unwatch();
+    });
   });
+
+  /** The check of "Done when" the set on show is kept by. `null` when it is kept by none. */
+  const kept = (): Check | null =>
+    checksOf(taskId)?.checks.find((one) => one.kind === 'requests' && budgetSet(one.command) === set()?.name) ?? null;
+  const keptWords = (check: Check): string => {
+    if (!check.on) return 'It is turned off.';
+    const stale = check.stale ? ' The files changed since, so that says nothing of them now.' : '';
+    if (check.state === 'running') return 'It is running now.';
+    if (check.state === 'passed') return `It passed in the last run.${stale}`;
+    if (check.state === 'failed') return `It failed in the last run.${stale}`;
+    return 'It has not run yet.';
+  };
+  /** The field a difference is in is left out of the comparison from the next run on. */
+  const leaveOut = (path: string) => {
+    const now = set();
+    if (!now || now.ignore.includes(path)) return;
+    void keep({ ignore: [...now.ignore, path] });
+  };
 
   let disarm: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(disarm));
@@ -327,6 +468,24 @@ export function ApiSets(props: {
                       <li>
                         <code class="mono api-name">{differencePlace(one)}</code>
                         <span>{differenceWords(one)}</span>
+                        <Show when={leaveOutPath(one)}>
+                          {(path) => (
+                            <Show
+                              when={!set()?.ignore.includes(path())}
+                              fallback={<span class="fine">left out from the next run</span>}
+                            >
+                              <button
+                                type="button"
+                                class="btn small ghost"
+                                aria-label={`Leave ${path()} out of the comparison`}
+                                disabled={going()}
+                                onClick={() => leaveOut(path())}
+                              >
+                                Leave it out
+                              </button>
+                            </Show>
+                          )}
+                        </Show>
                       </li>
                     )}
                   </For>
@@ -519,6 +678,27 @@ export function ApiSets(props: {
               </p>
             </Show>
 
+            <Show when={kept()}>
+              {(check) => (
+                <section class="api-kept" aria-label="In “Done when”">
+                  <span class="api-tile-label">In “Done when”</span>
+                  <span class="mono api-kept-line">{check().command}</span>
+                  <span class="fine" classList={{ 'api-kept-failed': check().state === 'failed' && !check().stale }}>
+                    {keptWords(check())}
+                  </span>
+                  <span class="grow" />
+                  <button
+                    type="button"
+                    class="btn small ghost"
+                    disabled={check().state === 'running' || !check().on}
+                    onClick={() => void runChecks(taskId, check().id).catch((error) => setProblem(said(error)))}
+                  >
+                    Run the check now
+                  </button>
+                </section>
+              )}
+            </Show>
+
             <details class="api-more api-budget">
               <summary>Keep it true: a check in “Done when”</summary>
               <p class="fine">
@@ -617,6 +797,7 @@ export function ApiSets(props: {
                       </p>
                     )}
                   </Show>
+                  <RunTiles went={went()} />
                   <div class="api-run-wrap">
                     <table class="api-run">
                       <caption class="sr-only">
@@ -648,6 +829,7 @@ export function ApiSets(props: {
                       </tbody>
                     </table>
                   </div>
+                  <SlowestSplit went={went()} />
                   <Show when={screenRunWords(went())}>
                     {(screen) => (
                       <p class="api-screen-words" role="note">

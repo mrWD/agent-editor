@@ -697,7 +697,7 @@ fn reach(schema: &Schema, field: &Field) -> BTreeSet<String> {
 pub fn compare(base: &Schema, branch: &Schema) -> Compared {
     let mut changes: Vec<Change> = Vec::new();
     let mut push = |operation: &str, said: Vec<(&'static str, String)>| {
-        changes.extend(said.into_iter().map(|(level, text)| Change { operation: operation.to_string(), level, text }));
+        changes.extend(said.into_iter().map(|(level, text)| Change::plain(operation, level, text)));
     };
 
     // The operations: the fields of the two types everything is asked of.

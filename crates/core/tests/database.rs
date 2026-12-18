@@ -94,14 +94,51 @@ async fn the_migrations_of_a_task_are_read_tried_and_taken_back_on_its_own_datab
         .map(|one| (one["path"].as_str().unwrap(), one["change"].as_str().unwrap()))
         .collect();
     assert_eq!(paths, [("migrations/0001_start.sql", "modified"), ("migrations/0002_gifts.sql", "added")]);
+    let said: Vec<_> = read["migrations"][1]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| json!({ "text": step["text"], "danger": step["danger"], "locks": step["locks"] }))
+        .collect();
     assert_eq!(
-        read["migrations"][1]["steps"],
+        said,
+        [
+            json!({ "text": "Creates table `gifts`", "danger": null, "locks": null }),
+            json!({ "text": "Adds `orders.count` (integer not null default 1)", "danger": null, "locks": null }),
+            json!({ "text": "Drops `orders.note`", "danger": "What it held is gone, and code that still reads it breaks.", "locks": null })
+        ]
+    );
+    // Each step keeps its line and its statement, and the lock PostgreSQL would take for it.
+    let third = &read["migrations"][1]["steps"][2];
+    assert_eq!(
+        (&third["line"], &third["code"], &third["kind"], &third["table"], &third["risk"]),
+        (
+            &json!(3),
+            &json!("alter table orders drop column note"),
+            &json!("drop-column"),
+            &json!("orders"),
+            &json!("loses")
+        )
+    );
+    assert_eq!(
+        third["pg"],
+        json!({ "mode": "ACCESS EXCLUSIVE", "stops": "everything", "holds": "moment", "instead": null })
+    );
+    assert_eq!((&read["migrations"][1]["name"], &read["migrations"][1]["back"]), (&json!("0002_gifts"), &json!(null)));
+    // Every migration of the project is listed in the order it runs, the task's own marked; what is not one is not.
+    assert_eq!(
+        read["listed"],
         json!([
-            { "text": "Creates table `gifts`", "danger": null, "locks": null },
-            { "text": "Adds `orders.count` (integer not null default 1)", "danger": null, "locks": null },
-            { "text": "Drops `orders.note`", "danger": "What it held is gone, and code that still reads it breaks.", "locks": null }
+            { "path": "migrations/0001_start.sql", "name": "0001_start", "change": "modified", "after": null },
+            { "path": "migrations/0002_gifts.sql", "name": "0002_gifts", "change": "added", "after": "migrations/0001_start.sql" }
         ])
     );
+    // One the task left alone is read when it is asked for; what is not a migration is refused.
+    let alone =
+        asked(&state, "db.migration", json!({ "taskId": task_id, "path": "migrations/0002_gifts.sql" })).await.unwrap();
+    assert_eq!((&alone["change"], alone["steps"].as_array().map(Vec::len)), (&json!("unchanged"), Some(3)));
+    assert!(asked(&state, "db.migration", json!({ "taskId": task_id, "path": "migrations/README.md" })).await.is_err());
+    assert!(asked(&state, "db.migration", json!({ "taskId": task_id, "path": "../migrations/x.sql" })).await.is_err());
 
     // The project's own commands are kept, and the trial runs them: up, down, up again.
     let (base, head) = (sandbox.0.join("base.db"), sandbox.0.join("head.db"));
@@ -555,6 +592,25 @@ async fn the_catalogue_of_a_real_postgresql_is_read_and_the_plan_of_a_query_is_s
         findings.iter().filter(|(kind, _)| *kind == "unused-index").map(|(_, text)| *text).collect();
     assert!(unused.iter().any(|text| text.starts_with("`ix_orders_sku` on `orders` was not used here")), "{unused:?}");
     assert!(!unused.iter().any(|text| text.contains("_pkey")), "a rule is not an index to drop: {unused:?}");
+
+    // The tables come with how large each is, as the same catalogue has it.
+    let schema = asked(&state, "db.schema", json!({ "taskId": id, "database": database })).await.unwrap();
+    let sized = |tables: &serde_json::Value| -> Vec<(String, u64, u64)> {
+        tables
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| {
+                (
+                    one["name"].as_str().unwrap().to_string(),
+                    one["rows"].as_u64().unwrap(),
+                    one["bytes"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(sized(&schema["sizes"]), sized(&catalogue["tables"]));
+    assert_eq!(schema["tables"].as_array().map(Vec::len), Some(3));
 
     // A query as a trace gives it, without its values: planned for any values, never run.
     let plan = json!({ "taskId": id, "sql": "select * from orders where status = ? order by made_at" });

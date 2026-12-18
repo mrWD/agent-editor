@@ -906,7 +906,11 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     // They stand at the very top, one line each, with their numbers under the numbers of the lines.
     await expect.poll(async () => Math.abs(await under(frame))).toBeLessThan(1);
     await expect.poll(async () => Math.abs((await pinnedBottom()) - 4 * lineHeight)).toBeLessThan(1);
-    const realNumber = (await app.page.locator('.editor .cm-lineNumbers .cm-gutterElement').last().boundingBox())!;
+    // A line number on screen: the gutter also keeps elements that are not drawn, which have no box.
+    const realNumber = (await app.page
+      .locator('.editor .cm-lineNumbers .cm-gutterElement:visible')
+      .last()
+      .boundingBox())!;
     const pinnedNumber = (await numbers.first().boundingBox())!;
     expect(Math.abs(realNumber.x + realNumber.width - (pinnedNumber.x + pinnedNumber.width))).toBeLessThan(1);
     // A copy for the eyes: a screen reader is given the lines once, in the code.

@@ -3,6 +3,7 @@ import {
   baseLine,
   fetchedLine,
   movedLine,
+  openLabel,
   pageWithoutScripts,
   placeOf,
   readSeo,
@@ -10,19 +11,29 @@ import {
   readStanding,
   robotName,
   seoBadge,
+  seoFine,
+  seoFixPrompt,
   seoForAgent,
+  seoGravest,
   seoGroups,
   seoHeadline,
+  seoJump,
+  seoNumbered,
   seoReadLine,
+  seoSnippet,
   shareLine,
   taskFromSeo,
   withoutForAgent,
+  withoutHeadline,
+  type SeoFinding,
   type SeoResult,
 } from './seo';
 
 /** What the core answers for a page with two findings, one of them new with the task. */
 const answer = () => ({
   path: '/pricing',
+  title: 'Pricing',
+  description: 'Plans for a shop of any size.',
   read: 'shown',
   robot: 'browser',
   fetched: {
@@ -138,6 +149,7 @@ describe('the SEO check of a page', () => {
         subject: '',
         element: null,
         place: null,
+        sought: null,
         against: null,
       },
     ]);
@@ -355,6 +367,155 @@ describe('the SEO check of a page', () => {
     expect(moved.text).toContain("12% of the page's text is in the HTML the server sends");
     expect(moved.text).toContain(
       'Done when:\n- nojs "/pricing": at least 90 % of the text in the HTML\n- the headings, the text and the links above are in the HTML the server sends',
+    );
+  });
+
+  it('reads where the text of a finding stands in the files, and says how to get there', () => {
+    const found = read((raw) => {
+      (raw.findings[1] as Record<string, unknown>).sought = {
+        text: '/leaf.png',
+        what: 'text',
+        places: [
+          { file: 'src/Gallery.tsx', line: 1, column: 30, nearby: false },
+          { file: 'src/Tea.tsx', line: 7, column: 17, nearby: false },
+          { file: 7 },
+        ],
+        more: 2,
+        sure: true,
+        cut: false,
+      };
+    });
+    const picture = found.findings[1]!;
+    expect(picture.sought).toEqual({
+      text: '/leaf.png',
+      what: 'text',
+      places: [
+        { file: 'src/Gallery.tsx', line: 1, column: 30, nearby: false },
+        { file: 'src/Tea.tsx', line: 7, column: 17, nearby: false },
+      ],
+      more: 2,
+      sure: true,
+      cut: false,
+    });
+    expect(found.findings[0]!.sought).toBeNull();
+
+    // One place: the button opens it, and a place around the thing says so.
+    expect(seoJump(found.findings[0]!)).toEqual({ kind: 'one', place: found.findings[0]!.place, nearby: true });
+    expect(openLabel(found.findings[0]!.place!, '/work/shop')).toBe('src/app/layout.tsx:12');
+    expect(openLabel({ file: 'robots.txt', line: null, column: null, nearby: false }, '/work/shop')).toBe('robots.txt');
+    // Several: all of them, none picked, and how many more.
+    expect(seoJump(picture)).toEqual({
+      kind: 'several',
+      said: '“/leaf.png” is in 4 places',
+      places: picture.sought!.places,
+      more: 2,
+    });
+    const unsure: SeoFinding = {
+      ...picture,
+      sought: { ...picture.sought!, places: [picture.sought!.places[0]!], more: 0, sure: false },
+    };
+    expect(seoJump(unsure)).toMatchObject({ kind: 'several', said: 'The same words “/leaf.png” stand in 1 place' });
+    const head: SeoFinding = { ...picture, sought: { ...picture.sought!, what: 'head', more: 0 } };
+    expect(seoJump(head)).toMatchObject({ said: 'Around it: the head is written in 2 places' });
+    // None: said why, when the text was looked for.
+    expect(seoJump({ ...picture, sought: { ...picture.sought!, places: [], more: 0 } })).toEqual({
+      kind: 'none',
+      said: "“/leaf.png” is in none of the task's files.",
+    });
+    expect(seoJump({ ...picture, sought: null })).toEqual({ kind: 'none', said: null });
+    expect(seoJump({ ...picture, sought: { ...picture.sought!, places: [], more: 0, cut: true } })).toEqual({
+      kind: 'none',
+      said: '“/leaf.png” is in none of the files that were read: the task has more than are read for a check.',
+    });
+
+    // The agent is told the same, and only what is known.
+    expect(seoForAgent(found, '/work/shop').text).toContain(
+      'Where: “/leaf.png” is in src/Gallery.tsx, line 1; src/Tea.tsx, line 7 and 2 more.',
+    );
+    expect(seoFixPrompt(found, [unsure], '/work/shop', false)).toContain(
+      'Where: the same words “/leaf.png” stand in src/Gallery.tsx, line 1.',
+    );
+  });
+
+  it('numbers the findings as they are listed and marks them on the page as a search result shows it', () => {
+    const found = read((raw) => {
+      raw.title = 'Pricing and plans of the tea shop of Uji, for a shop of any size and any year';
+      raw.description = '';
+      raw.findings.push({
+        kind: 'title.long',
+        level: 'warning',
+        text: 'The title is 76 characters long.',
+        subject: '',
+        element: '<title>',
+        place: null,
+        against: 'new',
+      });
+    });
+    // What the task brought first, then what the base has too.
+    expect(seoNumbered(found).map((one) => one.kind)).toEqual(['h1.missing', 'title.long', 'img.alt']);
+    const snippet = seoSnippet(found, 'https://shop.example/');
+    expect(snippet.crumbs).toBe('shop.example › pricing');
+    // Cut where search results cut a title, at 60 signs.
+    expect(snippet.title).toBe('Pricing and plans of the tea shop of Uji, for a shop of any…');
+    expect(snippet.titleMarks).toEqual([2]);
+    expect(snippet.description).toBeNull();
+    expect(snippet.descriptionMarks).toEqual([]);
+    expect(
+      seoSnippet(
+        read((raw) => (raw.path = '/')),
+        'localhost:5173/tea?x=1',
+      ).crumbs,
+    ).toBe('localhost:5173');
+
+    // The gravest is the first error, and whether the task brought it.
+    expect(seoGravest(found)).toMatchObject({ number: 1, since: 'It came with this task.' });
+    expect(seoGravest(found)!.finding.kind).toBe('h1.missing');
+    expect(seoGravest(read((raw) => (raw.findings = [])))).toBeNull();
+  });
+
+  it('says what was looked at and found fine', () => {
+    expect(seoFine(read())).toEqual([
+      'answers 200',
+      'no redirects',
+      'title',
+      'description',
+      'canonical address',
+      'what robots are told',
+      'headings in order',
+      'language',
+      'tags for shared links',
+      'viewport',
+    ]);
+    const moved = read((raw) => {
+      raw.fetched.status = 301 as never;
+      raw.fetched.hops = [{ status: 301, from: '/old', to: '/pricing' }] as never;
+    });
+    expect(seoFine(moved)).not.toContain('answers 200');
+    expect(seoFine(moved)).not.toContain('no redirects');
+  });
+
+  it('asks the agent to fix findings with their tags and files, and says what fixed means', () => {
+    const found = read();
+    expect(seoFixPrompt(found, found.findings, '/work/shop', false)).toBe(
+      [
+        'The page /pricing of the app has these 2 findings for search robots, read off the page in the Preview:',
+        '',
+        '- [error] The page has no main heading (<h1>): nothing says what the page is about. Where: near src/app/layout.tsx, line 12.',
+        '- [warning] A picture has no description (alt): /leaf.png. Tag: <img src="/leaf.png">. Where: no file is known.',
+        '',
+        'Fix them in the code. Keep the page looking and working as it did, then say what you changed.',
+      ].join('\n'),
+    );
+    expect(seoFixPrompt(found, [found.findings[0]!], '/work/shop', false)).toContain('has this finding');
+    const lacks = found.without!.lacks;
+    const without = seoFixPrompt(found, lacks, '/work/shop', true);
+    expect(without).toContain(
+      "A robot that runs no scripts gets too little of the page /pricing of the app. 12% of the page's text",
+    );
+    expect(without).toContain('Make the server send it in the HTML, not only after JavaScript.');
+    expect(withoutHeadline(found)).toBe('1 thing missing or different on /pricing without JavaScript');
+    expect(withoutHeadline(read((raw) => (raw.without.lacks = [])))).toBe(
+      'Nothing is missing on /pricing without JavaScript',
     );
   });
 

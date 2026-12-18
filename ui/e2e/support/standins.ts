@@ -384,15 +384,34 @@ case "$1 $2" in
     if [ -f "$state/no-simctl" ]; then
       echo 'xcrun: error: unable to find utility "simctl", not a developer tool or in PATH' >&2; exit 72
     fi
-    # devices.txt: one simulator on each line, as "udid|name".
-    printf '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-0":['
-    sep=""
-    while IFS='|' read -r udid name; do
-      [ -n "$udid" ] || continue
-      printf '%s{"udid":"%s","name":"%s","state":"%s","isAvailable":true}' "$sep" "$udid" "$name" "$(state_of "$udid")"
-      sep=","
-    done < "$state/devices.txt"
-    printf ']}}\n' ;;
+    if [ "$3" = devicetypes ]; then
+      # The kinds of simulator the tests named, each with a profile that says how many pixels make a point.
+      printf '{"devicetypes":['
+      sep=""
+      for kind in $(cut -d'|' -f4 "$state/devices.txt" | grep . | sort -u); do
+        printf '%s{"identifier":"%s","bundlePath":"%s/types/%s.simdevicetype"}' "$sep" "$kind" "$state" "$kind"
+        sep=","
+      done
+      printf ']}\n'
+      exit 0
+    fi
+    # devices.txt: one simulator on each line, as "udid|name|runtime|kind"; the runtime is iOS-27-0 when not said.
+    printf '{"devices":{'
+    rsep=""
+    for runtime in $(awk -F'|' 'NF { print ($3 == "" ? "iOS-27-0" : $3) }' "$state/devices.txt" | sort -u); do
+      printf '%s"com.apple.CoreSimulator.SimRuntime.%s":[' "$rsep" "$runtime"
+      rsep=","
+      sep=""
+      while IFS='|' read -r udid name own kind; do
+        [ -n "$udid" ] || continue
+        [ -n "$own" ] || own=iOS-27-0
+        [ "$own" = "$runtime" ] || continue
+        printf '%s{"udid":"%s","name":"%s","state":"%s","isAvailable":true,"deviceTypeIdentifier":"%s"}' "$sep" "$udid" "$name" "$(state_of "$udid")" "$kind"
+        sep=","
+      done < "$state/devices.txt"
+      printf ']'
+    done
+    printf '}}\n' ;;
   "simctl bootstatus")
     [ -f "$state/slow" ] && sleep 1
     echo Booted > "$state/$3.state" ;;
@@ -417,8 +436,13 @@ case "$1 $2" in
     echo "$4" > "$state/$3.installed" ;;
   "plutil -extract")
     # The last word is the Info.plist of a built app, which a real build does not write as text. Here
-    # what the app calls itself lies in a file beside it.
+    # what the app calls itself lies in a file beside it. Asked for the scale of a kind of simulator,
+    # it says what the test wrote into the profile of that kind.
     for word in "$@"; do last="$word"; done
+    if [ "$3" = capabilities.ArtworkTraits.ArtworkDeviceScaleFactor ]; then
+      cat "$(dirname "$last")/scale" 2>/dev/null || { echo "$last: No value at that key path" >&2; exit 1; }
+      exit 0
+    fi
     cat "$(dirname "$last")/bundle-id" 2>/dev/null || {
       echo "$last: Could not extract value, error: No value at that key path or invalid key path: CFBundleIdentifier" >&2; exit 1
     } ;;
@@ -433,16 +457,35 @@ esac
 `;
 
 const IDB = String.raw`#!/bin/sh
-# A stand-in for idb, which taps and types on a simulator. It takes every touch and writes it down.
+# A stand-in for idb, which taps and types on a simulator. It takes every touch and writes it down,
+# and keeps which way a simulator is turned and, for one the test made fold, how far it is open.
 here="$(cd "$(dirname "$0")" && pwd)"
 printf '%s
 ' "$(echo "$*" | tr '
 ' ' ')" >> "$here/idb.log"
+state="$here/state/xcrun"
+for word in "$@"; do last="$word"; done
+udid=""
+previous=""
+for word in "$@"; do [ "$previous" = "--udid" ] && udid="$word"; previous="$word"; done
 case "$1" in
   describe)
     # The "screens" of the xcrun stand-in are 60 by 130 pixels: three pixels to a point.
     echo '{"udid":"x","screen_dimensions":{"width":60,"height":130,"density":3.0,"width_points":20,"height_points":43.3333}}' ;;
   ui) exit 0 ;;
+  rotation)
+    if [ "$last" = "--json" ]; then
+      printf '{"orientation": "%s"}\n' "$(cat "$state/$udid.rotation" 2>/dev/null || echo PORTRAIT)"
+    else
+      echo "$last" > "$state/$udid.rotation"
+    fi ;;
+  hinge)
+    [ -f "$state/$udid.folds" ] || { echo "The simulator runtime does not support hinge motion" >&2; exit 1; }
+    if [ "$last" = "--json" ]; then
+      printf '{"angle": %s}\n' "$(cat "$state/$udid.folds")"
+    else
+      echo "$last" > "$state/$udid.folds"
+    fi ;;
   *) echo "unexpected call: $*" >&2; exit 2 ;;
 esac
 `;
@@ -487,6 +530,9 @@ case "$1 $2" in
   "shell getprop") if [ "$3" = sys.boot_completed ]; then echo 1; else echo 15; fi ;;
   "shell input") exit 0 ;;
   "shell cmd") exit 0 ;;
+  # The emulators of the tests draw at 420 dots an inch: their screens of 54 by 120 pixels are 21 by 46 points.
+  "shell wm") echo "Physical density: 420" ;;
+  "emu rotate") echo OK ;;
   "emu kill")
     grep -v "^$serial " "$state/devices.txt" > "$state/devices.tmp"
     mv "$state/devices.tmp" "$state/devices.txt"
@@ -610,15 +656,36 @@ export function png(width: number, height: number, [red, green, blue]: [number, 
   ]);
 }
 
-/** A simulator as the tests set it up. */
-export type Simulator = { udid: string; name: string; running?: boolean };
+/**
+ * A simulator as the tests set it up. `runtime` is the system it runs, as Xcode names it (iOS-27-0 when
+ * not said, watchOS-12-0 for a watch); `kind` is its kind of device, and `scale` how many pixels make a
+ * point on that kind, which its profile then says. `folds` makes the idb stand-in let it fold.
+ */
+export type Simulator = {
+  udid: string;
+  name: string;
+  running?: boolean;
+  runtime?: string;
+  kind?: string;
+  scale?: number;
+  folds?: number;
+};
 
 /** Says which simulators the `xcrun` stand-in lists, and which of them run. */
 export function setSimulators(dir: string, simulators: Simulator[]) {
   const state = path.join(dir, 'state', 'xcrun');
-  writeFileSync(path.join(state, 'devices.txt'), simulators.map((one) => `${one.udid}|${one.name}\n`).join(''));
+  writeFileSync(
+    path.join(state, 'devices.txt'),
+    simulators.map((one) => `${one.udid}|${one.name}|${one.runtime ?? ''}|${one.kind ?? ''}\n`).join(''),
+  );
   for (const one of simulators) {
     writeFileSync(path.join(state, `${one.udid}.state`), one.running ? 'Booted\n' : 'Shutdown\n');
+    if (one.kind && one.scale) {
+      const profile = path.join(state, 'types', `${one.kind}.simdevicetype`, 'Contents', 'Resources');
+      mkdirSync(profile, { recursive: true });
+      writeFileSync(path.join(profile, 'scale'), `${one.scale}\n`);
+    }
+    if (one.folds !== undefined) writeFileSync(path.join(state, `${one.udid}.folds`), `${one.folds}\n`);
   }
 }
 

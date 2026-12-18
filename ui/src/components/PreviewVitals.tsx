@@ -2,6 +2,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   For,
   on,
   onCleanup,
@@ -15,12 +16,18 @@ import { core } from '../core/client';
 import { createKept, remember } from '../core/kept';
 import { frameLabel, FROM_PAGE, TO_PAGE } from '../core/preview';
 import { addShown } from '../core/previewState';
+import { sendPrompt } from '../core/store';
 import {
   againstWords,
+  briefLine,
   goingWords,
   INP_LINE,
   kindWords,
   largestWords,
+  lineAt,
+  lineMarks,
+  lineRows,
+  lineScale,
   marksNote,
   measuredLine,
   measureLine,
@@ -35,25 +42,31 @@ import {
   readSpeedKnown,
   speedBaseLine,
   speedElementName,
+  speedFinding,
+  speedFixPrompt,
   speedForAgent,
-  speedHeadline,
   speedMarks,
   speedPlaceLabel,
   speedPlaces,
+  speedToMend,
   spreadWords,
   taskFromSpeed,
   thresholdWords,
+  tickWords,
+  timeWords,
   valueWords,
   weightLine,
   weightWords,
   type Cause,
   type Going,
+  type LineRequest,
   type MetricId,
   type ProfileId,
   type SpeedFound,
   type SpeedKnown,
   type SpeedPlace,
   type SpeedResult,
+  type Timeline,
 } from '../core/vitals';
 import { openInEditor } from '../core/work';
 import { clock } from './bits';
@@ -369,15 +382,325 @@ function Causes(props: { list: Cause[]; label: string; fixed?: boolean }): JSX.E
   );
 }
 
+/** One number on a tile: its rating, its value, what it means, the spread of the loads and the base. */
+function NumberTile(props: { measured: SpeedResult; id: MetricId }): JSX.Element {
+  const metric = () => props.measured.metrics[props.id];
+  const words = () => METRIC_WORDS[props.id];
+  return (
+    <Show
+      when={metric()}
+      fallback={
+        <li class="speed-tile">
+          <div class="speed-tile-head">
+            <span class="speed-name">{words().short}</span>
+          </div>
+          <span class="fine">The browser named no such number: the page drew nothing it counts.</span>
+        </li>
+      }
+    >
+      {(shown) => {
+        const spread = () => spreadWords(props.id, shown());
+        const against = () => againstWords(props.id, shown(), props.measured.percent);
+        return (
+          <li
+            class="speed-tile"
+            data-rating={shown().rating}
+            title={words().said(valueWords(props.id, shown().median))}
+          >
+            <div class="speed-tile-head">
+              <span class="speed-name">{words().short}</span>
+              <span class="speed-rating" data-rating={shown().rating} title={thresholdWords(props.id)}>
+                {RATING_WORDS[shown().rating]}
+              </span>
+            </div>
+            <strong class="speed-value">{valueWords(props.id, shown().median)}</strong>
+            <span class="speed-what">{words().what}</span>
+            <span class="speed-spread" classList={{ unsteady: !spread().steady }}>
+              {spread().text}
+            </span>
+            <Show when={against()}>
+              {(said) => (
+                <span class="speed-against" data-tone={said().tone}>
+                  {said().text}
+                  <Show when={said().doubt}>
+                    <span class="speed-doubt"> ({said().doubt})</span>
+                  </Show>
+                </span>
+              )}
+            </Show>
+          </li>
+        );
+      }}
+    </Show>
+  );
+}
+
+/** How many requests the line shows before "Show all". */
+const ROWS = 12;
+
+/**
+ * The middle load on a line of time, as the page's own clock told it: when each request went
+ * and came back, when the page was drawn and moved, when scripts held it up, and, against the
+ * base, what the task asks for new and where the base's own moments fall.
+ */
+function SpeedLine(props: { measured: SpeedResult; line: Timeline }): JSX.Element {
+  const id = createUniqueId();
+  const base = () => (props.measured.base.state === 'compared' ? props.measured.base.timeline : null);
+  const scale = createMemo(() => lineScale(Math.max(props.line.end, base()?.end ?? 0)));
+  const at = (ms: number) => `${lineAt(ms, scale().end)}%`;
+  const [all, setAll] = createSignal(false);
+  const rows = () => (all() ? { rows: props.line.requests, hidden: props.line.more } : lineRows(props.line, ROWS));
+  const total = () => props.line.requests.length + props.line.more;
+  // The words above the line keep out of each other's way by the room the line really has.
+  const [width, setWidth] = createSignal(600);
+  let track: HTMLSpanElement | undefined;
+  onMount(() => {
+    if (!track) return;
+    const watch = new ResizeObserver(() => setWidth(track!.clientWidth || 600));
+    watch.observe(track);
+    onCleanup(() => watch.disconnect());
+  });
+  const marks = createMemo(() => lineMarks(props.line, scale().end, width()));
+  const lanes = () => marks().reduce((most, mark) => Math.max(most, mark.lane + 1), 1);
+  const longest = () => [...props.line.tasks].sort((a, b) => b.duration - a.duration)[0] ?? null;
+  const tasksSaid = () =>
+    props.line.tasks.length === 0
+      ? 'No script held the page for longer than 50 ms.'
+      : `${props.line.tasks.length} ${props.line.tasks.length === 1 ? 'stretch' : 'stretches'}: ${props.line.tasks
+          .map((task) => `${timeWords(task.duration)} at ${timeWords(task.start)}`)
+          .join(', ')}`;
+  const baseShift = () => [...(base()?.shifts ?? [])].sort((a, b) => b.value - a.value)[0] ?? null;
+  const baseSaid = () => {
+    const theirs = base();
+    if (!theirs) return '';
+    const parts = [
+      theirs.largest !== null ? `LCP at ${timeWords(theirs.largest)}` : 'no largest paint',
+      baseShift() && baseShift()!.value > 0
+        ? `a shift of ${valueWords('cls', baseShift()!.value)} at ${timeWords(baseShift()!.time)}`
+        : 'nothing moved',
+    ];
+    return `The base: ${parts.join(', ')}`;
+  };
+  /**
+   * Where the words beside a bar go: after it; before it when it ends near the end of the line; on
+   * its end when it spans nearly all of it.
+   */
+  const beside = (start: number, end: number) => {
+    const [from, to] = [lineAt(start, scale().end), lineAt(end, scale().end)];
+    if (to <= 78) return { left: `calc(${to}% + 6px)` };
+    return from >= 22 ? { right: `calc(${100 - from}% + 6px)` } : { right: `calc(${100 - to}% + 4px)` };
+  };
+  /** The words of a moment of the base: before its ring, or after it near the start of the line. */
+  const nextTo = (ms: number) => {
+    const at = lineAt(ms, scale().end);
+    return at < 20 ? { left: `calc(${at}% + 9px)` } : { right: `calc(${100 - at}% + 9px)` };
+  };
+  const took = (one: LineRequest) =>
+    [
+      timeWords(one.end - one.start),
+      one.failed ? 'failed' : one.status >= 400 ? String(one.status) : '',
+      one.against === 'new' ? 'new with this task' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+  return (
+    <section class="speed-line" aria-labelledby={`${id}-title`} style={{ '--line-lanes': String(lanes()) }}>
+      <div class="speed-line-head">
+        <h3 id={`${id}-title`} class="speed-line-title">
+          The middle load, 0 to {tickWords(scale().end, scale().end)}
+        </h3>
+        <span class="speed-legend" aria-hidden="true">
+          <span>
+            <i />
+            Request
+          </span>
+          <Show when={props.line.requests.some((one) => one.against === 'new')}>
+            <span>
+              <i data-kind="new" />
+              New with this task
+            </span>
+          </Show>
+          <Show when={props.line.tasks.length > 0}>
+            <span>
+              <i data-kind="held" />
+              Script held the page
+            </span>
+          </Show>
+          <Show when={base()}>
+            <span>
+              <i data-kind="base" />
+              The base
+            </span>
+          </Show>
+        </span>
+      </div>
+      <p class="fine speed-line-note">
+        One real load of the {props.measured.loads}: the one in the middle by LCP, as the page's own clock told it. Its
+        own times are drawn, so they may differ a little from the middles above.
+      </p>
+      <div class="speed-line-body">
+        <div class="speed-line-grid" aria-hidden="true">
+          <For each={scale().ticks.slice(1, -1)}>
+            {(tick) => <span class="speed-line-tick" style={{ left: at(tick) }} />}
+          </For>
+          <For each={marks()}>
+            {(mark) => <span class="speed-line-moment" data-kind={mark.kind} style={{ left: at(mark.at) }} />}
+          </For>
+        </div>
+        <div class="speed-line-row speed-line-marks">
+          <span />
+          <span class="speed-line-track" role="list" aria-label="Moments of the middle load">
+            <For each={marks()}>
+              {(mark) => (
+                <span
+                  role="listitem"
+                  class="speed-line-mark"
+                  data-kind={mark.kind}
+                  style={{ left: at(mark.at), top: `${mark.lane * 18}px` }}
+                >
+                  {mark.label}
+                </span>
+              )}
+            </For>
+          </span>
+        </div>
+        <div class="speed-line-row speed-line-axis" aria-hidden="true">
+          <span class="speed-line-label">Requests</span>
+          <span class="speed-line-track" ref={track}>
+            <For each={scale().ticks}>
+              {(tick, index) => (
+                <span
+                  class="speed-line-at"
+                  classList={{ first: index() === 0, last: index() === scale().ticks.length - 1 }}
+                  style={{ left: at(tick) }}
+                >
+                  {tickWords(tick, scale().end)}
+                </span>
+              )}
+            </For>
+          </span>
+        </div>
+        <ol class="speed-line-requests" aria-label="Requests of the middle load">
+          <For each={rows().rows}>
+            {(one) => (
+              <li
+                class="speed-line-row"
+                data-against={one.against ?? undefined}
+                data-failed={one.failed || one.status >= 400 ? 'true' : undefined}
+              >
+                <span class="speed-line-label mono" title={one.name}>
+                  <Show when={one.against === 'new'}>
+                    <span class="speed-line-dot" aria-hidden="true" />
+                  </Show>
+                  {one.name}
+                </span>
+                <span class="speed-line-track">
+                  <span
+                    class="speed-line-bar"
+                    style={{ left: at(one.start), width: `${lineAt(one.end - one.start, scale().end)}%` }}
+                  />
+                  <span class="speed-line-took mono" style={beside(one.start, one.end)}>
+                    <span class="sr-only">from {timeWords(one.start)}, </span>
+                    {took(one)}
+                  </span>
+                </span>
+              </li>
+            )}
+          </For>
+        </ol>
+        <div class="speed-line-row speed-line-held">
+          <span class="speed-line-label">
+            Scripts held the page
+            <Show when={props.line.blocking !== null}>
+              <span class="mono fine"> · TBT {valueWords('tbt', props.line.blocking!)}</span>
+            </Show>
+          </span>
+          <span class="speed-line-track" role="img" aria-label={tasksSaid()}>
+            <For each={props.line.tasks}>
+              {(task) => (
+                <span
+                  class="speed-line-bar"
+                  data-kind="held"
+                  style={{ left: at(task.start), width: `${lineAt(task.duration, scale().end)}%` }}
+                />
+              )}
+            </For>
+            <Show when={longest()} fallback={<span class="speed-line-took fine">none longer than 50 ms</span>}>
+              {(task) => (
+                <span class="speed-line-took mono" style={beside(task().start, task().start + task().duration)}>
+                  {timeWords(task().duration)}
+                </span>
+              )}
+            </Show>
+          </span>
+        </div>
+        <Show when={base()}>
+          {(theirs) => (
+            <div class="speed-line-row speed-line-base">
+              <span class="speed-line-label">The base, loaded in turns</span>
+              <span class="speed-line-track" role="img" aria-label={baseSaid()}>
+                <Show when={theirs().largest !== null}>
+                  <span class="speed-line-ring" data-kind="lcp" style={{ left: at(theirs().largest!) }} />
+                  <span class="speed-line-took mono" style={nextTo(theirs().largest!)}>
+                    LCP {timeWords(theirs().largest!)}
+                  </span>
+                </Show>
+                <Show when={baseShift() && baseShift()!.value > 0}>
+                  <span class="speed-line-ring" data-kind="shift" style={{ left: at(baseShift()!.time) }} />
+                  <span class="speed-line-took mono" style={{ left: `calc(${at(baseShift()!.time)} + 9px)` }}>
+                    shift {valueWords('cls', baseShift()!.value)}
+                  </span>
+                </Show>
+              </span>
+            </div>
+          )}
+        </Show>
+      </div>
+      <Show when={rows().hidden > 0 || all()}>
+        <p class="speed-line-foot">
+          <span class="fine">
+            <Show
+              when={all()}
+              fallback={`${rows().rows.length} of ${total()} requests: the page itself, those new with this task, those that failed, and the longest.`}
+            >
+              {props.line.more > 0
+                ? `The first ${props.line.requests.length} of ${total()} requests: the line holds no more.`
+                : `All ${total()} requests.`}
+            </Show>
+          </span>
+          <button type="button" class="btn tiny ghost" onClick={() => setAll(!all())}>
+            {all() ? 'Show fewer' : `Show all ${props.line.requests.length}`}
+          </button>
+        </p>
+      </Show>
+      <Show when={props.line.untimed > 0}>
+        <p class="fine">
+          {props.line.untimed} {props.line.untimed === 1 ? 'request is' : 'requests are'} not on the line: the page's
+          own clock did not name {props.line.untimed === 1 ? 'it' : 'them'}. That is a request of a frame inside the
+          page, or one that was sent on to another address.
+        </p>
+      </Show>
+    </section>
+  );
+}
+
 /** The panel the Speed button opens: Measure, and what the last measurement of the page on show came to. */
 export function SpeedPanel(props: {
   speed: Speed;
   taskId: string;
   /** The folder the task works in, to tell a file of it from one outside. */
   cwd: string;
+  /** The agent asked to fix what is slow, by name. `null` for a task done by hand. */
+  agentName: string | null;
+  /** Whether the agent can be asked now: not while it works. */
+  canAsk: boolean;
 }): JSX.Element {
   const speed = () => props.speed;
   const [handed, setHanded] = createSignal<string | null>(null);
+  /** The measurement the agent was asked to fix, by when it was made. */
+  const [asked, setAsked] = createSignal<number | null>(null);
+  const [askFailed, setAskFailed] = createSignal<string | null>(null);
   const known = () => speed().known();
   const compares = () => (known()?.base ?? '') !== '';
   const profiles = () => known()?.profiles ?? [];
@@ -395,21 +718,34 @@ export function SpeedPanel(props: {
     remember(TASK_DRAFT, { ...made, taskId: props.taskId, what: 'found' });
     location.hash = '#/';
   };
-  const row = (measured: SpeedResult, id: MetricId) => {
-    const metric = measured.metrics[id];
-    if (!metric) return null;
-    return { metric, spread: spreadWords(id, metric), against: againstWords(id, metric, measured.percent) };
+  const askToFix = async (measured: SpeedResult) => {
+    setAskFailed(null);
+    try {
+      await sendPrompt(props.taskId, speedFixPrompt(measured, props.cwd, speed().places()));
+      setAsked(measured.at);
+    } catch (error) {
+      setAskFailed(said(error));
+    }
   };
+  const whereWords = () => (speed().profile() === 'mobile' ? 'a phone' : 'a desktop');
+  const whatMeasureDoes = () => (
+    <p class="fine" role="note" aria-label="What Measure does">
+      {measureLine(known(), speed().loads(), compares())} {profiles().find((one) => one.id === speed().profile())?.says}
+    </p>
+  );
 
   return (
     <section class="seo speed" aria-label="Speed of the page">
-      <div class="db-head">
+      <div class="db-head speed-head">
         <h2 class="api-run-title">
           <Show when={speed().result()} fallback="The page was not measured yet">
-            {(measured) => <>{speedHeadline(measured())}</>}
+            {(measured) => (
+              <>
+                How <span class="mono speed-path">{measured().path}</span> loads on {whereWords()}
+              </>
+            )}
           </Show>
         </h2>
-        <span class="grow" />
         <div class="switcher" role="group" aria-label="What the page is measured as">
           <For each={profiles()}>
             {(one) => (
@@ -438,6 +774,14 @@ export function SpeedPanel(props: {
         >
           <For each={loadChoices()}>{(n) => <option value={String(n)}>{n}</option>}</For>
         </select>
+        <span class="grow" />
+        <Show when={speed().result()}>
+          {(measured) => (
+            <span class="fine speed-brief">
+              {briefLine(measured())} · {clock(measured().at)}
+            </span>
+          )}
+        </Show>
         <Show
           when={speed().going()}
           fallback={
@@ -447,7 +791,7 @@ export function SpeedPanel(props: {
               disabled={known()?.browser === null || known() === null}
               onClick={() => void speed().measure()}
             >
-              Measure
+              {speed().result() ? 'Measure again' : 'Measure'}
             </button>
           }
         >
@@ -456,10 +800,7 @@ export function SpeedPanel(props: {
           </button>
         </Show>
       </div>
-      <p class="fine" role="note" aria-label="What Measure does">
-        {measureLine(known(), speed().loads(), compares())}{' '}
-        {profiles().find((one) => one.id === speed().profile())?.says}
-      </p>
+      <Show when={!speed().result()}>{whatMeasureDoes()}</Show>
       <Show when={known()?.needs}>
         <p class="notice" role="status">
           {known()!.needs}
@@ -479,209 +820,224 @@ export function SpeedPanel(props: {
         </p>
       </Show>
       <Show when={speed().result()}>
-        {(measured) => (
-          <>
-            <p class="fine" role="status" aria-label="How it was measured">
-              {measuredLine(measured())} Measured at {clock(measured().at)}.
-            </p>
-            <p class="fine" role="status" aria-label="Against the base">
-              {speedBaseLine(measured())}
-            </p>
-            <ul class="speed-numbers" aria-label="The numbers">
-              <For each={METRICS}>
-                {(id) => (
-                  <Show
-                    when={row(measured(), id)}
-                    fallback={
-                      <li>
-                        <span class="speed-name">{METRIC_WORDS[id].short}</span>
-                        <span class="fine">The browser named no such number: the page drew nothing it counts.</span>
-                      </li>
-                    }
-                  >
-                    {(shown) => (
-                      <li data-rating={shown().metric.rating}>
-                        <span class="speed-name">{METRIC_WORDS[id].short}</span>
-                        <span class="speed-said">
-                          {METRIC_WORDS[id].said('')}
-                          <strong>{valueWords(id, shown().metric.median)}</strong>
-                          <span class="fine" classList={{ unsteady: !shown().spread.steady }}>
-                            {' '}
-                            {shown().spread.steady ? `(${shown().spread.text})` : shown().spread.text}
-                          </span>
-                        </span>
-                        <span class="tag speed-rating" data-rating={shown().metric.rating} title={thresholdWords(id)}>
-                          {RATING_WORDS[shown().metric.rating]}
-                        </span>
-                        <Show when={shown().against}>
-                          {(against) => (
-                            <span class="speed-against" data-tone={against().tone}>
-                              {against().text}
-                              <Show when={against().doubt}>
-                                <span class="fine"> ({against().doubt})</span>
-                              </Show>
-                            </span>
-                          )}
-                        </Show>
-                      </li>
-                    )}
+        {(measured) => {
+          const finding = createMemo(() => speedFinding(measured()));
+          return (
+            <>
+              <div class="speed-finding" data-tone={finding().tone}>
+                <span class="speed-finding-mark" aria-hidden="true">
+                  {finding().tone === 'good' ? '✓' : '!'}
+                </span>
+                <div class="speed-finding-said">
+                  <h3 class="speed-finding-title">{finding().title}</h3>
+                  <Show when={finding().text}>
+                    <p class="speed-finding-text">{finding().text}</p>
                   </Show>
+                </div>
+              </div>
+              <ul class="speed-numbers" aria-label="The numbers">
+                <For each={METRICS}>{(id) => <NumberTile measured={measured()} id={id} />}</For>
+              </ul>
+              <div class="speed-acts">
+                <Show when={props.agentName !== null && speedToMend(measured())}>
+                  <button
+                    type="button"
+                    class="btn small primary"
+                    disabled={!props.canAsk}
+                    title={
+                      props.canAsk
+                        ? 'Sends what was measured, with the elements and their files, and asks for a fix'
+                        : `${props.agentName} is working. Ask when its turn ends.`
+                    }
+                    onClick={() => void askToFix(measured())}
+                  >
+                    {asked() === measured().at ? `Asked ${props.agentName}` : `Ask ${props.agentName} to fix`}
+                  </button>
+                </Show>
+                <button
+                  type="button"
+                  class="btn small ghost"
+                  title="Puts what was measured before the agent, to go with your next message"
+                  onClick={() => show(measured())}
+                >
+                  Show it to the agent
+                </button>
+                <button type="button" class="btn small ghost" onClick={() => writeTask(measured())}>
+                  Write a task from this
+                </button>
+                <label
+                  class="speed-show"
+                  title="Outlines the largest thing and what moved in the frames, where their pages have them"
+                >
+                  <input
+                    type="checkbox"
+                    checked={speed().shown()}
+                    onChange={(event) => speed().setShown(event.currentTarget.checked)}
+                  />
+                  Show on the page
+                </label>
+                <span class="grow" />
+                <Show when={asked() === measured().at}>
+                  <span class="fine" role="status">
+                    Asked. The answer comes in the conversation.
+                  </span>
+                </Show>
+                <Show when={handed() !== null}>
+                  <span class="fine" role="status">
+                    It goes along with your next message.
+                  </span>
+                </Show>
+              </div>
+              <Show when={askFailed()}>
+                <p class="banner danger db-flat" role="alert">
+                  <span class="grow">{askFailed()}</span>
+                </p>
+              </Show>
+              <Show when={measured().timeline}>{(line) => <SpeedLine measured={measured()} line={line()} />}</Show>
+              <KeepSpeed taskId={props.taskId} result={measured()} />
+
+              <Show when={measured().largest}>
+                {(largest) => (
+                  <section aria-label="The largest thing on the first screen">
+                    <h3 class="api-level">The largest thing on the first screen</h3>
+                    <p class="speed-element">
+                      <span class="seo-said">{largestWords(largest())}</span>
+                      <Place
+                        selector={largest().element?.selector ?? null}
+                        places={speed().places()}
+                        taskId={props.taskId}
+                        cwd={props.cwd}
+                      />
+                    </p>
+                  </section>
+                )}
+              </Show>
+              <Show when={measured().shifted.length > 0}>
+                <section aria-label="What moved by itself">
+                  <h3 class="api-level">
+                    What moved by itself <span class="fine">{measured().shifted.length}</span>
+                  </h3>
+                  <ul class="seo-list speed-moved" aria-label="What moved by itself">
+                    <For each={measured().shifted}>
+                      {(one) => (
+                        <li>
+                          <span class="seo-said">
+                            <Show when={one.element} fallback="An element that has left the page since">
+                              {(element) => (
+                                <>
+                                  <code class="mono api-name">{speedElementName(element())}</code>
+                                  <Show when={element().text}> “{element().text}”</Show>
+                                </>
+                              )}
+                            </Show>{' '}
+                            {movedWords(one)}
+                          </span>
+                          <Place
+                            selector={one.element?.selector ?? null}
+                            places={speed().places()}
+                            taskId={props.taskId}
+                            cwd={props.cwd}
+                          />
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </section>
+              </Show>
+              <Show when={(measured().tasks?.longest.length ?? 0) > 0}>
+                <p class="fine" role="note" aria-label="The longest stretches a script held the page for">
+                  The longest stretches a script held the page for, of {measured().tasks!.count} longer than 50 ms:{' '}
+                  {measured()
+                    .tasks!.longest.map(
+                      (task) => `${valueWords('tbt', task.duration)} at ${valueWords('tbt', task.start)}`,
+                    )
+                    .join(', ')}
+                  .
+                </p>
+              </Show>
+              <Show when={measured().weight}>
+                {(weight) => (
+                  <section aria-label="What the page weighed">
+                    <h3 class="api-level">What the page weighed</h3>
+                    <p>{weightLine(weight(), measured().base.weight)}, as it came over the network.</p>
+                    <table class="speed-weight">
+                      <thead>
+                        <tr>
+                          <th scope="col">Kind</th>
+                          <th scope="col">Requests</th>
+                          <th scope="col">Weight</th>
+                          <Show when={measured().base.weight}>
+                            <th scope="col">The base</th>
+                          </Show>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <For each={weight().kinds.filter((kind) => kind.requests > 0)}>
+                          {(kind) => (
+                            <tr>
+                              <th scope="row">{kindWords(kind.kind)}</th>
+                              <td>{kind.requests}</td>
+                              <td>{weightWords(kind.bytes)}</td>
+                              <Show when={measured().base.weight}>
+                                {(theirs) => (
+                                  <td>
+                                    {weightWords(theirs().kinds.find((one) => one.kind === kind.kind)?.bytes ?? 0)}
+                                  </td>
+                                )}
+                              </Show>
+                            </tr>
+                          )}
+                        </For>
+                      </tbody>
+                    </table>
+                  </section>
+                )}
+              </Show>
+              <section aria-label="The usual causes">
+                <h3 class="api-level">
+                  The usual causes <span class="fine">{measured().causes.length}</span>
+                </h3>
+                <Show
+                  when={measured().causes.length > 0}
+                  fallback={
+                    <p class="fine">
+                      None of the usual ones was seen: every picture has its room, those below the first screen wait,
+                      heavy pictures are in a newer format, the fonts say how to show text meanwhile, and no script or
+                      style sheet is waited for before the first paint.
+                    </p>
+                  }
+                >
+                  <Causes list={measured().causes} label="The usual causes" />
+                </Show>
+              </section>
+              <Show when={measured().fixed.length > 0}>
+                <section aria-label="Mended by this task">
+                  <h3 class="api-level">Mended by this task</h3>
+                  <p class="fine">The base does these; the page of this task does not.</p>
+                  <Causes list={measured().fixed} label="Mended by this task" fixed />
+                </section>
+              </Show>
+              <For each={measured().notes}>
+                {(note) => (
+                  <p class="notice" role="status">
+                    <Marked text={note} />
+                  </p>
                 )}
               </For>
-            </ul>
-            <p class="fine">{INP_LINE}</p>
-
-            <Show when={measured().largest}>
-              {(largest) => (
-                <section aria-label="The largest thing on the first screen">
-                  <h3 class="api-level">The largest thing on the first screen</h3>
-                  <p class="speed-element">
-                    <span class="seo-said">{largestWords(largest())}</span>
-                    <Place
-                      selector={largest().element?.selector ?? null}
-                      places={speed().places()}
-                      taskId={props.taskId}
-                      cwd={props.cwd}
-                    />
-                  </p>
-                </section>
-              )}
-            </Show>
-            <Show when={measured().shifted.length > 0}>
-              <section aria-label="What moved by itself">
-                <h3 class="api-level">
-                  What moved by itself <span class="fine">{measured().shifted.length}</span>
-                </h3>
-                <ul class="seo-list speed-moved" aria-label="What moved by itself">
-                  <For each={measured().shifted}>
-                    {(one) => (
-                      <li>
-                        <span class="seo-said">
-                          <Show when={one.element} fallback="An element that has left the page since">
-                            {(element) => (
-                              <>
-                                <code class="mono api-name">{speedElementName(element())}</code>
-                                <Show when={element().text}> “{element().text}”</Show>
-                              </>
-                            )}
-                          </Show>{' '}
-                          {movedWords(one)}
-                        </span>
-                        <Place
-                          selector={one.element?.selector ?? null}
-                          places={speed().places()}
-                          taskId={props.taskId}
-                          cwd={props.cwd}
-                        />
-                      </li>
-                    )}
-                  </For>
-                </ul>
-              </section>
-            </Show>
-            <Show when={(measured().tasks?.longest.length ?? 0) > 0}>
-              <p class="fine" role="note" aria-label="The longest stretches a script held the page for">
-                The longest stretches a script held the page for, of {measured().tasks!.count} longer than 50 ms:{' '}
-                {measured()
-                  .tasks!.longest.map(
-                    (task) => `${valueWords('tbt', task.duration)} at ${valueWords('tbt', task.start)}`,
-                  )
-                  .join(', ')}
-                .
-              </p>
-            </Show>
-            <Show when={measured().weight}>
-              {(weight) => (
-                <section aria-label="What the page weighed">
-                  <h3 class="api-level">What the page weighed</h3>
-                  <p>{weightLine(weight(), measured().base.weight)}, as it came over the network.</p>
-                  <table class="speed-weight">
-                    <thead>
-                      <tr>
-                        <th scope="col">Kind</th>
-                        <th scope="col">Requests</th>
-                        <th scope="col">Weight</th>
-                        <Show when={measured().base.weight}>
-                          <th scope="col">The base</th>
-                        </Show>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <For each={weight().kinds.filter((kind) => kind.requests > 0)}>
-                        {(kind) => (
-                          <tr>
-                            <th scope="row">{kindWords(kind.kind)}</th>
-                            <td>{kind.requests}</td>
-                            <td>{weightWords(kind.bytes)}</td>
-                            <Show when={measured().base.weight}>
-                              {(theirs) => (
-                                <td>{weightWords(theirs().kinds.find((one) => one.kind === kind.kind)?.bytes ?? 0)}</td>
-                              )}
-                            </Show>
-                          </tr>
-                        )}
-                      </For>
-                    </tbody>
-                  </table>
-                </section>
-              )}
-            </Show>
-            <section aria-label="The usual causes">
-              <h3 class="api-level">
-                The usual causes <span class="fine">{measured().causes.length}</span>
-              </h3>
-              <Show
-                when={measured().causes.length > 0}
-                fallback={
-                  <p class="fine">
-                    None of the usual ones was seen: every picture has its room, those below the first screen wait,
-                    heavy pictures are in a newer format, the fonts say how to show text meanwhile, and no script or
-                    style sheet is waited for before the first paint.
-                  </p>
-                }
-              >
-                <Causes list={measured().causes} label="The usual causes" />
-              </Show>
-            </section>
-            <Show when={measured().fixed.length > 0}>
-              <section aria-label="Mended by this task">
-                <h3 class="api-level">Mended by this task</h3>
-                <p class="fine">The base does these; the page of this task does not.</p>
-                <Causes list={measured().fixed} label="Mended by this task" fixed />
-              </section>
-            </Show>
-            <For each={measured().notes}>
-              {(note) => (
-                <p class="notice" role="status">
-                  <Marked text={note} />
+              <div class="speed-about">
+                <h3 class="api-level">How it was measured</h3>
+                <p class="fine" role="status" aria-label="How it was measured">
+                  {measuredLine(measured())} Measured at {clock(measured().at)}.
                 </p>
-              )}
-            </For>
-            <div class="api-send">
-              <button
-                type="button"
-                class="btn small ghost"
-                aria-pressed={speed().shown()}
-                title="Outlines the largest thing and what moved in the frames, where their pages have them"
-                onClick={() => speed().setShown(!speed().shown())}
-              >
-                Show on the page
-              </button>
-              <button type="button" class="btn small" onClick={() => show(measured())}>
-                Show it to the agent
-              </button>
-              <button type="button" class="btn small ghost" onClick={() => writeTask(measured())}>
-                Write a task from this
-              </button>
-              <Show when={handed() !== null}>
-                <span class="fine" role="status">
-                  It goes along with your next message.
-                </span>
-              </Show>
-            </div>
-            <KeepSpeed taskId={props.taskId} result={measured()} />
-          </>
-        )}
+                <p class="fine" role="status" aria-label="Against the base">
+                  {speedBaseLine(measured())}
+                </p>
+                <p class="fine">{INP_LINE}</p>
+                {whatMeasureDoes()}
+              </div>
+            </>
+          );
+        }}
       </Show>
       <details class="seo-kept">
         <summary>What the page is compared with</summary>

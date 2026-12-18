@@ -531,3 +531,252 @@ test.describe('The search over everything: commits and every project', () => {
     await expect(app.page).toHaveURL(/#\/agents$/);
   });
 });
+
+/** Gives the page a clipboard of its own, so no test touches the clipboard of the machine it runs on. */
+async function ownClipboard(app: App) {
+  await app.page.addInitScript(() => {
+    let held = '';
+    const own = {
+      writeText: (next: string) => {
+        held = next;
+        return Promise.resolve();
+      },
+      readText: () => Promise.resolve(held),
+    };
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, get: () => own });
+    (window as unknown as { copied: () => string }).copied = () => held;
+  });
+}
+const copied = (app: App) => app.page.evaluate(() => (window as unknown as { copied: () => string }).copied());
+
+/** The head of a group of results: its name, how many it holds, and where it looked. */
+const groupOf = (app: App, name: string) =>
+  app.palette.locator('.palette-group').filter({ has: app.page.getByRole('heading', { name, exact: true }) });
+/** The picked result, larger, beside the list. */
+const picked = (app: App) => app.palette.getByRole('region', { name: 'Picked result' });
+
+test.describe('The search over everything: grouped, with the picked result beside the list', () => {
+  // What is found depends on every task the core has.
+  test.use({ freshCore: true });
+
+  test('SR-05 each group says how many it holds, the field how many were found in how many projects; Tab goes through the filters; a cut group shows the rest', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const places = app.palette.getByRole('group', { name: 'Where to look' });
+    const pressed = places.locator('[aria-pressed="true"]');
+
+    // Without a query: the newest tasks and the first six commands of thirteen. The rest is one press away.
+    await app.openSearch();
+    await expect(groupOf(app, 'Commands')).toHaveText('Commands13');
+    const rest = app.palette.getByRole('button', { name: 'Show 7 more in Commands' });
+    await rest.click();
+    await expect(pressed).toHaveText('Commands 13');
+    await expect(app.searchBox).toBeFocused();
+    await expect(app.palette.getByRole('button', { name: /^Open the terminal/ })).toBeVisible();
+    await expect(rest).toHaveCount(0);
+    // Tab goes on to the next filter, and from the last one round to the first.
+    await app.page.keyboard.press('Tab');
+    await expect(pressed).toHaveText(/^All \d+$/);
+    await expect(app.searchBox).toBeFocused();
+
+    // How much was found and in how many projects, the same number as "All"; each group says how many it holds.
+    await app.searchBox.fill('limit');
+    await expect(app.palette.getByRole('heading')).toHaveText(['Tasks', 'Files', 'Chats', 'Commands']);
+    const all = Number((await pressed.textContent())!.replace(/\D/g, ''));
+    expect(all).toBeGreaterThan(4);
+    await expect(app.palette.getByText(`${all} found in 1 project`, { exact: true })).toBeVisible();
+    await expect(groupOf(app, 'Tasks')).toHaveText('Tasks1');
+    await expect(groupOf(app, 'Commands')).toHaveText('Commands1');
+    await expect(groupOf(app, 'Files')).toHaveText(/^Files\d+$/);
+
+    // Tab and Shift+Tab go through the filters, keeping the keyboard in the field.
+    await app.page.keyboard.press('Tab');
+    await expect(pressed).toHaveText('Tasks 1');
+    await expect(app.palette.getByRole('heading')).toHaveText(['Tasks']);
+    await app.page.keyboard.press('Tab');
+    await expect(pressed).toHaveText(/^Files \d+$/);
+    await app.page.keyboard.press('Shift+Tab');
+    await app.page.keyboard.press('Shift+Tab');
+    await expect(pressed).toHaveText(`All ${all}`);
+    await app.page.keyboard.press('Shift+Tab');
+    await expect(pressed).toHaveText('Commands 1');
+    await expect(app.searchBox).toBeFocused();
+
+    // The code says where it was looked through.
+    await places.getByRole('button', { name: /^All/ }).click();
+    await app.palette.getByRole('button', { name: /inside the code of this task/ }).click();
+    await expect(groupOf(app, 'Code')).toHaveText(/^Code\d+· full text, this task$/);
+    await app.palette.getByRole('button', { name: /inside the code of every project/ }).click();
+    await expect(groupOf(app, 'Code')).toHaveText(/^Code\d+· full text, every project$/);
+
+    // "@", "#" and ">" choose for the user: there is no row of filters to go through.
+    await app.searchBox.fill('@limit');
+    await expect(places).toBeHidden();
+    await expect(app.palette.getByText(/^1 found in 1 project$/)).toBeVisible();
+  });
+
+  test('SR-06 a picked file is shown beside the list at its lines, with who changed it; Cmd/Ctrl+Enter opens its task', async ({
+    app,
+    project,
+  }) => {
+    await ownClipboard(app);
+    const { shop, ids } = await threeTasks(app, project);
+    await app.letAgentEdit('Change the limit');
+    const look = picked(app);
+
+    // A file of the task on screen: its lines, the agent's line among them, and who changed it.
+    await app.openSearch();
+    await app.searchBox.fill('rateLimit');
+    await expect(fileRows(app, DEMO_FILE).first()).toHaveAttribute('aria-current', 'true');
+    await expect(look).toContainText(DEMO_FILE);
+    await expect(look).toContainText(`${shop.name} · `);
+    await expect(look).toContainText('4 lines');
+    await expect(look.locator('.look-line')).toHaveText([
+      '1export const loginLimiter = rateLimit({',
+      '2  windowMs: 60 * 1000,',
+      '3  limit: limits.login,',
+      '4});',
+    ]);
+    await expect(look).toContainText('Practice agent changed 1 line of it in this task');
+    // It is the task on screen: there is no other task to go to.
+    await expect(look.getByRole('button', { name: 'Open its task' })).toHaveCount(0);
+    await look.getByRole('button', { name: 'Copy path' }).click();
+    await expect(look.getByRole('button', { name: 'Copied' })).toBeVisible();
+    expect(await copied(app)).toBe(DEMO_FILE);
+    await expect(app.searchBox).toBeFocused();
+    await look.getByRole('button', { name: 'Open in Code' }).click();
+    await expect(app.palette).toBeHidden();
+    await expect(app.tab('rateLimit.ts')).toHaveAttribute('aria-selected', 'true');
+
+    // A line found in another task: the file around it, marked, with the line itself picked out.
+    await app.openSearch();
+    await app.searchBox.fill('search: 60');
+    await app.palette.getByRole('button', { name: /inside the code of every project/ }).click();
+    const line = app.palette.getByRole('button').filter({ hasText: 'src/limits/config.ts:1 ·' });
+    await expect(line).toHaveAttribute('aria-current', 'true');
+    await expect(look).toContainText('line 1 of 1');
+    await expect(look.locator('.look-line.found')).toHaveText('1export const limits = { login: 5, search: 60 };');
+    await expect(look.locator('.look-line.found mark')).toHaveText('search: 60');
+    // Cmd/Ctrl+Enter goes to the task it was found in, without opening the file.
+    await expect(look.getByRole('button', { name: 'Open its task' })).toBeVisible();
+    await app.page.keyboard.press('ControlOrMeta+Enter');
+    await expect(app.palette).toBeHidden();
+    await expect(app.page).toHaveURL(new RegExp(`#/task/${ids.sibling}/code$`));
+  });
+
+  test('SR-07 a commit beside the list shows the files it changed; a task what its agent said last and what waits for review', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    const title = unique('Describe the limiter');
+    await app.openHome();
+    const taskId = await app.createTask({ text: title, folder: shop.dir });
+    writeIn(await app.folderOf(taskId), 'README.md', '# Shop\n\nby hand\n');
+    await app.showView('Changes');
+    const subject = 'Say who wrote the README';
+    await app.commit(subject);
+    await app.showView('Code');
+    await app.letAgentEdit('Change the limit');
+    const look = picked(app);
+
+    await app.openSearch();
+    await app.searchBox.fill('wrote the');
+    await expect(app.palette.getByRole('button').filter({ hasText: subject })).toHaveAttribute('aria-current', 'true');
+    await expect(look).toContainText(subject);
+    await expect(look).toContainText('Test, just now · on the branch of this task');
+    await expect(look).toContainText('1 file changed');
+    await expect(look.getByRole('listitem')).toHaveText([/^README\.md\+\d+ −\d+$/]);
+    await look.getByRole('button', { name: 'Show in Changes' }).click();
+    await expect(app.palette).toBeHidden();
+    await expect(app.page).toHaveURL(new RegExp(`#/task/${taskId}/changes$`));
+    const commit = app.page.getByRole('region', { name: 'Commit', exact: true });
+    await expect(commit.getByRole('heading', { name: subject })).toBeVisible();
+
+    await app.openSearch();
+    await app.searchBox.fill(`@${title}`);
+    await expect(look).toContainText(title);
+    await expect(look).toContainText(`Practice agent · ${shop.name} · your turn`);
+    await expect(look).toContainText('Said last');
+    await expect(look).toContainText('The limit now comes from config instead of a fixed 5. One file changed.');
+    await expect(look).toContainText('Not reviewed yet');
+    await expect(look.getByRole('listitem').filter({ hasText: DEMO_FILE })).toHaveText(`${DEMO_FILE}1 line`);
+    await look.getByRole('button', { name: 'Open task' }).click();
+    await expect(app.page).toHaveURL(new RegExp(`#/task/${taskId}/code$`));
+  });
+
+  test('SR-08 open issues of every project are found by title or key, shown beside the list, and opened at the right of Issues', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({
+      remote: 'github',
+      issues: [
+        { number: 12, title: 'Login allows unlimited attempts', body: 'Five a minute is enough.', labels: ['auth'] },
+        { number: 13, title: 'Orders need pagination' },
+      ],
+    });
+    await app.addProject(shop.dir);
+    const look = picked(app);
+    const listings = () => app.core.calls('gh').filter((call) => call.includes('issue list')).length;
+    // The row of an issue starts with its key.
+    const issueRow = (key: string) => app.palette.getByRole('button').filter({ hasText: new RegExp(`^${key}`) });
+
+    // From Home: found by words of the title, with the tracker, the project and its state.
+    await app.openHome();
+    await app.openSearch();
+    await app.searchBox.fill('UNLIMITED');
+    await expect(app.palette.getByRole('heading', { name: 'Issues' })).toBeVisible();
+    await expect(issueRow('#12')).toHaveText(`#12Login allows unlimited attemptsGitHub · ${shop.name} · open`);
+    await expect(issueRow('#12').locator('mark')).toHaveText('unlimited');
+    await expect(groupOf(app, 'Issues')).toHaveText('Issues1· open ones, listed just now');
+    await expect(
+      app.palette.getByRole('group', { name: 'Where to look' }).getByRole('button', { name: 'Issues 1' }),
+    ).toBeVisible();
+    // Beside the list: what the issue says, its labels, and the way to it on GitHub.
+    await expect(look).toContainText('Five a minute is enough.');
+    await expect(look).toContainText('auth');
+    await expect(look.getByRole('link', { name: 'Open in GitHub' })).toHaveAttribute(
+      'href',
+      `https://github.com/${shop.slug}/issues/12`,
+    );
+    // Found by its number too. Issues are listed once for a couple of minutes, not for every search.
+    expect(listings()).toBe(1);
+    await app.page.keyboard.press('Escape');
+    await app.openSearch();
+    await app.searchBox.fill('13');
+    await expect(issueRow('#13')).toHaveText(/^#13Orders need pagination/);
+    expect(listings()).toBe(1);
+
+    // Enter shows it at the right of Issues.
+    await app.searchBox.fill('unlimited');
+    await app.page.keyboard.press('Enter');
+    await expect(app.palette).toBeHidden();
+    await expect(app.page).toHaveURL(/#\/issues$/);
+    const side = app.page.getByRole('complementary', { name: /^Details of issue / });
+    await expect(side.getByRole('heading', { level: 2 })).toHaveText('Login allows unlimited attempts');
+
+    // An issue with a task says so, and Cmd/Ctrl+Enter goes to the task.
+    await side
+      .getByRole('button', { name: /^Start/ })
+      .first()
+      .click();
+    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await app.turnEnds();
+    const taskId = app.taskId();
+    await app.page.getByRole('link', { name: 'Issues', exact: true }).click();
+    await expect(app.page.locator('.issue-row').first()).toContainText('your turn');
+    await app.openSearch();
+    await app.searchBox.fill('unlimited');
+    // The task has the issue's title, and tasks come first: the issue is picked with the mouse.
+    await issueRow('#12').hover();
+    await expect(issueRow('#12')).toHaveAttribute('aria-current', 'true');
+    await expect(look).toContainText('A task works on it: Login allows unlimited attempts · your turn');
+    await app.page.keyboard.press('ControlOrMeta+Enter');
+    await expect(app.page).toHaveURL(new RegExp(`#/task/${taskId}/code$`));
+  });
+});
