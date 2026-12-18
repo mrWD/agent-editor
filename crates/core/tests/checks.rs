@@ -104,6 +104,33 @@ async fn checks_are_found_run_and_their_problems_read() {
 }
 
 #[tokio::test]
+async fn how_many_tests_failed_is_what_the_runner_summed_up_and_nothing_when_its_summary_is_not_all_there() {
+    let sandbox = Sandbox::new("checks-counts");
+    let vitest =
+        "printf ' Test Files  1 failed | 23 passed (24)\\n      Tests  2 failed | 146 passed (148)\\n'; exit 1";
+    let (manager, id, _root) = started(&sandbox, vitest).await;
+    // More than is kept, then a summary: what it summed up may have been printed before what is kept.
+    manager
+        .check_add(
+            &id,
+            "Long tests",
+            "head -c 300000 /dev/zero | tr '\\0' x; echo; echo ' Tests  1 failed | 1 passed (2)'; exit 1",
+        )
+        .unwrap();
+    manager.checks_run(&id, None).unwrap();
+    let state = settled(&manager, &id).await;
+
+    let test = check(&state, "test");
+    assert_eq!(test["state"], "failed");
+    assert_eq!(test["tests"], json!({ "failed": 2, "passed": 146, "skipped": 0, "errors": 0 }));
+    assert!(check(&state, "lint").get("tests").is_none(), "a lint prints no summary of tests");
+    let long = state["checks"].as_array().unwrap().iter().find(|c| c["title"] == "Long tests").unwrap();
+    assert_eq!(long["state"], "failed");
+    assert!(long["tail"].as_str().unwrap().contains("Tests  1 failed | 1 passed (2)"));
+    assert!(long.get("tests").is_none(), "the start of its output is gone, so it is not counted");
+}
+
+#[tokio::test]
 async fn checks_are_turned_on_and_off_and_the_users_own_are_added() {
     let sandbox = Sandbox::new("checks-own");
     let (manager, id, root) = started(&sandbox, "exit 0").await;

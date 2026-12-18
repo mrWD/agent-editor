@@ -40,6 +40,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "unsafe-libyaml",
  "ureq",
  "url",
  "uuid",

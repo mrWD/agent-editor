@@ -39,6 +39,7 @@ echo "$@" >> "$here/mjml.log"
 if grep -q "mj-broken" "$1"; then echo "Error: Element mj-broken doesn't exist or is not registered" >&2; exit 1; fi
 printf '<html><head><meta name="color-scheme" content="light dark"></head><body><table><tr><td>'
 grep -o '<mj-text>[^<]*' "$1" | sed 's/<mj-text>//' | tr -d '\n'
+grep -o '<mj-image src="[^"]*"' "$1" | sed 's/^<mj-image /<img /; s/$/>/' | tr -d '\n'
 printf '</td></tr></table></body></html>\n'
 "#;
 
@@ -131,7 +132,9 @@ async fn a_template_is_read_as_it_is_written_with_the_pictures_of_the_project_pu
     assert_eq!(kinds, vec!["alt", "paths"]);
     assert_eq!(
         email["notes"][0],
-        json!({ "kind": "alt", "danger": false, "text": "1 of its 2 pictures has no alt. Where pictures are held back, nothing stands in their place." })
+        json!({ "kind": "alt", "danger": false, "text": "1 of its 2 pictures has no alt. Where pictures are held back, nothing stands in their place.",
+                "spots": [{ "line": 6, "text": "<img src=\"https://cdn.example.com/hero.png\">" }] }),
+        "the picture is where the template has it"
     );
 
     // A template of a view is a part: the layout around it is not shown, and it is not asked about the dark.
@@ -190,6 +193,24 @@ async fn mjml_becomes_a_page_through_the_projects_own_mjml_and_says_what_it_need
     assert_eq!((email["notes"].clone(), email["part"].as_bool()), (json!([]), Some(false)));
     let log = std::fs::read_to_string(bin.join("mjml.log")).unwrap();
     assert_eq!(log.trim(), format!("{} --stdout", folder.join("emails/news.mjml").display()));
+
+    // What is said of the page mjml made points at the line of the template the element comes from,
+    // found by its address: only when the template writes that address once.
+    write(
+        &folder,
+        "emails/promo.mjml",
+        "<mjml>\n<mj-body>\n  <mj-text>Sale</mj-text>\n  <mj-image src=\"img/button.png\" />\n  <mj-image src=\"img/rule.png\" />\n  <mj-image src=\"img/rule.png\" />\n</mj-body>\n</mjml>\n",
+    );
+    let email = get("emails/promo.mjml").await;
+    let alt = email["notes"].as_array().unwrap().iter().find(|note| note["kind"] == "alt").unwrap();
+    assert_eq!(
+        alt["spots"],
+        json!([
+            { "line": 4, "text": "<mj-image src=\"img/button.png\" />" },
+            { "line": null, "text": "<img src=\"img/rule.png\">" },
+            { "line": null, "text": "<img src=\"img/rule.png\">" },
+        ])
+    );
 
     // A file it will not take: its own words, and no page.
     write(&folder, "emails/broken.mjml", "<mjml><mj-body><mj-broken/></mj-body></mjml>\n");

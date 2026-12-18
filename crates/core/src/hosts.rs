@@ -186,7 +186,7 @@ pub struct IssueLink {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Checks {
-    /// "none", "pending", "passed" or "failed".
+    /// "none", "pending", "waiting" (for someone to start a manual job), "passed" or "failed".
     pub state: &'static str,
     pub passed: usize,
     pub failed: usize,
@@ -580,9 +580,14 @@ pub fn parse_gitlab_request(json: &str) -> Result<Request> {
     let mut checks = Checks::default();
     checks.state = match pipeline {
         "" => "none",
-        "success" | "skipped" | "manual" => {
+        "success" | "skipped" => {
             checks.passed = 1;
             "passed"
+        }
+        // The pipeline stopped at a job that blocks it until someone starts it.
+        "manual" => {
+            checks.pending = 1;
+            "waiting"
         }
         "failed" | "canceled" => {
             checks.failed = 1;
@@ -1596,6 +1601,12 @@ mod tests {
             "detailed_merge_status":"not_approved","head_pipeline":{"status":"running"}}"#;
         let request = parse_gitlab_request(waiting).unwrap();
         assert_eq!((request.review, request.checks.state), ("review_required", "pending"));
+        // A pipeline stopped at a manual job that blocks it has not passed: it waits for someone.
+        let manual = r#"{"iid":69,"title":"t","web_url":"u","state":"opened","draft":false,"has_conflicts":false,
+            "detailed_merge_status":"ci_must_pass","head_pipeline":{"status":"manual"}}"#;
+        let request = parse_gitlab_request(manual).unwrap();
+        assert_eq!(request.checks.state, "waiting");
+        assert!(!request.ready());
         let conflict = r#"{"iid":68,"title":"t","web_url":"u","state":"opened","has_conflicts":true,"detailed_merge_status":"conflict"}"#;
         assert_eq!(parse_gitlab_request(conflict).unwrap().mergeable, Some(false));
         assert_eq!(parse_gitlab_request(r#"{"iid":1,"state":"merged"}"#).unwrap().state, "merged");

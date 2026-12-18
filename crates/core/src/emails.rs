@@ -46,6 +46,9 @@ const MJML_LIMIT: Duration = Duration::from_secs(30);
 const CLIPPED_AT: usize = 102 * 1024;
 /// How many of the places a template fills in are listed.
 const MOST_PLACES: usize = 40;
+/// How many of the elements a note is about are pointed out in the template, and how much of a line is shown.
+const MOST_SPOTS: usize = 20;
+const SPOT_CHARS: usize = 160;
 /// How long a value the user gives may be, and how many are kept for a project.
 const MAX_VALUE: usize = 20_000;
 const MOST_VALUES: usize = 500;
@@ -142,9 +145,12 @@ pub fn list(root: &Path, start: Option<&str>) -> Result<(Vec<Template>, usize)> 
 
 // ---------- reading the HTML of a message ----------
 
-/// One opening tag of a page: its name, and each of its attributes with where its value stands.
+/// One opening tag of a page: where it stands, its name, and each of its attributes with where its
+/// value stands.
 #[derive(Debug)]
 struct Tag {
+    /// From its `<` to its `>`.
+    at: Range<usize>,
     name: String,
     attrs: Vec<(String, Range<usize>)>,
 }
@@ -224,13 +230,14 @@ fn tags(html: &str) -> Vec<Tag> {
             }
             attrs.push((attr, value));
         }
+        let whole = open..(cursor + 1).min(html.len());
         at = (cursor + 1).min(html.len());
         if name == "style" || name == "script" {
             let close = format!("</{name}");
             let rest = html[at..].to_ascii_lowercase();
             at = rest.find(&close).map_or(html.len(), |end| at + end);
         }
-        found.push(Tag { name, attrs });
+        found.push(Tag { at: whole, name, attrs });
     }
     found
 }
@@ -340,6 +347,21 @@ pub struct Note {
     pub text: String,
     /// Whether a reader would see the message broken, not only different.
     pub danger: bool,
+    /// The elements of the message it is about, each where the template has it (see [`pin`]).
+    /// Empty for what is said of the message as a whole: its weight, the dark.
+    pub spots: Vec<Spot>,
+    /// Where those elements stand in the page that was looked at.
+    #[serde(skip)]
+    tags: Vec<Range<usize>>,
+}
+
+/// An element a note is about, as the template has it.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Spot {
+    /// The line of the template it is written on, from 1. `None` when that cannot be told for sure.
+    pub line: Option<usize>,
+    /// That line of the template; without a line, the element as the message has it.
+    pub text: String,
 }
 
 fn kb(bytes: usize) -> usize {
@@ -351,70 +373,73 @@ fn is_whole(found: &[Tag]) -> bool {
     found.iter().any(|tag| tag.name == "html" || tag.name == "body")
 }
 
+/// A note about the message as a whole.
+fn note(kind: &'static str, text: String, danger: bool) -> Note {
+    Note { kind, text, danger, spots: Vec::new(), tags: Vec::new() }
+}
+
+/// A note about some of the elements of the message.
+fn note_on(kind: &'static str, text: String, danger: bool, about: &[&Tag]) -> Note {
+    Note { tags: about.iter().take(MOST_SPOTS).map(|tag| tag.at.clone()).collect(), ..note(kind, text, danger) }
+}
+
 /// What deserves a look in the HTML of a message, by rules that need no mail client to check.
 pub fn notes(html: &str) -> Vec<Note> {
     let mut notes = Vec::new();
     let found = tags(html);
     if html.len() > CLIPPED_AT {
-        notes.push(Note {
-            kind: "clipped",
-            text: format!(
+        notes.push(note(
+            "clipped",
+            format!(
                 "It weighs {} KB. Gmail shows the first 102 KB of a message and hides the rest behind a link.",
                 kb(html.len())
             ),
-            danger: true,
-        });
+            true,
+        ));
     }
-    if found.iter().any(|tag| tag.name == "script") {
-        notes.push(Note {
-            kind: "script",
-            text: "It has a script. Mail clients take scripts out, so nothing in it runs.".into(),
-            danger: true,
-        });
+    let scripts: Vec<&Tag> = found.iter().filter(|tag| tag.name == "script").collect();
+    if !scripts.is_empty() {
+        let text = "It has a script. Mail clients take scripts out, so nothing in it runs.".into();
+        notes.push(note_on("script", text, true, &scripts));
     }
-    let sheet = found.iter().find(|tag| {
-        tag.name == "link" && tag.value(html, "rel").is_some_and(|rel| rel.to_ascii_lowercase().contains("stylesheet"))
-    });
-    if let Some(sheet) = sheet {
+    let sheets: Vec<&Tag> = found
+        .iter()
+        .filter(|tag| {
+            tag.name == "link"
+                && tag.value(html, "rel").is_some_and(|rel| rel.to_ascii_lowercase().contains("stylesheet"))
+        })
+        .collect();
+    if let Some(sheet) = sheets.first() {
         let file = sheet.value(html, "href").filter(|href| !href.is_empty()).map_or(String::new(), |href| {
             let short: String = href.chars().take(80).collect();
             format!(" (`{short}`)")
         });
-        notes.push(Note {
-            kind: "stylesheet",
-            text: format!(
-                "Its styles are in a file of their own{file}. Most mail clients do not fetch one: the styles belong in the message itself."
-            ),
-            danger: true,
-        });
+        let text = format!(
+            "Its styles are in a file of their own{file}. Most mail clients do not fetch one: the styles belong in the message itself."
+        );
+        notes.push(note_on("stylesheet", text, true, &sheets));
     }
     let pictures: Vec<&Tag> = found.iter().filter(|tag| tag.name == "img").collect();
-    let bare = pictures.iter().filter(|tag| !tag.has("alt")).count();
-    if bare > 0 {
-        let which = match (bare, pictures.len()) {
+    let bare: Vec<&Tag> = pictures.iter().copied().filter(|tag| !tag.has("alt")).collect();
+    if !bare.is_empty() {
+        let which = match (bare.len(), pictures.len()) {
             (1, 1) => "Its picture has no alt".to_string(),
             (bare, all) if bare == all => format!("None of its {all} pictures has an alt"),
             (1, all) => format!("1 of its {all} pictures has no alt"),
             (bare, all) => format!("{bare} of its {all} pictures have no alt"),
         };
-        notes.push(Note {
-            kind: "alt",
-            text: format!("{which}. Where pictures are held back, nothing stands in their place."),
-            danger: false,
-        });
+        let text = format!("{which}. Where pictures are held back, nothing stands in their place.");
+        notes.push(note_on("alt", text, false, &bare));
     }
-    let by_path: Vec<&str> =
-        pictures.iter().filter_map(|tag| tag.value(html, "src")).filter(|src| is_a_path(src)).collect();
-    if let Some(first) = by_path.first() {
+    let by_path: Vec<&Tag> =
+        pictures.iter().copied().filter(|tag| tag.value(html, "src").is_some_and(is_a_path)).collect();
+    if let Some(first) = by_path.first().and_then(|tag| tag.value(html, "src")) {
         let short: String = first.chars().take(80).collect();
-        notes.push(Note {
-            kind: "paths",
-            text: format!(
-                "{} named by a path (`{short}`). That is a file of this computer: a message that is sent shows it only when what sends it puts the picture in or gives it an address.",
-                if by_path.len() == 1 { "1 picture is".to_string() } else { format!("{} pictures are", by_path.len()) },
-            ),
-            danger: false,
-        });
+        let text = format!(
+            "{} named by a path (`{short}`). That is a file of this computer: a message that is sent shows it only when what sends it puts the picture in or gives it an address.",
+            if by_path.len() == 1 { "1 picture is".to_string() } else { format!("{} pictures are", by_path.len()) },
+        );
+        notes.push(note_on("paths", text, false, &by_path));
     }
     let lower = html.to_ascii_lowercase();
     let says = found.iter().any(|tag| {
@@ -425,13 +450,93 @@ pub fn notes(html: &str) -> Vec<Note> {
     });
     // A part says nothing of it by itself: the layout around it may.
     if is_whole(&found) && !says && !lower.contains("prefers-color-scheme") {
-        notes.push(Note {
-            kind: "dark",
-            text: "It says nothing of dark: no color-scheme, and no styles for it. Each mail client then decides by itself how the message looks in the dark, and the dark frame here shows it as in the light.".into(),
-            danger: false,
-        });
+        notes.push(note(
+            "dark",
+            "It says nothing of dark: no color-scheme, and no styles for it. Each mail client then decides by itself how the message looks in the dark, and the dark frame here shows it as in the light.".into(),
+            false,
+        ));
     }
     notes
+}
+
+/// The line of a text an offset stands on, from 1.
+fn line_at(text: &str, offset: usize) -> usize {
+    text.as_bytes()[..offset.min(text.len())].iter().filter(|byte| **byte == b'\n').count() + 1
+}
+
+/// A line of a text, trimmed and cut short, for being shown.
+fn line_text(text: &str, line: usize) -> String {
+    let said = text.lines().nth(line - 1).unwrap_or_default().trim();
+    shortened(said)
+}
+
+fn shortened(text: &str) -> String {
+    let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if plain.chars().count() <= SPOT_CHARS {
+        return plain;
+    }
+    let cut: String = plain.chars().take(SPOT_CHARS - 1).collect();
+    format!("{cut}…")
+}
+
+/// Where in a text `value` is written as the whole value of an attribute: `src="value"`,
+/// `src='value'` or `src=value`. Each place is the offset the value begins at.
+fn as_attribute(text: &str, value: &str) -> Vec<usize> {
+    if value.is_empty() {
+        return Vec::new();
+    }
+    let bytes = text.as_bytes();
+    text.match_indices(value)
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            let before = at.checked_sub(1).map(|one| bytes[one]);
+            let after = bytes.get(at + value.len()).copied();
+            match before {
+                Some(quote @ (b'"' | b'\'')) => after == Some(quote),
+                Some(b'=') => after.is_none_or(|sign| sign.is_ascii_whitespace() || sign == b'>' || sign == b'/'),
+                _ => false,
+            }
+        })
+        .collect()
+}
+
+/// The attribute that tells an element apart: what a picture or a script shows, what a sheet names.
+fn distinctive(tag: &Tag) -> &'static str {
+    if tag.name == "link" { "href" } else { "src" }
+}
+
+/// Puts each element a note is about where the template has it.
+///
+/// A template that is the message itself has every element at its own place, and the line is the
+/// one it stands on. A template that was made into the message first (MJML) is not: there the
+/// element is looked for by what tells it apart, the address of its picture, script or sheet. That
+/// address must stand once in the message and once in the template, as the whole value of an
+/// attribute; then that is where it is written. Anything else gives no line: an element made by
+/// the tool itself, an address written twice, one the tool wrote differently.
+pub fn pin(notes: &mut [Note], html: &str, written: &str) {
+    let same = html == written;
+    for note in notes.iter_mut() {
+        note.spots = note
+            .tags
+            .iter()
+            .map(|at| {
+                let line = if same {
+                    Some(line_at(html, at.start))
+                } else {
+                    tags(&html[at.clone()]).first().and_then(|tag| {
+                        let value = tag.value(&html[at.clone()], distinctive(tag))?;
+                        let (there, here) = (as_attribute(html, value), as_attribute(written, value));
+                        (there.len() == 1 && here.len() == 1).then(|| line_at(written, here[0]))
+                    })
+                };
+                let text = match line {
+                    Some(line) => line_text(written, line),
+                    None => shortened(&html[at.clone()]),
+                };
+                Spot { line, text }
+            })
+            .collect();
+    }
 }
 
 /// A template, read to be shown.
@@ -568,11 +673,13 @@ pub async fn read(root: &Path, path: &str, values: &BTreeMap<String, String>) ->
             html: with_pictures(&filled.html, root, &folder),
             ..filled
         });
+    let mut notes = notes(&html);
+    pin(&mut notes, &html, &written);
     Ok(Email {
         path: path.to_string(),
         kind,
         bytes: html.len(),
-        notes: notes(&html),
+        notes,
         html: Some(with_pictures(&html, root, &folder)),
         needs: None,
         made,
@@ -602,8 +709,10 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
 /// - `emails.list { taskId }` gives `{ templates: [{ path, kind, change }], more, note }`: the templates,
 ///   the ones the task touched first; `more` is how many were left out of a very long list.
 /// - `emails.get { taskId, path }` gives one of them to be shown: `{ path, kind, html, needs, made,
-///   bytes, notes: [{ kind, text, danger }], places, part, filled }`. `html` has the pictures of the
-///   project put in; `needs` says why there is no page when there is none. `filled` is the same message
+///   bytes, notes: [{ kind, text, danger, spots: [{ line, text }] }], places, part, filled }`. `html`
+///   has the pictures of the project put in; `needs` says why there is no page when there is none.
+///   `spots` are the elements a note is about, each with the line of the template it is written on
+///   (null when that cannot be told) and that line, or the element itself when there is none. `filled` is the same message
 ///   with values put in: `{ html, asks: [{ key, kind, written, value }], layout, left, part }`, or
 ///   null for a template that fills nothing in.
 /// - `emails.value { taskId, key, value }` keeps a value for the emails of the project, under the name a
@@ -760,6 +869,96 @@ mod tests {
             said[0].text,
             "It weighs 111 KB. Gmail shows the first 102 KB of a message and hides the rest behind a link."
         );
+    }
+
+    fn spots(note: &Note) -> Vec<(Option<usize>, &str)> {
+        note.spots.iter().map(|spot| (spot.line, spot.text.as_str())).collect()
+    }
+
+    #[test]
+    fn each_element_a_note_is_about_names_the_line_of_a_template_that_is_the_message_itself() {
+        let html = [
+            "<html><head>",
+            "<link rel=\"stylesheet\" href=\"mail.css\">",
+            "<script",
+            "  src=\"track.js\"></script>",
+            "</head><body>",
+            "  <img src=\"logo.png\">   <img src=\"https://cdn.example.com/hero.png\" alt=\"\">",
+            "  <p>Hello</p>",
+            "  <img src=\"logo.png\">",
+            "</body></html>",
+        ]
+        .join("\n");
+        let mut said = notes(&html);
+        pin(&mut said, &html, &html);
+        let by = |kind: &str| said.iter().find(|note| note.kind == kind).unwrap();
+        assert_eq!(spots(by("stylesheet")), vec![(Some(2), "<link rel=\"stylesheet\" href=\"mail.css\">")]);
+        assert_eq!(spots(by("script")), vec![(Some(3), "<script")], "the line a tag begins on");
+        assert_eq!(
+            spots(by("alt")),
+            vec![
+                (Some(6), "<img src=\"logo.png\"> <img src=\"https://cdn.example.com/hero.png\" alt=\"\">"),
+                (Some(8), "<img src=\"logo.png\">")
+            ],
+            "the same picture twice is two places, each where it stands"
+        );
+        assert_eq!(by("paths").spots.len(), 2);
+        assert!(by("dark").spots.is_empty(), "what is said of the whole message points nowhere");
+    }
+
+    #[test]
+    fn an_element_of_a_message_made_from_the_template_is_found_by_its_address_only_when_that_is_written_once() {
+        // What the project's mjml wrote, and what the template says.
+        let written = [
+            "<mjml><mj-body>",
+            "  <mj-image src=\"img/header.png\" />",
+            "  <mj-image",
+            "    src='img/button.png' href=\"{{ url }}\" />",
+            "  <mj-image src=\"img/line.png\" /><mj-image src=\"img/line.png\" />",
+            "  <mj-text>See img/footer.png</mj-text><mj-image src=\"img/footer.png\" />",
+            "  <mj-image src=\"img/wide.png\" />",
+            "</mj-body></mjml>",
+        ]
+        .join("\n");
+        let html = concat!(
+            "<html><body>",
+            "<img src=\"img/header.png\"><img src=\"img/button.png\">",
+            "<img src=\"img/line.png\"><img src=\"img/line.png\">",
+            "<img src=\"img/footer.png\">",
+            "<img src=\"img/wide.png\"><img src=\"img/wide.png\" alt=\"x\">",
+            "<img src=\"img/made-by-the-tool.png\"><img data-x=\"1\">",
+            "</body></html>"
+        );
+        let mut said = notes(html);
+        pin(&mut said, html, &written);
+        let alt = said.iter().find(|note| note.kind == "alt").unwrap();
+        assert_eq!(
+            spots(alt),
+            vec![
+                (Some(2), "<mj-image src=\"img/header.png\" />"),
+                (Some(4), "src='img/button.png' href=\"{{ url }}\" />"),
+                // Written twice in the template: which one is meant cannot be told.
+                (None, "<img src=\"img/line.png\">"),
+                (None, "<img src=\"img/line.png\">"),
+                // The address stands once as an attribute; the words that name it do not count.
+                (Some(6), "<mj-text>See img/footer.png</mj-text><mj-image src=\"img/footer.png\" />"),
+                // Once in the template, twice in the message: one of the two came from elsewhere.
+                (None, "<img src=\"img/wide.png\">"),
+                // Not in the template at all, and an element with no address.
+                (None, "<img src=\"img/made-by-the-tool.png\">"),
+                (None, "<img data-x=\"1\">"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_address_counts_only_as_the_whole_value_of_an_attribute() {
+        let text = r#"<a href="a.png"> <b src='a.png'> <c src=a.png> <d src=a.png/> x a.png "a.png.bak" src="b/a.png""#;
+        assert_eq!(as_attribute(text, "a.png").len(), 4);
+        assert!(as_attribute(text, "").is_empty());
+        assert_eq!(line_at("a\nb\nc", 0), 1);
+        assert_eq!(line_at("a\nb\nc", 4), 3);
+        assert_eq!(shortened(&"x".repeat(400)).chars().count(), SPOT_CHARS);
     }
 
     #[test]

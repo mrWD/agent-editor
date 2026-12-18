@@ -9,6 +9,8 @@
 //!   tool call that first asks the client for permission and, when allowed,
 //!   really changes one file in the session's folder. The file is the one the
 //!   prompt names, else `src/middleware/rateLimit.ts`, else a new `NOTES.md`;
+//! - if the prompt asks to "look around": a row of steps with a word in the middle, the way real agents
+//!   fill a conversation; each command ends with its exit code, as Codex sends it, and the last fails;
 //! - if the prompt asks for "markdown": an answer with a heading, a list, code and a link;
 //! - if the prompt asks for "full paths": an answer that links a file of the task by its whole path, and one outside it;
 //! - if the prompt asks for a "commit message": a subject line, an empty line and a reason;
@@ -644,7 +646,8 @@ fn target_file(folder: &Path, text: &str) -> String {
 }
 
 /// The change the practice agent makes to a file: the old text, the new text
-/// and the changed piece as (before, after) for showing.
+/// and the changed piece as (before, after) for showing. As real agents do, the
+/// piece is a part of the file, and an old text of `None` is a file that was not there.
 fn planned_change(folder: &Path, file: &str) -> (Option<String>, String, Option<String>, String) {
     let old = std::fs::read_to_string(folder.join(file)).ok();
     match &old {
@@ -659,7 +662,10 @@ fn planned_change(folder: &Path, file: &str) -> (Option<String>, String, Option<
                 "// Edited by the practice agent.\n"
             };
             let gap = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-            (old.clone(), format!("{text}{gap}{line}"), None, line.to_string())
+            // The line that was last stays, with the new one under it.
+            let last = text.lines().last().map(|last| format!("{last}{}", if gap.is_empty() { "\n" } else { "" }));
+            let after = format!("{}{gap}{line}", last.clone().unwrap_or_default());
+            (old.clone(), format!("{text}{gap}{line}"), Some(last.unwrap_or_default()), after)
         }
         None => {
             let line = "Notes from the practice agent.\n";
@@ -753,21 +759,27 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
 
     // Asked to look around, it takes a row of steps and says a word in the middle, the way a real
     // agent fills a conversation: a command of three lines, a search, a word, two more commands of
-    // which the last is not done.
+    // which the last fails. A command ends the way Codex says one did: with its exit code.
     if last_paragraph(&text).to_lowercase().contains("look around") {
-        let step = |kind: &str, title: &str, ends: &str| {
+        let step = |kind: &str, title: &str, exit: Option<i64>| {
             let step_id = format!("tool-{}", agent.next_tool.fetch_add(1, Ordering::SeqCst));
             let begun = json!({ "sessionUpdate": "tool_call", "toolCallId": step_id, "title": title, "kind": kind, "status": "in_progress" });
             agent.update(&session, begun);
             agent.pause();
-            agent.update(
-                &session,
-                json!({ "sessionUpdate": "tool_call_update", "toolCallId": step_id, "status": ends }),
-            );
+            let mut ended = json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": step_id,
+                "status": if exit.is_some_and(|code| code != 0) { "failed" } else { "completed" }
+            });
+            if let Some(code) = exit {
+                let output = if code == 0 { "Done.\n" } else { "src/middleware/rateLimit.ts: 3 problems\n" };
+                ended["rawOutput"] = json!({ "exit_code": code, "formatted_output": output });
+            }
+            agent.update(&session, ended);
             agent.pause();
         };
-        step("execute", "cd src &&\n  grep -rn \"limit\" . |\n  sort", "completed");
-        step("search", "Search for windowMs", "completed");
+        step("execute", "cd src &&\n  grep -rn \"limit\" . |\n  sort", Some(0));
+        step("search", "Search for windowMs", None);
         if stop(agent) {
             return;
         }
@@ -776,8 +788,8 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
             json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Two places set a limit." } }),
         );
         agent.pause();
-        step("execute", "npm test", "completed");
-        step("execute", "npm run lint", "failed");
+        step("execute", "npm test", Some(0));
+        step("execute", "npm run lint", Some(1));
         if stop(agent) {
             return;
         }
@@ -989,5 +1001,23 @@ mod tests {
         assert_eq!(path_of_uri("file:///d:/a.ts"), Some(PathBuf::from("d:/a.ts")));
         assert_eq!(path_of_uri("https://example.com/a.ts"), None);
         assert_eq!(path_of_uri("file:///work/a%2"), None);
+    }
+
+    #[test]
+    fn a_line_added_at_the_end_is_shown_under_the_line_that_was_last_as_real_agents_show_a_change() {
+        let folder = std::env::temp_dir().join(format!("ae-mock-change-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.ts"), "one\ntwo\n").unwrap();
+        std::fs::write(folder.join("b.md"), "one\ntwo").unwrap();
+        let (_, new, before, after) = planned_change(&folder, "a.ts");
+        assert_eq!(new, "one\ntwo\n// Edited by the practice agent.\n");
+        assert_eq!((before.as_deref(), after.as_str()), (Some("two\n"), "two\n// Edited by the practice agent.\n"));
+        let (_, new, before, after) = planned_change(&folder, "b.md");
+        assert_eq!(new, "one\ntwo\nEdited by the practice agent.\n");
+        assert_eq!((before.as_deref(), after.as_str()), (Some("two"), "two\nEdited by the practice agent.\n"));
+        // A file that is not there yet has no old text at all.
+        let (old, _, before, _) = planned_change(&folder, "NOTES.md");
+        assert_eq!((old, before), (None, None));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

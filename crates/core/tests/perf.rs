@@ -92,8 +92,12 @@ async fn a_benchmark_is_run_on_the_task_and_on_a_copy_of_the_base_and_the_two_ar
 
     // The base is the project as it was where the branch left it: copied out of git, and run there.
     let worktrees = git(&folder, &["worktree", "list"]);
+    let on_task = ended;
     let ended = run(&state, &task_id, "bench::own", "base").await;
     assert_eq!((ended["exit"].as_u64(), ended["results"].as_u64()), (Some(0), Some(1)), "{ended}");
+    // Each side has a time of its own: the base was started after the task's run had ended.
+    let end_of_task = on_task["startedAt"].as_u64().unwrap() + on_task["tookMs"].as_u64().unwrap();
+    assert!(ended["startedAt"].as_u64().unwrap() >= end_of_task, "{on_task} {ended}");
     let copy = data.join("perf").join(&task_id).join("base");
     assert_eq!(std::fs::read_to_string(copy.join("speed.txt")).unwrap(), "1000\n", "the task's change is not in it");
     assert!(!copy.join(".git").exists(), "the copy is files, not a working copy of the project");
@@ -254,5 +258,92 @@ async fn a_run_that_fails_keeps_no_numbers_and_a_task_without_a_base_has_nothing
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    state.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_run_is_timed_by_the_core_and_all_it_printed_opens_again_in_a_shell_of_the_task() {
+    let sandbox = Sandbox::new("perf-output");
+    let (state, task_id, folder, data) = core_with_a_benchmark(&sandbox).await;
+    let output = |side: &str| {
+        let (state, task_id, side) = (&state, task_id.clone(), side.to_string());
+        async move { asked(state, "perf.output", json!({ "taskId": task_id, "id": "bench::own", "side": side })).await }
+    };
+    // It prints far more than the view is given of its end, takes its time, and fails.
+    let command =
+        "i=1; while [ $i -le 900 ]; do echo \"line $i of what the build says\"; i=$((i+1)); done; sleep 0.4; exit 2";
+    asked(&state, "perf.set", json!({ "taskId": task_id, "bench": command })).await.unwrap();
+    assert_eq!(output("task").await.unwrap_err().to_string(), "Nothing it printed is kept any more. Run it again.");
+
+    let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let ended = run(&state, &task_id, "bench::own", "task").await;
+    assert_eq!(ended["exit"].as_u64(), Some(2));
+    // How long it ran is measured by the core, from its start to its end.
+    let (started, took) = (ended["startedAt"].as_u64().unwrap(), ended["tookMs"].as_u64().unwrap());
+    assert!(started >= before.saturating_sub(1000) && started <= before + 5000, "{started} {before}");
+    assert!((400..20_000).contains(&took), "{took}");
+    assert!(!ended["output"].as_str().unwrap().contains("line 1 of"), "the view is given the end of it only");
+
+    // All of it was kept in a file, as it was printed.
+    let file = data.join("perf").join(&task_id).join("output").join("task-bench_3a_3aown.log");
+    // What it printed last may still be on its way from the terminal when its end is known.
+    let mut kept = String::new();
+    for _ in 0..400 {
+        kept = String::from_utf8(std::fs::read(&file).unwrap()).unwrap();
+        if kept.contains("line 900 of") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(kept.starts_with("line 1 of what the build says\r\n") && kept.contains("line 900 of"), "{}", &kept[..80]);
+
+    // It opens in a new shell of the task: what it printed, then the shell right under it.
+    let opened = output("task").await.unwrap();
+    let term_id = opened["termId"].as_u64().unwrap() as u32;
+    let listed = state.terminals.list(&task_id);
+    let shell = listed.iter().find(|info| info.term_id == term_id).unwrap();
+    assert_eq!((shell.purpose.as_str(), shell.number), ("shell", Some(1)));
+    let (shown, _) = state.terminals.scrollback(term_id).unwrap();
+    let shown = ae_core::terminals::strip_codes(&String::from_utf8_lossy(&shown));
+    assert!(
+        shown.starts_with(&format!("$ {command}\r\nWhat it printed on the task. It ended with code 2 after ")),
+        "{}",
+        &shown[..200]
+    );
+    assert!(shown.contains("\r\n\r\nline 1 of what the build says\r\n"));
+    assert!(shown.contains(&format!(
+        "line 900 of what the build says\r\n\r\nThat is all it printed. It is kept whole in {} until it runs there again.\r\n",
+        file.display()
+    )));
+    assert!(state.terminals.started_at(term_id).is_some(), "the shell runs");
+    assert_eq!(folder.canonicalize().unwrap(), state.manager.cwd(&task_id).unwrap().canonicalize().unwrap());
+
+    // While it runs again, it is on show as it prints; the new run is kept in place of the old one.
+    asked(&state, "perf.set", json!({ "taskId": task_id, "bench": "echo again; sleep 1" })).await.unwrap();
+    asked(&state, "perf.run", json!({ "taskId": task_id, "id": "bench::own", "side": "task" })).await.unwrap();
+    assert_eq!(
+        output("task").await.unwrap_err().to_string(),
+        "It is still running: what it prints is on show here as it prints it."
+    );
+    let running =
+        asked(&state, "perf.state", json!({ "taskId": task_id, "id": "bench::own", "side": "task" })).await.unwrap();
+    assert!(running["startedAt"].is_u64() && running["tookMs"].is_null(), "{running}");
+    let mut ended = running;
+    for _ in 0..400 {
+        ended = asked(&state, "perf.state", json!({ "taskId": task_id, "id": "bench::own", "side": "task" }))
+            .await
+            .unwrap();
+        if ended["running"] == false {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!((ended["exit"].as_u64(), ended["tookMs"].as_u64().is_some_and(|took| took >= 1000)), (Some(0), true));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "again\r\n", "it was there long before its end");
+
+    // The task is finished for good: what was kept goes with it.
+    asked(&state, "tasks.cleanUp", json!({ "taskId": task_id })).await.unwrap();
+    assert!(!file.exists());
+    state.terminals.close_all();
     state.manager.stop_all().await;
 }

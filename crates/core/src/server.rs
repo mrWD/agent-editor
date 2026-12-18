@@ -828,7 +828,7 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         | "notifications.attention" => crate::settings::command(manager, method, params).await,
 
         "load.get" | "load.release" | "load.important" => crate::load::command(manager, method, params),
-        "ci.get" | "ci.act" => crate::ci::command(manager, method, params).await,
+        "ci.get" | "ci.act" | "ci.startWaiting" => crate::ci::command(manager, method, params).await,
         "tools.install" => {
             let kind = match text_param(params, "tool")? {
                 "gh" => crate::hosts::HostKind::GitHub,
@@ -1786,7 +1786,7 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         | "devices.scheme" | "devices.front" | "devices.close" => {
             crate::devices::command(&state.previews, manager, method, params).await
         }
-        "perf.has" | "perf.get" | "perf.set" | "perf.run" | "perf.state" | "perf.stop" => {
+        "perf.has" | "perf.get" | "perf.set" | "perf.run" | "perf.state" | "perf.stop" | "perf.output" => {
             crate::perf::command(state, method, params).await
         }
 

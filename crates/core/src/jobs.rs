@@ -536,8 +536,10 @@ fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
     params.get(name).and_then(Value::as_str).ok_or_else(|| anyhow!("Missing parameter: {name}"))
 }
 
-/// How the last run with a purpose stands: whether it still runs, how it ended, and the end of
-/// what it printed. The checks of the Infra view are run and watched the same way.
+/// How the last run with a purpose stands: whether it still runs, how it ended, the end of what it
+/// printed, when it was started (`startedAt`, in milliseconds) and, once it has ended by itself, how
+/// long it ran (`tookMs`), as the core saw its start and its end. The checks of the Infra view are
+/// run and watched the same way.
 pub(crate) fn run_state(terminals: &Terminals, task_id: &str, purpose: &str, secrets: &[String]) -> Value {
     let running = terminals.find(task_id, purpose);
     let printed = match &running {
@@ -552,11 +554,18 @@ pub(crate) fn run_state(terminals: &Terminals, task_id: &str, purpose: &str, sec
         let from = (cut..=text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
         text[from..].to_string()
     });
+    let last = terminals.last_run(task_id, purpose);
+    let started_at = match &running {
+        Some(info) => terminals.started_at(info.term_id),
+        None => last.as_ref().map(|last| last.started_at),
+    };
     json!({
         "running": running.is_some(),
-        "termId": running.map(|info| info.term_id),
+        "termId": running.as_ref().map(|info| info.term_id),
         "exit": terminals.last_exit(task_id, purpose),
-        "output": tail
+        "output": tail,
+        "startedAt": started_at,
+        "tookMs": last.filter(|_| running.is_none()).map(|last| last.took_ms),
     })
 }
 

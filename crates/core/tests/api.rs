@@ -1619,6 +1619,9 @@ async fn a_task_without_a_base_has_no_base_to_describe() {
     let refused = asked(&state, "api.describe", json!({ "taskId": task_id })).await.unwrap_err();
     assert_eq!(refused.to_string(), "This task has no base branch, so there is no base to describe.");
     let state_of = asked(&state, "api.described", json!({ "taskId": task_id })).await.unwrap();
-    assert_eq!(state_of, json!({ "running": false, "termId": null, "exit": null, "output": null }));
+    assert_eq!(
+        state_of,
+        json!({ "running": false, "termId": null, "exit": null, "output": null, "startedAt": null, "tookMs": null })
+    );
     assert!(asked(&state, "api.set", json!({ "taskId": task_id, "describe": "a\nb" })).await.is_err());
 }

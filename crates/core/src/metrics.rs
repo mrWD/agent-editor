@@ -20,6 +20,7 @@
 //! in git: its numbers are shown for the task alone, until the command that
 //! writes them was run on the base as well (see [`run`]).
 
+pub mod lines;
 pub mod run;
 pub mod table;
 
@@ -132,6 +133,21 @@ fn metric_files(root: &Path, ignored: bool) -> (Vec<String>, Vec<String>) {
     (found, listed)
 }
 
+/// The name of what stands under `key` in the part named `name`: `eval.accuracy`.
+pub(crate) fn member(name: &str, key: &str) -> String {
+    if name.is_empty() { key.to_string() } else { format!("{name}.{key}") }
+}
+
+/// The name of the item at `at` of the list named `name`: `runs[0]`.
+pub(crate) fn item(name: &str, at: usize) -> String {
+    format!("{name}[{at}]")
+}
+
+/// The name of a number: where it stands, or "value" for a file that is one number.
+pub(crate) fn leaf(name: &str) -> String {
+    if name.is_empty() { "value".into() } else { name.to_string() }
+}
+
 /// Every number of a file of metrics, named by where it stands: `eval.accuracy`, `runs[0].loss`.
 /// `None` when the text is neither JSON nor YAML.
 pub fn numbers(path: &str, text: &str) -> Option<Vec<(String, f64)>> {
@@ -148,17 +164,17 @@ pub fn numbers(path: &str, text: &str) -> Option<Vec<(String, f64)>> {
         match value {
             Value::Number(number) => {
                 if let Some(number) = number.as_f64().filter(|number| number.is_finite()) {
-                    found.push((if name.is_empty() { "value".into() } else { name }, number));
+                    found.push((leaf(&name), number));
                 }
             }
             Value::Object(object) => {
                 for (key, inside) in object {
-                    walk(inside, if name.is_empty() { key.clone() } else { format!("{name}.{key}") }, found);
+                    walk(inside, member(&name, key), found);
                 }
             }
             Value::Array(list) => {
                 for (at, inside) in list.iter().enumerate() {
-                    walk(inside, format!("{name}[{at}]"), found);
+                    walk(inside, item(&name, at), found);
                 }
             }
             _ => {}
@@ -277,6 +293,9 @@ pub struct Row {
     pub task: Option<f64>,
     /// "better", "worse" or "changed" (when its name does not say which way is good); `None` when it is the same.
     pub verdict: Option<&'static str>,
+    /// The line of the task's file its key is written on, from 1 (see [`lines`]). `None` when the
+    /// task has no such number, or its line cannot be told.
+    pub line: Option<usize>,
 }
 
 /// The metrics of a file on both sides: the ones that differ, by name as the file is read, and the
@@ -295,16 +314,31 @@ pub fn compare(base: Option<&[(String, f64)]>, task: Option<&[(String, f64)]>) -
                     Some(_) => "worse",
                     None => "changed",
                 };
-                rows.push(Row { name: name.clone(), base: Some(*before), task: Some(*value), verdict: Some(verdict) });
+                rows.push(Row {
+                    name: name.clone(),
+                    base: Some(*before),
+                    task: Some(*value),
+                    verdict: Some(verdict),
+                    line: None,
+                });
             }
             // With nothing to compare with, a number is only itself.
-            None => rows.push(Row { name: name.clone(), base: None, task: Some(*value), verdict: None }),
+            None => rows.push(Row { name: name.clone(), base: None, task: Some(*value), verdict: None, line: None }),
         }
     }
     for (name, value) in base.into_iter().flatten().filter(|(name, _)| !now.contains_key(name.as_str())) {
-        rows.push(Row { name: name.clone(), base: Some(*value), task: None, verdict: None });
+        rows.push(Row { name: name.clone(), base: Some(*value), task: None, verdict: None, line: None });
     }
     (rows, same)
+}
+
+/// Gives each number of the task the line its key is written on, where that line is known and the
+/// name stands for that one number of the file alone.
+fn put_lines(rows: &mut [Row], now: &[(String, f64)], lines: &BTreeMap<String, usize>) {
+    for row in rows.iter_mut().filter(|row| row.task.is_some()) {
+        let once = now.iter().filter(|(name, _)| *name == row.name).count() == 1;
+        row.line = lines.get(&row.name).copied().filter(|_| once);
+    }
 }
 
 fn text_at(root: &Path, start: Option<&str>, path: &str, most: u64) -> Option<String> {
@@ -405,7 +439,10 @@ pub fn look(root: &Path, start: Option<&str>, ran: &Ran) -> Result<Value> {
         if none && unread.is_none() {
             continue;
         }
-        let (rows, same) = compare(was.as_deref(), now.as_deref());
+        let (mut rows, same) = compare(was.as_deref(), now.as_deref());
+        if let (Some(text), Some(now)) = (&now_text, &now) {
+            put_lines(&mut rows, now, &lines::key_lines(&path, text));
+        }
         let mut entry = json!({ "path": path, "change": change, "before": before, "rows": rows, "same": same });
         if let Some(unread) = unread {
             entry["unread"] = json!(unread);
@@ -557,9 +594,10 @@ fn handle(manager: &Manager, terminals: &Arc<Terminals>, method: &str, params: &
 ///
 /// - `metrics.has { taskId }` says whether there is anything to show.
 /// - `metrics.get { taskId }` gives `{ metrics, tables, note, run }`. A file of metrics is
-///   `{ path, change, before, rows: [{ name, base, task, verdict }], same }`: `rows` are the numbers
-///   that differ or stand on one side only, `same` how many are the same on both, `before` says where
-///   the base's numbers come from ("git", or "run" once the command ran on the base). A table is
+///   `{ path, change, before, rows: [{ name, base, task, verdict, line }], same }`: `rows` are the
+///   numbers that differ or stand on one side only, `line` where the key of one is written in the
+///   task's file (null when that cannot be told), `same` how many are the same on both, `before`
+///   says where the base's numbers come from ("git", or "run" once the command ran on the base). A table is
 ///   `{ path, change, base, task, columns, names, head }`: `base` and `task` say how many rows and
 ///   columns it has on each side, `columns` what each column holds on both, `names` and `head` are
 ///   the first rows of the task's. `run` is `{ command, own, found, task, base, beforeFromRun, commit }`:
@@ -713,6 +751,23 @@ mod tests {
         let (rows, same) = compare(None, Some(&task));
         assert!(rows.iter().all(|row| row.base.is_none() && row.verdict.is_none()));
         assert_eq!((rows.len(), same), (6, 0));
+    }
+
+    #[test]
+    fn a_number_of_the_task_gets_the_line_of_its_key_and_one_of_the_base_alone_gets_none() {
+        let base = "{\n  \"eval\": { \"accuracy\": 0.9 },\n  \"gone\": 1\n}\n";
+        let task = "{\n  \"eval\": {\n    \"accuracy\": 0.93\n  },\n  \"rows\": 5\n}\n";
+        let (was, now) = (numbers("m.json", base).unwrap(), numbers("m.json", task).unwrap());
+        let (mut rows, _) = compare(Some(&was), Some(&now));
+        put_lines(&mut rows, &now, &lines::key_lines("m.json", task));
+        let told: Vec<_> = rows.iter().map(|row| (row.name.as_str(), row.line)).collect();
+        assert_eq!(told, vec![("eval.accuracy", Some(3)), ("rows", Some(5)), ("gone", None)]);
+
+        // Two numbers of the task under one name: neither is given a line, wherever the reader puts them.
+        let twice = vec![("a.b".to_string(), 1.0), ("a.b".to_string(), 2.0)];
+        let (mut rows, _) = compare(None, Some(&twice));
+        put_lines(&mut rows, &twice, &BTreeMap::from([("a.b".to_string(), 2)]));
+        assert!(rows.iter().all(|row| row.line.is_none()));
     }
 
     #[test]

@@ -100,9 +100,22 @@ struct Live {
     takes_audio: bool,
     /// True when the agent said it takes text as a resource of its own beside the message.
     takes_embedded: bool,
+    /// What is known for sure of the agent's steps: the lines a change made, how a command ended.
+    steps: Mutex<crate::steps::Steps>,
 }
 
 impl Live {
+    /// The event of an update the agent sent. An update of a step carries, as `step`, what has just
+    /// become known of it for sure: the lines a change made, how a command ended (see `steps`).
+    fn event_of(&self, update: Value) -> Value {
+        let step = self.steps.lock().unwrap().note(&update);
+        let mut event = json!({ "type": "update", "update": update });
+        if let Some(step) = step {
+            event["step"] = step;
+        }
+        event
+    }
+
     /// What the agent offers to set and the commands it knows, for the interface.
     fn config(&self) -> Value {
         json!({
@@ -721,6 +734,7 @@ impl Manager {
             takes_images,
             takes_audio,
             takes_embedded,
+            steps: Mutex::new(crate::steps::Steps::default()),
         });
         for params in &replayed {
             live.note_config(params.get("update").unwrap_or(&Value::Null));
@@ -1111,7 +1125,8 @@ impl Manager {
                         continue;
                     }
                     let finished_call = note_touched(&live, &update);
-                    self.emit(&task_id, json!({ "type": "update", "update": update }));
+                    let event = live.event_of(update);
+                    self.emit(&task_id, event);
                     if finished_call {
                         // The agent just changed something: mark its lines right away.
                         self.look_at_touched(&task_id, &live).await;
