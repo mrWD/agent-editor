@@ -142,6 +142,27 @@ case "$1 $2" in
     file="$here/state/gh/$owner"_"$name/threads-$number.json"
     if [ -f "$file" ]; then cat "$file"; else echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}'; fi ;;
   "api --hostname") echo '{}' ;;
+  "api repos/"*"/pending_deployments")
+    # The environments a run waits on for people to approve: what a test wrote for the run, or none.
+    slug=$(printf '%s' "$2" | sed 's|^repos/||; s|/actions/.*||')
+    run=$(printf '%s' "$2" | sed 's|.*/runs/||; s|/.*||')
+    file="$here/state/gh/$(flat "$slug")/pending-$run.json"
+    if [ -f "$file" ]; then cat "$file"; else echo "[]"; fi ;;
+  "api --method")
+    # An approval of what a run waits on. Refused with what a test wrote; else the run and its
+    # waiting jobs go on, and nothing waits any more.
+    slug=$(printf '%s' "$4" | sed 's|^repos/||; s|/actions/.*||')
+    run=$(printf '%s' "$4" | sed 's|.*/runs/||; s|/.*||')
+    folder="$here/state/gh/$(flat "$slug")"
+    if [ -f "$folder/refuse-approval" ]; then cat "$folder/refuse-approval" >&2; exit 1; fi
+    if [ -f "$folder/runs.json" ]; then
+      sed "s/\"databaseId\":$run,\([^}]*\)\"status\":\"waiting\"/\"databaseId\":$run,\1\"status\":\"in_progress\"/" "$folder/runs.json" > "$folder/runs.json.tmp" && mv "$folder/runs.json.tmp" "$folder/runs.json"
+    fi
+    if [ -f "$folder/jobs-$run.json" ]; then
+      sed 's/"status":"waiting"/"status":"in_progress"/g' "$folder/jobs-$run.json" > "$folder/jobs.tmp" && mv "$folder/jobs.tmp" "$folder/jobs-$run.json"
+    fi
+    echo "[]" > "$folder/pending-$run.json"
+    echo "[]" ;;
   "api repos/"*"/deployments/"*)
     # How one deployment stands: what a test wrote for its number, or nothing yet.
     slug=$(printf '%s' "$2" | sed 's|^repos/||; s|/deployments.*||')

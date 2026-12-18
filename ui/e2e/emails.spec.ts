@@ -40,6 +40,13 @@ grep -o '<mj-text>[^<]*' "$1" | sed 's/<mj-text>//' | tr -d '\\n'
 printf '</td></tr></table></body></html>\\n'
 `;
 
+/** What stands where the project's own `mjml` would, for pictures: each `<mj-image>` becomes an `<img>` of the page. */
+const IMAGES_MJML = `#!/bin/sh
+printf '<html><head><meta name="color-scheme" content="light dark"></head><body>'
+grep -o '<mj-image src="[^"]*"' "$1" | sed 's/^<mj-image /<img /; s/$/>/' | tr -d '\\n'
+printf '</body></html>\\n'
+`;
+
 /** A shop that keeps its emails next to its code: one in HTML with a picture, one as a view, one in MJML. */
 function withEmails(shop: Project) {
   shop.write('emails/welcome.html', WELCOME);
@@ -157,7 +164,7 @@ test.describe('The emails of a project', () => {
     const email = view.getByRole('region', { name: 'Email' });
 
     const notes = email.getByRole('region', { name: 'What mail clients do to it' });
-    await expect(notes.getByRole('listitem')).toHaveText([
+    await expect(notes.getByRole('list', { name: 'The notes' }).getByRole('listitem')).toHaveText([
       'It has a script. Mail clients take scripts out, so nothing in it runs.',
       'Its styles are in a file of their own (mail.css). Most mail clients do not fetch one: the styles belong in the message itself.',
       'Its picture has no alt. Where pictures are held back, nothing stands in their place.',
@@ -318,6 +325,87 @@ test.describe('The emails of a project', () => {
     await expect(welcome.getByText('Your code is {{ code }}.')).toBeVisible();
     await expect(values.getByRole('textbox', { name: 'Value of code' })).toHaveValue('');
     await expect(values.getByRole('button', { name: 'Take all values away' })).toHaveCount(0);
+  });
+
+  test('EM-11 what is said of a message names the line of the template each element is written on, and opens it there', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    withEmails(shop);
+    const poor = [
+      '<!doctype html>',
+      '<html>',
+      '<head><meta name="color-scheme" content="light dark"><link rel="stylesheet" href="mail.css"></head>',
+      '<body>',
+      '<h1>Your order</h1>',
+      '<img src="https://cdn.example.com/hero.png" width="600">',
+      '<p>Thank you</p>',
+      '<img',
+      '  src="https://cdn.example.com/button.png">',
+      '</body>',
+      '</html>',
+      '',
+    ].join('\n');
+    const promo = [
+      '<mjml>',
+      '<mj-body>',
+      '  <mj-text>Sale</mj-text>',
+      '  <mj-image src="img/sale.png" />',
+      '  <mj-image src="img/rule.png" />',
+      '  <mj-image src="img/rule.png" />',
+      '</mj-body>',
+      '</mjml>',
+      '',
+    ].join('\n');
+    const { view } = await openEmails(app, shop, (folder) => {
+      writeIn(folder, 'emails/poor.html', poor);
+      writeIn(folder, 'emails/promo.mjml', promo);
+      const bin = path.join(folder, 'node_modules', '.bin');
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(path.join(bin, 'mjml'), IMAGES_MJML);
+      chmodSync(path.join(bin, 'mjml'), 0o755);
+    });
+    const list = view.getByRole('navigation', { name: 'The emails of the project' });
+    await expect(list.getByRole('button', { name: /^poor\.html/ })).toHaveAttribute('aria-current', 'true');
+    const email = view.getByRole('region', { name: 'Email' });
+    const notes = email.getByRole('region', { name: 'What mail clients do to it' });
+    const chips = notes.getByRole('list', { name: 'The notes' });
+    await expect(chips.getByRole('listitem')).toHaveText([
+      /^Its styles are in a file of their own/,
+      'None of its 2 pictures has an alt. Where pictures are held back, nothing stands in their place.',
+    ]);
+
+    // The first note is on show with where the template has it: the line the element is written on.
+    await expect(chips.getByRole('button', { name: /^Its styles/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect(notes.getByRole('list', { name: 'Where it is in the template: note 1' })).toHaveText(
+      '1In the template at line 3:<head><meta name="color-scheme" content="light dark"><link rel="stylesheet" href="mail.css"></head>Open at line 3',
+    );
+    // Another note is picked: each picture it is about, each on its own line, a tag that runs on included.
+    await chips.getByRole('button', { name: /^None of its 2 pictures/ }).click();
+    const pictures = notes.getByRole('list', { name: 'Where it is in the template: note 2' }).getByRole('listitem');
+    await expect(pictures).toHaveText([
+      '2In the template at line 6:<img src="https://cdn.example.com/hero.png" width="600">Open at line 6',
+      '2In the template at line 8:<imgOpen at line 8',
+    ]);
+    await pictures.nth(1).getByRole('button', { name: 'Open at line 8' }).click();
+    await expect(app.tab('poor.html')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByText('Line 8, column 1')).toBeVisible();
+
+    // A template mjml makes into the page: an element is found in it by its address, and only when the
+    // template writes that address once. Where that cannot be told, no line is made up.
+    await app.showView('Preview');
+    await list.getByRole('button', { name: /^promo\.mjml/ }).click();
+    await expect(email).toContainText("shown by the project's mjml");
+    const placed = notes.getByRole('list', { name: 'Where it is in the template: note 1' }).getByRole('listitem');
+    await expect(placed).toHaveText([
+      '1In the template at line 4:<mj-image src="img/sale.png" />Open at line 4',
+      '1In the message (its line in the template cannot be told):<img src="img/rule.png">Open the template',
+      '1In the message (its line in the template cannot be told):<img src="img/rule.png">Open the template',
+    ]);
+    await placed.nth(1).getByRole('button', { name: 'Open the template' }).click();
+    await expect(app.tab('promo.mjml')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByText('Line 1, column 1')).toBeVisible();
   });
 
   test('EM-05 EM-06 MJML is shown through the project’s own mjml and says what it needs without it; a project without emails is not offered them', async ({

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { freePort, type Core } from './core';
 import { ghState, threadsAnswer, type ReviewThread } from './standins';
@@ -53,8 +53,11 @@ export const DEV_SCRIPT = "printf 'ready\\n  Local: http://localhost:4567/\\n'; 
 
 export type GithubIssue = { number: number; title: string; body?: string; labels?: string[] };
 
-/** How a run of GitHub Actions, or one job of it, stands. */
-export type RunState = 'success' | 'failure' | 'cancelled' | 'skipped' | 'running';
+/** How a run of GitHub Actions, or one job of it, stands. `waiting`: held by an environment's rules. */
+export type RunState = 'success' | 'failure' | 'cancelled' | 'skipped' | 'running' | 'waiting';
+
+/** An environment a run waits on, as GitHub tells of it: who may approve it, and whether the user may. */
+export type PendingDeployment = { id: number; environment: string; canApprove: boolean; reviewers: string[] };
 /** One run of a workflow as the `gh` stand-in knows it. Runs of the newest commit are the pipeline. */
 export type WorkflowRun = {
   id: number;
@@ -183,7 +186,11 @@ export class Project {
     if (!this.slug) throw new Error('Only a project with a GitHub address has runs');
     const state = ghState(this.core.toolsDir, this.slug);
     const status = (how: RunState) =>
-      how === 'running' ? { status: 'in_progress', conclusion: '' } : { status: 'completed', conclusion: how };
+      how === 'running'
+        ? { status: 'in_progress', conclusion: '' }
+        : how === 'waiting'
+          ? { status: 'waiting', conclusion: '' }
+          : { status: 'completed', conclusion: how };
     // Status right before conclusion and no spaces: the stand-in rewrites the pair as text.
     const listed = runs.map((run) => ({
       databaseId: run.id,
@@ -202,6 +209,29 @@ export class Project {
       }));
       writeFileSync(path.join(state, `jobs-${run.id}.json`), JSON.stringify({ jobs }));
     }
+  }
+
+  /**
+   * Says which environments a run of this project waits on for people to approve, as GitHub's
+   * pending deployments. An approval through the stand-in lets the run's waiting jobs go.
+   */
+  setPendingDeployments(runId: number, pending: PendingDeployment[]) {
+    if (!this.slug) throw new Error('Only a project with a GitHub address has runs');
+    const listed = pending.map((one) => ({
+      environment: { id: one.id, name: one.environment },
+      wait_timer: 0,
+      current_user_can_approve: one.canApprove,
+      reviewers: one.reviewers.map((login) => ({ type: 'User', reviewer: { login } })),
+    }));
+    writeFileSync(path.join(ghState(this.core.toolsDir, this.slug), `pending-${runId}.json`), JSON.stringify(listed));
+  }
+
+  /** Makes GitHub refuse every approval of a waiting deployment of this project with these words; `null` stops it. */
+  refuseApprovals(said: string | null) {
+    if (!this.slug) throw new Error('Only a project with a GitHub address has runs');
+    const file = path.join(ghState(this.core.toolsDir, this.slug), 'refuse-approval');
+    if (said === null) rmSync(file, { force: true });
+    else writeFileSync(file, `${said}\n`);
   }
 
   /**
