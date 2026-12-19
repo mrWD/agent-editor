@@ -479,11 +479,11 @@ test.describe('Health: what the projects are missing', () => {
     await app.addProject(shop.dir);
     await app.openHome();
     await app.page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Health' }).click();
-    // Every project of the test core is read, and a busy machine takes its time over dozens of them.
-    await expect(app.page.getByRole('main').getByText('Looking at the projects')).toBeHidden({ timeout: 60_000 });
 
     // A row for each thing the editor looks for, a place in it for each project.
     const table = app.page.getByRole('table', { name: 'What the editor looks for' });
+    // Every project of the test core is read first, and a busy machine takes its time over dozens of them.
+    await expect(table).toBeVisible({ timeout: 90_000 });
     const fix = app.page.getByRole('button', { name: `Fix: There is no lint command, in ${shop.name}` });
     const place = table.getByRole('cell').filter({ has: fix });
     await expect(place).toContainText('None in its files');
@@ -677,7 +677,8 @@ test.describe('Coming back to a screen', () => {
     await app.turnEnds();
     const all = async () => {
       await app.showView('Changes');
-      await expect(app.page.getByText('Not committed').first()).toBeVisible();
+      // The tab itself: the Code view, hidden behind, also says "not committed" in its list of files.
+      await expect(app.page.getByRole('button', { name: /^Not committed/ })).toBeVisible();
       await app.showView('Map');
       await expect(app.page.getByRole('region', { name: 'Map of this task' })).toContainText('rateLimit.ts');
       await app.showView('Code');

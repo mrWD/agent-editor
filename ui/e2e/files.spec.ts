@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import AxeBuilder from '@axe-core/playwright';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DEMO_FILE, DEMO_TEXT, expect, readIn, test, unique, type App } from './support/fixtures';
@@ -1071,5 +1072,187 @@ test.describe('Moving files and folders in the tree', () => {
     await expect(box).toHaveValue('.json');
     await expect(cut).toHaveCount(0);
     await box.press('Escape');
+  });
+});
+
+test.describe('Over the tree: the files the task changed, the open ones, or both', () => {
+  /** The switch over the list: what it lists. */
+  const which = (app: App) => app.files.getByRole('group', { name: 'Which files to list' });
+
+  test('FL-27 the files this task changed are listed over the tree, each with what it adds and takes away, new and deleted, and what is not committed; a press opens one', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: folder, stdio: 'pipe' });
+    // Before the task changed anything the list says so, and the tree is under it as it always was.
+    await expect(app.files.getByRole('heading', { name: 'Changed by this task' })).toBeVisible();
+    await expect(which(app).getByRole('button', { name: 'Touched', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(app.files.getByText('This task has not changed a file yet.')).toBeVisible();
+    await expect(app.files.getByRole('button', { name: 'src', exact: true })).toBeVisible();
+
+    // The task's branch commits a change of one file, then makes a file and deletes one without committing.
+    const composeLines = readIn(folder, 'compose.yaml').trimEnd().split('\n').length;
+    writeFileSync(path.join(folder, 'README.md'), '# Shop\n\nChanged by the task.\n');
+    git('commit', '-q', '-am', 'Say what changed');
+    mkdirSync(path.join(folder, 'notes'));
+    writeFileSync(path.join(folder, 'notes/plan.md'), 'one\ntwo\n');
+    rmSync(path.join(folder, 'compose.yaml'));
+    await app.comeBackToWindow();
+
+    const list = app.files.getByRole('list', { name: 'Changed by this task' });
+    await expect(list.getByRole('listitem')).toHaveCount(3);
+    // The committed one: its lines, and no ring.
+    const readme = list.getByRole('button', { name: /^Open README\.md/ });
+    await expect(readme).toContainText('+1');
+    await expect(readme).toContainText('−1');
+    await expect(readme.getByRole('img', { name: 'Not committed' })).toHaveCount(0);
+    // The new one: under its folder, said to be new, with the ring of what is not committed.
+    const plan = list.getByRole('button', { name: /^Open plan\.md/ });
+    await expect(plan).toContainText('notes');
+    await expect(plan).toContainText('+2');
+    await expect(plan).toContainText('new');
+    await expect(plan.getByRole('img', { name: 'Not committed' })).toBeVisible();
+    // The deleted one cannot be opened: it says what it was and that it is gone.
+    await expect(list.getByRole('button', { name: /compose\.yaml/ })).toHaveCount(0);
+    const gone = list.getByRole('listitem').filter({ hasText: 'compose.yaml' });
+    await expect(gone).toContainText(`−${composeLines}`);
+    await expect(gone).toContainText('deleted');
+    // The head adds them up; the foot says what the ring means and leads to Changes.
+    await expect(app.files.getByTitle(/^Lines added and taken away/)).toHaveText(`+3−${composeLines + 1}`);
+    await expect(app.files.getByText('not committed', { exact: true })).toBeVisible();
+
+    // The tree's own rows are still found by their names alone: the list names its rows by what a press does.
+    await expect(app.files.getByRole('button', { name: /^README\.md/ })).toHaveCount(1);
+    // A press opens the file to stay, and the row says it is the one in front.
+    await readme.click();
+    await expect(app.tab('README.md')).toHaveAttribute('aria-selected', 'true');
+    await expect(readme).toHaveAttribute('aria-current', 'true');
+    await expect(app.tab('README.md')).not.toHaveClass(/passing/);
+    await app.files.getByRole('button', { name: 'Open Changes' }).click();
+    await app.page.waitForURL(/#\/task\/[^/]+\/changes$/);
+  });
+
+  test('FL-28 the list shows the open files, or both with a mark on each; a press goes to the tab and a file is closed from here; the choice and the fold are kept', async ({
+    app,
+    project,
+    browserName,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    writeFileSync(path.join(folder, 'README.md'), '# Shop\n\nChanged by the task.\n');
+    await app.openFile('src/app.ts');
+    await app.openFile('package.json');
+
+    // Open: the files with a tab, in the order of the tabs, each with its folder.
+    await which(app).getByRole('button', { name: 'Open', exact: true }).click();
+    const open = app.files.getByRole('list', { name: 'Open in the editor' });
+    await expect(open.getByRole('listitem')).toHaveCount(2);
+    await expect(open.getByRole('button', { name: /^Open / })).toHaveText([/app\.ts\s*src/, /package\.json/]);
+    await open.getByRole('button', { name: /^Open app\.ts/ }).click();
+    await expect(app.tab('app.ts')).toHaveAttribute('aria-selected', 'true');
+    // Closed from the list, the tab goes too.
+    await open.getByRole('button', { name: 'Close the tab of package.json' }).click();
+    await expect(app.tab('package.json')).toHaveCount(0);
+    await expect(open.getByRole('listitem')).toHaveCount(1);
+    // A file only looked at, by one press in the tree, is not listed: the tree stays still for a second press.
+    await app.files.getByRole('button', { name: /^README\.md/ }).click();
+    await expect(app.tab('README.md')).toHaveClass(/passing/);
+    await expect(open.getByRole('listitem')).toHaveCount(1);
+
+    // Both: the changed file first, then the open one, each with a mark that says which it is.
+    await which(app).getByRole('button', { name: 'Both', exact: true }).click();
+    const both = app.files.getByRole('list', { name: 'Changed or open' });
+    await expect(both.getByRole('listitem')).toHaveCount(2);
+    const marks = (index: number) => both.getByRole('listitem').nth(index).locator('.touched-mark');
+    await expect(both.getByRole('listitem').nth(0)).toContainText('README.md');
+    await expect(marks(0)).toHaveText(['touched']);
+    await expect(both.getByRole('listitem').nth(1)).toContainText('app.ts');
+    await expect(marks(1)).toHaveText(['open']);
+    // Opened, the changed file is both; only an open file can be closed from here.
+    await expect(both.getByRole('button', { name: /^Close the tab of/ })).toHaveCount(1);
+    await both.getByRole('button', { name: /^Open README\.md/ }).click();
+    await expect(app.tab('README.md')).toHaveAttribute('aria-selected', 'true');
+    await expect(marks(0)).toHaveText(['both']);
+    await expect(both.getByRole('button', { name: 'Close the tab of README.md' })).toBeVisible();
+
+    // Every row has a name, and the text stands out from its ground, in both themes.
+    if (browserName === 'chromium') {
+      for (const theme of ['dark', 'light'] as const) {
+        if (theme === 'light') {
+          await app.page.evaluate(() => localStorage.setItem('ae.theme', 'light'));
+          await app.page.reload();
+        }
+        await expect(app.page.locator('html')).toHaveAttribute('data-theme', theme);
+        await expect(both.getByRole('listitem')).toHaveCount(2);
+        const found = await new AxeBuilder({ page: app.page })
+          .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+          .include('.touched-block')
+          .analyze();
+        expect(
+          found.violations.map((rule) => `${rule.id}: ${rule.nodes.map((node) => node.target).join(' ')}`),
+        ).toEqual([]);
+      }
+    }
+
+    // The choice is there after a reload; so is the fold.
+    await app.page.reload();
+    await expect(which(app).getByRole('button', { name: 'Both', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await app.files.getByRole('button', { name: 'Fold the list' }).click();
+    await expect(which(app)).toBeHidden();
+    await expect(both).toBeHidden();
+    // Folded, the head still says what the list holds.
+    await expect(app.files.getByRole('heading', { name: 'Changed or open' })).toBeVisible();
+    await app.page.reload();
+    await expect(app.files.getByRole('button', { name: 'Unfold the list' })).toHaveAttribute('aria-expanded', 'false');
+    await expect(both).toBeHidden();
+    await app.files.getByRole('button', { name: 'Unfold the list' }).click();
+    await expect(both.getByRole('listitem')).toHaveCount(2);
+  });
+
+  test('FL-29 a task in the folder of its project, on the branch it started from, lists what is not committed; a folder without git says why', async ({
+    app,
+    project,
+  }) => {
+    /** Opens a folder to work on by hand, as it is. */
+    const byHand = async (dir: string) => {
+      await app.openHome();
+      await app.page.getByLabel('Agent', { exact: true }).selectOption({ label: 'No agent: I work by hand' });
+      await app.page.getByLabel('Project', { exact: true }).selectOption({ label: 'Another folder' });
+      await app.page.getByLabel('Folder of the new project').fill(dir);
+      await app.page.getByRole('button', { name: 'Open', exact: true }).click();
+      await app.page.waitForURL(/#\/task\/[^/]+\/code$/);
+    };
+    const shop = await project();
+    await byHand(shop.dir);
+    writeFileSync(path.join(shop.dir, 'README.md'), '# Shop\n\nChanged by hand.\n');
+    await app.comeBackToWindow();
+    // There is no branch to compare with: the list is what is not committed, and says so.
+    const list = app.files.getByRole('list', { name: 'Not committed' });
+    await expect(list.getByRole('button', { name: /^Open README\.md/ })).toContainText('+1');
+    // Every file of it is not committed: no ring on each, and no line about the ring.
+    await expect(list.getByRole('img', { name: 'Not committed' })).toHaveCount(0);
+    await expect(app.files.getByText('not committed', { exact: true })).toHaveCount(0);
+    await expect(app.files.getByRole('button', { name: 'Open Changes' })).toBeVisible();
+
+    const plain = await project({ git: false });
+    await byHand(plain.dir);
+    await expect(
+      app.files.getByText('This task works in a folder without git, so there is nothing to compare with'),
+    ).toBeVisible();
+    // The open files are listed all the same.
+    await app.openFile('README.md');
+    await which(app).getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(
+      app.files.getByRole('list', { name: 'Open in the editor' }).getByRole('button', { name: /^Open README\.md/ }),
+    ).toBeVisible();
   });
 });

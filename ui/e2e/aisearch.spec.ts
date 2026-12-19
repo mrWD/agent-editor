@@ -1,4 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { AGENT } from './support/app';
 import { expect, test } from './support/fixtures';
 import { BUILT_PAGE, startSite, type Site } from './support/seoPages';
@@ -9,6 +11,70 @@ const tea = (options: Parameters<typeof teaSite>[0] = {}) => {
   const at = teaSite(options);
   return (path: string, request: { headers: Record<string, unknown> }) =>
     path === '/built' ? BUILT_PAGE : at(path, String(request.headers['user-agent'] ?? ''));
+};
+
+/** A paragraph too long to be quoted whole: 162 words, written in no file of the task. */
+const LONG_ANSWER =
+  `Three minutes. ${'Leaves picked late in the year want a little longer, and leaves cut fine want less. '.repeat(10)}`.trim();
+
+/**
+ * A guide whose text says when it was written and the markup does not, with a question answered
+ * at once and one answered at great length, a head that asks for no snippets, and questions a
+ * script adds in the browser.
+ */
+const GUIDE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>How to brew green tea</title>
+<meta name="robots" content="index, follow, nosnippet">
+</head>
+<body>
+<h1>How to brew green tea</h1>
+<p>Updated 3 December 2026</p>
+<h2>How hot should the water be?</h2>
+<p>Between 70 and 80 degrees.</p>
+<h2>How long does it steep?</h2>
+<p>${LONG_ANSWER}</p>
+<section id="more"></section>
+<script>
+  var more = document.getElementById('more');
+  [['h2', 'Questions'], ['p', 'Can the leaves be used twice? Yes, and a second cup wants a minute longer than the first, with water a little hotter, because the leaves have opened and give their taste more slowly than before.']].forEach(function (one) {
+    var el = document.createElement(one[0]);
+    el.textContent = one[1];
+    more.appendChild(el);
+  });
+</script>
+</body>
+</html>
+`;
+
+const GUIDE_ROBOTS = 'User-agent: GPTBot\nDisallow: /\n';
+const GUIDE_LLMS = '# Tea shop\n\n> Loose leaf tea from Uji.\n\n## Pages\n\n- [Lost](/lost.md)\n';
+
+/** The site of the guide: its robots.txt and llms.txt, and a first page that links to the guide. */
+const guide = (path: string) => {
+  const plain = (body: string) => ({ status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }, body });
+  switch (path) {
+    case '/robots.txt':
+      return plain(GUIDE_ROBOTS);
+    case '/llms.txt':
+      return plain(GUIDE_LLMS);
+    case '/':
+      return '<!doctype html><html lang="en"><title>Tea shop</title><h1>Tea shop</h1><a href="/guide">Guide</a></html>';
+    case '/guide':
+      return GUIDE;
+    default:
+      return null;
+  }
+};
+
+/** The files of the task the guide and its files for robots were written in, as the server sends them. */
+const GUIDE_FILES: Record<string, string> = {
+  'src/pages/Guide.tsx':
+    'export function Guide() {\n  return (\n    <main>\n      <meta name="robots" content="index, follow, nosnippet" />\n      <h1>How to brew green tea</h1>\n      <p>Updated 3 December 2026</p>\n      <h2>How hot should the water be?</h2>\n      <p>Between 70 and 80 degrees.</p>\n      <h2>How long does it steep?</h2>\n      <p>{LONG_ANSWER}</p>\n    </main>\n  );\n}\n',
+  'public/robots.txt': GUIDE_ROBOTS,
+  'public/llms.txt': GUIDE_LLMS,
 };
 
 /**
@@ -41,14 +107,29 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
     expect(served.asked).toEqual([]);
 
     await checks.head.getByRole('button', { name: 'Look at the site', exact: true }).click();
-    await expect(panel.getByRole('heading', { level: 3 }).first()).toContainText(
-      `${served.address} and its page /: 2 errors`,
-    );
     await expect(checks.head.getByRole('button', { name: 'Look again' })).toBeVisible();
+    await expect(checks.head).toContainText(served.address);
+    await expect(checks.head.getByRole('button', { name: /^\/: change the page/ })).toBeVisible();
+    await expect(panel.getByRole('status', { name: 'Against the base' })).toHaveText(
+      /^2 errors · \d warnings? · no base to compare with$/,
+    );
+    await expect(panel.getByRole('heading', { level: 3 }).first()).toHaveText(
+      /^Perplexity cannot fetch it, .*and llms\.txt has a dead link$/,
+    );
     await expect(checks.row('AI search')).toContainText(/2 errors, \d warnings?$/);
 
-    // The table: the crawlers under what each is for, the ones an AI search answers from first.
-    const crawlers = panel.getByRole('region', { name: 'Crawlers' });
+    // Who gets the page: the crawler turned away at the door stands out, the others are counted.
+    const who = panel.getByRole('region', { name: 'Who gets this page · 18 crawlers' });
+    await expect(who.getByRole('list', { name: 'Crawlers that stand out' }).getByRole('listitem')).toHaveText([
+      /PerplexityBot gets 403 at \/\s*Perplexity · robots\.txt lets it in$/,
+    ]);
+    await expect(who.getByRole('img')).toHaveAccessibleName('16 read it, 1 closed by robots.txt, 1 turned away');
+    await expect(who).toContainText('16 read it · 1 closed by robots.txt: GPTBot · 1 turned away');
+    await expect(panel.getByRole('region', { name: 'Crawlers', exact: true })).toHaveCount(0);
+
+    // The table, one press away: the crawlers under what each is for, the ones an AI search answers from first.
+    await who.getByRole('button', { name: 'All 18' }).click();
+    const crawlers = panel.getByRole('region', { name: 'Crawlers', exact: true });
     await expect(crawlers).toContainText('under its name (/ and /brewing), set against what a browser gets.');
     const groups = crawlers.getByRole('rowgroup').filter({ has: app.page.locator('tr.site-group') });
     await expect(groups).toHaveCount(3);
@@ -98,7 +179,12 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
     await checks.row('AI search').click();
     const panel = checks.panel('AI search');
     await checks.head.getByRole('button', { name: 'Look at the site', exact: true }).click();
+    await expect(checks.head.getByRole('button', { name: 'Look again' })).toBeVisible();
 
+    // Folded beside the page, with how it stands in its head; opened, every line of it.
+    const fold = panel.locator('.ai-fold details', { hasText: 'llms.txt' });
+    await expect(fold.locator('summary')).toHaveText('!llms.txt1 error');
+    await checks.openFold(panel, 'llms.txt');
     const llms = panel.getByRole('region', { name: 'llms.txt' });
     await expect(llms.getByRole('list', { name: 'The files for models' }).getByRole('listitem')).toHaveText([
       '/llms.txt is there (1 KB): “Tea shop”, 1 section, 2 links.',
@@ -142,7 +228,12 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
     await page.blur();
     await expect.poll(path).toBe('/brewing');
     await checks.head.getByRole('button', { name: 'Look at the site', exact: true }).click();
-    await expect(panel.getByRole('heading', { level: 3 }).first()).toContainText('and its page /brewing:');
+    await expect(checks.head.getByRole('button', { name: 'Look again' })).toBeVisible();
+    await expect(checks.head.getByRole('button', { name: /^\/brewing: change the page/ })).toBeVisible();
+
+    // The rules the page passes are named; every rule, with why it matters, is one press away.
+    await expect(panel.getByRole('list', { name: 'Rules the page passes' })).toContainText('One main heading');
+    await panel.getByRole('button', { name: 'All 12 rules' }).click();
 
     // The page was shown in a frame nobody sees and read as it stands: all of its text is in the HTML.
     const told = panel.getByRole('list', { name: 'What the page tells AI systems, and its text without JavaScript' });
@@ -179,7 +270,7 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
     await page.blur();
     await expect.poll(path).toBe('/built');
     await checks.head.getByRole('button', { name: 'Look again' }).click();
-    await expect(panel.getByRole('heading', { level: 3 }).first()).toContainText('and its page /built:');
+    await expect(checks.head.getByRole('button', { name: /^\/built: change the page/ })).toBeVisible();
     await expect(told.getByRole('listitem').last()).toContainText(
       /^Error0% of the text a reader sees is in the HTML the server sends \(0 of \d+ words\)\. \d of its headings and paragraphs exist only after JavaScript\./,
     );
@@ -206,9 +297,16 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
     await checks.head.getByRole('button', { name: 'Look at the site', exact: true }).click();
 
     await expect(panel.getByRole('status', { name: 'Against the base' })).toHaveText(
-      `Against the base at ${base.address}: 1 new with this task, 1 fixed. The page of the base was read as its server sends it.`,
+      new RegExp(`^1 error · \\d+ warnings? · 1 new with this task · 1 fixed · against ${base.address}$`),
     );
-    const crawlers = panel.getByRole('region', { name: 'Crawlers' });
+    // In the summary of who gets the page, the crawler the task shut out is new.
+    const who = panel.getByRole('region', { name: 'Who gets this page · 18 crawlers' });
+    await expect(who).toContainText('1 closed by robots.txt: GPTBot new');
+    await expect(who.getByRole('list', { name: 'Crawlers that stand out' })).toContainText(
+      'Perplexity · robots.txt lets it in · on the base too',
+    );
+    await who.getByRole('button', { name: 'All 18' }).click();
+    const crawlers = panel.getByRole('region', { name: 'Crawlers', exact: true });
     const closed = checks.tableRow(crawlers, 'GPTBot');
     await expect(closed).toContainText('Notenew');
     await expect(closed).toContainText(
@@ -218,6 +316,7 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
     const turnedAway = checks.tableRow(crawlers, 'PerplexityBot');
     await expect(turnedAway).toContainText('Error');
     await expect(turnedAway).not.toContainText('new');
+    await checks.openFold(panel, 'Better with this task');
     await expect(panel.getByRole('list', { name: 'Better with this task' }).getByRole('listitem')).toHaveText([
       'Fixed/llms.txt, line 8: the link to /lost.md answers 404.',
     ]);
@@ -233,11 +332,12 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
     await checks.row('AI search').click();
     const panel = checks.panel('AI search');
     const withModel = panel.getByRole('region', { name: 'With a model' });
-    await expect(withModel).toContainText(`not the editor, but ${AGENT}, the agent of this task`);
+    await expect(withModel).toHaveCount(0);
     const said = await app.messages.count();
 
     // The draft of llms.txt: the message names the pages of the site, and nothing is sent.
-    await withModel.getByRole('button', { name: 'Draft llms.txt' }).click();
+    await panel.getByRole('button', { name: 'Draft llms.txt' }).click();
+    await expect(withModel).toContainText(`not the editor, but ${AGENT}, the agent of this task`);
     const draft = withModel.getByRole('group', { name: `Draft llms.txt: the message to ${AGENT}` });
     await expect(draft.getByRole('status')).toHaveText(
       `Nothing has been sent yet. Sending puts this before ${AGENT} as a message of this task, so it spends ${AGENT}'s tokens like any other message. What it will cost cannot be known before the answer; the head of the conversation shows what the task has cost so far.`,
@@ -251,10 +351,16 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
     await expect(app.messages).toHaveCount(said);
     await draft.getByRole('button', { name: 'Do not send' }).click();
     await expect(draft).toHaveCount(0);
+    await expect(withModel).toHaveCount(0);
     await expect(app.messages).toHaveCount(said);
 
-    // The questions: the message carries the page's text, and goes only when sent.
-    await withModel.getByRole('button', { name: 'Ask a model' }).click();
+    // The questions: the message carries the page's text, and goes only when sent. After a look the
+    // button stands over the page it asks about.
+    await checks.head.getByRole('button', { name: 'Look at the site', exact: true }).click();
+    await panel
+      .getByRole('region', { name: 'The page as a crawler gets it' })
+      .getByRole('button', { name: 'Ask a model what it would quote' })
+      .click();
     const ask = withModel.getByRole('group', { name: `Ask a model: the message to ${AGENT}` });
     await expect(ask).toContainText(/The message carries the text of the page as its server sends it: \d+ words\./);
     const question = ask.getByRole('textbox', { name: 'The message, which you can change before it goes' });
@@ -304,6 +410,154 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
     await expect(goes.getByLabel('What was found')).toContainText(/- geo( "\/[a-z]+")?: no errors; no warnings/);
   });
 
+  /** Looks at the guide, its page set in the field for it. */
+  const lookAtGuide = async (app: Parameters<typeof openSiteChecks>[0], folder: string, files = false) => {
+    const served = await site(guide);
+    const { site: checks, taskId } = await openSiteChecks(app, folder, served.address);
+    if (files) {
+      const root = await app.folderOf(taskId);
+      for (const [file, text] of Object.entries(GUIDE_FILES)) {
+        mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        writeFileSync(path.join(root, file), text);
+      }
+    }
+    await checks.row('AI search').click();
+    const panel = checks.panel('AI search');
+    const kept = await checks.openKept(panel);
+    const field = kept.getByRole('textbox', { name: 'The page that is gone through rule by rule' });
+    await field.fill('/guide');
+    await field.blur();
+    await expect
+      .poll(() => app.core.request<{ path: string }>('aisearch.get', { taskId }).then((one) => one.path))
+      .toBe('/guide');
+    await kept.locator('summary').click();
+    await checks.head.getByRole('button', { name: 'Look at the site', exact: true }).click();
+    await expect(checks.head.getByRole('button', { name: 'Look again' })).toBeVisible();
+    return { checks, panel, taskId, served };
+  };
+
+  test('GEO-14 the page is shown as a crawler gets it, the passages the findings are about marked and numbered', async ({
+    app,
+    project,
+  }) => {
+    const { panel, checks } = await lookAtGuide(app, (await project()).dir);
+    await expect(checks.head.getByRole('group', { name: 'Show the page' }).getByRole('button')).toHaveText([
+      'As a crawler gets it',
+      'As a reader sees it',
+    ]);
+    const page = panel.getByRole('region', { name: 'The page as a crawler gets it' });
+    await expect(page).toContainText(/No script run · (\d+) of (\d+) words/);
+    await expect(page).toContainText('head: index, follow, nosnippet');
+
+    // The text the server sends, top to bottom; what a script adds is not in it, and stands where a reader meets it.
+    const text = page.getByRole('group', { name: 'The text in the HTML' });
+    await expect(text).toContainText('How to brew green tea');
+    await expect(text).not.toContainText('Can the leaves be used twice?');
+    await expect(text.getByRole('group', { name: 'Marked 2: a date the markup does not name' })).toHaveText(
+      '2a date the markup does not nameUpdated 3 December 2026',
+    );
+    await expect(text.getByRole('group', { name: 'a short answer right under the question' })).toContainText(
+      'How hot should the water be?Between 70 and 80 degrees.',
+    );
+    const long = text.getByRole('group', { name: 'Marked 3 and 4: no short answer: 162 words under it' });
+    await expect(long).toContainText('How long does it steep?Three minutes.');
+    const late = text.getByRole('group', { name: 'Marked 5: not in the HTML, built in the browser' });
+    await expect(late).toHaveText(/^5Not in the HTML: built in the browserQuestions · 2 passages · \d+ words$/);
+
+    // Beside it, each mark with what was found, numbered from the top of the page down; what is
+    // about nothing on the page comes last.
+    const marks = panel.getByRole('list', { name: 'Marked on this page' }).getByRole('listitem');
+    await expect(marks).toHaveCount(8);
+    await expect(marks.nth(0)).toContainText('1The page tells search engines to show no piece of its text');
+    await expect(marks.nth(1)).toContainText('2The page shows a date in its text');
+    await expect(marks.nth(2)).toContainText(
+      '3' + '1 of 2 headings that are questions has no short answer right under it',
+    );
+    await expect(marks.nth(3)).toContainText('4One paragraph is longer than 150 words; the longest has 162.');
+    await expect(marks.nth(4)).toContainText(/^5\d+% of the text a reader sees is in the HTML the server sends/);
+    await expect(marks.nth(5)).toContainText('6The page does not say who wrote it, in the markup or in the text.');
+    await expect(marks.nth(5).getByRole('button')).toHaveCount(0);
+    await expect(panel.getByRole('region', { name: /^As they should be/ })).toContainText('4 of 12 rules');
+    await expect(panel.getByRole('list', { name: 'Rules the page passes' }).getByRole('listitem')).toHaveText([
+      '✓One main heading',
+      '✓Sections',
+      '✓Lists and tables',
+      '✓Numbers in its text',
+      'All 12 rules',
+    ]);
+
+    // A mark is brought into sight on the page.
+    await marks.nth(3).getByRole('button', { name: 'Show on the page' }).click();
+    await expect(long).toBeInViewport();
+
+    // As a reader sees it: the text after the scripts ran, what exists only then marked, the rest as before.
+    await checks.head.getByRole('button', { name: 'As a reader sees it' }).click();
+    await expect(checks.head.getByRole('button', { name: 'As a reader sees it' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const reader = panel.getByRole('region', { name: 'The page as a reader sees it' });
+    await expect(reader).toContainText(/After its scripts ran · \d+ words/);
+    const seen = reader.getByRole('group', { name: 'The text after its scripts ran' });
+    // What the script built stands together in one box, where the reader meets it.
+    await expect(seen.getByRole('group', { name: 'Marked 5: only after JavaScript' })).toHaveText(
+      /^5only after JavaScriptHeading 2: QuestionsCan the leaves be used twice\?/,
+    );
+    await expect(seen.getByRole('group', { name: 'Marked 2: a date the markup does not name' })).toBeVisible();
+  });
+
+  test('GEO-15 a finding opens the file and the line it was written on, only where that is known exactly', async ({
+    app,
+    project,
+  }) => {
+    const { panel, checks } = await lookAtGuide(app, (await project()).dir, true);
+    const marks = panel.getByRole('list', { name: 'Marked on this page' }).getByRole('listitem');
+    // The tag of the head and the date: each found on one line of the task's files.
+    await expect(marks.nth(0).getByRole('button', { name: /^Open / })).toHaveText('Open Guide.tsx:4');
+    await expect(marks.nth(1).getByRole('button', { name: /^Open / })).toHaveText('Open Guide.tsx:6');
+    // The long paragraph is written in no file as it reads, and nothing is missing has a line: no button.
+    await expect(marks.nth(3).getByRole('button', { name: /^Open / })).toHaveCount(0);
+    await expect(marks.nth(5).getByRole('button', { name: /^Open / })).toHaveCount(0);
+
+    // robots.txt and llms.txt are files of the task: the line that keeps a crawler out, the line a dead link stands on.
+    await checks.openFold(panel, 'llms.txt');
+    await expect(
+      panel.getByRole('list', { name: 'How llms.txt stands' }).getByRole('button', { name: /^Open / }),
+    ).toHaveText(['Open llms.txt:7']);
+    await panel.getByRole('button', { name: 'All 18' }).click();
+    const crawlers = panel.getByRole('region', { name: 'Crawlers', exact: true });
+    await expect(checks.tableRow(crawlers, 'GPTBot').getByRole('button', { name: /^Open / })).toHaveText(
+      'Open robots.txt:2',
+    );
+    await expect(checks.tableRow(crawlers, 'ClaudeBot').getByRole('button', { name: /^Open / })).toHaveCount(0);
+
+    await marks.nth(1).getByRole('button', { name: 'Open Guide.tsx:6' }).click();
+    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await expect(app.tab('Guide.tsx')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByText(/^Line 6, column \d+$/)).toBeVisible();
+  });
+
+  test('GEO-16 the agent is asked to fix every error and warning at once, told where each was written', async ({
+    app,
+    project,
+  }) => {
+    const { panel } = await lookAtGuide(app, (await project()).dir, true);
+    const fix = panel.getByRole('button', { name: /^Ask agent to fix all \d+$/ });
+    // The dead link of llms.txt, and the seven warnings of the page.
+    await expect(fix).toHaveText('Ask agent to fix all 8');
+    await fix.click();
+    await expect(panel.getByRole('status').filter({ hasText: `Sent to ${AGENT}.` })).toBeVisible();
+    const asked = app.messages.last();
+    await expect(asked).toContainText('Fix what stands in the way of an AI search on the site of this task');
+    await expect(asked).toContainText(
+      '[warning] The page shows a date in its text, and does not say in the markup what it is',
+    );
+    await expect(asked).toContainText('(in src/pages/Guide.tsx:6)');
+    await expect(asked).toContainText(
+      '[error] /llms.txt, line 7: the link to /lost.md answers 404. (in public/llms.txt:7)',
+    );
+  });
+
   for (const theme of ['dark', 'light'] as const) {
     test(`GEO-07 the table of crawlers, the lines and the message for a model pass the accessibility rules, in the ${theme} theme`, async ({
       app,
@@ -321,6 +575,9 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
       await checks.head.getByRole('button', { name: 'Look at the site', exact: true }).click();
       await expect(checks.head.getByRole('button', { name: 'Look again' })).toBeVisible();
       await checks.openKept(panel);
+      await checks.openFold(panel, 'llms.txt');
+      await panel.getByRole('button', { name: 'All 18' }).click();
+      await panel.getByRole('button', { name: /^All \d+ rules$/ }).click();
       await panel.getByRole('button', { name: 'Draft llms.txt' }).click();
       await expect(
         panel.getByRole('textbox', { name: 'The message, which you can change before it goes' }),

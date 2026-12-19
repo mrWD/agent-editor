@@ -231,6 +231,15 @@ export class SiteChecks {
     return panel.getByRole('row').filter({ has: this.app.page.getByRole('rowheader', { name: named }) });
   }
 
+  /** A fold beside the page of "AI search" ("llms.txt", "Better with this task"), opened. */
+  async openFold(panel: Locator, name: string): Promise<Locator> {
+    const fold = panel.locator('.ai-fold details', {
+      has: this.app.page.locator('summary', { hasText: new RegExp(`^.?${name}`) }),
+    });
+    if ((await fold.getAttribute('open')) === null) await fold.locator('summary').click();
+    return fold;
+  }
+
   /** What is kept for the walk or the look, opened. */
   async openKept(panel: Locator): Promise<Locator> {
     const kept = panel.locator('details.seo-kept');

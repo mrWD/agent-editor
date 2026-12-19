@@ -239,7 +239,7 @@ test.describe('What was found about the site of a task, kept true as a line of â
     await checks.row('AI search').click();
     const panel = checks.panel('AI search');
     await checks.head.getByRole('button', { name: 'Look at the site', exact: true }).click();
-    await expect(panel.getByRole('table').first()).toBeVisible();
+    await expect(checks.head.getByRole('button', { name: 'Look again' })).toBeVisible();
 
     // Of the three crawlers most sites mean, one is let in: that is what can be kept true.
     const keep = keepIn(panel);
