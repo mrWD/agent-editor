@@ -650,7 +650,13 @@ export function ChecksView(props: { task: Task }): JSX.Element {
               <IndexingPanel indexing={indexing} taskId={taskId} cwd={props.task.info.cwd} />
             </Match>
             <Match when={shown()?.site === 'aisearch'}>
-              <AiSearchPanel ai={aiSearch} taskId={taskId} agentName={agentName()} canAsk={canAsk()} />
+              <AiSearchPanel
+                ai={aiSearch}
+                taskId={taskId}
+                agentName={agentName()}
+                canAsk={canAsk()}
+                cwd={props.task.info.cwd}
+              />
             </Match>
             <Match when={shown()?.check}>
               {(check) => (

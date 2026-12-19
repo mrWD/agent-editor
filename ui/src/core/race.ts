@@ -6,6 +6,19 @@ import { gitDiffOver, state, type FileDiff, type GitFile, type StartedRace, type
 /** How the checks of one entrant stand: lines of "Done when" that are done, of how many. */
 export type RaceChecks = { done: number; total: number; failed: number; running: number };
 
+/** How the tests of one entrant went, the last time each was run here. */
+export type RaceTests = { passed: number; failed: number };
+
+/** What another entrant said when it was asked to review this one's result. */
+export type RaceReview = { taskId: string; agentName: string; at: number; said: string | null; done: boolean };
+
+/** The dependencies an entrant's change adds, read from the files that declare them. */
+export type RaceDependencies = {
+  added: { name: string; file: string }[];
+  /** Files of that kind it changed that are not read here, such as a Gemfile. */
+  unread: string[];
+};
+
 /** One agent's task in a race, as the Compare view shows it. */
 export type Entrant = {
   taskId: string;
@@ -24,8 +37,38 @@ export type Entrant = {
   /** The files its branch changed, committed or not. */
   files: GitFile[];
   checks: RaceChecks | null;
+  /** `null` until a test was run in its copy. */
+  tests: RaceTests | null;
+  /** What its own turns cost, as its agent reported it. `null` when the agent tells no cost. */
+  cost: number | null;
+  dependencies: RaceDependencies;
+  /** Set aside by the user: its copy of the code is kept and it can be brought back. */
+  archived: boolean;
+  reviews: RaceReview[];
   /** Why its changes could not be read. */
   problem: string | null;
+};
+
+/** One reason an agent gave for its pick: for it, a doubt, or neither. */
+export type JudgeReason = { kind: 'for' | 'doubt' | 'plain'; text: string };
+
+/** The agent asked to pick the best result, and what it answered. */
+export type RaceJudge = {
+  taskId: string;
+  /** `null` when its task is gone. */
+  agentName: string | null;
+  askedAt: number;
+  /** The results it was asked to pick from. */
+  among: string[];
+  /** The user said "Not this one". */
+  dismissed: boolean;
+  state: 'gone' | 'asked' | 'working' | 'answered';
+  text: string | null;
+  /** The name on its PICK line, as written. */
+  named: string | null;
+  /** The task of the result it picked, when the name is one of them. */
+  pick: string | null;
+  reasons: JudgeReason[];
 };
 
 /** One task text that went to several agents at once. */
@@ -43,6 +86,9 @@ export type Race = {
   /** Nobody is working or waiting for an answer, and nobody is still to start. */
   over: boolean;
   finishedAt: number | null;
+  /** What the entrants that are still there cost together, of those whose agents tell. */
+  cost: number | null;
+  judge: RaceJudge | null;
   picked: string | null;
   discarded: boolean;
   decidedAt: number | null;
@@ -82,7 +128,7 @@ export async function loadRace(raceId: string): Promise<void> {
 }
 
 /** The events of a task that can change what a race says about it. */
-const TELLING = ['state', 'turn_end', 'error', 'race_review'];
+const TELLING = ['state', 'turn_end', 'error', 'race_review', 'race_judge'];
 
 /** Who is watching each race. A race on screen in two places is still read once. */
 const watchers = new Map<string, { count: number; stop: () => void }>();
@@ -202,6 +248,92 @@ export async function loadDiffs(entrant: Entrant): Promise<void> {
 /** Takes one entrant's result: it stays as an ordinary task, the others are removed. */
 export function pickResult(raceId: string, taskId: string) {
   return core.request<Race>('race.pick', { raceId, taskId });
+}
+
+/** One file taken from another result into the kept one: whole, or the parts numbered by `race.versus`. */
+export type Taken = { path: string; from: string; parts?: number[]; fingerprint?: string };
+
+/**
+ * Takes one entrant's result with the files and parts of the mix written into its copy first,
+ * and with `byHand` hands its task to the user to finish. The others are removed.
+ */
+export function takeResult(raceId: string, taskId: string, taken: Taken[], byHand: boolean) {
+  return core.request<Race>('race.take', { raceId, taskId, taken, byHand });
+}
+
+/** Sets a result aside: its copy is kept, and it can be brought back. */
+export function archiveResult(raceId: string, taskId: string) {
+  return core.request<Race>('race.archive', { raceId, taskId });
+}
+
+export function bringBack(raceId: string, taskId: string) {
+  return core.request<Race>('race.bringBack', { raceId, taskId });
+}
+
+/** Removes one result for good: its copy, its branch and its task. The race goes on. */
+export function removeResult(raceId: string, taskId: string) {
+  return core.request<Race>('race.remove', { raceId, taskId });
+}
+
+/** Asks the agent of `judgeTaskId` to pick the best of the results that are not set aside. */
+export function askJudge(raceId: string, judgeTaskId: string) {
+  return core.request('race.judge', { raceId, judgeTaskId });
+}
+
+/** "Not this one": the agent's pick is put away. */
+export function dismissJudge(raceId: string) {
+  return core.request('race.judgeDismiss', { raceId });
+}
+
+/** One result's line on a row of a file laid along the base. */
+export type AlignedCell = { kind: 'same' | 'removed' | 'added' | 'none'; no?: number; text?: string };
+/** A line of the base (`base` set), or a row of lines results put in between two of them. */
+export type AlignedRow = { base?: number; text?: string; cells: AlignedCell[] };
+export type RaceFileEntrant = {
+  taskId: string;
+  agentId: string;
+  agentName: string;
+  /** Whether its copy has the file. */
+  there: boolean;
+  /** Whether its file is the base's, byte for byte. */
+  same: boolean;
+  added: number | null;
+  removed: number | null;
+};
+/** One file of every result that is not set aside, laid along the base's lines. */
+export type RaceFile = {
+  path: string;
+  /** Not text, or too large to lay out: `rows` is empty. */
+  binary: boolean;
+  /** Whether the base has the file. */
+  base: boolean;
+  /** False when an entrant started from another commit than the first one. */
+  sameBase: boolean;
+  entrants: RaceFileEntrant[];
+  rows: AlignedRow[];
+};
+
+export function raceFile(raceId: string, path: string) {
+  return core.request<RaceFile>('race.file', { raceId, path });
+}
+
+export type VersusStretch = { from: number; lines: string[] };
+export type VersusPiece =
+  | { kind: 'same'; a: number; b: number; lines: string[] }
+  | { kind: 'part'; index: number; a: VersusStretch; b: VersusStretch };
+export type VersusSide = { taskId: string; agentName: string; there: boolean };
+/** One file of two results, cut into the parts where they differ. */
+export type Versus = {
+  path: string;
+  binary: boolean;
+  a: VersusSide;
+  b: VersusSide;
+  pieces: VersusPiece[];
+  fingerprint: string | null;
+};
+
+export function raceVersus(raceId: string, path: string, a: string, b: string) {
+  return core.request<Versus>('race.versus', { raceId, path, a, b });
 }
 
 /** Throws every result of a race away. */

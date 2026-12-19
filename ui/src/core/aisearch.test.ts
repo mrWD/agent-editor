@@ -1,20 +1,36 @@
 import { describe, expect, it } from 'vitest';
 import {
+  aiAsides,
   aiBaseLine,
   aiCounts,
+  aiFixPrompt,
   aiForAgent,
   aiHeadline,
   aiMark,
+  aiMarks,
   aiNote,
+  aiPassing,
+  aiStanding,
+  aiTitle,
   crawlerDoors,
   crawlerGroups,
+  crawlerPieces,
   crawlerRobots,
+  crawlerTrouble,
+  fixCount,
   llmsLine,
+  llmsStanding,
   modelNote,
   pageGroups,
+  pageWords,
+  placeShort,
   readAiKept,
   readAiSearch,
+  readerPieces,
+  splitSaid,
   taskFromAi,
+  whoGets,
+  type AiPiece,
   type AiResult,
 } from './aisearch';
 
@@ -324,5 +340,247 @@ describe('what was found for an AI search, handed on', () => {
     expect(modelNote('Claude')).toBe(
       "Nothing has been sent yet. Sending puts this before Claude as a message of this task, so it spends Claude's tokens like any other message. What it will cost cannot be known before the answer; the head of the conversation shows what the task has cost so far.",
     );
+  });
+});
+
+/** A passage of the page as the core hands it over. */
+const passage = (
+  tag: string,
+  text: string,
+  notes: Record<string, unknown>[] = [],
+  change: Record<string, unknown> = {},
+) => ({
+  tag,
+  level: /^h[1-6]$/.test(tag) ? Number(tag[1]) : null,
+  text,
+  words: text.split(' ').length,
+  around: false,
+  notes: notes.map((note) => ({ span: 1, ...note })),
+  place: null,
+  ...change,
+});
+
+/**
+ * The page as the core read it: a date the markup does not name, a question with a short answer
+ * and one with a long one, a paragraph too long to quote, and a block that exists only after JavaScript.
+ */
+const text = () => ({
+  sent: [
+    passage('h1', 'Custom password policies'),
+    passage(
+      'p',
+      'Updated 3 December 2026',
+      [{ kind: 'quote.dates', level: 'warning', said: 'a date the markup does not name' }],
+      {
+        place: { file: '/work/shop/src/Policy.tsx', line: 11, column: 7, nearby: false },
+      },
+    ),
+    passage('h2', 'What can a policy require?', [
+      { kind: 'quote.answers', level: 'good', said: 'a short answer right under the question', span: 2 },
+    ]),
+    passage('p', 'A minimum length from 8 to 64 characters.'),
+    passage('h2', 'Can admins require a change?', [
+      { kind: 'quote.answers', level: 'warning', said: 'no short answer: 189 words under it', span: 2 },
+    ]),
+    passage('p', 'Yes. '.repeat(189).trim(), [
+      { kind: 'quote.paragraphs', level: 'warning', said: '189 words in one paragraph' },
+    ]),
+    passage('h2', 'Plans'),
+  ],
+  shown: [
+    passage('h1', 'Custom password policies'),
+    passage('p', 'Updated 3 December 2026'),
+    passage('h2', 'What can a policy require?'),
+    passage('p', 'A minimum length from 8 to 64 characters.'),
+    passage('h2', 'Can admins require a change?'),
+    passage('p', 'Yes. '.repeat(189).trim()),
+    passage('h2', 'Questions', [{ kind: 'ai.text', level: 'warning', said: 'only after JavaScript' }]),
+    passage('p', 'Does a policy sign people out? No.', [
+      { kind: 'ai.text', level: 'warning', said: 'only after JavaScript' },
+    ]),
+    passage('h2', 'Plans'),
+  ],
+  told: [{ kind: 'ai.nosnippet', subject: 'meta', said: 'index, follow, nosnippet', place: null }],
+  cut: false,
+  words: 216,
+  seen: 224,
+  inHtml: 216,
+});
+
+const page = [
+  {
+    ...line(
+      'ai.nosnippet',
+      'note',
+      'The page tells search engines to show no piece of its text. Google then leaves it out.',
+    ),
+    subject: 'meta',
+  },
+  line('ai.text', 'warning', '96% of the text a reader sees is in the HTML the server sends (216 of 224 words).'),
+  line('quote.h1', 'good', 'The page has one main heading: “Custom password policies”.'),
+  line('quote.answers', 'warning', '1 of 2 headings that are questions has no short answer right under it.', 'new'),
+  line('quote.paragraphs', 'warning', 'One paragraph is longer than 150 words; the longest has 189.'),
+  line('quote.author', 'warning', 'The page does not say who wrote it, in the markup or in the text.'),
+  line('quote.dates', 'warning', 'The page shows a date in its text, and does not say in the markup what it is.'),
+  line('quote.sources', 'note', 'The page is short and links to no source outside the site.'),
+];
+
+const withText = (): AiResult =>
+  read({
+    page: page.map((one) =>
+      one.kind === 'quote.dates' ? { ...one, place: { file: 'src/Policy.tsx', line: 11 } } : one,
+    ),
+    text: text(),
+  });
+
+const said = (pieces: AiPiece[]) =>
+  pieces.map((piece) =>
+    piece.kind === 'late'
+      ? `late: ${piece.passages.map((one) => one.text).join(' / ')}`
+      : piece.passage.text.slice(0, 20),
+  );
+
+describe('the page as a crawler gets it, its passages marked', () => {
+  it('is read with its passages, what the head tells, and where each thing was written', () => {
+    const found = withText();
+    expect(found.text?.sent).toHaveLength(7);
+    expect(found.text?.sent[1]).toMatchObject({
+      tag: 'p',
+      level: null,
+      notes: [{ kind: 'quote.dates', level: 'warning', said: 'a date the markup does not name', span: 1 }],
+      place: { file: '/work/shop/src/Policy.tsx', line: 11, column: 7, nearby: false },
+    });
+    expect(found.text?.told).toEqual([
+      { kind: 'ai.nosnippet', subject: 'meta', said: 'index, follow, nosnippet', place: null },
+    ]);
+    expect(found.page.find((one) => one.kind === 'quote.dates')?.place).toEqual({
+      file: 'src/Policy.tsx',
+      line: 11,
+      column: null,
+      nearby: false,
+    });
+    // A look of an older editor has no text, and its lines no places.
+    expect(read().text).toBeNull();
+    expect(read().page[0].place).toBeNull();
+    expect(read({ text: { sent: 'no' } }).text).toBeNull();
+  });
+
+  it('puts what is built in the browser where a reader meets it, and the reader its own page', () => {
+    const found = withText();
+    expect(said(crawlerPieces(found.text!))).toEqual([
+      'Custom password poli',
+      'Updated 3 December 2',
+      'What can a policy re',
+      'A minimum length fro',
+      'Can admins require a',
+      'Yes. Yes. Yes. Yes. ',
+      'late: Questions / Does a policy sign people out? No.',
+      'Plans',
+    ]);
+    const late = crawlerPieces(found.text!)[6];
+    expect(late).toMatchObject({ kind: 'late', words: 8, level: 'warning' });
+    // Text the HTML has too keeps what the lines say of it; the rest is the page's own.
+    const reader = readerPieces(found.text!);
+    expect(reader).toHaveLength(9);
+    expect(reader[1].kind === 'passage' && reader[1].passage.notes.map((one) => one.kind)).toEqual(['quote.dates']);
+    expect(reader[6].kind === 'passage' && reader[6].passage.notes.map((one) => one.kind)).toEqual(['ai.text']);
+    // Without the page as it stands, there is nothing to put anywhere, and no reader's page.
+    const sentOnly = { ...found.text!, shown: null };
+    expect(crawlerPieces(sentOnly)).toHaveLength(7);
+    expect(readerPieces(sentOnly)).toEqual([]);
+    // A run at the end of the page goes after the last passage the reader met.
+    const atEnd = { ...found.text!, shown: [...found.text!.shown!.slice(0, 8)] };
+    expect(said(crawlerPieces(atEnd)).slice(-2)).toEqual([
+      'Plans',
+      'late: Questions / Does a policy sign people out? No.',
+    ]);
+  });
+
+  it('numbers the marks from the top of the page down, and keeps the notes about nothing on it apart', () => {
+    const found = withText();
+    expect(aiMarks(found).map((one) => [one.n, one.line.kind])).toEqual([
+      [1, 'ai.nosnippet'],
+      [2, 'quote.dates'],
+      [3, 'quote.answers'],
+      [4, 'quote.paragraphs'],
+      [5, 'ai.text'],
+      [6, 'quote.author'],
+    ]);
+    expect(aiAsides(found).map((one) => one.kind)).toEqual(['quote.sources']);
+    // Without the text of the page, the errors and warnings are still numbered, in the order of the lines.
+    const bare = read({ page });
+    expect(aiMarks(bare).map((one) => one.line.kind)).toEqual([
+      'ai.text',
+      'quote.answers',
+      'quote.paragraphs',
+      'quote.author',
+      'quote.dates',
+    ]);
+    expect(aiAsides(bare).map((one) => one.kind)).toEqual(['ai.nosnippet', 'quote.sources']);
+  });
+
+  it('names the rules that pass, and says what stands in the way in a line', () => {
+    const found = withText();
+    expect(aiPassing(found)).toEqual({ names: ['One main heading'], of: 8 });
+    // The gravest three: the dead link of llms.txt is in the counts under the title.
+    expect(aiTitle(read())).toBe(
+      'Perplexity cannot fetch it, a crawler gets little of its text, and one rule of quoting is not met',
+    );
+    expect(aiTitle(found)).toBe(
+      'Perplexity cannot fetch it, a crawler gets only part of its text, and 4 rules of quoting are not met',
+    );
+    const calm = read({ crawlers: [], page: [line('quote.h1', 'good', 'One.')], llms: [] });
+    expect(aiTitle(calm)).toBe('Nothing in the way of an AI search');
+    expect(aiStanding(read())).toBe('3 errors · 1 warning · 2 new with this task · 1 fixed · against localhost:4000');
+    expect(aiStanding(read({ base: { state: 'none' } }))).toBe('3 errors · 1 warning · no base to compare with');
+    expect(aiStanding(read({ base: { state: 'silent', note: 'Nothing answers.' } }))).toBe('3 errors · 1 warning');
+    expect(pageWords(found.text, 'crawler')).toBe('No script run · 216 of 224 words');
+    expect(pageWords(found.text, 'reader')).toBe('After its scripts ran · 224 words');
+    expect(pageWords({ ...found.text!, seen: null, inHtml: null }, 'crawler')).toBe('No script run · 216 words');
+  });
+
+  it('splits what a line says at its first sentence, and never inside a mark of code', () => {
+    expect(splitSaid('The page tells search engines to show no piece of its text. Google then leaves it out.')).toEqual(
+      ['The page tells search engines to show no piece of its text.', 'Google then leaves it out.'],
+    );
+    expect(splitSaid('One paragraph is longer than 150 words; the longest has 189.')).toEqual([
+      'One paragraph is longer than 150 words; the longest has 189.',
+      '',
+    ]);
+    expect(splitSaid('It says `a. B` in code. Then more.')).toEqual(['It says `a. B` in code.', 'Then more.']);
+  });
+
+  it('says who gets the page: the crawlers in three heaps, and the ones that stand out in few words', () => {
+    const found = read();
+    const who = whoGets(found);
+    expect(who.turnedAway.map((one) => one.token)).toEqual(['PerplexityBot']);
+    expect(who.closed.map((one) => one.token)).toEqual(['GPTBot', 'ChatGPT-User']);
+    expect(who.read.map((one) => one.token)).toEqual(['ClaudeBot', 'Google-Extended']);
+    expect(who.trouble.map(crawlerTrouble)).toEqual(['PerplexityBot gets 403 at /']);
+    expect(llmsStanding(found)).toEqual({ level: 'error', said: '1 error', fresh: false });
+    expect(llmsStanding(read({ llms: [] }))).toEqual({
+      level: 'good',
+      said: 'there, and as the format asks',
+      fresh: false,
+    });
+  });
+
+  it('asks the agent to fix every error and warning at once, saying where each was written', () => {
+    const found = withText();
+    expect(fixCount(found)).toBe(1 + 1 + 5);
+    const prompt = aiFixPrompt(found, '/work/shop');
+    expect(prompt).toMatch(/^Fix what stands in the way of an AI search on the site of this task at localhost:3000/);
+    expect(prompt).toContain(
+      '- [error] PerplexityBot: /robots.txt lets it in, and at / it answers 403 where a browser gets 200.',
+    );
+    expect(prompt).toContain(
+      '- [warning] The page shows a date in its text, and does not say in the markup what it is. (in src/Policy.tsx:11) Why it matters:',
+    );
+    expect(prompt).not.toContain('quote.sources');
+    expect(aiForAgent(found, '/work/shop').text).toContain('(in src/Policy.tsx:11)');
+    expect(taskFromAi(found, '/work/shop').text).toContain('(in src/Policy.tsx:11)');
+    expect(
+      placeShort({ file: '/work/shop/src/pages/Policy.tsx', line: 11, column: null, nearby: false }, '/work/shop'),
+    ).toBe('Policy.tsx:11');
   });
 });

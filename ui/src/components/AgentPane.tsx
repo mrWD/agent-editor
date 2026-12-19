@@ -61,7 +61,7 @@ import {
 } from '../core/feed';
 import { clearPointed, pointedText, sendsShot, setSendsShot, shooterOf } from '../core/previewState';
 import { hideSince, sinceOf } from '../core/visits';
-import { Timeline } from '../screens/LookBack';
+import { LookBackChat } from '../screens/LookBack';
 import { FileCount } from '../screens/Span';
 import { PlanAbout, planAboutText, PlanProposals, showBlock } from '../screens/Plan';
 import { ago, Check, Chip, clock, Icon, money, Ring, RingDot, sideKeys, whenLabel } from './bits';
@@ -1155,9 +1155,9 @@ export function AgentPane(props: { task: Task }): JSX.Element {
           <Line top={top} mark={() => <Glyph.Rewind />}>
             <div class="notice rewound">
               <span class="grow">
-                You rewound the code to {clock(back().toAt)}
+                You went back to {clock(back().toAt)}
                 {back().label && back().label !== 'Before the rewind' ? ` (${back().label})` : ''}:{' '}
-                {back().files === 1 ? 'one file' : `${back().files} files`} went back
+                {back().files === 1 ? 'one file was' : `${back().files} files were`} put back
                 {back().kept.length > 0 ? ', your own lines stayed' : ''}
                 {back().droppedMessages ? ', and the later messages left the chat' : ''}.
               </span>
@@ -1167,7 +1167,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
                 disabled={!canSend()}
                 onClick={() => act(() => rewindTo(taskId(), back().undo, { keepMine: false, dropMessages: false }))}
               >
-                Undo this rewind
+                Undo going back
               </button>
             </div>
           </Line>
@@ -1437,7 +1437,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
                   type="button"
                   class="more-toggle"
                   aria-pressed={lookingBack()}
-                  title="See the code as it was at an earlier point, and rewind to it"
+                  title="See the code as it was at an earlier point, and go back to it"
                   onClick={() => {
                     setMoreOpen(false);
                     setWork(taskId(), { lookBack: lookingBack() ? null : 0 });
@@ -1507,7 +1507,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
         when={!lookingBack() || side()}
         fallback={
           <Show when={taskId()} keyed>
-            <Timeline task={props.task} />
+            <LookBackChat task={props.task} />
           </Show>
         }
       >

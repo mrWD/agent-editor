@@ -36,12 +36,12 @@ export function TalkingTo(props: { task: Task }): JSX.Element {
                 type="button"
                 class={`race-agent ${toneOf(other.info.agentId)}`}
                 aria-pressed={current()}
-                aria-label={name()}
                 title={current() ? undefined : `Talk to ${name()}`}
                 onClick={() => !current() && go(taskHref(other.info.id, view()))}
               >
                 <Chip agentId={other.info.agentId} short={agentOf(other)?.short ?? '··'} />
-                <Show when={current()}>{name()}</Show>
+                {/* The name is the button's name; only the one talked to shows it. */}
+                <span class={current() ? undefined : 'sr-only'}>{name()}</span>
               </button>
             );
           }}
@@ -54,8 +54,22 @@ export function TalkingTo(props: { task: Task }): JSX.Element {
 /**
  * The card that ends a race: take the result of the entrant on screen, ask
  * another entrant's agent for a second opinion first, or throw everything away.
+ * It stands over the conversation in every view of the task but Compare.
  */
 export function PickResult(props: { task: Task }): JSX.Element {
+  // The Compare view has these actions itself, for every result side by side.
+  const comparing = () => {
+    const now = route();
+    return now.page === 'task' && now.view === RACE_VIEW;
+  };
+  return (
+    <Show when={!comparing()}>
+      <PickCard task={props.task} />
+    </Show>
+  );
+}
+
+function PickCard(props: { task: Task }): JSX.Element {
   const race = useRace(() => props.task);
   const raceId = () => props.task.info.race?.id;
   const taskId = () => props.task.info.id;
