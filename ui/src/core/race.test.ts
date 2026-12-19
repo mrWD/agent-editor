@@ -95,3 +95,23 @@ describe('a request for a review in the conversation', () => {
     });
   });
 });
+
+describe('a request to pick the best result in the conversation', () => {
+  it('is told as a line of its own after the message that asked', () => {
+    const task: Task = {
+      info: info('t2', 'codex'),
+      feed: [],
+      lastSeq: -1,
+      lastAt: 0,
+      changed: [],
+      usage: null,
+      spentBefore: 0,
+    };
+    applyEvent(task, { type: 'user_message', text: 'Two agents worked on the same task', seq: 0, at: 1 });
+    applyEvent(task, { type: 'race_judge', among: ['t1', 't2'], names: ['Claude', 'Codex'], seq: 1, at: 2 });
+    expect(task.feed[1]).toMatchObject({
+      kind: 'notice',
+      text: 'You asked it to pick the best of two results. Their changes are in the message above.',
+    });
+  });
+});

@@ -302,6 +302,18 @@ fn picture(src: &str) -> String {
     src.to_string()
 }
 
+/// What to look for to find where a passage of a page's text was written: a heading with its tag
+/// or its marks of Markdown beside it, any other text by its words alone.
+pub fn passage(text: &str, level: Option<u8>) -> Option<Needle> {
+    match level {
+        Some(level) => {
+            let marks = format!("{} ", "#".repeat(level as usize));
+            Needle::text(text, &[format!("<h{level}").as_str(), marks.as_str()])
+        }
+        None => Needle::text(text, &[]),
+    }
+}
+
 /// What to look for to find where a finding was written. `facts` is the page the findings were
 /// read from, `headers` what its answer told robots. `None` for a finding about nothing that
 /// is written: a heading that is missing, or a count of more of the same.

@@ -318,7 +318,7 @@ test.describe('A race while the computer is too busy', () => {
     await app.page.waitForURL(/#\/task\/[^/]+\/compare$/);
 
     // One agent runs, because the user started the race; the other is named as waiting, and why.
-    const result = (agent: string) => app.page.getByRole('article', { name: `${agent}'s result`, exact: true });
+    const result = (agent: string) => app.page.getByRole('group', { name: `${agent}'s result`, exact: true });
     const waits = app.page.getByText(/^Second practice agent starts when the computer is less busy\./);
     await expect(waits).toHaveText(
       'Second practice agent starts when the computer is less busy. It is over the limit you set, so the race began with one agent.',

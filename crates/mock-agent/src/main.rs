@@ -699,6 +699,8 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
     let flow = build.is_none() && wants_flow(&text);
     // A reviewer is asked to end with a verdict, and changes nothing.
     let wants_verdict = last_paragraph(&text).contains("VERDICT:");
+    // An agent asked to pick the best of several results answers with its pick, and changes nothing.
+    let wants_pick = last_paragraph(&text).contains("PICK:");
     // A message with pictures is answered by saying what arrived, and changes nothing.
     let pictures = pictures_of(params);
     // So is one with anything else attached, and one that is a command of the agent's own.
@@ -710,6 +712,7 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
         && !flow
         && !wants_message
         && !wants_verdict
+        && !wants_pick
         && (build.is_some() || wants_edit(&text));
     let known = agent.sessions.lock().unwrap().get(&session).cloned();
     let folder = known.as_ref().map(|s| s.folder.clone()).unwrap_or_default();
@@ -945,6 +948,10 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
         } else {
             "The change does what the plan says.\n\nVERDICT: fine".to_string()
         }
+    } else if wants_pick {
+        // The practice agent picks the first result it was shown, for the reasons it always gives.
+        let first = text.lines().find_map(|line| line.strip_prefix("### Result 1: ")).unwrap_or("none");
+        format!("PICK: {first}\n+ It does what the task asks, and no more.\n! No test shows that the limit holds.")
     } else if wants_message {
         "Limit login attempts to five a minute\n\nThe limit comes from config now, so it can change without a release."
             .to_string()

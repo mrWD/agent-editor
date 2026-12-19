@@ -95,6 +95,29 @@ fn whole_text(facts: &Facts) -> String {
     facts.blocks.iter().map(|block| block.text.as_str()).collect::<Vec<_>>().join(" ")
 }
 
+/// The page as it was sent, to ask whether a stretch of the page as it stands was in it.
+pub struct Sent {
+    headings: HashSet<String>,
+    text: String,
+}
+
+impl Sent {
+    pub fn of(sent: &Facts) -> Sent {
+        Sent { headings: sent.headings.iter().map(|heading| heading.text.clone()).collect(), text: whole_text(sent) }
+    }
+
+    /// Whether a heading, or a block of text in the element `tag`, of the page as it stands exists
+    /// only after JavaScript: a heading the HTML has no heading of that text for, a paragraph (a
+    /// `<p>`, or text long enough to be one) the HTML has nowhere in its text.
+    pub fn lacks(&self, heading: bool, tag: &str, text: &str) -> bool {
+        match heading {
+            _ if text.is_empty() => false,
+            true => !self.headings.contains(text),
+            false => (text.chars().count() >= PARAGRAPH || tag == "p") && !self.text.contains(text),
+        }
+    }
+}
+
 /// What a link leads to, said the same whichever of the site's names the page used for it.
 fn destination(site: &Site, page: &Url, href: &str) -> Option<String> {
     let url = site.resolve(page, href)?;
@@ -249,13 +272,8 @@ pub fn compare(sent: &Facts, headers: &[Directives], shown: &Facts, site: &Site,
         lacks.push(on(lack(Level::Warning, "js.jsonld", &kinds.join(" "), text), block));
     }
 
-    let sent_text = whole_text(sent);
-    let sent_headings: HashSet<&str> = sent.headings.iter().map(|heading| heading.text.as_str()).collect();
-    let headings: Vec<_> = shown
-        .headings
-        .iter()
-        .filter(|heading| !heading.text.is_empty() && !sent_headings.contains(heading.text.as_str()))
-        .collect();
+    let was_sent = Sent::of(sent);
+    let headings: Vec<_> = shown.headings.iter().filter(|heading| was_sent.lacks(true, "", &heading.text)).collect();
     for heading in headings.iter().take(MOST_ALIKE) {
         let text =
             format!("The heading `<h{}>` {} exists only after JavaScript.", heading.level, quoted(&heading.text));
@@ -266,10 +284,11 @@ pub fn compare(sent: &Facts, headers: &[Directives], shown: &Facts, site: &Site,
     }
     and_more(&mut lacks, "js.heading", headings.len(), "headings");
 
-    let is_paragraph =
-        |block: &&Block| block.heading.is_none() && (block.text.chars().count() >= PARAGRAPH || block.tag == "p");
-    let paragraphs: Vec<_> =
-        shown.blocks.iter().filter(is_paragraph).filter(|block| !sent_text.contains(&block.text)).collect();
+    let paragraphs: Vec<&Block> = shown
+        .blocks
+        .iter()
+        .filter(|block| block.heading.is_none() && was_sent.lacks(false, &block.tag, &block.text))
+        .collect();
     for block in paragraphs.iter().take(MOST_ALIKE) {
         let text = format!("This text exists only after JavaScript: {}", quoted(&block.text));
         lacks.push(lack(Level::Warning, "js.paragraph", &block.text, text));

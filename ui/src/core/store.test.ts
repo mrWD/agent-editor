@@ -52,6 +52,28 @@ describe('applying core events to a task', () => {
     expect(t.feed[3]).toMatchObject({ kind: 'agent', text: 'Done.' });
   });
 
+  it('marks each entry with the number of the event that put it there, the first one for words that come in pieces', () => {
+    const t = task();
+    seq = 0;
+    for (const event of [
+      numbered({ type: 'state', state: 'running' }),
+      numbered({ type: 'user_message', text: 'Hi' }),
+      chunk('Hello'),
+      chunk(', world'),
+      numbered({ type: 'user_edit', path: 'a.ts' }),
+    ]) {
+      applyEvent(t, event);
+    }
+    expect(t.feed.map((item) => [item.kind, item.seq])).toEqual([
+      ['user', 1],
+      ['agent', 2],
+      ['edit', 4],
+    ]);
+    // An event without a number (one the interface made itself) leaves its entry without one.
+    applyEvent(t, { type: 'user_edit', path: 'b.ts', at: 5000 });
+    expect(t.feed.at(-1)?.seq).toBeUndefined();
+  });
+
   it('applies each event once, even when it is delivered twice', () => {
     const t = task();
     seq = 0;

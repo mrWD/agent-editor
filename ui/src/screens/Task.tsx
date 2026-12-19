@@ -85,10 +85,12 @@ import {
   writeFile,
   type FileEntry,
   type FileReview,
+  type GitFile,
   type Task,
   type TaskIssue,
   createFile,
   deleteFile,
+  gitFiles,
   renameFile,
   searchFiles,
   unwatchFiles,
@@ -113,7 +115,22 @@ import {
   terminalRequest,
   workOf,
 } from '../core/work';
-import { watchGit, type GitWatch } from '../core/gitstate';
+import { newestOnly, watchGit, type GitWatch } from '../core/gitstate';
+import { createKept } from '../core/kept';
+import {
+  fileName,
+  folderOfFile,
+  keepFolded,
+  keepListed,
+  keptFolded,
+  keptListed,
+  linesOf,
+  listedEmpty,
+  listedRows,
+  listedTitle,
+  type Listed,
+  type ListedRow,
+} from '../core/touched';
 import { EditorHost, type FileMeta } from '../editor/host';
 import type { FileProblem } from '../editor/snippetFiles';
 import {
@@ -131,10 +148,12 @@ import {
   type Layout,
 } from '../core/unsaved';
 import { ChangesView, showChangesOf } from './Changes';
+import { FileCount } from './Span';
+import { Chevron } from '../components/PipelineCard';
 import { ChecksView } from './Checks';
 import { CommitView } from './Commit';
-import { CompareView, RaceHead } from './Compare';
-import { LookBackView } from './LookBack';
+import { CompareView } from './Compare';
+import { LookBackBar, LookBackView } from './LookBack';
 import { PreviewView } from './Preview';
 import { SpanView } from './Span';
 import { MapView } from './Map';
@@ -1334,6 +1353,291 @@ function ChangedList(props: {
         fallback={<For each={props.task.changed}>{(file) => fileRow(file, file.path, 0)}</For>}
       >
         {level(tree(), 0)}
+      </Show>
+    </div>
+  );
+}
+
+/** What the task changed, as the list above the tree has it: over its whole branch, or what is not committed. */
+type Touched = { files: GitFile[]; whole: boolean } | { problem: string };
+
+/**
+ * The short list above the tree of all files, as in the design "Code A": the files this task
+ * changed, each with how many lines it adds and takes away; or the files open in the editor; or
+ * both, each row saying which it is. A press on a row opens the file, or shows the tab it has; an
+ * open file can be closed from here. Which files it lists, and whether it is folded, is kept.
+ */
+function TouchedList(props: {
+  task: Task;
+  /** On screen: the list reads what the task changed only then. */
+  shown: boolean;
+  git: GitWatch;
+  /**
+   * The files kept open in a tab, in the order of the tabs. A file only looked at is not among them:
+   * one press on a row of the tree looks at a file, and the tree must not move before the second.
+   */
+  open: string[];
+  current: string | null;
+  dirty: (path: string) => boolean;
+  onOpen: (path: string) => void;
+  onClose: (path: string) => void;
+}): JSX.Element {
+  // eslint-disable-next-line solid/reactivity -- this component is made anew for each task
+  const taskId = props.task.info.id;
+  const titleId = createUniqueId();
+  const [listed, setListed] = createSignal<Listed>(keptListed());
+  const [folded, setFolded] = createSignal(keptFolded());
+  const choose = (next: Listed) => {
+    setListed(next);
+    keepListed(next);
+  };
+  const fold = () => {
+    setFolded(!folded());
+    keepFolded(folded());
+  };
+  // What the task's branch changed since it left the branch it started from, committed or not, as
+  // the core compares it for a race and for the panel of the task. What was read last is there at
+  // once when the task is come back to, and is read again behind it.
+  const [branch, setBranch] = createKept<{ files: GitFile[] } | { problem: string } | null>(
+    `task:${taskId}:touched`,
+    null,
+  );
+  const reads = newestOnly(
+    () => gitFiles(taskId, 'branch'),
+    (got) => setBranch({ files: got.files }),
+    (error) => setBranch({ problem: message(error) }),
+  );
+  // Read again each time git is: a file was written, a commit made, the window was come back to.
+  // Only while the list is on show and lists what the task changed.
+  createEffect(
+    on(
+      () => [props.shown, folded(), listed(), props.git.state()] as const,
+      ([shown, isFolded, now]) => {
+        if (shown && !isFolded && now !== 'open') void reads.ask();
+      },
+    ),
+  );
+  const fresh = createMemo((): Touched | null => {
+    const read = branch();
+    if (read && 'files' in read) return { files: read.files, whole: true };
+    // A task that works on the branch it started from, or whose start is not known: what is not committed.
+    const git = props.git.state();
+    if (read && git) return { files: git.files, whole: false };
+    return read;
+  });
+  // While a press goes on in the side the list stands in (a drag in the tree, the presses that open a
+  // file), what the list shows stays as it was: a row that came or went would move the tree under the
+  // pointer, and the drop or the second press would land on another file. What changed shows after.
+  let blockEl: HTMLDivElement | undefined;
+  const [held, setHeld] = createSignal(false);
+  onMount(() => {
+    const side = blockEl?.parentElement;
+    if (!side) return;
+    const hold = (event: PointerEvent) => event.button === 0 && setHeld(true);
+    // After whatever the end of the press does, the drop and the click included.
+    const release = () => setTimeout(() => setHeld(false), 0);
+    side.addEventListener('pointerdown', hold, true);
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    window.addEventListener('blur', release);
+    onCleanup(() => {
+      side.removeEventListener('pointerdown', hold, true);
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+      window.removeEventListener('blur', release);
+    });
+  });
+  type Seen = { touched: Touched | null; open: string[]; uncommitted: Set<string> };
+  const live = createMemo((): Seen => ({
+    touched: fresh(),
+    open: props.open,
+    uncommitted: new Set((props.git.state()?.files ?? []).map((file) => file.path)),
+  }));
+  const seen = createMemo((before: Seen | undefined) => (held() && before ? before : live()));
+  const touched = () => seen().touched;
+  const whole = () => {
+    const now = touched();
+    return now !== null && 'files' in now ? now.whole : true;
+  };
+  const files = () => {
+    const now = touched();
+    return now !== null && 'files' in now ? now.files : [];
+  };
+  const rows = createMemo(() => listedRows(files(), seen().open, listed()));
+  const rowOf = createMemo(() => new Map(rows().map((row) => [row.path, row])));
+  // Rows are made once for each file: a press that opens a file leaves the keyboard on its row.
+  const paths = createMemo(() => rows().map((row) => row.path), undefined, {
+    equals: (a, b) => a.length === b.length && a.every((one, index) => one === b[index]),
+  });
+  const lines = createMemo(() => linesOf(files()));
+  /** A file the task changed that is not committed yet: said only where the list holds committed files too. */
+  const notCommitted = (row: ListedRow) => row.touched !== null && whole() && seen().uncommitted.has(row.path);
+  const anyNotCommitted = () => rows().some(notCommitted);
+  const wantsTouched = () => listed() !== 'open';
+  const empty = () => {
+    const now = touched();
+    if (wantsTouched() && now === null) return 'Reading what this task changed';
+    if (wantsTouched() && now !== null && 'problem' in now) return now.problem;
+    return listedEmpty(listed(), whole());
+  };
+
+  /** What the files the list holds add and take away, all together. */
+  const total = (): JSX.Element => (
+    <Show when={wantsTouched() && lines().added + lines().removed > 0}>
+      <span class="touched-lines" title="Lines added and taken away, over every file the task changed">
+        <Show when={lines().added > 0}>
+          <span class="plus">+{lines().added}</span>
+        </Show>
+        <Show when={lines().removed > 0}>
+          <span class="minus">−{lines().removed}</span>
+        </Show>
+      </span>
+    </Show>
+  );
+  /** Which a row of both lists is: changed by the task, open in the editor, or both. */
+  const markOf = (row: ListedRow) => (row.touched && row.open ? 'both' : row.touched ? 'touched' : 'open');
+  const MARK_SAYS = {
+    touched: 'Changed by this task',
+    open: 'Open in the editor',
+    both: 'Changed by this task and open in the editor',
+  } as const;
+  /** One row: the file's name and its folder, how many lines it adds and takes away, and what it is. */
+  const inside = (row: ListedRow, pressable: boolean): JSX.Element => (
+    <>
+      {/* Said first to whoever reads the row aloud: what a press does. */}
+      <Show when={pressable}>
+        <span class="sr-only">Open </span>
+      </Show>
+      <span class="touched-name">
+        <FileIcon path={row.path} />
+        <span class="touched-text">{fileName(row.path)}</span>
+        <Show when={row.open && props.dirty(row.path)}>
+          <span class="unsaved-dot" role="img" aria-label="not saved" />
+        </Show>
+      </span>
+      <Show when={listed() === 'both'}>
+        <span class="touched-mark" data-mark={markOf(row)} title={MARK_SAYS[markOf(row)]}>
+          {markOf(row)}
+        </span>
+      </Show>
+      <Show when={folderOfFile(row.path) || notCommitted(row)}>
+        <span class="touched-where">
+          <Show when={notCommitted(row)}>
+            <span class="touched-ring" role="img" aria-label="Not committed" title="Not committed yet" />
+          </Show>
+          <span class="touched-folder">{folderOfFile(row.path)}</span>
+        </span>
+      </Show>
+      <Show when={row.touched}>{(file) => <FileCount file={file()} />}</Show>
+    </>
+  );
+
+  return (
+    <div class="touched-block" ref={blockEl}>
+      <div class="touched-head">
+        <h3 class="touched-title" id={titleId}>
+          {listedTitle(listed(), whole())}
+        </h3>
+        {/* Folded, the head still says how much the task changed. */}
+        <Show when={folded()}>{total()}</Show>
+        <button
+          type="button"
+          class="touched-fold"
+          aria-expanded={!folded()}
+          aria-label={folded() ? 'Unfold the list' : 'Fold the list'}
+          title={folded() ? 'Unfold the list' : 'Fold the list'}
+          onClick={fold}
+        >
+          <Chevron down={!folded()} />
+        </button>
+      </div>
+      <Show when={!folded()}>
+        <div class="touched-bar">
+          <div class="switcher touched-as" role="group" aria-label="Which files to list">
+            <button
+              type="button"
+              aria-pressed={listed() === 'touched'}
+              title="The files this task changed"
+              onClick={() => choose('touched')}
+            >
+              Touched
+            </button>
+            <button
+              type="button"
+              aria-pressed={listed() === 'open'}
+              title="The files kept open in the editor"
+              onClick={() => choose('open')}
+            >
+              Open
+            </button>
+            <button
+              type="button"
+              aria-pressed={listed() === 'both'}
+              title="The files this task changed and the files kept open in the editor"
+              onClick={() => choose('both')}
+            >
+              Both
+            </button>
+          </div>
+          {total()}
+        </div>
+        <Show when={paths().length > 0} fallback={<p class="touched-note">{empty()}</p>}>
+          <ul class="touched-list" aria-labelledby={titleId}>
+            <For each={paths()}>
+              {(path) => {
+                const row = () => rowOf().get(path) ?? { path, touched: null, open: false };
+                return (
+                  <li class="touched-row" classList={{ current: path === props.current }}>
+                    <Show
+                      when={row().touched?.kind !== 'deleted'}
+                      fallback={
+                        <div class="touched-file gone" title={`${path} is deleted`}>
+                          {inside(row(), false)}
+                        </div>
+                      }
+                    >
+                      <button
+                        type="button"
+                        class="touched-file"
+                        title={path}
+                        aria-current={path === props.current ? 'true' : undefined}
+                        onClick={() => props.onOpen(path)}
+                      >
+                        {inside(row(), true)}
+                      </button>
+                    </Show>
+                    <Show when={row().open && listed() !== 'touched'}>
+                      <button
+                        type="button"
+                        class="touched-close"
+                        aria-label={`Close the tab of ${path}`}
+                        title="Close its tab"
+                        onClick={() => props.onClose(path)}
+                      >
+                        <Icon.Close />
+                      </button>
+                    </Show>
+                  </li>
+                );
+              }}
+            </For>
+          </ul>
+        </Show>
+        <Show when={wantsTouched() && files().length > 0}>
+          <p class="touched-foot">
+            <Show when={anyNotCommitted()}>
+              <span class="touched-ring" aria-hidden="true" />
+              <span class="touched-says">not committed</span>
+            </Show>
+            <button
+              type="button"
+              class="btn tiny ghost touched-changes"
+              onClick={() => go(taskHref(taskId, 'changes'))}
+            >
+              Open Changes
+            </button>
+          </p>
+        </Show>
       </Show>
     </div>
   );
@@ -3095,6 +3399,19 @@ function CodeView(props: {
             <Icon.SideLeft />
           </button>
         </div>
+        {/* Over the tree of all files: what the task changed, what is open, or both. */}
+        <Show when={listing() === 'all'}>
+          <TouchedList
+            task={props.task}
+            shown={props.shown && sideOpen('files')}
+            git={props.git}
+            open={openTabs().filter((path) => !fileAt(path)?.passing)}
+            current={current()}
+            dirty={(path) => fileAt(path)?.dirty ?? false}
+            onOpen={(path) => void open(path)}
+            onClose={(path) => void close(path)}
+          />
+        </Show>
         <div class="tree-fill" style={{ display: listing() === 'all' ? undefined : 'none' }}>
           <FileTree
             task={props.task}
@@ -3313,8 +3630,6 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
   // whatever still reads it at that moment finds a task and not a hole.
   const held = createMemo<Task | undefined>((last) => task() ?? (last?.info.id === props.id ? last : undefined));
   const current = () => held()!;
-  // In the Compare view of a race's entrant the sub bar tells of the race, not of the one task.
-  const comparing = () => props.view === RACE_VIEW && Boolean(task()?.info.race);
   // Compare belongs to a race. Once a result is picked its task is an ordinary one: its changes are shown instead.
   createEffect(() => {
     if (props.view === RACE_VIEW && task() && !task()!.info.race) location.replace(taskHref(props.id, 'changes'));
@@ -3423,7 +3738,7 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
       }
     >
       <>
-        <div class="subbar" classList={{ racing: comparing() }}>
+        <div class="subbar">
           <span class="project">{projectName(current().info.projectId)}</span>
           <h1 title={current().info.title}>{current().info.title}</h1>
           <nav class="switcher" aria-label="Views of this task">
@@ -3459,9 +3774,6 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
               )}
             </For>
           </nav>
-          <Show when={comparing()}>
-            <RaceHead task={current()} />
-          </Show>
           <Show when={current().info.issue}>
             {(issue) => (
               <button
@@ -3521,6 +3833,15 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
             </button>
           </span>
         </div>
+
+        {/* Looking back: the line of the task's points stands over the middle and the conversation both. */}
+        <Show when={workOf(props.id).lookBack !== null ? props.id : null} keyed>
+          {(id) => (
+            <Show when={state.tasks[id]}>
+              <LookBackBar task={current()} />
+            </Show>
+          )}
+        </Show>
 
         <div class="workbench">
           {/* Everything that belongs to one task is made anew for another task, and kept while the views change:

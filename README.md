@@ -1070,7 +1070,37 @@ the HTML, whether a passage can be lifted from the page. **AI search**,
 beside Indexing, looks at those on the task's own service. **Look at the
 site** asks no other site and no model.
 
-- **Crawlers.** For each known crawler of an AI company the table says what
+The block shows **the page as a crawler gets it**: its text as the server
+sends it, passage by passage (headings, paragraphs, items of lists, cells),
+set dark on light like a page. The passages the findings are about are
+marked and numbered: the date the markup does not name, the line that names
+the author when the markup does not, a paragraph over 150 words, a question
+heading with no short answer under it, and, where a reader meets it, a
+stand-in for the text that exists only after JavaScript. A question with a
+short answer right under it is shaded green. The tags of the head that tell
+AI systems something (`nosnippet`) stand over the page. **As a reader sees
+it** shows the text of the page after its scripts ran, from the frame the
+page was shown in, with what exists only then marked; it is there only when
+the page could be shown. **Ask a model what it would quote** stands over
+the page.
+
+Beside the page, under a line that says what stands in the way, **On this
+page** lists the findings by their numbers, each with **Show on the page**
+and, where the place is known exactly, **Open** with the file and line: the
+page script's word for an element, the line of a file the server sent as
+it is, or the one line of the task's files the text stands on (the ways SEO
+in the Preview places a finding). A finding about something missing has
+no line. Notes about nothing on the page are listed under **Worth
+knowing**; the rules the page passes are named under **As they should be**,
+and **All rules** opens every line with why it matters. **Who gets this
+page** names the crawlers turned away at the door and counts the others
+(read it, closed by robots.txt); **All 18** opens the table. **llms.txt**
+and **Better with this task** are folds; **Draft llms.txt** is beside the
+first. **Ask agent to fix all** sends the errors and the warnings to the
+task's agent, each with its file and line where one is known.
+
+- **Crawlers.** For each known crawler of an AI company the table (behind
+  **All 18**) says what
   robots.txt tells it (let in, closed, or kept from some of the routes the
   sitemap and the pages name) and what the server answered when the first
   page and one more were asked for under its name, set against what a
@@ -1098,7 +1128,9 @@ site** asks no other site and no model.
   Markdown (`page.md`) that the server answers with HTML. Links to other
   sites are asked only with the box under Indexing ticked, ten at most. A
   site without the file is told so in a note: it is a proposal, not a
-  standard.
+  standard. When the server sends a file of the task as `/llms.txt` or
+  `/robots.txt`, a line of llms.txt and the rule that keeps a crawler out
+  open at their line.
 - **How quotable the page is**, by ten rules, each a line with why it
   matters: one main heading; sections under `<h2>` and `<h3>`; a short
   answer (up to 80 words) right under a heading that is a question; lists
@@ -1117,8 +1149,8 @@ task from this** and **Keep it true** work as under Indexing.
 Two buttons are for a model, and neither calls one: the editor has no
 model of its own. **Draft llms.txt** writes a message that asks the
 task's agent to draft the file from the pages of the site (their
-addresses, titles and headings, found by a short walk); **Ask a model**
-writes one that asks the agent to answer 3 to 5 questions from the text of
+addresses, titles and headings, found by a short walk); **Ask a model what
+it would quote** writes one that asks the agent to answer 3 to 5 questions from the text of
 the page alone and to quote the paragraphs it used. The message is shown,
 to be changed or dropped, with the note that sending it spends the agent's
 tokens like any other message. What it will cost cannot be known before
@@ -1935,6 +1967,17 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   or, by the switch in its head, as a tree of their folders, which fold; a
   folder that holds one folder and nothing else stands on one row with it.
   Its rows have the colours and letters of git that the tree of all files has.
+  Over the tree of all files a short list says what the task changed: every
+  file its branch changed since it left the branch it started from,
+  committed or not, each with its folder and "+N −M" (or new, or deleted),
+  a ring on what is not committed yet, the lines of all of them together,
+  and "Open Changes"; a press opens the file. A task with no branch to
+  compare with lists what is not committed, under "Not committed". The
+  switch "Touched · Open · Both" turns it into the files kept open in the
+  editor (a press shows the tab, each can be closed from the list; a file
+  only looked at is left out, so the tree does not move between the two
+  presses that open a file) or both, each row marked "touched", "open" or
+  "both". The choice, and whether the list is folded, stay after a reload.
   Files and folders are made, renamed and
   deleted from the tree; a deleted one can be put back. A new file or folder
   goes where it was asked for: the row of a folder has a button for each,
@@ -2114,8 +2157,12 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   stage by stage.
   A failed job is run again with one press; starting a job that waits,
   stopping, running everything again and starting a new pipeline take two. A
-  checkpoint is taken before every message: "Look back"
-  shows any earlier moment and rewinds to it, keeping your own lines. Coming
+  checkpoint is taken before every message and every edit by hand: "Look back"
+  lays them out on a line over the code and the conversation, each with what
+  changed after it and by whom; ← and → move along it. The chosen point shows
+  the files that differ and one file then beside now (or beside the point
+  before), the conversation cut at that point, and "Go back to this point",
+  which keeps your own lines if you want and can be undone. Coming
   back to a task says where you stopped and what happened since. Two open
   tasks that change the same lines are shown to each other.
   In a folder without git the Changes view offers **Start git here**: it says
@@ -2163,7 +2210,24 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   terminal inside a running container.
 - **M6, together.** A team: a planner, a builder and a reviewer take one task
   in turn, then the checks run. A race: the same task goes to two or more
-  agents, each in a working copy of its own, and one result is kept. The Plan
+  agents, each in a working copy of its own, and one result is kept. Its
+  Compare view has four tabs. **Results** is a table with a column for each
+  result: checks, tests, lines changed, new dependencies (read from
+  `package.json`, `composer.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`
+  and `requirements*.txt`), time, cost as the agent reported it, what other
+  agents said when asked to review it, and what it says; the best in each row
+  is marked. Each result can be taken, fixed by hand (taken, and its task
+  handed to you: no agent works on it until you hand it to one), archived (its
+  copy stays and **Bring it back** returns it) or removed for good. **Ask an
+  agent to pick the best ▾** sends every change that is not archived to one
+  agent of the race; its pick and its reasons, for and against, come back on a
+  card with **Take its pick** and **Not this one**. **Files** lists every file
+  any result changed, as a tree or a list, with what each did to it. **By
+  file** lays one file of every result along the lines of the base, or sets
+  two against each other in parts: a part or a whole file taken from the
+  other goes into a mix, and **Take this mix** writes it into the kept copy
+  before the others are removed. **By agent** shows one result's whole change
+  with marks where the others changed the same lines. The Plan
   view: the work as blocks the agent keeps to, joined by dragging, each
   built block keeping the very lines it was built in and the test that
   proves it. Rules of a project are told to

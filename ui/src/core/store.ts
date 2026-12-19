@@ -90,8 +90,14 @@ export type TaskIssue = { key: string; id: string; url: string; title: string; s
 export type PermissionOption = { optionId: string; name: string; kind: string };
 export type Diff = { path: string; oldText: string; newText: string };
 
-/** One thing shown in the agent pane, in the order it happened. */
-export type FeedItem =
+/**
+ * One thing shown in the agent pane, in the order it happened. `seq` is the number of the event
+ * that put it there, so a moment of the task that is known by its number (a checkpoint) has its
+ * exact place in the conversation.
+ */
+export type FeedItem = FeedEntry & { seq?: number };
+
+type FeedEntry =
   | { kind: 'user'; text: string; edited: string[]; images: PictureName[]; attached: AttachedName[]; at: number }
   | { kind: 'edit'; path: string; at: number }
   /** A block of the plan was added by the user or built by an agent. */
@@ -327,6 +333,14 @@ function stopReasonText(reason: string): string | null {
 
 /** Applies one event from the core to a task. Events are applied in order, once. */
 export function applyEvent(task: Task, event: any) {
+  const before = task.feed.length;
+  applyOne(task, event);
+  // What the event put in the conversation carries its number. Words that come in pieces keep the first one's.
+  if (typeof event.seq !== 'number') return;
+  for (let index = before; index < task.feed.length; index++) task.feed[index]!.seq ??= event.seq;
+}
+
+function applyOne(task: Task, event: any) {
   if (typeof event.seq === 'number') {
     if (event.seq <= task.lastSeq) return;
     task.lastSeq = event.seq;
@@ -550,6 +564,17 @@ export function applyEvent(task: Task, event: any) {
         at,
       });
       return;
+    case 'race_judge': {
+      // The message before this one asked the agent to pick the best result of its race.
+      const count = Array.isArray(event.among) ? event.among.length : 0;
+      feed.push({
+        kind: 'notice',
+        text: `You asked it to pick the best of ${count === 2 ? 'two' : count === 3 ? 'three' : count === 4 ? 'four' : count} results. Their changes are in the message above.`,
+        tone: 'muted',
+        at,
+      });
+      return;
+    }
     case 'rewound':
       feed.push({
         kind: 'rewound',
@@ -1662,9 +1687,10 @@ export function gitDiff(taskId: string, path: string) {
  */
 /**
  * What two moments a comparison is between: since the last visit, the whole branch, the commits
- * that are not pushed, what the remote holds, or what a rewind to a checkpoint would change.
+ * that are not pushed, what the remote holds, what a rewind to a checkpoint would change, or what
+ * changed from one checkpoint to a later one ("between:<a>:<b>").
  */
-export type Span = 'visit' | 'branch' | 'ahead' | 'pushed' | `checkpoint:${number}`;
+export type Span = 'visit' | 'branch' | 'ahead' | 'pushed' | `checkpoint:${number}` | `between:${number}:${number}`;
 
 /** A changed file over a span. `yours` says it holds lines the user wrote, which a rewind can keep. */
 export type SpanFile = GitFile & { yours: boolean };
@@ -1683,6 +1709,8 @@ export type Checkpoint = {
   at: number;
   kind: 'start' | 'message' | 'edit' | 'rewind';
   label: string;
+  /** The number of the last event of the task before this point: where it stands in the conversation. */
+  seq: number;
   /** Whose work came after this point, up to the next one. */
   who: 'agent' | 'you';
   files: number;

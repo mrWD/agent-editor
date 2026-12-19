@@ -816,3 +816,159 @@ async fn a_race_that_is_decided_while_entrants_wait_gets_no_more_of_them() {
     assert_eq!(manager.list().unwrap().len(), 1, "nobody joined a race that is over");
     manager.stop_all().await;
 }
+
+/// Waits until a race says what the agent asked to pick the best result answered.
+async fn until_judged(track: &Track, race_id: &str) -> Value {
+    for _ in 0..400 {
+        let race = track.get(race_id).await;
+        if race["judge"]["state"] == "answered" {
+            return race;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the agent never answered: {:#}", track.get(race_id).await["judge"]);
+}
+
+#[tokio::test]
+async fn a_result_is_set_aside_and_brought_back_an_agent_picks_the_best_and_parts_are_taken_into_the_kept_one() {
+    let track = Track::new("mix");
+    let started = track.start(&["red", "green", "blue"], EDIT).await;
+    let race_id = started["race"]["id"].as_str().unwrap().to_string();
+    let tasks = ids(&started["race"]["tasks"]);
+    let (red, green, blue) = (&tasks[0], &tasks[1], &tasks[2]);
+    track.answer(red, "allow-once").await;
+    track.answer(green, "allow-once").await;
+    track.answer(blue, "reject-once").await;
+    let cwd = |id: &str| PathBuf::from(track.manager.task(id).unwrap().row.cwd);
+    // Green does more than red: a line at the top of the file, one more file, and a new dependency.
+    let demo = std::fs::read_to_string(cwd(green).join(DEMO)).unwrap();
+    std::fs::write(cwd(green).join(DEMO), format!("// Login limits.\n{demo}")).unwrap();
+    std::fs::write(cwd(green).join("src/limits.ts"), "export const limits = { login: 5 };\n").unwrap();
+    std::fs::write(cwd(green).join("package.json"), r#"{"dependencies":{"express-rate-limit":"7"}}"#).unwrap();
+
+    // Every result's file laid along the base: the line all three have, the one two changed, the one green put in.
+    let file = track.ask("race.file", json!({ "raceId": race_id, "path": DEMO })).await.unwrap();
+    assert_eq!(file["binary"], false);
+    let names: Vec<&str> =
+        file["entrants"].as_array().unwrap().iter().map(|one| one["agentName"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Red agent", "Green agent", "Blue agent"]);
+    assert_eq!(file["entrants"][2]["same"], true, "blue did not touch it");
+    assert_eq!((file["entrants"][1]["added"].as_u64(), file["entrants"][1]["removed"].as_u64()), (Some(2), Some(1)));
+    let rows = file["rows"].as_array().unwrap();
+    assert_eq!(rows[0]["cells"][1], json!({ "kind": "added", "no": 1, "text": "// Login limits." }));
+    assert_eq!(rows[0]["cells"][0]["kind"], "none");
+    let old = rows.iter().find(|row| row["text"] == "  limit: 5,").expect("the base's line");
+    assert_eq!(
+        old["cells"].as_array().unwrap().iter().map(|cell| cell["kind"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["removed", "removed", "same"]
+    );
+    // What green adds is read from its package.json.
+    let race = track.get(&race_id).await;
+    assert_eq!(
+        entrant(&race, green)["dependencies"]["added"],
+        json!([{ "name": "express-rate-limit", "file": "package.json" }])
+    );
+    assert_eq!(entrant(&race, red)["dependencies"]["added"], json!([]));
+    assert!(entrant(&race, red)["tests"].is_null(), "no test was run");
+
+    // Blue is set aside: it is left out of the comparison and keeps its copy. It comes back.
+    let aside = track.ask("race.archive", json!({ "raceId": race_id, "taskId": blue })).await.unwrap();
+    assert_eq!(entrant(&aside, blue)["archived"], true);
+    let file = track.ask("race.file", json!({ "raceId": race_id, "path": DEMO })).await.unwrap();
+    assert_eq!(file["entrants"].as_array().unwrap().len(), 2);
+    assert!(cwd(blue).is_dir());
+    let back = track.ask("race.bringBack", json!({ "raceId": race_id, "taskId": blue })).await.unwrap();
+    assert_eq!(entrant(&back, blue)["archived"], false);
+    track.ask("race.archive", json!({ "raceId": race_id, "taskId": blue })).await.unwrap();
+
+    // Blue picks the best of the two left. It gets both changes as text, and its answer is read back.
+    track.ask("race.judge", json!({ "raceId": race_id, "judgeTaskId": blue })).await.unwrap();
+    let asked = track.manager.history(blue).unwrap();
+    let message =
+        asked.iter().rev().find(|event| is(event, "user_message")).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(message.contains("### Result 1: Red agent") && message.contains("### Result 2: Green agent"), "{message}");
+    assert!(!message.contains("Blue agent"), "the one set aside is not shown");
+    assert!(message.contains("+// Login limits."));
+    let race = until_judged(&track, &race_id).await;
+    let judge = &race["judge"];
+    assert_eq!((judge["taskId"].as_str(), judge["agentName"].as_str()), (Some(blue.as_str()), Some("Blue agent")));
+    assert_eq!(judge["among"], json!([red, green]));
+    assert_eq!(judge["pick"], json!(red));
+    assert_eq!(
+        judge["reasons"].as_array().unwrap().iter().map(|one| one["kind"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["for", "doubt"]
+    );
+    // Picking is not blue's own work: its time and what it said are still those of its own result.
+    assert_eq!(entrant(&race, blue)["said"], "I left the file as it was, because the edit was not allowed.");
+    track.ask("race.judgeDismiss", json!({ "raceId": race_id })).await.unwrap();
+    assert_eq!(track.get(&race_id).await["judge"]["dismissed"], true);
+
+    // Red's file against green's: one part differs, the line green put at the top.
+    let versus =
+        track.ask("race.versus", json!({ "raceId": race_id, "path": DEMO, "a": red, "b": green })).await.unwrap();
+    let parts: Vec<&Value> =
+        versus["pieces"].as_array().unwrap().iter().filter(|piece| piece["kind"] == "part").collect();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0]["b"]["lines"], json!(["// Login limits."]));
+    assert_eq!(parts[0]["a"]["lines"], json!([]));
+    let fingerprint = versus["fingerprint"].as_str().unwrap().to_string();
+    // Parts numbered on files that changed since are refused, and nothing is written.
+    let stale = json!({ "raceId": race_id, "taskId": red, "taken": [{ "path": DEMO, "from": green, "parts": [0], "fingerprint": "0" }] });
+    assert!(refusal(track.ask("race.take", stale).await).contains("changed since its parts were shown"));
+    let outside = json!({ "raceId": race_id, "taskId": red, "taken": [{ "path": "../x", "from": green }] });
+    assert!(refusal(track.ask("race.take", outside).await).contains("is not a path inside the project"));
+    assert!(track.get(&race_id).await["picked"].is_null(), "the race is still open");
+
+    // Red's result is taken with green's part and green's new file, to be finished by hand.
+    let taken = json!({
+        "raceId": race_id, "taskId": red, "byHand": true,
+        "taken": [
+            { "path": DEMO, "from": green, "parts": [0], "fingerprint": fingerprint },
+            { "path": "src/limits.ts", "from": green },
+        ],
+    });
+    let decided = track.ask("race.take", taken).await.unwrap();
+    assert_eq!(decided["picked"], json!(red));
+    let mixed = std::fs::read_to_string(cwd(red).join(DEMO)).unwrap();
+    assert!(mixed.starts_with("// Login limits.\n") && mixed.contains("limits.login"), "{mixed}");
+    assert_eq!(
+        std::fs::read_to_string(cwd(red).join("src/limits.ts")).unwrap(),
+        "export const limits = { login: 5 };\n"
+    );
+    assert!(!cwd(red).join("package.json").exists(), "what was not taken stays out");
+    // Nobody works on it now; the others are gone, the one set aside too.
+    let kept = track.manager.task(red).unwrap();
+    assert_eq!(kept.row.agent_id, "hand");
+    assert!(kept.race.is_none());
+    let said = track.manager.history(red).unwrap();
+    assert!(said.iter().any(|event| {
+        event["text"].as_str().is_some_and(|text| text.starts_with("Taken into this result from the others: "))
+    }));
+    assert!(said.iter().any(|event| event["text"].as_str().is_some_and(|text| text.contains("to finish it by hand"))));
+    assert!(track.manager.task(green).is_err() && track.manager.task(blue).is_err());
+    assert_eq!(track.copies().len(), 1);
+    track.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn one_result_is_removed_for_good_and_the_race_goes_on() {
+    let track = Track::new("remove-one");
+    let started = track.start(&["red", "green", "blue"], ASK).await;
+    let race_id = started["race"]["id"].as_str().unwrap().to_string();
+    let tasks = ids(&started["race"]["tasks"]);
+    for id in &tasks {
+        track.until_state(id, TaskState::Idle).await;
+    }
+    let copy = PathBuf::from(track.manager.task(&tasks[2]).unwrap().row.cwd);
+    let race = track.ask("race.remove", json!({ "raceId": race_id, "taskId": tasks[2] })).await.unwrap();
+    assert_eq!(race["entrants"].as_array().unwrap().len(), 2);
+    assert!(race["picked"].is_null() && race["discarded"] == false, "the race goes on");
+    assert!(track.manager.task(&tasks[2]).is_err());
+    assert!(!copy.exists());
+    assert_eq!(track.branches().len(), 2);
+    // Only one is left to judge it with the other: one result alone has nothing to be picked from.
+    track.ask("race.remove", json!({ "raceId": race_id, "taskId": tasks[1] })).await.unwrap();
+    let alone = json!({ "raceId": race_id, "judgeTaskId": tasks[0] });
+    assert!(refusal(track.ask("race.judge", alone).await).contains("Only one result is left"));
+    track.manager.stop_all().await;
+}

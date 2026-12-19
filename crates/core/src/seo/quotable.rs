@@ -16,8 +16,9 @@
 
 use super::dom::{Dom, Id};
 use super::fetch::{Site, Whose};
-use super::findings::wide_type;
+use super::findings::{Place, wide_type};
 use super::page::{Facts, in_order, squash};
+use super::passages::{Note, Passage};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
@@ -78,11 +79,13 @@ pub struct Line {
     pub subject: String,
     /// "new" or "before", once it was set against the base.
     pub against: Option<&'static str>,
+    /// Where in the task's code the thing it is about was written, when that is known exactly.
+    pub place: Option<Place>,
 }
 
 impl Line {
     pub fn new(level: Mark, kind: &'static str, text: String, why: &'static str) -> Line {
-        Line { kind, level, text, why, subject: String::new(), against: None }
+        Line { kind, level, text, why, subject: String::new(), against: None, place: None }
     }
 
     pub fn about(mut self, subject: impl Into<String>) -> Line {
@@ -233,29 +236,54 @@ fn sections(facts: &Facts, words: usize) -> Line {
     Line::new(level, "quote.sections", text, why)
 }
 
-fn answers(dom: &Dom) -> (Line, usize) {
-    let why = "A heading that is the question people ask, with the answer in a sentence or two right under it, is what an AI answer lifts whole.";
-    let read = in_order(dom, false);
-    let mut asked = 0usize;
-    let mut unanswered: Vec<String> = Vec::new();
+/// What stands right under a heading that is a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Under {
+    /// A short answer.
+    Answer,
+    /// Another heading, not an answer.
+    Heading,
+    /// Another question.
+    Question,
+    /// A paragraph of this many words.
+    Long(usize),
+}
+
+/// The headings that are questions, in the text of a page in order (see `in_order`): where each
+/// stands in it, and what stands right under it.
+fn questions(read: &[(Option<u8>, String)]) -> Vec<(usize, Under)> {
+    let mut found = Vec::new();
     for (index, (level, text)) in read.iter().enumerate() {
         if level.is_none() || !text.ends_with('?') {
             continue;
         }
-        asked += 1;
         // The answer is what stands right under the question: a text, not the next heading.
         let under = read.get(index + 1).filter(|(level, _)| level.is_none()).map(|(_, text)| text);
-        let problem = match under.map(|next| (words_of(next), next.ends_with('?'))) {
-            None => Some("is followed by another heading, not by an answer".to_string()),
-            Some((_, true)) => Some("is followed by another question".to_string()),
-            Some((count, _)) if count > ANSWER_WORDS => {
-                Some(format!("is followed by a paragraph of {count} words; the answer is somewhere in it"))
-            }
-            Some(_) => None,
+        let stands = match under.map(|next| (words_of(next), next.ends_with('?'))) {
+            None => Under::Heading,
+            Some((_, true)) => Under::Question,
+            Some((count, _)) if count > ANSWER_WORDS => Under::Long(count),
+            Some(_) => Under::Answer,
         };
-        if let Some(problem) = problem {
-            unanswered.push(format!("{} {problem}", quoted(text)));
-        }
+        found.push((index, stands));
+    }
+    found
+}
+
+fn answers(dom: &Dom) -> (Line, usize) {
+    let why = "A heading that is the question people ask, with the answer in a sentence or two right under it, is what an AI answer lifts whole.";
+    let read = in_order(dom, false);
+    let found = questions(&read);
+    let asked = found.len();
+    let mut unanswered: Vec<String> = Vec::new();
+    for (index, under) in found {
+        let problem = match under {
+            Under::Heading => "is followed by another heading, not by an answer".to_string(),
+            Under::Question => "is followed by another question".to_string(),
+            Under::Long(count) => format!("is followed by a paragraph of {count} words; the answer is somewhere in it"),
+            Under::Answer => continue,
+        };
+        unanswered.push(format!("{} {problem}", quoted(&read[index].1)));
     }
     let (level, text) = match (asked, unanswered.len()) {
         (0, _) => (
@@ -312,15 +340,19 @@ fn lists_and_tables(dom: &Dom, words: usize) -> Line {
     Line::new(level, "quote.lists", text, why)
 }
 
+/// Whether a block is a paragraph too long to be quoted whole.
+fn too_long(heading: Option<u8>, tag: &str, words: usize) -> bool {
+    heading.is_none() && tag == "p" && words > LONG_PARAGRAPH
+}
+
 fn paragraphs(facts: &Facts) -> Line {
     let why =
         "A passage is quoted whole or not at all: a paragraph that says one thing is quotable, a wall of text is not.";
     let long: Vec<usize> = facts
         .blocks
         .iter()
-        .filter(|block| block.heading.is_none() && block.tag == "p")
+        .filter(|block| too_long(block.heading, &block.tag, words_of(&block.text)))
         .map(|block| words_of(&block.text))
-        .filter(|count| *count > LONG_PARAGRAPH)
         .collect();
     match long.iter().max() {
         None => Line::new(
@@ -339,19 +371,30 @@ fn paragraphs(facts: &Facts) -> Line {
     }
 }
 
-fn author(dom: &Dom, facts: &Facts, described: &[Value]) -> Line {
-    let why = "An answer that names its sources prefers one with a name on it: a model reads the author off the text, a search index off the markup.";
-    let elements = dom.elements();
-    let named: Vec<Id> = elements.iter().copied().filter(|id| marked(dom, *id, &["author", "byline"])).collect();
+/// A line that says who wrote the page: "By Jo Example".
+fn by_line(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    ["by ", "written by ", "author: ", "posted by "].iter().any(|start| lower.starts_with(start))
+        && words_of(text) <= 12
+}
+
+/// The elements the page marks as naming its author.
+fn authors(dom: &Dom) -> Vec<Id> {
+    dom.elements().into_iter().filter(|id| marked(dom, *id, &["author", "byline"])).collect()
+}
+
+/// Whether the page names its author in the markup, and whether in the text a reader sees.
+fn author_named(dom: &Dom, facts: &Facts, described: &[Value]) -> (bool, bool) {
+    let named = authors(dom);
     let in_markup = says(described, "author") || meta(dom, "author").is_some() || !named.is_empty();
-    let by_line = |text: &str| {
-        let lower = text.to_lowercase();
-        ["by ", "written by ", "author: ", "posted by "].iter().any(|start| lower.starts_with(start))
-            && words_of(text) <= 12
-    };
     let in_text = named.iter().any(|id| !squash(&dom.text(*id)).is_empty())
         || facts.blocks.iter().any(|block| block.heading.is_none() && by_line(&block.text));
-    let (level, text) = match (in_markup, in_text) {
+    (in_markup, in_text)
+}
+
+fn author(dom: &Dom, facts: &Facts, described: &[Value]) -> Line {
+    let why = "An answer that names its sources prefers one with a name on it: a model reads the author off the text, a search index off the markup.";
+    let (level, text) = match author_named(dom, facts, described) {
         (true, true) => (Mark::Good, "The page names its author in the markup and in the text a reader sees."),
         (true, false) => (Mark::Warning, "The page names its author in the markup, and not in the text a reader sees."),
         (false, true) => (
@@ -363,15 +406,28 @@ fn author(dom: &Dom, facts: &Facts, described: &[Value]) -> Line {
     Line::new(level, "quote.author", text.into(), why)
 }
 
-fn dates(dom: &Dom, facts: &Facts, described: &[Value]) -> Line {
-    let why = "A model weighs how fresh a page is. With no date it cannot, and a page that looks undated loses to one that says when it was written.";
+/// What a page says of when it was written: in the markup, when it was published and changed,
+/// and whether a `<time datetime>` names a day; and whether its text shows a date.
+struct Dated {
+    published: bool,
+    modified: bool,
+    in_markup: bool,
+    in_text: bool,
+}
+
+fn dated(dom: &Dom, facts: &Facts, described: &[Value]) -> Dated {
     let times: Vec<Id> = dom.named(0, "time");
     let published = says(described, "datePublished") || meta(dom, "article:published_time").is_some();
     let modified = says(described, "dateModified") || meta(dom, "article:modified_time").is_some();
     let timed = times.iter().any(|id| dom.element(*id).is_some_and(|time| time.has("datetime")));
     let in_text = times.iter().any(|id| !squash(&dom.text(*id)).is_empty())
         || facts.blocks.iter().any(|block| has_date(&block.text));
-    let in_markup = published || modified || timed;
+    Dated { published, modified, in_markup: published || modified || timed, in_text }
+}
+
+fn dates(dom: &Dom, facts: &Facts, described: &[Value]) -> Line {
+    let why = "A model weighs how fresh a page is. With no date it cannot, and a page that looks undated loses to one that says when it was written.";
+    let Dated { published, modified, in_markup, in_text } = dated(dom, facts, described);
     let (level, text) = match (in_markup, in_text) {
         (true, true) => {
             let which = match (published, modified) {
@@ -504,6 +560,89 @@ pub fn of(dom: &Dom, facts: &Facts, site: &Site, url: &Url) -> Vec<Line> {
         schema(&described, questions),
         numbers(dom, facts),
     ]
+}
+
+/// Whether `inner` is `outer` or stands inside it.
+fn holds(dom: &Dom, outer: Id, inner: Id) -> bool {
+    let mut at = Some(inner);
+    while let Some(id) = at {
+        if id == outer {
+            return true;
+        }
+        at = dom.parent(id);
+    }
+    false
+}
+
+/// Marks the passages the lines of `of` are about, by the rules that made the lines: each main
+/// heading when there are several, each heading that is a question with what stands under it,
+/// each paragraph too long to be quoted whole, the line that names the author when the markup
+/// does not, and each date the markup does not name. `passages` are those of `dom` read without
+/// scripts (`passages::of(dom, false)`), so they are the text the rules read, in its order.
+pub fn mark(dom: &Dom, facts: &Facts, passages: &mut [Passage]) {
+    let described = described(facts);
+
+    let mains = facts.headings.iter().filter(|heading| heading.level == 1).count();
+    if mains > 1 {
+        for passage in passages.iter_mut().filter(|passage| passage.tag == "h1") {
+            let said = format!("one of {mains} main headings");
+            passage.notes.push(Note::new("quote.h1", Mark::Warning, said));
+        }
+    }
+
+    let read: Vec<(Option<u8>, String)> =
+        passages.iter().map(|passage| (passage.level, passage.text.clone())).collect();
+    for (index, under) in questions(&read) {
+        let (level, said, span) = match under {
+            Under::Answer => (Mark::Good, "a short answer right under the question".to_string(), 2),
+            Under::Heading => (Mark::Warning, "no answer under it: another heading".to_string(), 1),
+            Under::Question => (Mark::Warning, "no answer under it: another question".to_string(), 1),
+            Under::Long(count) => (Mark::Warning, format!("no short answer: {count} words under it"), 2),
+        };
+        passages[index].notes.push(Note { kind: "quote.answers", level, said, span });
+    }
+
+    for passage in passages.iter_mut().filter(|passage| too_long(passage.level, &passage.tag, passage.words)) {
+        let said = format!("{} words in one paragraph", passage.words);
+        passage.notes.push(Note::new("quote.paragraphs", Mark::Warning, said));
+    }
+
+    // The author is marked where the text names one and the markup does not.
+    if let (false, true) = author_named(dom, facts, &described) {
+        let named = authors(dom);
+        for passage in passages.iter_mut().filter(|passage| passage.level.is_none()) {
+            let marked_here = named.iter().any(|id| {
+                let said = squash(&dom.text(*id));
+                (holds(dom, passage.id, *id) || holds(dom, *id, passage.id))
+                    && !said.is_empty()
+                    && passage.text.contains(&said)
+            });
+            if marked_here || by_line(&passage.text) {
+                passage.notes.push(Note::new("quote.author", Mark::Warning, "names the author; the markup does not"));
+            }
+        }
+    }
+
+    // A date is marked where the text shows one and the markup does not say what it is.
+    let dated = dated(dom, facts, &described);
+    if dated.in_text && !dated.published {
+        let said = match dated.in_markup {
+            false => "a date the markup does not name",
+            true => "a date; the markup has no datePublished",
+        };
+        let times: Vec<(Id, String)> = dom
+            .named(0, "time")
+            .into_iter()
+            .map(|id| (id, squash(&dom.text(id))))
+            .filter(|(_, text)| !text.is_empty())
+            .collect();
+        for passage in passages.iter_mut() {
+            let timed = times.iter().any(|(id, text)| holds(dom, passage.id, *id) && passage.text.contains(text));
+            if timed || has_date(&passage.text) {
+                passage.notes.push(Note::new("quote.dates", Mark::Warning, said));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -753,5 +892,86 @@ mod tests {
         let told = lines(r#"<h1>Prices</h1><img src="/img/prices-chart.png" alt="Sencha costs 12 euros, gyokuro 30">"#);
         assert_eq!(line(&told, "quote.numbers").0, Mark::Note, "the description says the numbers; the text has none");
         assert_eq!(line(&lines(GOOD), "quote.numbers").0, Mark::Good);
+    }
+
+    /// The passages of a page with the notes the rules put on them, each as (text, [(kind, level, said, span)]).
+    type Said = (&'static str, Mark, String, usize);
+
+    fn marked(html: &str) -> Vec<(String, Vec<Said>)> {
+        let dom = Dom::parse(html, false);
+        let facts = Facts::read(&dom, false);
+        let mut passages = crate::seo::passages::of(&dom, false);
+        mark(&dom, &facts, &mut passages);
+        passages
+            .into_iter()
+            .map(|passage| {
+                let notes =
+                    passage.notes.into_iter().map(|note| (note.kind, note.level, note.said, note.span)).collect();
+                (passage.text, notes)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_passages_a_line_is_about_are_marked_by_the_rule_that_made_it() {
+        let long = "word ".repeat(160);
+        let page = format!(
+            r#"<h1>Custom password policies</h1><p>Updated 3 December 2026</p><p>By Jo Example</p>
+            <h2>What can a policy require?</h2><p>A minimum length from 8 to 64 characters.</p>
+            <h2>Can admins require a change?</h2><p>Yes. {long}</p>
+            <h2>Who is asked?</h2><h2>Plans</h2><p>Team and Business.</p>"#
+        );
+        let found = marked(&page);
+        let notes = |text: &str| {
+            found
+                .iter()
+                .find(|(said, _)| said.starts_with(text))
+                .map(|(_, notes)| notes.clone())
+                .unwrap_or_else(|| panic!("no passage {text}"))
+        };
+        let note = |kind, level, said: &str, span| (kind, level, said.to_string(), span);
+        assert_eq!(notes("Custom password policies"), [], "one main heading is no finding");
+        assert_eq!(
+            notes("Updated 3 December 2026"),
+            [note("quote.dates", Mark::Warning, "a date the markup does not name", 1)]
+        );
+        assert_eq!(
+            notes("By Jo Example"),
+            [note("quote.author", Mark::Warning, "names the author; the markup does not", 1)]
+        );
+        // A question with its short answer, which is what an AI answer lifts whole: both are marked.
+        assert_eq!(
+            notes("What can a policy require?"),
+            [note("quote.answers", Mark::Good, "a short answer right under the question", 2)]
+        );
+        assert_eq!(notes("A minimum length"), []);
+        assert_eq!(
+            notes("Can admins require a change?"),
+            [note("quote.answers", Mark::Warning, "no short answer: 161 words under it", 2)]
+        );
+        assert_eq!(notes("Yes."), [note("quote.paragraphs", Mark::Warning, "161 words in one paragraph", 1)]);
+        assert_eq!(
+            notes("Who is asked?"),
+            [note("quote.answers", Mark::Warning, "no answer under it: another heading", 1)]
+        );
+        assert_eq!(notes("Plans"), []);
+
+        // What the markup says is not marked again in the text: the date and the author are named there.
+        let named = format!(
+            r#"<head><meta name="author" content="Jo Example"><script type="application/ld+json">{{"@type":"Article","datePublished":"2026-12-03"}}</script></head>{page}"#
+        );
+        let found = marked(&named);
+        assert!(
+            found
+                .iter()
+                .all(|(_, notes)| notes.iter().all(|(kind, ..)| !matches!(*kind, "quote.dates" | "quote.author")))
+        );
+        // Several main headings: each is marked.
+        let several = marked("<h1>Tea</h1><p>Green.</p><h1>Cups</h1>");
+        assert_eq!(several[0].1, [note("quote.h1", Mark::Warning, "one of 2 main headings", 1)]);
+        assert_eq!(several[2].1, [note("quote.h1", Mark::Warning, "one of 2 main headings", 1)]);
+        // A date in a <time> that names no day for machines.
+        let timed = marked(r#"<h1>Tea</h1><p class="byline">Written <span>on <time>3 May 2026</time></span></p>"#);
+        assert_eq!(timed[1].1, [note("quote.dates", Mark::Warning, "a date the markup does not name", 1)]);
     }
 }
