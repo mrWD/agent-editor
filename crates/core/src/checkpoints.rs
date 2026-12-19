@@ -144,8 +144,9 @@ impl Manager {
     /// The two points a comparison is between, as (root, from, to).
     /// `from` is "visit" (since the user last left), "branch" (since the task's
     /// branch started), "ahead" (the commits that are not pushed), "pushed"
-    /// (what the branch holds on the remote) or "checkpoint:<n>" (what
-    /// rewinding to it would change).
+    /// (what the branch holds on the remote), "checkpoint:<n>" (what
+    /// rewinding to it would change) or "between:<a>:<b>" (what changed from
+    /// checkpoint `a` to checkpoint `b`, the earlier one first).
     fn span(&self, task_id: &str, from: &str) -> Result<(PathBuf, String, String)> {
         let task = self.store().task(task_id)?;
         if task.branch.is_none() {
@@ -181,6 +182,13 @@ impl Manager {
                 return Ok((root, start, pushed));
             }
             _ => {}
+        }
+        // Two checkpoints: the code as it was at each, so the working copy is not read.
+        if let Some(pair) = from.strip_prefix("between:") {
+            let number = |text: &str| text.parse::<i64>().map_err(|_| anyhow!("No such checkpoint"));
+            let (a, b) = pair.split_once(':').ok_or_else(|| anyhow!("No such checkpoint"))?;
+            let (a, b) = (self.store().checkpoint(task_id, number(a)?)?, self.store().checkpoint(task_id, number(b)?)?);
+            return Ok((root, a.commit, b.commit));
         }
         let now = gitops::snapshot_tree(&root)?;
         if let Some(n) = from.strip_prefix("checkpoint:") {

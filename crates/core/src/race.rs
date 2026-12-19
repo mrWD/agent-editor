@@ -13,17 +13,26 @@
 //! wait: the record names the agents that are still to start, and they are
 //! started when the load is down.
 //!
-//! Nothing here asks a model for anything: what a race says about an entrant
-//! is read from that task's events, its branch and its checks.
+//! Nothing here asks a model for anything on its own: what a race says about an entrant is read
+//! from that task's events, its branch and its checks. An agent is asked only when the user asks
+//! it to review a result or to pick the best one, and its answer is shown as it gave it.
+//!
+//! Before the race is decided the user may set a result aside ("archive": its copy of the code
+//! stays, and it can be brought back), remove one for good, and take files or parts of files from
+//! the other results into the one that is kept (see `parts`). Taking a result may also hand its
+//! task to the user, to finish by hand.
+
+mod parts;
 
 use crate::checkpoints::happened_since;
+use crate::gitops;
 use crate::server::AppState;
 use crate::tasks::{Manager, TaskInfo, TaskState, now_ms};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// One agent alone is no race, and more than four results are too many to compare.
@@ -92,7 +101,45 @@ struct Record {
     /// The agents whose entrant is still to start: the computer was too busy when the race began.
     #[serde(default)]
     waiting: Vec<String>,
+    /// The entrants the user set aside. Their copies of the code stay until the race is decided.
+    #[serde(default)]
+    archived: Vec<String>,
+    /// The agent last asked to pick the best result.
+    #[serde(default)]
+    judge: Option<Judge>,
 }
+
+/// An agent of the race that was asked to pick the best of its results.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Judge {
+    /// The task it was asked in: its own, as an entrant.
+    task_id: String,
+    asked_at: u64,
+    /// The results it was asked to pick from, in the order they were shown to it.
+    among: Vec<String>,
+    /// The user said "Not this one" to its pick.
+    #[serde(default)]
+    dismissed: bool,
+}
+
+/// One thing taken into the result that is kept: another result's file, whole, or the parts of it
+/// that are numbered in `parts` (see `parts::pieces`, which numbers them).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Taken {
+    pub path: String,
+    /// The task of the result it comes from.
+    pub from: String,
+    #[serde(default)]
+    pub parts: Option<Vec<usize>>,
+    /// What `race.versus` said the two files were when it numbered the parts.
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+}
+
+/// What taking writes into the kept copy: a file's new bytes, or `None` where the file goes.
+type Writes = Vec<(PathBuf, Option<Vec<u8>>)>;
 
 impl Record {
     fn decided(&self) -> bool {
@@ -127,32 +174,100 @@ fn pointer_key(task_id: &str) -> String {
     format!("task.{task_id}.race")
 }
 
-/// The events of an entrant that are about its own result. A turn in which it
-/// reviewed another entrant's change is left out: what it said there is about
-/// someone else's work, and the time it took is not time spent on the task.
-fn own_events(events: Vec<Value>) -> Vec<Value> {
-    // The mark of a review comes right after the message that asks for it.
-    let mut reviews = Vec::new();
+/// The marks that say the message before them asked an agent to look at results of the race:
+/// to review one, or to pick the best.
+const ASIDE: [&str; 2] = ["race_review", "race_judge"];
+
+/// For each event of an entrant: whether it belongs to a turn in which it looked at results for
+/// the user (a review, a pick of the best) instead of working on its own.
+fn aside(events: &[Value]) -> Vec<bool> {
+    // The mark comes right after the message that asks.
+    let mut asking = BTreeSet::new();
     let mut last_message = None;
     for (index, event) in events.iter().enumerate() {
         match event["type"].as_str() {
             Some("user_message") => last_message = Some(index),
-            Some("race_review") => reviews.extend(last_message),
+            Some(kind) if ASIDE.contains(&kind) => asking.extend(last_message),
             _ => {}
         }
     }
-    let mut in_review = false;
+    let mut inside = false;
     events
-        .into_iter()
+        .iter()
         .enumerate()
-        .filter(|(index, event)| {
+        .map(|(index, event)| {
             if event["type"] == "user_message" {
-                in_review = reviews.contains(index);
+                inside = asking.contains(&index);
             }
-            !in_review && event["type"] != "race_review"
+            inside || event["type"].as_str().is_some_and(|kind| ASIDE.contains(&kind))
         })
-        .map(|(_, event)| event)
         .collect()
+}
+
+/// The events of an entrant that are about its own result. A turn in which it
+/// reviewed another entrant's change, or picked the best result, is left out: what
+/// it said there is about someone else's work, and the time it took is not time
+/// spent on the task.
+fn own_events(events: Vec<Value>) -> Vec<Value> {
+    let aside = aside(&events);
+    events.into_iter().zip(aside).filter(|(_, aside)| !aside).map(|(event, _)| event).collect()
+}
+
+/// What an entrant's own turns cost, as its agent reported it. `None` when the agent reported
+/// no cost. A session's cost only grows and a new one counts from zero, so what a turn cost is
+/// the step up its notes made; the steps made in a review or a pick are not the result's.
+fn own_cost(events: &[Value]) -> Option<f64> {
+    let aside = aside(events);
+    let mut last: Option<f64> = None;
+    let mut total: Option<f64> = None;
+    for (event, aside) in events.iter().zip(aside) {
+        if event["type"] == "agent_started" {
+            if event["loaded"] != true {
+                last = None;
+            }
+            continue;
+        }
+        let Some(amount) = event["update"].pointer("/cost/amount").and_then(Value::as_f64) else { continue };
+        let before = last.replace(amount).unwrap_or(0.0);
+        let step = if amount >= before { amount - before } else { amount };
+        let sum = total.get_or_insert(0.0);
+        if !aside && step > 0.0 {
+            *sum += step;
+        }
+    }
+    total.map(|sum| (sum * 10_000.0).round() / 10_000.0)
+}
+
+/// What an agent answered to the message before the mark at `mark`: the text of its answer so
+/// far, and whether its turn has ended.
+fn answer_to(events: &[Value], mark: usize) -> (String, bool) {
+    let asked = events[..mark].iter().rposition(|event| event["type"] == "user_message").unwrap_or(mark);
+    let mut text = String::new();
+    for event in &events[asked + 1..] {
+        match event["type"].as_str() {
+            Some("turn_end" | "error") => return (text, true),
+            Some("user_message") => return (text, true),
+            Some("update") if event["update"]["sessionUpdate"] == "agent_message_chunk" => {
+                text.push_str(event["update"]["content"]["text"].as_str().unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
+    (text, false)
+}
+
+/// The first paragraph of a text.
+fn first_paragraph(text: &str) -> Option<String> {
+    text.trim().split("\n\n").next().map(|first| first.trim().to_string()).filter(|first| !first.is_empty())
+}
+
+/// A path inside a working copy, as the user gave it: relative, and with no way out of it.
+fn inside(path: &str) -> Result<&Path> {
+    let place = Path::new(path);
+    if path.is_empty() || !place.components().all(|part| matches!(part, Component::Normal(_))) {
+        bail!("{path} is not a path inside the project");
+    }
+    Ok(place)
 }
 
 /// How each agent did in the races that were decided: how many it ran in, and how many
@@ -327,6 +442,8 @@ impl Manager {
             discarded: false,
             decided_at: None,
             waiting,
+            archived: Vec::new(),
+            judge: None,
         };
         self.save_race(&record)?;
         for entrant in &record.entrants {
@@ -411,14 +528,60 @@ impl Manager {
         self.race_start(&record.project_id, &record.agent_ids, &record.text).await
     }
 
+    /// Where an entrant's branch left the branch it started from: the base its change is
+    /// measured from. Runs git.
+    fn start_of(&self, cwd: &str, remembered: Option<&str>) -> Option<String> {
+        let root = Path::new(cwd);
+        let base = gitops::resolve_base(root, remembered)?;
+        gitops::fork_point(root, &base)
+    }
+
+    /// The dependencies an entrant's change adds: by name and file, from the files that declare
+    /// them and are read here; and the files of that kind it changed that are not read here.
+    fn added_dependencies(&self, task: &crate::store::TaskRow, files: &[Value]) -> Value {
+        let mut added: Vec<Value> = Vec::new();
+        let mut unread: Vec<String> = Vec::new();
+        let mut start: Option<Option<String>> = None;
+        for file in files {
+            let path = file["path"].as_str().unwrap_or_default();
+            match parts::declares(path) {
+                None => continue,
+                Some(false) => {
+                    unread.push(path.to_string());
+                    continue;
+                }
+                Some(true) => {}
+            }
+            let start = start.get_or_insert_with(|| self.start_of(&task.cwd, task.base_branch.as_deref()));
+            let before = match start {
+                Some(commit) => gitops::bytes_at(Path::new(&task.cwd), commit, path).ok().flatten(),
+                None => None,
+            };
+            let now = std::fs::read(Path::new(&task.cwd).join(path)).ok();
+            let read = |bytes: &Option<Vec<u8>>| match bytes {
+                None => Some(BTreeSet::new()),
+                Some(bytes) => parts::text_of(bytes).and_then(|text| parts::declared(path, text)),
+            };
+            match (read(&before), read(&now)) {
+                (Some(before), Some(now)) => {
+                    added.extend(now.difference(&before).map(|name| json!({ "name": name, "file": path })));
+                }
+                _ => unread.push(path.to_string()),
+            }
+        }
+        json!({ "added": added, "unread": unread })
+    }
+
     /// How one entrant stands: what it says about itself, what it changed and
     /// how its checks ended. `None` for a task that is gone (archived or cleaned
     /// up by hand): it is simply no longer in the race.
-    fn entrant_state(&self, entrant: &Entrant) -> Option<Value> {
+    fn entrant_state(&self, entrant: &Entrant, archived: bool) -> Option<Value> {
         let task = self.store().task(&entrant.task_id).ok()?;
         let agent = self.registry().get(&task.agent_id).cloned();
         let name = agent.as_ref().map_or_else(|| task.agent_id.clone(), |agent| agent.name.clone());
-        let events = own_events(self.store().events(&task.id).unwrap_or_default());
+        let all = self.store().events(&task.id).unwrap_or_default();
+        let cost = own_cost(&all);
+        let events = own_events(all);
         let (started, ended) = timing(&events);
         let (_, said) = happened_since(&[], &events, &name, &task.cwd);
         // The same comparison the Changes view makes for "Branch": commits and what is not committed, together.
@@ -430,6 +593,8 @@ impl Manager {
         let checks = self.checks_state(&task.id).ok().map(|state| {
             json!({ "done": state["done"], "total": state["total"], "failed": state["failed"], "running": state["running"] })
         });
+        let tests = self.tests_tally(&task.id).map(|(passed, failed)| json!({ "passed": passed, "failed": failed }));
+        let dependencies = self.added_dependencies(&task, &files);
         Some(json!({
             "taskId": task.id,
             "agentId": task.agent_id,
@@ -445,7 +610,80 @@ impl Manager {
             "removed": sum("removed"),
             "files": files,
             "checks": checks,
+            "tests": tests,
+            "cost": cost,
+            "dependencies": dependencies,
+            "archived": archived,
             "problem": problem,
+        }))
+    }
+
+    /// What the other entrants said when they were asked to review this one's result, oldest first.
+    fn reviews_of(&self, task_id: &str, record: &Record) -> Vec<Value> {
+        let mut found = Vec::new();
+        for reviewer in record.entrants.iter().filter(|entrant| entrant.task_id != task_id) {
+            let Ok(task) = self.store().task(&reviewer.task_id) else { continue };
+            let events = self.store().events(&task.id).unwrap_or_default();
+            for (at, event) in events.iter().enumerate() {
+                if event["type"] != "race_review" || event["of"] != task_id {
+                    continue;
+                }
+                let (text, done) = answer_to(&events, at);
+                found.push(json!({
+                    "taskId": task.id,
+                    "agentName": self.agent_name(&task.agent_id),
+                    "at": event["at"],
+                    "said": first_paragraph(&text),
+                    "done": done,
+                }));
+            }
+        }
+        found
+    }
+
+    /// What the agent asked to pick the best result answered, read from its conversation.
+    fn judge_state(&self, record: &Record) -> Option<Value> {
+        let judge = record.judge.as_ref()?;
+        let task = self.store().task(&judge.task_id).ok();
+        let name = task.as_ref().map(|task| self.agent_name(&task.agent_id));
+        let names: Vec<(String, String)> = judge
+            .among
+            .iter()
+            .map(|id| {
+                let agent =
+                    record.entrants.iter().find(|entrant| &entrant.task_id == id).map(|one| one.agent_id.clone());
+                (id.clone(), self.agent_name(&agent.unwrap_or_default()))
+            })
+            .collect();
+        let events = task.as_ref().map(|task| self.store().events(&task.id).unwrap_or_default()).unwrap_or_default();
+        let mark = events.iter().rposition(|event| event["type"] == "race_judge");
+        let (text, done) = mark.map(|mark| answer_to(&events, mark)).unwrap_or_default();
+        let (named, reasons) = if done { parts::read_pick(&text) } else { (None, Vec::new()) };
+        // The name it gave, matched to one of the results it was shown: by the agent's name, or as "Result 2".
+        let pick = named.as_ref().and_then(|named| {
+            let named = named.trim().to_lowercase();
+            names.iter().find(|(_, name)| name.to_lowercase() == named).map(|(id, _)| id.clone()).or_else(|| {
+                let number: usize = named.strip_prefix("result ")?.trim().parse().ok()?;
+                names.get(number.checked_sub(1)?).map(|(id, _)| id.clone())
+            })
+        });
+        let state = match (&task, mark, done) {
+            (None, ..) => "gone",
+            (_, None, _) => "asked",
+            (_, Some(_), false) => "working",
+            (_, Some(_), true) => "answered",
+        };
+        Some(json!({
+            "taskId": judge.task_id,
+            "agentName": name,
+            "askedAt": judge.asked_at,
+            "among": judge.among,
+            "dismissed": judge.dismissed,
+            "state": state,
+            "text": if done { Some(text.trim().to_string()) } else { None },
+            "named": named,
+            "pick": pick,
+            "reasons": reasons,
         }))
     }
 
@@ -455,16 +693,27 @@ impl Manager {
     pub fn race_get(&self, race_id: &str) -> Result<Value> {
         let record = self.race_record(race_id)?;
         // Each entrant is its own working copy, so they are read side by side.
-        let entrants: Vec<Value> = std::thread::scope(|scope| {
-            let reading: Vec<_> =
-                record.entrants.iter().map(|entrant| scope.spawn(move || self.entrant_state(entrant))).collect();
+        let mut entrants: Vec<Value> = std::thread::scope(|scope| {
+            let reading: Vec<_> = record
+                .entrants
+                .iter()
+                .map(|entrant| {
+                    let archived = record.archived.contains(&entrant.task_id);
+                    scope.spawn(move || self.entrant_state(entrant, archived))
+                })
+                .collect();
             reading.into_iter().filter_map(|one| one.join().ok().flatten()).collect()
         });
+        for entrant in &mut entrants {
+            let task_id = entrant["taskId"].as_str().unwrap_or_default().to_string();
+            entrant["reviews"] = json!(self.reviews_of(&task_id, &record));
+        }
         let over = !entrants.iter().any(|entrant| {
             entrant["state"] == json!(TaskState::Running) || entrant["state"] == json!(TaskState::WaitingPermission)
         });
         let finished_at =
             if over { entrants.iter().filter_map(|entrant| entrant["endedAt"].as_u64()).max() } else { None };
+        let costs: Vec<f64> = entrants.iter().filter_map(|entrant| entrant["cost"].as_f64()).collect();
         Ok(json!({
             "id": record.id,
             "projectId": record.project_id,
@@ -480,10 +729,301 @@ impl Manager {
             }).collect::<Vec<_>>(),
             "over": over && (record.waiting.is_empty() || record.decided()),
             "finishedAt": finished_at,
+            // What the entrants that are still there cost together, of those whose agents tell.
+            "cost": (!costs.is_empty()).then(|| (costs.iter().sum::<f64>() * 10_000.0).round() / 10_000.0),
+            "judge": self.judge_state(&record),
             "picked": record.picked,
             "discarded": record.discarded,
             "decidedAt": record.decided_at,
         }))
+    }
+
+    /// The base the results of a race are laid along: where the first entrant that is still
+    /// there left the branch it started from, in that entrant's copy. Runs git.
+    fn race_base(&self, record: &Record) -> Result<(PathBuf, String)> {
+        for entrant in &record.entrants {
+            let Ok(task) = self.store().task(&entrant.task_id) else { continue };
+            if let Some(start) = self.start_of(&task.cwd, task.base_branch.as_deref()) {
+                return Ok((PathBuf::from(task.cwd), start));
+            }
+        }
+        bail!("The branch the results started from is not known")
+    }
+
+    /// The entrants that are still there and not set aside, with their tasks.
+    fn race_shown(&self, record: &Record) -> Vec<crate::store::TaskRow> {
+        record
+            .entrants
+            .iter()
+            .filter(|entrant| !record.archived.contains(&entrant.task_id))
+            .filter_map(|entrant| self.store().task(&entrant.task_id).ok())
+            .collect()
+    }
+
+    /// One file of every result that is not set aside, laid along the base's lines (see
+    /// `parts::align`). Runs git; call it from `spawn_blocking`.
+    pub fn race_file(&self, race_id: &str, path: &str) -> Result<Value> {
+        let record = self.race_record(race_id)?;
+        let place = inside(path)?;
+        let (root, start) = self.race_base(&record)?;
+        let base = gitops::bytes_at(&root, &start, path)?;
+        let shown = self.race_shown(&record);
+        let versions: Vec<Option<Vec<u8>>> =
+            shown.iter().map(|task| std::fs::read(Path::new(&task.cwd).join(place)).ok()).collect();
+        // Every entrant that started from another commit is measured from its own; here they share one.
+        let same_base = shown
+            .iter()
+            .all(|task| self.start_of(&task.cwd, task.base_branch.as_deref()).is_none_or(|own| own == start));
+        let base_text = base.as_deref().map(parts::text_of);
+        let texts: Vec<Option<Option<&str>>> =
+            versions.iter().map(|bytes| bytes.as_deref().map(parts::text_of)).collect();
+        let binary = base_text == Some(None) || texts.contains(&Some(None));
+        let describe = |at: usize, task: &crate::store::TaskRow, counts: Option<(usize, usize)>| {
+            let there = versions[at].is_some();
+            let same = versions[at] == base;
+            json!({
+                "taskId": task.id,
+                "agentId": task.agent_id,
+                "agentName": self.agent_name(&task.agent_id),
+                "there": there,
+                // Whether its file is the base's, byte for byte: it did not touch it.
+                "same": same,
+                "added": counts.map(|(added, _)| added),
+                "removed": counts.map(|(_, removed)| removed),
+            })
+        };
+        if binary {
+            let entrants: Vec<Value> = shown.iter().enumerate().map(|(at, task)| describe(at, task, None)).collect();
+            return Ok(
+                json!({ "path": path, "binary": true, "base": base.is_some(), "sameBase": same_base, "entrants": entrants, "rows": [] }),
+            );
+        }
+        let versions_text: Vec<Option<&str>> = texts.iter().map(|text| text.flatten()).collect();
+        let rows = parts::align(base_text.flatten(), &versions_text);
+        let counts = parts::counted(&rows, shown.len());
+        let entrants: Vec<Value> =
+            shown.iter().enumerate().map(|(at, task)| describe(at, task, Some(counts[at]))).collect();
+        Ok(json!({
+            "path": path, "binary": false, "base": base.is_some(), "sameBase": same_base,
+            "entrants": entrants, "rows": rows,
+        }))
+    }
+
+    /// One file of two results, cut into the parts where they differ (see `parts::pieces`).
+    /// `a` is the result that would be kept, `b` the one parts would be taken from.
+    pub fn race_versus(&self, race_id: &str, path: &str, a: &str, b: &str) -> Result<Value> {
+        let record = self.race_record(race_id)?;
+        let place = inside(path)?;
+        if a == b {
+            bail!("Pick two different results to set against each other");
+        }
+        let read = |task_id: &str| -> Result<(String, Option<Vec<u8>>)> {
+            let entrant = record
+                .entrants
+                .iter()
+                .find(|entrant| entrant.task_id == task_id)
+                .ok_or_else(|| anyhow!("That result is not part of this race"))?;
+            if !Path::new(&entrant.cwd).is_dir() {
+                bail!("That result's copy of the code is gone");
+            }
+            Ok((self.agent_name(&entrant.agent_id), std::fs::read(Path::new(&entrant.cwd).join(place)).ok()))
+        };
+        let ((a_name, a_bytes), (b_name, b_bytes)) = (read(a)?, read(b)?);
+        let side = |task_id: &str, name: &str, bytes: &Option<Vec<u8>>| json!({ "taskId": task_id, "agentName": name, "there": bytes.is_some() });
+        let (a_text, b_text) =
+            (a_bytes.as_deref().map_or(Some(""), parts::text_of), b_bytes.as_deref().map_or(Some(""), parts::text_of));
+        let (Some(a_text), Some(b_text)) = (a_text, b_text) else {
+            return Ok(json!({
+                "path": path, "binary": true, "a": side(a, &a_name, &a_bytes), "b": side(b, &b_name, &b_bytes),
+                "pieces": [], "fingerprint": null,
+            }));
+        };
+        Ok(json!({
+            "path": path,
+            "binary": false,
+            "a": side(a, &a_name, &a_bytes),
+            "b": side(b, &b_name, &b_bytes),
+            "pieces": parts::pieces(a_text, b_text),
+            "fingerprint": parts::fingerprint(a_text, b_text),
+        }))
+    }
+
+    /// What taking `taken` into the result of `keep` writes into its copy, worked out before
+    /// anything is written: every file is read and every mix is made first, so a part that cannot
+    /// be taken leaves every file as it was.
+    fn plan_take(&self, record: &Record, keep: &str, taken: &[Taken]) -> Result<(Writes, Vec<String>)> {
+        let kept = record
+            .entrants
+            .iter()
+            .find(|entrant| entrant.task_id == keep)
+            .ok_or_else(|| anyhow!("That task is not part of this race"))?;
+        let busy = |task_id: &str| matches!(self.state_of(task_id), TaskState::Running | TaskState::WaitingPermission);
+        let kept_name = self.agent_name(&kept.agent_id);
+        if busy(keep) {
+            bail!("{kept_name} is still working. Wait for it or stop its turn, then take its result.");
+        }
+        let mut writes: Writes = Vec::new();
+        let mut said = Vec::new();
+        let mut paths = BTreeSet::new();
+        for one in taken {
+            let place = inside(&one.path)?;
+            if !paths.insert(one.path.clone()) {
+                bail!("{} is taken twice. Take each file from one result.", one.path);
+            }
+            if one.from == keep {
+                bail!("{} is already {kept_name}'s: take parts from another result", one.path);
+            }
+            let from = record
+                .entrants
+                .iter()
+                .find(|entrant| entrant.task_id == one.from)
+                .ok_or_else(|| anyhow!("That result is not part of this race"))?;
+            let name = self.agent_name(&from.agent_id);
+            if !Path::new(&from.cwd).is_dir() {
+                bail!("{name}'s copy of the code is gone, so nothing can be taken from it");
+            }
+            if busy(&from.task_id) {
+                bail!("{name} is still working, so its files may still change. Wait for it or stop its turn first.");
+            }
+            let theirs = std::fs::read(Path::new(&from.cwd).join(place)).ok();
+            let target = Path::new(&kept.cwd).join(place);
+            match &one.parts {
+                None => {
+                    said.push(format!("{} from {name}, the whole file", one.path));
+                    writes.push((target, theirs));
+                }
+                Some(numbers) => {
+                    let mine = std::fs::read(&target).ok();
+                    let (Some(a), Some(b)) = (
+                        mine.as_deref().map_or(Some(""), parts::text_of),
+                        theirs.as_deref().map_or(Some(""), parts::text_of),
+                    ) else {
+                        bail!("{} is not text, so it is taken whole or not at all", one.path);
+                    };
+                    if one.fingerprint.as_deref() != Some(parts::fingerprint(a, b).as_str()) {
+                        bail!("{} changed since its parts were shown. Look at them again, then take them.", one.path);
+                    }
+                    let take: BTreeSet<usize> = numbers.iter().copied().collect();
+                    let mixed = parts::mix(a, b, &take).map_err(|problem| anyhow!("{}: {problem}", one.path))?;
+                    let count = if take.len() == 1 { "one part".to_string() } else { format!("{} parts", take.len()) };
+                    said.push(format!("{} from {name}, {count}", one.path));
+                    writes.push((
+                        target,
+                        if mine.is_none() && mixed.is_empty() { None } else { Some(mixed.into_bytes()) },
+                    ));
+                }
+            }
+        }
+        Ok((writes, said))
+    }
+
+    /// Hands a task that was taken from a race to the user: its agent is stopped and nobody works
+    /// on it until the user hands it to an agent again.
+    async fn hand_to_user(&self, task_id: &str) -> Result<()> {
+        let task = self.store().task(task_id)?;
+        let name = self.agent_name(&task.agent_id);
+        self.stop_agent_and_wait(task_id).await?;
+        self.store().set_task_agent(task_id, crate::byhand::BY_HAND)?;
+        self.emit(
+            task_id,
+            json!({
+                "type": "tracker",
+                "text": format!("You took {name}'s result to finish it by hand. No agent works on this task now; hand it to one whenever you like.")
+            }),
+        );
+        let info = self.task(task_id)?;
+        self.broadcast("task.updated", json!(info));
+        Ok(())
+    }
+
+    /// The change a result holds as text for another agent, or a line that says it changed nothing. Runs git.
+    fn race_change_or_nothing(&self, task_id: &str) -> String {
+        match self.files_between(task_id, "branch") {
+            Ok(listed) if listed["files"].as_array().is_none_or(Vec::is_empty) => "(It changed no file.)\n".to_string(),
+            _ => self
+                .race_change_text(task_id)
+                .unwrap_or_else(|error| format!("(Its change could not be read: {error:#})\n")),
+        }
+    }
+
+    /// Asks one entrant's agent to pick the best of the results that are not set aside, and to
+    /// say why. It gets every change as text, in its own task; nothing else changes. Its answer
+    /// is read back from its conversation (see `judge_state`).
+    pub async fn race_judge(self: &Arc<Self>, race_id: &str, judge_id: &str) -> Result<()> {
+        let record = self.race_record(race_id)?;
+        if record.decided() {
+            bail!("This race is already decided");
+        }
+        if !record.has(judge_id) {
+            bail!("The agent that picks must be one of this race");
+        }
+        let judge = self.store().task(judge_id).map_err(|_| anyhow!("That agent's task is gone: it was archived"))?;
+        let judge_name = self.agent_name(&judge.agent_id);
+        if matches!(self.state_of(judge_id), TaskState::Running | TaskState::WaitingPermission) {
+            bail!("{judge_name} is still working. Wait for it or stop its turn, then ask again.");
+        }
+        let among: Vec<(String, String, String)> = self
+            .race_shown(&record)
+            .into_iter()
+            .map(|task| (task.id.clone(), self.agent_name(&task.agent_id), task.cwd.clone()))
+            .collect();
+        if among.len() < 2 {
+            bail!("Only one result is left, so there is nothing to pick between");
+        }
+        let (manager, listed) = (self.clone(), among.clone());
+        let results: Vec<(String, Option<String>)> = tokio::task::spawn_blocking(move || {
+            listed
+                .iter()
+                .map(|(id, name, cwd)| {
+                    let events = own_events(manager.store().events(id).unwrap_or_default());
+                    let (_, said) = happened_since(&[], &events, name, cwd);
+                    (manager.race_change_or_nothing(id), said)
+                })
+                .collect()
+        })
+        .await?;
+        let mut message = format!(
+            "{} agents worked on the same task, each in its own copy of the code. Pick the best result. \
+             Do not change any file.\n\nThe task was:\n\n{}\n\n",
+            among.len(),
+            record.text.trim()
+        );
+        for (at, ((_, name, _), (change, said))) in among.iter().zip(&results).enumerate() {
+            message.push_str(&format!(
+                "### Result {}: {name}\n\nWhat {name} said at the end: {}\n\n```diff\n{change}```\n\n",
+                at + 1,
+                said.as_deref().unwrap_or("nothing")
+            ));
+        }
+        if let Some(at) = among.iter().position(|(id, _, _)| id == judge_id) {
+            message.push_str(&format!("Result {} is your own. Judge it as you judge the others.\n\n", at + 1));
+        }
+        message.push_str(
+            "Answer in this form and with nothing more. The first line is PICK: and the name of the result you pick, \
+             as it is written after the number above. Then one line for each reason: start it with + for what speaks \
+             for the result, or with ! for a doubt or something it lacks.",
+        );
+        self.prompt(judge_id, message).await?;
+        let ids: Vec<String> = among.iter().map(|(id, _, _)| id.clone()).collect();
+        let names: Vec<String> = among.iter().map(|(_, name, _)| name.clone()).collect();
+        // The mark that says the message above asked for a pick. See `own_events`.
+        self.emit(judge_id, json!({ "type": "race_judge", "among": ids, "names": names }));
+        // Read again: the race may have changed while the changes were being read.
+        let mut now = self.race_record(race_id)?;
+        now.judge = Some(Judge { task_id: judge_id.to_string(), asked_at: now_ms(), among: ids, dismissed: false });
+        self.save_race(&now)?;
+        self.race_announce(&now);
+        Ok(())
+    }
+
+    /// The user said "Not this one" to what the agent picked: its answer is put away.
+    pub fn race_judge_dismiss(&self, race_id: &str) -> Result<()> {
+        let mut record = self.race_record(race_id)?;
+        let Some(judge) = record.judge.as_mut() else { bail!("No agent was asked to pick the best result") };
+        judge.dismissed = true;
+        self.save_race(&record)?;
+        self.race_announce(&record);
+        Ok(())
     }
 
     /// The change an entrant's branch holds, as text another agent can read. Runs git.
@@ -602,8 +1142,10 @@ impl AppState {
     }
 
     /// Ends a race. With `keep`, that entrant stays as an ordinary task and the
-    /// others are removed; without it, all of them are.
-    async fn race_decide(&self, race_id: &str, keep: Option<&str>) -> Result<Value> {
+    /// others are removed, the ones set aside too; without it, all of them are.
+    /// What is `taken` from the others is written into the kept copy first, and
+    /// with `by_hand` the kept task is handed to the user afterwards.
+    async fn race_decide(&self, race_id: &str, keep: Option<&str>, taken: &[Taken], by_hand: bool) -> Result<Value> {
         let _one_at_a_time = Deciding::begin(race_id)?;
         let manager = &self.manager;
         let mut record = manager.race_record(race_id)?;
@@ -618,6 +1160,27 @@ impl AppState {
                 bail!("That result is gone: its task was archived. Pick another one.");
             }
         }
+        let (writes, said) = match keep {
+            Some(task_id) if !taken.is_empty() || by_hand => manager.plan_take(&record, task_id, taken)?,
+            _ => (Vec::new(), Vec::new()),
+        };
+        // The parts of the others go into the kept copy while the others are still there to read.
+        for (place, bytes) in &writes {
+            match bytes {
+                Some(bytes) => {
+                    if let Some(parent) = place.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(place, bytes)?;
+                }
+                None if place.exists() => std::fs::remove_file(place)?,
+                None => {}
+            }
+        }
+        if let (Some(task_id), false) = (keep, said.is_empty()) {
+            let text = format!("Taken into this result from the others: {}.", said.join("; "));
+            manager.emit(task_id, json!({ "type": "tracker", "text": text }));
+        }
         // The copies go first and the race is marked last: if this is cut short,
         // the race is still open and the same press finishes the work.
         for entrant in record.entrants.iter().filter(|entrant| Some(entrant.task_id.as_str()) != keep) {
@@ -628,18 +1191,81 @@ impl AppState {
         record.decided_at = Some(now_ms());
         manager.save_race(&record)?;
         manager.race_announce(&record);
+        if let (Some(task_id), true) = (keep, by_hand) {
+            manager.hand_to_user(task_id).await?;
+        }
         let (manager, id) = (manager.clone(), record.id);
         tokio::task::spawn_blocking(move || manager.race_get(&id)).await?
     }
 
     /// Takes one entrant's result. Every other entrant is stopped and cleaned up.
     pub async fn race_pick(&self, race_id: &str, task_id: &str) -> Result<Value> {
-        self.race_decide(race_id, Some(task_id)).await
+        self.race_decide(race_id, Some(task_id), &[], false).await
+    }
+
+    /// Takes one entrant's result with files or parts of files from the others written into it,
+    /// and with `by_hand` hands it to the user to finish. The others are removed.
+    pub async fn race_take(&self, race_id: &str, task_id: &str, taken: &[Taken], by_hand: bool) -> Result<Value> {
+        self.race_decide(race_id, Some(task_id), taken, by_hand).await
     }
 
     /// Throws every result of a race away.
     pub async fn race_discard(&self, race_id: &str) -> Result<Value> {
-        self.race_decide(race_id, None).await
+        self.race_decide(race_id, None, &[], false).await
+    }
+
+    /// Sets one result aside, or brings it back. One that is set aside keeps its task and its
+    /// copy of the code, and is left out of what is compared and of a pick of the best. A turn
+    /// it is in the middle of is stopped.
+    pub async fn race_archive(&self, race_id: &str, task_id: &str, archived: bool) -> Result<Value> {
+        let manager = &self.manager;
+        {
+            let _one_at_a_time = Deciding::begin(race_id)?;
+            let mut record = manager.race_record(race_id)?;
+            if record.decided() {
+                bail!("This race is already decided");
+            }
+            if !record.has(task_id) {
+                bail!("That task is not part of this race");
+            }
+            if manager.task(task_id).is_err() {
+                bail!("That result is gone: its task was archived");
+            }
+            record.archived.retain(|id| id != task_id);
+            if archived {
+                if matches!(manager.state_of(task_id), TaskState::Running | TaskState::WaitingPermission) {
+                    let _ = manager.cancel(task_id);
+                }
+                record.archived.push(task_id.to_string());
+            }
+            manager.save_race(&record)?;
+            manager.race_announce(&record);
+        }
+        let (manager, id) = (manager.clone(), race_id.to_string());
+        tokio::task::spawn_blocking(move || manager.race_get(&id)).await?
+    }
+
+    /// Removes one result for good, the way a decided race removes the ones not taken: its agent
+    /// is stopped, its copy of the code and its branch are removed and its task is archived.
+    /// The race goes on with the others.
+    pub async fn race_remove_one(&self, race_id: &str, task_id: &str) -> Result<Value> {
+        let manager = &self.manager;
+        {
+            let _one_at_a_time = Deciding::begin(race_id)?;
+            let mut record = manager.race_record(race_id)?;
+            if record.decided() {
+                bail!("This race is already decided");
+            }
+            let Some(entrant) = record.entrants.iter().find(|entrant| entrant.task_id == task_id).cloned() else {
+                bail!("That task is not part of this race");
+            };
+            self.race_remove(&record.project_id, &entrant).await;
+            record.archived.retain(|id| id != task_id);
+            manager.save_race(&record)?;
+            manager.race_announce(&record);
+        }
+        let (manager, id) = (manager.clone(), race_id.to_string());
+        tokio::task::spawn_blocking(move || manager.race_get(&id)).await?
     }
 }
 
@@ -669,11 +1295,42 @@ pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<V
             tokio::task::spawn_blocking(move || manager.race_get(&race_id)).await?
         }
         "race.pick" => state.race_pick(text("raceId")?, text("taskId")?).await,
+        "race.take" => {
+            let taken: Vec<Taken> = match params.get("taken") {
+                Some(listed) => serde_json::from_value(listed.clone())?,
+                None => Vec::new(),
+            };
+            let by_hand = params.get("byHand").and_then(Value::as_bool).unwrap_or(false);
+            state.race_take(text("raceId")?, text("taskId")?, &taken, by_hand).await
+        }
         "race.discard" => state.race_discard(text("raceId")?).await,
         "race.again" => manager.race_again(text("raceId")?).await,
         "race.review" => {
             manager.race_review(text("raceId")?, text("taskId")?, text("reviewerTaskId")?).await?;
             Ok(json!({}))
+        }
+        "race.archive" | "race.bringBack" => {
+            state.race_archive(text("raceId")?, text("taskId")?, method == "race.archive").await
+        }
+        "race.remove" => state.race_remove_one(text("raceId")?, text("taskId")?).await,
+        "race.judge" => {
+            manager.race_judge(text("raceId")?, text("judgeTaskId")?).await?;
+            Ok(json!({}))
+        }
+        "race.judgeDismiss" => {
+            manager.race_judge_dismiss(text("raceId")?)?;
+            Ok(json!({}))
+        }
+        "race.file" => {
+            let (race_id, path) = (text("raceId")?.to_string(), text("path")?.to_string());
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.race_file(&race_id, &path)).await?
+        }
+        "race.versus" => {
+            let (race_id, path) = (text("raceId")?.to_string(), text("path")?.to_string());
+            let (a, b) = (text("a")?.to_string(), text("b")?.to_string());
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.race_versus(&race_id, &path, &a, &b)).await?
         }
         other => bail!("Unknown method: {other}"),
     }
@@ -715,6 +1372,8 @@ mod tests {
             discarded,
             decided_at: None,
             waiting: vec![],
+            archived: vec![],
+            judge: None,
         }
     }
 
@@ -773,6 +1432,63 @@ mod tests {
         // A turn that failed has ended too.
         let failed = vec![said("Fix the test", 100), json!({ "type": "error", "at": 130, "message": "no" })];
         assert_eq!(timing(&failed), (Some(100), Some(130)));
+    }
+
+    fn cost(amount: f64, at: u64) -> Value {
+        json!({ "type": "update", "at": at, "update": { "sessionUpdate": "usage_update", "cost": { "amount": amount, "currency": "USD" } } })
+    }
+
+    #[test]
+    fn a_result_costs_what_its_own_turns_cost() {
+        let events = vec![
+            said("Fix the test", 100),
+            cost(0.25, 150),
+            turn_end(160),
+            // Picking the best result is not work on its own result.
+            said("Pick the best", 300),
+            json!({ "type": "race_judge", "at": 301, "among": ["t1", "t2"] }),
+            cost(0.40, 350),
+            turn_end(360),
+            said("Shorter, please", 500),
+            cost(0.55, 550),
+            turn_end(560),
+            // A new session counts from zero again.
+            json!({ "type": "agent_started", "at": 600 }),
+            said("And the test", 610),
+            cost(0.05, 650),
+            turn_end(660),
+        ];
+        assert_eq!(own_cost(&events), Some(0.45));
+        assert_eq!(own_cost(&events[..3]), Some(0.25));
+        // An agent that tells no cost has none.
+        assert_eq!(own_cost(&[said("Fix the test", 100), turn_end(160)]), None);
+    }
+
+    #[test]
+    fn what_an_agent_answered_is_read_from_after_the_message_that_asked() {
+        let events = vec![
+            said("Fix the test", 100),
+            chunk("Done.", 150),
+            turn_end(160),
+            said("Pick the best", 300),
+            chunk("PICK: Claude\n", 320),
+            json!({ "type": "race_judge", "at": 301, "among": ["t1", "t2"] }),
+            chunk("+ It is short.", 350),
+        ];
+        assert_eq!(answer_to(&events, 5), ("PICK: Claude\n+ It is short.".to_string(), false));
+        let mut ended = events;
+        ended.push(turn_end(400));
+        assert!(answer_to(&ended, 5).1);
+        // Its own result is told from its own turns only.
+        assert_eq!(timing(&own_events(ended)), (Some(100), Some(160)));
+    }
+
+    #[test]
+    fn a_path_to_take_stays_inside_the_copy() {
+        assert!(inside("src/app.ts").is_ok());
+        for outside in ["", "/etc/hosts", "../shop/x", "src/../../x", "./x"] {
+            assert!(inside(outside).is_err(), "{outside} must be refused");
+        }
     }
 
     #[test]

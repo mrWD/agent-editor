@@ -26,13 +26,17 @@
 //! interface shows before it is sent.
 
 use super::crawl;
-use super::dom::Dom;
+use super::dom::{Dom, Id};
 use super::fetch::{Answer, Asked, Asker, Caller, MAX_PAGE, Robot, Site, Whose};
+use super::findings::{Finding, Level, Place};
 use super::llms;
-use super::page::{Directives, Facts, in_order};
+use super::lookup::{self, Files, Needle};
+use super::page::{At, Directives, Facts, in_order};
+use super::passages::{self, Note, Passage};
 use super::quotable::{self, Line, Mark};
 use super::robots::{Robots, Standing};
 use super::sitemap::Day;
+use super::source::{self, Sources};
 use super::without;
 use super::{Shown, base_said, base_target, kept, project_key, text};
 use crate::server::AppState;
@@ -70,6 +74,8 @@ const WHOLE_TEXT: u8 = 90;
 const DRAFT_CAPS: crawl::Caps = crawl::Caps { pages: 40, seconds: 20 };
 /// How much of a page's text is put before a model, in characters.
 const MAX_QUESTION: usize = 30_000;
+/// How many of the passages a line marks are looked for in the task's code before it is given up.
+const MOST_TRIES: usize = 5;
 
 /// A crawler of an AI company, as the list has it.
 #[derive(Debug, Clone, Deserialize)]
@@ -139,6 +145,8 @@ pub struct Row {
     pub against: Option<&'static str>,
     /// How it stood on the base, when otherwise.
     pub was: Option<String>,
+    /// The line of robots.txt that keeps it out, when robots.txt is a file of the task.
+    pub place: Option<Place>,
 }
 
 impl Row {
@@ -181,6 +189,43 @@ pub struct Looked {
     pub llms: Vec<Line>,
     /// The links of llms.txt on other sites that were not asked.
     pub not_asked: usize,
+    /// The text of the page, passage by passage. `None` when the address is no page.
+    pub text: Option<Text>,
+}
+
+/// A tag of the page's head, or a header of its answer, that tells AI systems something.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Told {
+    /// The kind of the line it made, such as "ai.nosnippet".
+    pub kind: &'static str,
+    /// The subject of that line: "meta" for a tag of the head, "header" for a header of the
+    /// answer, or the name of the crawler a tag of its own is for.
+    pub subject: String,
+    /// What it says, as written: "index, follow, nosnippet".
+    pub said: String,
+    /// Where it was written in the task's code, when that is known exactly.
+    pub place: Option<Place>,
+    #[serde(skip)]
+    at: Option<At>,
+}
+
+/// The text of the page, passage by passage, as the block shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Text {
+    /// The page as the server sends it: what a crawler that runs no scripts reads.
+    pub sent: Vec<Passage>,
+    /// The page as it stands after its scripts ran, when it was shown here: what a reader sees.
+    pub shown: Option<Vec<Passage>>,
+    /// What the page's tags and the headers of its answer tell AI systems.
+    pub told: Vec<Told>,
+    /// Whether a passage was left out or cut where the text grew too long.
+    pub cut: bool,
+    /// The words of the page as sent.
+    pub words: usize,
+    /// The words a reader sees, and how many of them the HTML has, when the page was shown.
+    pub seen: Option<usize>,
+    #[serde(rename = "inHtml")]
+    pub in_html: Option<usize>,
 }
 
 /// Everything a look is given.
@@ -262,6 +307,7 @@ fn door(path: &str, browser: &Answer, browser_words: usize, crawler: Result<Answ
 fn rows_of(
     caller: &Caller,
     robots: &Robots,
+    robots_file: Option<&str>,
     routes: &[String],
     first: &Answer,
     second: Option<(&str, &Answer)>,
@@ -287,6 +333,11 @@ fn rows_of(
                 matches!(door.verdict, "refused" | "challenge" | "silent") && robots.allows(&crawler.token, &door.path).allowed
             });
             let differs = doors.iter().find(|door| door.verdict == "different");
+            // The line that keeps it out of the first route it is kept from, in the task's file.
+            let place = robots_file.zip(closed.first()).and_then(|(file, route)| {
+                let rule = robots.allows(&crawler.token, route).rule?;
+                Some(Place { file: file.to_string(), line: Some(rule.line).filter(|line| *line > 0), column: None, nearby: false })
+            });
             let under = match goes_by {
                 Some("own") => "in the lines that name it",
                 Some(_) => "under `User-agent: *`",
@@ -341,6 +392,7 @@ fn rows_of(
                 text,
                 against: None,
                 was: None,
+                place,
             }
         })
         .collect()
@@ -353,12 +405,15 @@ fn words_said(said: &Directives) -> Vec<String> {
     rest.split(',').map(|word| word.split_whitespace().collect::<String>()).collect()
 }
 
-/// What the page tells AI systems, in its robots tags and in the headers it came with.
-fn told_to_ai(dom: &Dom, facts: &Facts, headers: &[Directives]) -> Vec<Line> {
+/// What the page tells AI systems, in its robots tags and in the headers it came with: the lines,
+/// and the tags and headers that made them.
+fn told_to_ai(dom: &Dom, facts: &Facts, headers: &[Directives]) -> (Vec<Line>, Vec<Told>) {
     let why = "These are requests, not locks, and worth knowing of when they are there by accident: a template or a header set for the whole site.";
     let mut lines = Vec::new();
+    let mut told = Vec::new();
     let wheres = facts.robots.iter().map(|said| (said, "meta")).chain(headers.iter().map(|said| (said, "header")));
     for (said, place) in wheres {
+        let before = lines.len();
         let words = words_said(said);
         let has = |word: &str| words.iter().any(|known| known == word);
         let stands = match place {
@@ -389,6 +444,10 @@ fn told_to_ai(dom: &Dom, facts: &Facts, headers: &[Directives]) -> Vec<Line> {
             );
             lines.push(Line::new(Mark::Note, "ai.noindex", text, why).about(place));
         }
+        for line in &lines[before..] {
+            let at = said.at.clone().filter(|_| place == "meta");
+            told.push(Told { kind: line.kind, subject: place.into(), said: said.said.clone(), place: None, at });
+        }
     }
     // A tag for one crawler by its name, which the reading of a page for search robots does not keep.
     for id in dom.named(0, "meta") {
@@ -400,24 +459,43 @@ fn told_to_ai(dom: &Dom, facts: &Facts, headers: &[Directives]) -> Vec<Line> {
         {
             let text = format!("The page tells {} in a tag of its own: `{content}`.", crawler.token);
             lines.push(Line::new(Mark::Note, "ai.named", text, why).about(crawler.token.clone()));
+            let at = at_of(dom, id);
+            told.push(Told { kind: "ai.named", subject: crawler.token.clone(), said: content.into(), place: None, at });
         }
     }
     if lines.is_empty() {
         let text = "Nothing in the page or in its headers asks AI systems to stay away from it (`noai`, `noimageai`, `nosnippet`, `noindex`).";
         lines.push(Line::new(Mark::Good, "ai.told", text.into(), why));
     }
-    lines
+    (lines, told)
 }
 
-/// How much of the page's text is in the HTML, for a reader that runs no scripts.
-fn text_in_html(sent: &Facts, headers: &[Directives], shown: Option<&Shown>, site: &Site, url: &Url) -> Line {
+/// Where an element stands in the page, as the readings of a page say it.
+fn at_of(dom: &Dom, id: Id) -> Option<At> {
+    let element = dom.element(id)?;
+    Some(At {
+        id,
+        line: element.line,
+        mark: element.attr("data-ae-at").and_then(|mark| mark.parse().ok()),
+        written: element.written(),
+    })
+}
+
+/// How much of the page's text is in the HTML, for a reader that runs no scripts: the line, and
+/// the two readings set against each other when the page was shown as it stands.
+fn text_in_html(
+    sent: &Facts,
+    headers: &[Directives],
+    shown: Option<&Facts>,
+    site: &Site,
+    url: &Url,
+) -> (Line, Option<without::Without>) {
     let why = "Nearly every AI crawler reads the HTML the server sends and runs none of its scripts: what is built in the browser is not on the page for it.";
-    let Some(shown) = shown else {
+    let Some(stands) = shown else {
         let text = "The page was not shown here as it stands after its scripts ran, so its text could not be set against the HTML the server sends. SEO in the Preview shows the same under “Without JavaScript”.";
-        return Line::new(Mark::Note, "ai.text", text.into(), why);
+        return (Line::new(Mark::Note, "ai.text", text.into(), why), None);
     };
-    let stands = Facts::read(&Dom::parse(&shown.html, true), true);
-    let compared = without::compare(sent, headers, &stands, site, url);
+    let compared = without::compare(sent, headers, stands, site, url);
     let (level, text) = match compared.share {
         None => (Mark::Note, "The page shows no text, with JavaScript or without.".to_string()),
         Some(share) => {
@@ -438,7 +516,7 @@ fn text_in_html(sent: &Facts, headers: &[Directives], shown: Option<&Shown>, sit
             }
         }
     };
-    Line::new(level, "ai.text", text, why)
+    (Line::new(level, "ai.text", text, why), Some(compared))
 }
 
 /// Looks at `/llms.txt` and `/llms-full.txt`, and asks the links of the first.
@@ -488,6 +566,15 @@ fn llms_of(caller: &Caller, site: &Site, outside: bool, root: Option<&Path>) -> 
         files.push(file);
     }
     let (first, full) = (&files[0], &files[1]);
+    // A line of llms.txt is a line of the task's file, when the server sent that file as it is.
+    let at_line = |line: u32| {
+        first.file.clone().filter(|_| line > 0).map(|file| Place {
+            file,
+            line: Some(line),
+            column: None,
+            nearby: false,
+        })
+    };
     match first.state {
         "there" => {}
         "notfile" => {
@@ -505,7 +592,8 @@ fn llms_of(caller: &Caller, site: &Site, outside: bool, root: Option<&Path>) -> 
                 0 => format!("`/llms.txt`: {}", problem.text),
                 line => format!("`/llms.txt`, line {line}: {}", problem.text),
             };
-            lines.push(Line::new(Mark::Warning, "llms.form", text, why).about(problem.text.clone()));
+            let line = Line::new(Mark::Warning, "llms.form", text, why).about(problem.text.clone());
+            lines.push(Line { place: at_line(problem.line), ..line });
         }
         // The links: those of the site are asked here; those of other sites only when that was allowed.
         let top = site.url_of("/llms.txt");
@@ -516,7 +604,8 @@ fn llms_of(caller: &Caller, site: &Site, outside: bool, root: Option<&Path>) -> 
         for link in parsed.links.iter().filter(|link| seen.insert(link.href.as_str())) {
             let Some(url) = site.resolve(&top, &link.href) else {
                 let text = format!("`/llms.txt`, line {}: `{}` is not an address of the web.", link.line, link.href);
-                lines.push(Line::new(Mark::Error, "llms.link", text, why).about(link.href.clone()));
+                let line = Line::new(Mark::Error, "llms.link", text, why).about(link.href.clone());
+                lines.push(Line { place: at_line(link.line), ..line });
                 dead += 1;
                 continue;
             };
@@ -555,13 +644,15 @@ fn llms_of(caller: &Caller, site: &Site, outside: bool, root: Option<&Path>) -> 
             if let Some(problem) = problem {
                 dead += 1;
                 let text = format!("`/llms.txt`, line {}: the link to `{}` {problem}.", link.line, link.href);
-                lines.push(Line::new(Mark::Error, "llms.link", text, why).about(link.href.clone()));
+                let line = Line::new(Mark::Error, "llms.link", text, why).about(link.href.clone());
+                lines.push(Line { place: at_line(link.line), ..line });
             } else if link.href.split(['?', '#']).next().unwrap_or_default().ends_with(".md") && kind.contains("html") {
                 let text = format!(
                     "`/llms.txt`, line {}: `{}` is named as the Markdown of a page, and the server answers it with HTML. A model that asks for it gets the page with all its tags, or the site's page for an unknown address.",
                     link.line, link.href
                 );
-                lines.push(Line::new(Mark::Warning, "llms.markdown", text, why).about(link.href.clone()));
+                let line = Line::new(Mark::Warning, "llms.markdown", text, why).about(link.href.clone());
+                lines.push(Line { place: at_line(link.line), ..line });
             }
         }
         if lines.is_empty() {
@@ -600,6 +691,113 @@ fn llms_of(caller: &Caller, site: &Site, outside: bool, root: Option<&Path>) -> 
     (files, lines, not_asked)
 }
 
+/// The page whose passages are placed in the task's code.
+struct Read<'a> {
+    /// The folder the task works in.
+    root: &'a Path,
+    /// The page's address on the service, and what the server sent there.
+    path: &'a str,
+    html: &'a str,
+    dom: &'a Dom,
+    facts: &'a Facts,
+    headers: &'a [Directives],
+    /// The page as it stands, as it was handed over and as it reads, when it was shown.
+    shown: Option<(&'a Shown, &'a Dom, &'a Facts)>,
+}
+
+/// A finding about nothing but an element, to ask `source` and `lookup` where it was written.
+fn about(at: At) -> Finding {
+    Finding {
+        kind: "ai.place",
+        level: Level::Warning,
+        text: String::new(),
+        subject: String::new(),
+        element: None,
+        at: Some(at),
+        place: None,
+        sought: None,
+        against: None,
+        near: false,
+    }
+}
+
+/// Finds where the things the lines of the page are about were written, the ways SEO in the
+/// Preview finds them, and gives each line the place of the first of them that has one: the tag
+/// that tells AI systems something, the first passage it marks. Only an exact place is taken: one
+/// the page script gave, the line of a file the server sent as the page byte for byte, or the one
+/// line of the task's files the text stands on.
+fn place_page(
+    read: &Read,
+    sent: &mut [Passage],
+    mut shown: Option<&mut Vec<Passage>>,
+    told: &mut [Told],
+    page: &mut [Line],
+) {
+    let served = source::file_served(read.root, read.path, read.html);
+    let as_sent = Sources::new(read.dom, &[], served.clone().map(|file| (file, read.html, read.dom)));
+    let marks = read.shown.map(|(given, _, _)| given.places()).unwrap_or_default();
+    let as_shown = read
+        .shown
+        .map(|(_, dom, _)| (dom, Sources::new(dom, &marks, served.clone().map(|file| (file, read.html, read.dom)))));
+    let mut files: Option<Files> = None;
+    let mut by_text = |needle: Option<Needle>| -> Option<Place> {
+        let sought = files.get_or_insert_with(|| Files::of(read.root)).sought(&needle?, false);
+        match (sought.places.as_slice(), sought.more, sought.sure) {
+            ([one], 0, true) => Some(one.clone()),
+            _ => None,
+        }
+    };
+
+    for one in told.iter_mut() {
+        let Some(at) = one.at.clone() else { continue };
+        let finding = about(at);
+        one.place = as_sent.place(&finding).or_else(|| by_text(lookup::needle(&finding, read.facts, read.headers)));
+    }
+
+    for line in page.iter_mut() {
+        let (kind, level) = (line.kind, line.level);
+        if kind.starts_with("ai.") && kind != "ai.text" {
+            let made = told.iter().find(|one| one.kind == kind && one.subject == line.subject);
+            line.place = made.and_then(|one| one.place.clone());
+            continue;
+        }
+        // The passages the line is about, as it marks them: a passing answer is not where a line
+        // that warns of the others points.
+        let noted = |passage: &Passage| passage.notes.iter().any(|note| note.kind == kind && note.level == level);
+        let mut tries = 0;
+        // What the server sent: the file it is, else the same passage of the page as it stands,
+        // else its text in the task's files.
+        for passage in sent.iter_mut().filter(|passage| noted(passage)) {
+            if tries == MOST_TRIES || line.place.is_some() {
+                break;
+            }
+            tries += 1;
+            let twin = as_shown.as_ref().zip(shown.as_deref()).and_then(|((dom, sources), stands)| {
+                let same = stands.iter().find(|one| one.level == passage.level && one.text == passage.text)?;
+                sources.place(&about(at_of(dom, same.id)?))
+            });
+            passage.place = at_of(read.dom, passage.id)
+                .and_then(|at| as_sent.place(&about(at)))
+                .or(twin)
+                .or_else(|| by_text(lookup::passage(&passage.text, passage.level)));
+            line.place = passage.place.clone();
+        }
+        // What only the page as it stands has: the page script's word, the file, the text.
+        if let (Some(stands), Some((dom, sources))) = (shown.as_deref_mut(), as_shown.as_ref()) {
+            for passage in stands.iter_mut().filter(|passage| noted(passage)) {
+                if tries == MOST_TRIES || line.place.is_some() {
+                    break;
+                }
+                tries += 1;
+                passage.place = at_of(dom, passage.id)
+                    .and_then(|at| sources.place(&about(at)))
+                    .or_else(|| by_text(lookup::passage(&passage.text, passage.level)));
+                line.place = passage.place.clone();
+            }
+        }
+    }
+}
+
 /// Looks at one site: the crawlers, the files for models, and one page. An error is a service
 /// that does not answer at all.
 pub fn look(asking: &Asking) -> Result<Looked> {
@@ -636,7 +834,8 @@ pub fn look(asking: &Asking) -> Result<Looked> {
     routes.retain(|route| seen.insert(route.clone()));
     routes.truncate(MOST_ROUTES);
     let asked_second = second.as_deref().zip(second_answer.as_ref());
-    let rows = rows_of(&caller, &robots.robots, &routes, &first, asked_second);
+    let robots_file = asking.root.and_then(|root| source::file_served(root, "/robots.txt", &robots.sent));
+    let rows = rows_of(&caller, &robots.robots, robots_file.as_deref(), &routes, &first, asked_second);
 
     // The page the lines are about, as the server sends it.
     let (answer, url) = match (asking.path, &second_answer) {
@@ -644,14 +843,67 @@ pub fn look(asking: &Asking) -> Result<Looked> {
         (path, answer) => (answer.as_ref(), site.url_of(path)),
     };
     let mut page = Vec::new();
+    let mut text = None;
     match answer.filter(|answer| answer.is_page()) {
         Some(answer) => {
-            let dom = Dom::parse(&answer.text(), false);
+            let html = answer.text();
+            let dom = Dom::parse(&html, false);
             let facts = Facts::read(&dom, false);
             let headers = answer.robots();
-            page.extend(told_to_ai(&dom, &facts, &headers));
-            page.push(text_in_html(&facts, &headers, asking.shown, &site, &url));
+            let (lines, told) = told_to_ai(&dom, &facts, &headers);
+            page.extend(lines);
+            let shown = asking.shown.map(|shown| {
+                let dom = Dom::parse(&shown.html, true);
+                let facts = Facts::read(&dom, true);
+                (dom, facts)
+            });
+            let (in_html, compared) =
+                text_in_html(&facts, &headers, shown.as_ref().map(|(_, facts)| facts), &site, &url);
+            let level = in_html.level;
+            page.push(in_html);
             page.extend(quotable::of(&dom, &facts, &site, &url));
+
+            // The text passage by passage, the passages the lines are about marked.
+            let mut sent = passages::of(&dom, false);
+            quotable::mark(&dom, &facts, &mut sent);
+            let mut seen = shown.as_ref().map(|(shown_dom, _)| {
+                let was_sent = without::Sent::of(&facts);
+                let mut all = passages::of(shown_dom, true);
+                for passage in all.iter_mut().filter(|one| was_sent.lacks(one.level.is_some(), &one.tag, &one.text)) {
+                    passage.notes.push(Note::new("ai.text", level, "only after JavaScript"));
+                }
+                all
+            });
+            let mut told = told;
+            if let Some(root) = asking.root {
+                let read = Read {
+                    root,
+                    path: url.path(),
+                    html: &html,
+                    dom: &dom,
+                    facts: &facts,
+                    headers: &headers,
+                    shown: asking.shown.zip(shown.as_ref()).map(|(given, (dom, facts))| (given, dom, facts)),
+                };
+                place_page(&read, &mut sent, seen.as_mut(), &mut told, &mut page);
+            }
+            let (sent, cut_sent) = passages::handed(&sent);
+            let (seen, cut_seen) = match seen {
+                Some(all) => {
+                    let (handed, cut) = passages::handed(&all);
+                    (Some(handed), cut)
+                }
+                None => (None, false),
+            };
+            text = Some(Text {
+                sent,
+                shown: seen,
+                told,
+                cut: cut_sent || cut_seen,
+                words: facts.words().len(),
+                seen: compared.as_ref().map(|compared| compared.words),
+                in_html: compared.as_ref().map(|compared| compared.sent),
+            });
         }
         None => {
             let said = match answer {
@@ -682,6 +934,7 @@ pub fn look(asking: &Asking) -> Result<Looked> {
         files,
         llms,
         not_asked,
+        text,
     })
 }
 
@@ -761,6 +1014,7 @@ pub fn check(asking: &Asking, base: Option<Result<Site>>) -> Result<Value> {
         "files": looked.files,
         "llms": looked.llms,
         "notAsked": looked.not_asked,
+        "text": looked.text,
         "outside": asking.outside,
         "fixed": fixed,
         "counts": {
@@ -1357,6 +1611,128 @@ mod tests {
             "`/llms.txt` is there and reads as the format asks: “Tea shop”, one section with one link; all 1 of its links answer."
         );
         assert_eq!(good.llms[1].kind, "llms.full");
+    }
+
+    /// A folder of its own for a test, with files written into it.
+    fn folder(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ae-aisearch-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in files {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        dir
+    }
+
+    fn noted<'a>(passages: &'a [Passage], kind: &str) -> Vec<&'a Passage> {
+        passages.iter().filter(|passage| passage.noted(kind)).collect()
+    }
+
+    fn at(place: &Option<Place>) -> Option<(&str, u32)> {
+        place.as_ref().map(|place| (place.file.as_str(), place.line.unwrap_or(0)))
+    }
+
+    #[test]
+    fn the_page_is_read_passage_by_passage_and_what_a_line_is_about_is_found_in_the_tasks_files() {
+        let long = "word ".repeat(160);
+        let page = format!(
+            "<!doctype html>\n<html lang=\"en\">\n<head>\n<title>Tea</title>\n<meta name=\"robots\" content=\"index, follow, nosnippet\">\n</head>\n<body>\n<h1>Green tea</h1>\n<p>Updated 3 December 2026</p>\n<h2>How hot should the water be?</h2>\n<p>{long}</p>\n<div id=\"faq\"></div>\n</body>\n</html>\n"
+        );
+        let robots = "User-agent: GPTBot\nDisallow: /\n";
+        let llms = "# Tea\n\n> Loose leaf tea.\n\n## Pages\n\n- [Lost](/lost.md)\n";
+        // A static site: the server sends the project's files as they are.
+        let root = folder("static", &[("index.html", &page), ("robots.txt", robots), ("llms.txt", llms)]);
+        let sent = page.clone();
+        let port = serve(move |request| match request.path.as_str() {
+            "/" => Answer::html(&sent),
+            "/robots.txt" => Answer::status(200).with("Content-Type", "text/plain").body(robots),
+            "/llms.txt" => Answer::status(200).with("Content-Type", "text/plain").body(llms),
+            _ => Answer::status(404),
+        });
+        // After its scripts ran, the page shows questions the HTML does not have; the page script
+        // knows where the heading of them was written.
+        let standing = Shown {
+            html: page.replace(
+                "<div id=\"faq\"></div>",
+                "<div id=\"faq\"><h2 data-ae-at=\"0\">Questions</h2><p>Every member chooses a new password at the next sign in.</p></div>",
+            ),
+            places: vec![crate::seo::ShownPlace {
+                file: "src/Faq.tsx".into(),
+                line: Some(22),
+                column: Some(5),
+                nearby: false,
+            }],
+        };
+        let asking = Asking {
+            site: site_at(port),
+            path: "/",
+            shown: Some(&standing),
+            outside: false,
+            today: Day::today(),
+            root: Some(&root),
+        };
+        let looked = look(&asking).unwrap();
+        let text = looked.text.as_ref().expect("the page is read");
+
+        // The page as a crawler gets it, passage by passage, and what the lines say of each.
+        let read: Vec<(&str, &str)> =
+            text.sent.iter().map(|passage| (passage.tag.as_str(), passage.text.split(' ').next().unwrap())).collect();
+        assert_eq!(read, [("h1", "Green"), ("p", "Updated"), ("h2", "How"), ("p", "word")]);
+        assert_eq!(noted(&text.sent, "quote.dates")[0].text, "Updated 3 December 2026");
+        assert_eq!(noted(&text.sent, "quote.paragraphs")[0].words, 160);
+        assert_eq!(noted(&text.sent, "quote.answers").len(), 1);
+        assert_eq!(text.words, 1 + 2 + 3 + 6 + 160);
+        // As a reader sees it: what exists only after JavaScript is marked, and the rest is not.
+        let shown = text.shown.as_ref().expect("the page was shown");
+        let late: Vec<&str> = noted(shown, "ai.text").iter().map(|passage| passage.text.as_str()).collect();
+        assert_eq!(late, ["Questions", "Every member chooses a new password at the next sign in."]);
+        assert_eq!((text.seen, text.in_html), (Some(184), Some(172)));
+        // What the head tells AI systems, as written.
+        assert_eq!(text.told.len(), 1);
+        assert_eq!((text.told[0].kind, text.told[0].said.as_str()), ("ai.nosnippet", "index, follow, nosnippet"));
+
+        // Each line has the place of the first thing it is about: the lines of the file the page is…
+        let place = |kind: &str| at(&line(&looked.page, kind).place);
+        assert_eq!(place("ai.nosnippet"), Some(("index.html", 5)));
+        assert_eq!(place("quote.dates"), Some(("index.html", 9)));
+        assert_eq!(place("quote.answers"), Some(("index.html", 10)));
+        assert_eq!(place("quote.paragraphs"), Some(("index.html", 11)));
+        // …what the page script said of what only the page as it stands has…
+        assert_eq!(place("ai.text"), Some(("src/Faq.tsx", 22)));
+        // …and nothing for what is missing: there is no element to point at.
+        assert_eq!(place("quote.author"), None);
+        assert_eq!(place("quote.schema"), None);
+        // The line of robots.txt that keeps a crawler out, and the line of llms.txt a dead link stands on.
+        assert_eq!(at(&row(&looked, "GPTBot").place), Some(("robots.txt", 2)));
+        assert_eq!(row(&looked, "ClaudeBot").place, None, "let in: no line keeps it out");
+        assert_eq!(at(&line(&looked.llms, "llms.link").place), Some(("llms.txt", 7)));
+        std::fs::remove_dir_all(&root).unwrap();
+
+        // A page the server builds: its text is looked for in the task's files, and only a text
+        // that stands on one line is a place.
+        let built = page.replace("<title>Tea</title>", "<title>Tea</title><script src=\"/app.js\"></script>");
+        let root = folder(
+            "built",
+            &[("src/Page.tsx", "export function Page() {\n  return (\n    <p>Updated 3 December 2026</p>\n  );\n}\n")],
+        );
+        let port = serve(move |request| match request.path.as_str() {
+            "/" => Answer::html(&built),
+            _ => Answer::status(404),
+        });
+        let asking = Asking {
+            site: site_at(port),
+            path: "/",
+            shown: None,
+            outside: false,
+            today: Day::today(),
+            root: Some(&root),
+        };
+        let looked = look(&asking).unwrap();
+        assert_eq!(at(&line(&looked.page, "quote.dates").place), Some(("src/Page.tsx", 3)));
+        assert_eq!(line(&looked.page, "quote.paragraphs").place, None, "its words are written nowhere");
+        assert!(looked.text.as_ref().unwrap().shown.is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

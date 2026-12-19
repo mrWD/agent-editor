@@ -49,6 +49,7 @@ pub mod indexing;
 pub mod llms;
 pub mod lookup;
 pub mod page;
+pub mod passages;
 pub mod quotable;
 pub mod robots;
 pub mod sitemap;

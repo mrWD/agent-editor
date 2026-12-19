@@ -1780,9 +1780,9 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             manager.clean_up(task_id, true, true).await?;
             Ok(json!({}))
         }
-        "race.start" | "race.get" | "race.pick" | "race.discard" | "race.again" | "race.review" => {
-            crate::race::command(state, method, params).await
-        }
+        "race.start" | "race.get" | "race.pick" | "race.take" | "race.discard" | "race.again" | "race.review"
+        | "race.archive" | "race.bringBack" | "race.remove" | "race.judge" | "race.judgeDismiss" | "race.file"
+        | "race.versus" => crate::race::command(state, method, params).await,
 
         "run.state" | "run.start" | "run.restart" | "run.stop" | "run.logs" | "run.shell" | "run.profile"
         | "run.startBase" | "run.stopBase" | "run.saveProfile" | "run.removeProfile" | "run.trace" | "run.sampler"

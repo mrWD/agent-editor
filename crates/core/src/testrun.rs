@@ -206,6 +206,29 @@ impl Manager {
         }))
     }
 
+    /// How the tests of a task went the last time each was run here: how many passed and how
+    /// many failed. A file whose tests are not named one by one counts as one. `None` before any
+    /// was run.
+    pub(crate) fn tests_tally(&self, task_id: &str) -> Option<(usize, usize)> {
+        let all = self.tests.verdicts.lock().unwrap();
+        let verdicts = all.get(task_id)?;
+        let named: std::collections::HashSet<&str> =
+            verdicts.keys().filter(|(_, name)| !name.is_empty()).map(|(path, _)| path.as_str()).collect();
+        let (mut passed, mut failed) = (0, 0);
+        for ((path, name), verdict) in verdicts {
+            // A file's own verdict stands for its tests only where they are not named.
+            if name.is_empty() && named.contains(path.as_str()) {
+                continue;
+            }
+            match verdict.state {
+                State::Passed => passed += 1,
+                State::Failed => failed += 1,
+                State::Skipped => {}
+            }
+        }
+        (passed + failed > 0).then_some((passed, failed))
+    }
+
     /// The tests that were run in a task and how each went, the failed ones first; and the run
     /// that is under way, or the last one.
     pub fn tests_state(&self, task_id: &str) -> Result<Value> {

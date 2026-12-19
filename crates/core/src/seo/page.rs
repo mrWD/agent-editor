@@ -414,6 +414,21 @@ impl Facts {
 /// and every stretch stands where the reader meets it. For what reads a page in order: the
 /// paragraph under a heading, the text put before a model.
 pub fn in_order(dom: &Dom, scripting: bool) -> Vec<(Option<u8>, String)> {
+    stretches(dom, scripting).into_iter().map(|stretch| (stretch.level, stretch.text)).collect()
+}
+
+/// One stretch of the text a reader sees (see `in_order`), with the element it stands in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stretch {
+    /// The level of the heading it is, when it is one.
+    pub level: Option<u8>,
+    pub text: String,
+    /// The block the text stands in: the paragraph, the item of a list, the cell, the heading.
+    pub id: Id,
+}
+
+/// `in_order`, with the element each stretch stands in.
+pub fn stretches(dom: &Dom, scripting: bool) -> Vec<Stretch> {
     enum Step {
         Enter(Id, bool),
         /// A block ends: the level that held before it began.
@@ -421,20 +436,25 @@ pub fn in_order(dom: &Dom, scripting: bool) -> Vec<(Option<u8>, String)> {
     }
     let mut out = Vec::new();
     let Some(body) = dom.body() else { return out };
-    let mut flush = |run: &mut String, level: Option<u8>| {
+    let mut flush = |run: &mut String, level: Option<u8>, id: Id| {
         let text = squash(run);
         if !text.is_empty() {
-            out.push((level, text));
+            out.push(Stretch { level, text, id });
         }
         run.clear();
     };
     let mut run = String::new();
     let mut level: Option<u8> = None;
+    // The blocks the walk is inside, the innermost last: the text gathered stands in that one.
+    let mut blocks: Vec<Id> = vec![body];
     let mut stack = vec![Step::Enter(body, false)];
     while let Some(step) = stack.pop() {
         match step {
             Step::Leave(before) => {
-                flush(&mut run, level);
+                flush(&mut run, level, *blocks.last().unwrap_or(&body));
+                if blocks.len() > 1 {
+                    blocks.pop();
+                }
                 level = before;
             }
             Step::Enter(id, off) => match dom.kind(id) {
@@ -447,8 +467,11 @@ pub fn in_order(dom: &Dom, scripting: bool) -> Vec<(Option<u8>, String)> {
                         run.push(' ');
                     }
                     if element.html && !INLINE.contains(&name) {
-                        flush(&mut run, level);
+                        flush(&mut run, level, *blocks.last().unwrap_or(&body));
                         stack.push(Step::Leave(level));
+                        if id != body {
+                            blocks.push(id);
+                        }
                         level = heading_level(name).or(level);
                     }
                     for child in dom.children(id).iter().rev() {
@@ -459,7 +482,7 @@ pub fn in_order(dom: &Dom, scripting: bool) -> Vec<(Option<u8>, String)> {
             },
         }
     }
-    flush(&mut run, level);
+    flush(&mut run, level, *blocks.last().unwrap_or(&body));
     out
 }
 
@@ -705,6 +728,10 @@ mod tests {
             ]
         );
         assert!(in_order(&Dom::parse("", true), true).is_empty());
+        // Each stretch with the block it stands in: text between blocks stands in the one around them.
+        let held: Vec<String> =
+            stretches(&dom, true).iter().map(|stretch| dom.element(stretch.id).unwrap().name.clone()).collect();
+        assert_eq!(held, ["body", "div", "h2", "div", "p", "li", "body"]);
     }
 
     #[test]

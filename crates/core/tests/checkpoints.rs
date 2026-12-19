@@ -150,6 +150,53 @@ async fn a_rewind_keeps_the_lines_the_user_wrote() {
 }
 
 #[tokio::test]
+async fn two_checkpoints_are_compared_with_each_other_without_reading_the_working_copy() {
+    let sandbox = Sandbox::new("between-points");
+    let (manager, id, root) = started(&sandbox, "What does the limiter do?").await;
+    let_agent_edit(&manager, &id, "Fix the limit").await;
+    // An edit by hand keeps a third point; the line the user writes after it is no part of the stretch before.
+    manager.checkpoint_before_edit(&id);
+    let mine = read(&root, FILE).replace("windowMs: 60 * 1000,", "windowMs: 30 * 1000,");
+    std::fs::write(root.join(FILE), &mine).unwrap();
+
+    let points = listed(&manager, &id);
+    let kinds: Vec<&str> = points.iter().map(|point| point["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["start", "message", "edit"]);
+    let n = |index: usize| points[index]["n"].as_i64().unwrap();
+    let paths = |from: &str| -> Vec<String> {
+        manager.files_between(&id, from).unwrap()["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // The first turn changed nothing; the second is the agent's one line, and only that.
+    assert!(paths(&format!("between:{}:{}", n(0), n(1))).is_empty());
+    assert_eq!(paths(&format!("between:{}:{}", n(1), n(2))), [FILE]);
+    let diff = manager.diff_between(&id, FILE, &format!("between:{}:{}", n(1), n(2))).unwrap();
+    assert_eq!((diff["added"].as_u64(), diff["removed"].as_u64()), (Some(1), Some(1)));
+    let lines: Vec<(String, String)> = diff["hunks"][0]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|line| line["kind"] != "context")
+        .map(|line| (line["kind"].as_str().unwrap().to_string(), line["text"].as_str().unwrap().to_string()))
+        .collect();
+    assert_eq!(
+        lines,
+        [("remove".to_string(), "  limit: 5,".to_string()), ("add".to_string(), "  limit: limits.login,".to_string())]
+    );
+    assert_eq!(read(&root, FILE), mine, "comparing changes nothing");
+
+    // A point that is not there, or a pair that is not one, is refused.
+    assert!(manager.files_between(&id, &format!("between:{}:999", n(0))).is_err());
+    assert!(manager.files_between(&id, "between:1").is_err());
+    assert!(manager.files_between(&id, "between:a:b").is_err());
+}
+
+#[tokio::test]
 async fn a_rewind_can_take_the_later_messages_out_and_undoing_it_brings_them_back() {
     let sandbox = Sandbox::new("drop-messages");
     let (manager, id, root) = started(&sandbox, "What does the limiter do?").await;
