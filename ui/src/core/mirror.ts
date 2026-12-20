@@ -5,6 +5,12 @@
  * follows. The page's script tells what was done and finds the same element in
  * the other frames (see "the mirror" in the core's `preview_page.js`); this
  * reads what it tells and puts it into words. Nothing here touches the screen.
+ *
+ * A simulator or an emulator takes part too. The app's page on it carries the
+ * same script, which talks through the core instead of between windows. An app
+ * of its own on it has no page: a tap on its picture is described by the device
+ * (`idb`, `uiautomator`) and found on the others by the id the app gave the
+ * element. Pages follow pages and apps follow apps.
  */
 
 /** What the page's script says an element is, so another frame can find the same one. */
@@ -114,12 +120,14 @@ export type MirrorStep = {
   /** The frames that were asked to repeat it, by key. */
   asked: string[];
   answers: Record<string, Answer>;
-  /** Whether the time to answer is over: a frame that has not answered by then did not. */
-  late: boolean;
+  /** The frames whose time to answer is over: one that has not answered by then did not. */
+  late: string[];
 };
 
 /** How long a frame that follows has to answer before it is said not to have. */
 export const ANSWER_WITHIN_MS = 2500;
+/** A device waits a while for the element, and its tools are slower than a frame next door. */
+export const DEVICE_ANSWER_WITHIN_MS = 20_000;
 
 /** "repeated on 7 of 9", and what each frame that could not said: "Wide 1600: no such button". */
 export function stepLine(step: MirrorStep, nameOf: (key: string) => string): { repeated: string; problems: string[] } {
@@ -127,7 +135,7 @@ export function stepLine(step: MirrorStep, nameOf: (key: string) => string): { r
   const problems = step.asked.flatMap((key) => {
     const answer = step.answers[key];
     if (answer && !answer.ok) return [`${nameOf(key)}: ${answer.why}`];
-    if (!answer && step.late) return [`${nameOf(key)}: did not answer`];
+    if (!answer && step.late.includes(key)) return [`${nameOf(key)}: did not answer`];
     return [];
   });
   const repeated = step.asked.length === 0 ? 'no frame follows' : `repeated on ${done} of ${step.asked.length}`;
@@ -145,3 +153,69 @@ export function standingLine(lead: string | null, follow: string[], not: string[
 
 /** How many steps are kept to look back at. */
 export const HISTORY = 20;
+
+/** An element of an app of its own, as the device it was tapped on described it. */
+export type NativeTarget = {
+  /** The id the app gave it for tests: accessibilityIdentifier, testID, a Semantics identifier. */
+  id: string;
+  /** What it says to a screen reader, or its text. */
+  label: string;
+  kind: 'button' | 'field' | 'switch' | 'element';
+};
+
+/** One thing done in an app of its own on the device that leads: a tap on an element, or text set in a field. */
+export type NativeAction =
+  { kind: 'tap'; target: NativeTarget | null } | { kind: 'text'; target: NativeTarget | null; text: string };
+
+/** Reads what the core said was under a tap. `null` when there is nothing to find it by. */
+export function readNativeTarget(raw: unknown): NativeTarget | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const data = raw as Record<string, unknown>;
+  const kind = data.kind === 'button' || data.kind === 'field' || data.kind === 'switch' ? data.kind : 'element';
+  const target = { id: text(data.id, 300), label: text(data.label, 300), kind } as const;
+  return target.id || target.label ? target : null;
+}
+
+/** "Tapped Pay now", "Set text in Email": an action in an app, in words. What was typed is not said. */
+export function nativeWords(action: NativeAction): string {
+  const what = action.target ? action.target.label || action.target.id : null;
+  if (action.kind === 'tap') return what ? `Tapped ${what}` : 'Tapped a place with nothing to find it by';
+  return what ? `Set text in ${what}` : 'Typed text';
+}
+
+/**
+ * How a device takes part in the Mirror: through the app's page on it, through an app of its own,
+ * or not at all, with the reason in a sentence.
+ */
+export type MirrorWay = { by: 'page' } | { by: 'app' } | { by: 'none'; why: string };
+
+/** What tapping in an app on a simulator needs when this Mac does not have it. */
+export const APP_NEEDS_IDB =
+  'Repeating in an app on a simulator needs idb on this Mac: brew install facebook/fb/idb-companion, then pipx install fb-idb.';
+
+/** How a device can take part, from what it is and what it shows. */
+export function mirrorWay(device: {
+  family: string;
+  browser: boolean;
+  kind: 'ios' | 'android';
+  /** What the frame shows: the app's address, or a build. */
+  shows: 'address' | 'build';
+  /** The build is installed and shown on it. */
+  app: boolean;
+  /** Its picture can be tapped from here: on a simulator, idb is there. */
+  touch: boolean;
+}): MirrorWay {
+  if (device.family === 'Apple Watch') {
+    return {
+      by: 'none',
+      why: 'A watch has no Safari, and idb does not reach a watch: the Mirror leaves it out.',
+    };
+  }
+  if (device.shows === 'build') {
+    if (!device.app) return { by: 'none', why: 'Install and show the build first: then it can follow and lead.' };
+    if (device.kind === 'ios' && !device.touch) return { by: 'none', why: APP_NEEDS_IDB };
+    return { by: 'app' };
+  }
+  if (!device.browser) return { by: 'none', why: 'It shows its own screen: there is no app on it to repeat in.' };
+  return { by: 'page' };
+}

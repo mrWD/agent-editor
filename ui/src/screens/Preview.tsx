@@ -21,7 +21,7 @@ import { addPictures, pictureCount } from '../components/Pictures';
 import { ApiView } from '../components/PreviewApi';
 import { MetricsView } from '../components/PreviewMetrics';
 import { DatabaseView } from '../components/PreviewDatabase';
-import { DeviceFrame } from '../components/PreviewDeviceFrame';
+import { DeviceFrame, type DeviceMirror } from '../components/PreviewDeviceFrame';
 import { AddDevices, DevicesBar, OrderPanel, SetsBox, type FrameInfo } from '../components/PreviewDevicesBar';
 import { createGate, Handle, MoreMenu } from '../components/PreviewFrames';
 import { EmailsView } from '../components/PreviewEmails';
@@ -33,7 +33,7 @@ import { PerfView } from '../components/PreviewPerf';
 import { createSeo, SeoPanel, type SeoFrame } from '../components/PreviewSeo';
 import { createSpeed, SpeedMarks, SpeedPanel, type SpeedFrame } from '../components/PreviewVitals';
 import { ScreenRequests } from '../components/ScreenRequests';
-import { core } from '../core/client';
+import { core, type CoreEvent } from '../core/client';
 import { MAX_PICTURES } from '../core/pictures';
 import { isFailed, keepSame, readRequests, type PageRequest } from '../core/screen';
 import {
@@ -63,11 +63,16 @@ import {
 import {
   actionWords,
   ANSWER_WITHIN_MS,
+  DEVICE_ANSWER_WITHIN_MS,
   HISTORY,
+  nativeWords,
   readAction,
   standingLine,
   stepLine,
+  type Answer,
   type MirrorStep,
+  type MirrorWay,
+  type NativeAction,
 } from '../core/mirror';
 import { seoBadge } from '../core/seo';
 import { speedBadge } from '../core/vitals';
@@ -978,73 +983,238 @@ export function PreviewView(props: { task: Task }): JSX.Element {
   const [mirror, setMirror] = createStore<{
     on: boolean;
     paused: boolean;
-    /** The width whose frame leads. */
-    lead: number | null;
-    /** The widths whose frames do not follow: kept as they were, to compare with. */
-    off: number[];
+    /** The frame that leads, by key: a width, or a device. */
+    lead: FrameKey | null;
+    /** The frames that do not follow: kept as they were, to compare with. */
+    off: FrameKey[];
+    /**
+     * The devices that could not repeat what they were asked, and why. They follow no more until
+     * Follows is ticked again: a device that missed a step would only guess at the next one.
+     */
+    outOfStep: Record<FrameKey, string | undefined>;
     /** What the frame that leads did, the latest last. */
     steps: MirrorStep[];
     history: boolean;
-  }>({ on: false, paused: false, lead: null, off: [], steps: [], history: false });
+  }>({ on: false, paused: false, lead: null, off: [], outOfStep: {}, steps: [], history: false });
+  /** How each device on the screen takes part, as its frame says: through the app's page, an app of its own, or not. */
+  const [ways, setWays] = createStore<Record<FrameKey, MirrorWay>>({});
+  /** The devices whose app's page talks to the core right now. */
+  const [pages, setPages] = createStore<Record<FrameKey, boolean>>({});
   let mirrorSeq = 0;
-  /** What a frame does in the Mirror: it leads, it follows, or it is left as it is. */
-  const roleOf = (width: number): 'lead' | 'follow' | 'off' => {
+  /** What a frame repeats in: a page (a width, or the app's page on a device), an app of its own, or nothing. */
+  const worldOf = (key: FrameKey): 'page' | 'app' | null => {
+    if (key.startsWith('w:')) return 'page';
+    const way = ways[key];
+    return way && way.by !== 'none' ? way.by : null;
+  };
+  /** Every frame on the screen that can take part in the Mirror, in the order they stand. */
+  const takingPart = () =>
+    order().filter((key) => (key.startsWith('w:') ? shown().includes(Number(key.slice(2))) : worldOf(key) !== null));
+  /** What a frame does in the Mirror: it leads, it follows, or it is left as it is. Pages follow pages, apps apps. */
+  const roleOf = (key: FrameKey): 'lead' | 'follow' | 'off' => {
     if (!mirror.on || mirror.paused) return 'off';
-    if (mirror.lead === width) return 'lead';
-    return mirror.off.includes(width) ? 'off' : 'follow';
+    if (mirror.lead === key) return 'lead';
+    if (mirror.off.includes(key) || mirror.outOfStep[key] !== undefined) return 'off';
+    const world = worldOf(key);
+    return world !== null && mirror.lead !== null && world === worldOf(mirror.lead) ? 'follow' : 'off';
+  };
+  /** Why a frame that is ticked to follow does not, when the reason is not plain from its frame. */
+  const whyNot = (key: FrameKey): string | null => {
+    if (!mirror.on || mirror.paused || mirror.lead === null || mirror.lead === key) return null;
+    if (mirror.off.includes(key) || mirror.outOfStep[key] !== undefined) return null;
+    const [world, leads] = [worldOf(key), worldOf(mirror.lead)];
+    if (world === null || world === leads) return null;
+    return world === 'page'
+      ? 'An app on a device leads: a page follows only a page that leads.'
+      : 'A page leads: an app on a device follows only an app that leads.';
   };
   const startMirror = () => {
-    const first = order().find((key) => key.startsWith('w:') && !isHidden(key));
-    const read = first ? readKey(first) : null;
+    const first = order().find((key) => !isHidden(key) && takingPart().includes(key));
     setMirror({
       on: true,
       paused: false,
-      lead: read && 'width' in read ? read.width : (shown()[0] ?? null),
+      lead: first ?? takingPart()[0] ?? null,
+      outOfStep: {},
       steps: [],
     });
   };
-  const stopMirror = () => setMirror({ on: false, paused: false, lead: null, off: [], steps: [], history: false });
+  const stopMirror = () =>
+    setMirror({ on: false, paused: false, lead: null, off: [], outOfStep: {}, steps: [], history: false });
   const lastStep = () => mirror.steps[mirror.steps.length - 1] ?? null;
+  /** Makes a frame lead: it follows nothing then, and a device that was out of step is in step again. */
+  const leadFrom = (key: FrameKey) => {
+    setMirror({ lead: key, off: mirror.off.filter((one) => one !== key) });
+    setMirror('outOfStep', key, undefined);
+  };
+  /** Ticks or unticks Follows. Ticked again, a device that was out of step follows again. */
+  const follow = (key: FrameKey, yes: boolean) => {
+    setMirror('off', (off) => (yes ? off.filter((one) => one !== key) : [...off.filter((one) => one !== key), key]));
+    if (yes) setMirror('outOfStep', key, undefined);
+  };
   // Each page is told what it does whenever that changes.
   createEffect(() => {
     for (const width of shown()) {
       void frames[String(width)]?.loads;
-      post(width, { type: 'mirror', role: roleOf(width) });
+      post(width, { type: 'mirror', role: roleOf(widthKey(width)) });
     }
   });
-  // A frame that leads and is taken off the screen hands the lead to the first that is left.
+  /**
+   * Hands a message to the app's page on a device, through the core. Says whether a page was there to
+   * take it: one that is still loading, or was never opened, is not.
+   */
+  const toPage = (key: FrameKey, message: Record<string, unknown>) =>
+    core
+      .request<{ sent: boolean }>('devices.mirror', { taskId, slot: key, message })
+      .then((answer) => {
+        setPages(key, answer.sent === true);
+        return answer.sent === true;
+      })
+      .catch(() => false);
+  /** The role each device's page was told last: it is told again only when that changes, or the page comes anew. */
+  const toldRole = new Map<FrameKey, string>();
   createEffect(() => {
-    if (mirror.on && mirror.lead !== null && !shown().includes(mirror.lead)) setMirror('lead', shown()[0] ?? null);
+    for (const key of deviceKeys()) {
+      if (worldOf(key) !== 'page') continue;
+      const role = roleOf(key);
+      if ((toldRole.get(key) ?? 'off') === role) continue;
+      toldRole.set(key, role);
+      void toPage(key, { type: 'mirror', role });
+    }
   });
-  /** The frame that leads did something: every frame that follows is asked to do the same. */
-  const mirrored = (width: number, raw: unknown) => {
-    if (roleOf(width) !== 'lead') return;
+  // A frame that leads and is taken off the screen, or can take part no more, hands the lead to the first that is left.
+  createEffect(() => {
+    if (mirror.on && mirror.lead !== null && !takingPart().includes(mirror.lead)) {
+      setMirror('lead', takingPart()[0] ?? null);
+    }
+  });
+  /** One frame's answer to a step. A device that could not is out of step; one still loading is only that. */
+  const answered = (key: FrameKey, seq: number, answer: Answer) => {
+    if (!mirror.steps.some((one) => one.seq === seq)) return;
+    setMirror('steps', (one) => one.seq === seq, 'answers', key, answer);
+    if (key.startsWith('w:')) return;
+    if (answer.ok) setMirror('outOfStep', key, undefined);
+    else if (answer.why !== 'still loading') setMirror('outOfStep', key, answer.why);
+  };
+  /** The time to answer is over for these frames: a device that has not answered is out of step. */
+  const lateFor = (seq: number, keys: FrameKey[]) => {
+    const step = mirror.steps.find((one) => one.seq === seq);
+    if (!step) return;
+    setMirror(
+      'steps',
+      (one) => one.seq === seq,
+      'late',
+      (late) => [...late, ...keys],
+    );
+    for (const key of keys) {
+      if (!key.startsWith('w:') && !step.answers[key]) setMirror('outOfStep', key, 'did not answer');
+    }
+  };
+  /**
+   * Notes a step of the frame that leads: which frames that follow are asked to repeat it, and when
+   * their time to answer is over. Gives its number and those frames: the caller asks each.
+   */
+  const newStep = (words: string) => {
+    const seq = ++mirrorSeq;
+    const asked = takingPart().filter((key) => roleOf(key) === 'follow');
+    const next: MirrorStep = { seq, at: Date.now(), words, asked, answers: {}, late: [] };
+    setMirror('steps', (steps) => [...steps, next].slice(-HISTORY));
+    const widths = asked.filter((key) => key.startsWith('w:'));
+    const devices = asked.filter((key) => !key.startsWith('w:'));
+    if (widths.length > 0) setTimeout(() => lateFor(seq, widths), ANSWER_WITHIN_MS);
+    if (devices.length > 0) setTimeout(() => lateFor(seq, devices), DEVICE_ANSWER_WITHIN_MS);
+    return { seq, asked };
+  };
+  /** The page of the frame that leads did something: every page that follows is asked to do the same. */
+  const mirrored = (from: FrameKey, raw: unknown) => {
+    if (roleOf(from) !== 'lead') return;
     const action = readAction(raw);
     if (!action) return;
-    const seq = ++mirrorSeq;
-    const asked = shown().filter((one) => roleOf(one) === 'follow');
-    const answers: MirrorStep['answers'] = {};
-    for (const one of asked) {
-      if (frames[String(one)]?.ready) post(one, { type: 'repeat', seq, action });
-      else answers[widthKey(one)] = { ok: false, why: 'still loading' };
+    const { seq, asked } = newStep(actionWords(action));
+    for (const key of asked) {
+      if (!key.startsWith('w:')) {
+        void toPage(key, { type: 'repeat', seq, action }).then((sent) => {
+          if (!sent) answered(key, seq, { ok: false, why: 'still loading' });
+        });
+        continue;
+      }
+      const width = Number(key.slice(2));
+      if (frames[String(width)]?.ready) post(width, { type: 'repeat', seq, action });
+      else answered(key, seq, { ok: false, why: 'still loading' });
     }
-    const next: MirrorStep = {
-      seq,
-      at: Date.now(),
-      words: actionWords(action),
-      asked: asked.map(widthKey),
-      answers,
-      late: false,
-    };
-    setMirror('steps', (steps) => [...steps, next].slice(-HISTORY));
-    setTimeout(() => setMirror('steps', (one) => one.seq === seq, 'late', true), ANSWER_WITHIN_MS);
   };
-  const repeated = (width: number, data: Record<string, unknown>) => {
+  /** A tap or text in an app of its own on the device that leads: every app that follows does the same, by the element. */
+  const mirroredApp = (from: FrameKey, action: NativeAction) => {
+    if (roleOf(from) !== 'lead') return;
+    const { seq, asked } = newStep(nativeWords(action));
+    for (const key of asked) {
+      if (action.kind === 'tap' && !action.target) {
+        answered(key, seq, { ok: false, why: 'nothing to find it by' });
+        continue;
+      }
+      core
+        .request<{ ok: boolean; why?: string }>('devices.repeat', { taskId, slot: key, action })
+        .then((answer) =>
+          answered(key, seq, answer.ok ? { ok: true } : { ok: false, why: String(answer.why ?? 'could not') }),
+        )
+        .catch((error: unknown) => answered(key, seq, { ok: false, why: message(error) }));
+    }
+  };
+  const repeated = (key: FrameKey, data: Record<string, unknown>) => {
     const seq = typeof data.seq === 'number' ? data.seq : -1;
-    const answer =
-      data.ok === true ? { ok: true as const } : { ok: false as const, why: String(data.why ?? 'could not') };
-    setMirror('steps', (one) => one.seq === seq, 'answers', widthKey(width), answer);
+    answered(key, seq, data.ok === true ? { ok: true } : { ok: false, why: String(data.why ?? 'could not') });
   };
+  /** What the app's page on a device said, as the core passes it on to every window. */
+  const heardFromDevice = (event: CoreEvent) => {
+    if (event.event !== 'devices.page') return;
+    const data = (event.data ?? {}) as { taskId?: unknown; slot?: unknown; message?: Record<string, unknown> };
+    if (data.taskId !== taskId || typeof data.slot !== 'string' || !data.message) return;
+    const key = data.slot;
+    if (!deviceKeys().includes(key)) return;
+    switch (data.message.type) {
+      case 'ready': {
+        // A page that came anew knows nothing yet: it is told what it does.
+        setPages(key, true);
+        const role = roleOf(key);
+        toldRole.set(key, role);
+        void toPage(key, { type: 'mirror', role });
+        break;
+      }
+      case 'gone':
+        setPages(key, false);
+        break;
+      case 'mirrored':
+        mirrored(key, data.message.action);
+        break;
+      case 'repeated':
+        repeated(key, data.message);
+        break;
+    }
+  };
+  onMount(() => onCleanup(core.onEvent(heardFromDevice)));
+  /**
+   * The devices that do not take part, and those out of step, each with why in a sentence: a frame
+   * is too narrow to say it whole, so the Mirror's strip says it.
+   */
+  const standingApart = () =>
+    deviceKeys().flatMap((key) => {
+      const way = ways[key];
+      if (way?.by === 'none') return [{ key, name: nameOf(key), words: `is not in the Mirror: ${way.why}` }];
+      const why = mirror.outOfStep[key];
+      if (why === undefined) return [];
+      const words = `is out of step: ${why}. Bring it to the same screen by hand, then tick Follows on its frame.`;
+      return [{ key, name: nameOf(key), words }];
+    });
+  /** What a device's frame is told of the Mirror, or `null` while it is off. */
+  const mirrorOf = (key: FrameKey): DeviceMirror | null =>
+    mirror.on
+      ? {
+          role: roleOf(key),
+          off: mirror.off.includes(key),
+          outOfStep: mirror.outOfStep[key] ?? null,
+          why: whyNot(key),
+          page: pages[key] === true,
+        }
+      : null;
 
   // ----- the panels under the frames -----
 
@@ -1133,10 +1303,10 @@ export function PreviewView(props: { task: Task }): JSX.Element {
         }
         break;
       case 'mirrored':
-        mirrored(width, data.action);
+        mirrored(widthKey(width), data.action);
         break;
       case 'repeated':
-        repeated(width, data);
+        repeated(widthKey(width), data);
         break;
       case 'problem':
         // Our script failed at something inside the page. Worth a line for whoever looks into it.
@@ -1159,7 +1329,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       ink: pointed.drawings
         .filter((drawing) => drawing.width === width)
         .map((drawing) => ({ n: drawing.n, d: drawing.d })),
-      mirror: roleOf(width),
+      mirror: roleOf(widthKey(width)),
     };
   };
 
@@ -1487,7 +1657,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       if (now.silent) return 'loaded, without our script';
       return now.ready ? 'loaded' : 'loading';
     };
-    const role = () => roleOf(width);
+    const role = () => roleOf(frameKey);
 
     return (
       <section
@@ -1597,12 +1767,8 @@ export function PreviewView(props: { task: Task }): JSX.Element {
                   <input
                     type="checkbox"
                     aria-label={`${name} follows`}
-                    checked={!mirror.off.includes(width)}
-                    onChange={(event) =>
-                      setMirror('off', (off) =>
-                        event.currentTarget.checked ? off.filter((one) => one !== width) : [...off, width],
-                      )
-                    }
+                    checked={!mirror.off.includes(frameKey)}
+                    onChange={(event) => follow(frameKey, event.currentTarget.checked)}
                   />
                   Follows
                 </label>
@@ -1610,17 +1776,18 @@ export function PreviewView(props: { task: Task }): JSX.Element {
                   type="button"
                   class="btn tiny ghost"
                   aria-label={`Lead from ${name}`}
-                  onClick={() => setMirror({ lead: width, off: mirror.off.filter((one) => one !== width) })}
+                  onClick={() => leadFrom(frameKey)}
                 >
                   Lead
                 </button>
-                <Show when={mirror.off.includes(width)}>
+                <Show when={mirror.off.includes(frameKey)}>
                   <span> · kept as it was</span>
                 </Show>
               </Show>
             </Show>
           </div>
           <SpeedMarks speed={speed} width={width} />
+          <Show when={whyNot(frameKey)}>{(why) => <p class="fine preview-frame-note">{why()}</p>}</Show>
           <Show when={note()}>
             <p class="fine preview-frame-note">{note()}</p>
           </Show>
@@ -1834,7 +2001,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
           <section class="mirror-strip" aria-label="Mirror">
             <div class="mirror-line">
               <span class="mirror-name">Mirror</span>
-              <strong>{mirror.lead !== null ? `${widthName(mirror.lead)} leads` : 'No frame leads'}</strong>
+              <strong>{mirror.lead !== null ? `${nameOf(mirror.lead)} leads` : 'No frame leads'}</strong>
               <span class="grow mirror-said" role="status">
                 <Show
                   when={lastStep()}
@@ -1880,9 +2047,23 @@ export function PreviewView(props: { task: Task }): JSX.Element {
             </div>
             <p class="fine">
               <strong>How it works:</strong> it repeats by the element, not by the point on the screen: the same button
-              or field, found by its name, so it works across sizes. Hover and drawing are not repeated. Mirror repeats
-              in browser frames; simulators and emulators follow later, and a native app is left out.
+              or field, found by its name, so it works across sizes. Hover and drawing are not repeated. A simulator or
+              an emulator opens the app through the preview and follows like a frame; what is done on it, also in the
+              Simulator's own window, is repeated too. In an app of its own, a tap and text on its picture here are
+              repeated by the element's id (testID, accessibilityIdentifier); its own window gives nothing to repeat. A
+              device that cannot find the element is out of step and stops following until you tick Follows again.
             </p>
+            <Show when={standingApart().length > 0}>
+              <ul class="mirror-apart" aria-label="Devices that do not follow">
+                <For each={standingApart()}>
+                  {(one) => (
+                    <li>
+                      <strong>{one.name}</strong> {one.words}
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
             <Show when={mirror.history && mirror.steps.length > 0}>
               <ol class="mirror-history" aria-label="What was repeated">
                 <For each={[...mirror.steps].reverse()}>
@@ -2151,7 +2332,11 @@ export function PreviewView(props: { task: Task }): JSX.Element {
                             gate={gate}
                             order={order().indexOf(key)}
                             hidden={!drawn().includes(key)}
-                            mirrorOn={mirror.on}
+                            mirror={mirrorOf(key)}
+                            onWay={(way) => setWays(key, way)}
+                            onLead={() => leadFrom(key)}
+                            onFollow={(yes) => follow(key, yes)}
+                            onApp={(action) => mirroredApp(key, action)}
                             pictureRefusal={() =>
                               props.task.info.config?.images === false
                                 ? `${agentOf(props.task)?.name ?? props.task.info.agentId} does not take pictures`
@@ -2334,13 +2519,13 @@ export function PreviewView(props: { task: Task }): JSX.Element {
           <Show when={mirror.on}>
             <span>
               {standingLine(
-                mirror.lead !== null ? widthName(mirror.lead) : null,
-                shown()
-                  .filter((width) => roleOf(width) === 'follow')
-                  .map(widthName),
-                shown()
-                  .filter((width) => mirror.off.includes(width) && width !== mirror.lead)
-                  .map(widthName),
+                mirror.lead !== null ? nameOf(mirror.lead) : null,
+                takingPart()
+                  .filter((key) => roleOf(key) === 'follow')
+                  .map(nameOf),
+                onScreen()
+                  .filter((key) => key !== mirror.lead && roleOf(key) !== 'follow')
+                  .map(nameOf),
               )}
             </span>
           </Show>
