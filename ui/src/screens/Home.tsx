@@ -1393,9 +1393,18 @@ function Board(props: {
   const [pinned, setPinned] = createSignal<string[]>([]);
   let board: HTMLDivElement | undefined;
   onMount(() => {
-    const watch = new ResizeObserver(() => setWidth(board!.clientWidth));
+    // The columns are folded one frame later: folding them changes the height of the board being
+    // watched, and a change to it in the same turn makes browsers report a loop.
+    let waiting = 0;
+    const watch = new ResizeObserver(() => {
+      cancelAnimationFrame(waiting);
+      waiting = requestAnimationFrame(() => setWidth(board!.clientWidth));
+    });
     watch.observe(board!);
-    onCleanup(() => watch.disconnect());
+    onCleanup(() => {
+      cancelAnimationFrame(waiting);
+      watch.disconnect();
+    });
   });
   const counted = () => COLUMNS.map((id) => ({ id, count: countOf(id) }));
   const folded = createMemo(() => foldedColumns(width(), counted(), pinned()));
