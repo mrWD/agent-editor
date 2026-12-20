@@ -18293,7 +18293,7 @@ button.picked-source:hover {
   flex-wrap: wrap;
   gap: 4px;
 }
-/* Two results against each other, in parts. */
+/* The kept result against one or more of the others, in parts: a column each, the kept one first. */
 .race-versus {
   display: flex;
   flex-direction: column;
@@ -18302,8 +18302,12 @@ button.picked-source:hover {
 .race-vhead,
 .race-vbody {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: repeat(var(--race-vcols, 2), minmax(0, 1fr));
   gap: 8px;
+}
+/* Heads that wrap to more lines than their neighbours still start on the same line. */
+.race-vhead {
+  align-items: start;
 }
 .race-vside {
   display: flex;
@@ -18334,6 +18338,14 @@ button.picked-source:hover {
 }
 .race-vlines + .race-vlines {
   border-left: 1px solid var(--line-soft);
+}
+/* A result that has the kept lines in a part says so instead of showing them again. */
+.race-vas {
+  margin: 0;
+  padding: 0 10px;
+  font-family: var(--sans);
+  font-size: 12px;
+  line-height: 20px;
 }
 .race-vline {
   display: flex;
