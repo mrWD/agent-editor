@@ -612,7 +612,7 @@ test.describe('The Preview of a task', () => {
     // The page noted what it asked for from the moment it loaded: the button counts it before the list opens.
     const requests = preview.tool('Requests');
     await expect(requests).toHaveAccessibleName('Requests, 2 failed of 5');
-    await expect(requests.locator('.rail-count')).toHaveText('2');
+    await expect(requests.locator('.tool-count')).toHaveText('2');
     await expect(requests).toHaveAttribute('aria-pressed', 'false');
 
     // Each panel opens under the frames, and another takes its place.
