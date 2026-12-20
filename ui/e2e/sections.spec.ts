@@ -566,6 +566,102 @@ test.describe('Health: what the projects are missing', () => {
   });
 });
 
+test.describe('Health on many projects', () => {
+  // Which projects are read, and when, depends on every project of the core: this test shares it with nobody.
+  test.use({ freshCore: true });
+
+  test('W-26 Health opens on what the core kept, and reads the projects whose files changed one by one, those on screen first', async ({
+    app,
+    project,
+  }) => {
+    // More projects than fit across the window, each with a test command and no lint.
+    const names = new Map<string, string>();
+    const made = [];
+    for (let n = 0; n < 8; n++) {
+      const one = await project({ scripts: { test: 'echo ok' } });
+      names.set(await app.addProject(one.dir), one.name);
+      made.push(one);
+    }
+    // The projects the screen asks the core to read, in the order it asks.
+    const asked: string[] = [];
+    app.page.on('websocket', (socket) =>
+      socket.on('framesent', (frame) => {
+        const text = String(frame.payload);
+        if (text.includes('"health.project"')) asked.push(names.get(JSON.parse(text).params.projectId) ?? '');
+      }),
+    );
+    /** From now on, notes whether any place of the table ever says it is being read. */
+    const watchReading = () =>
+      app.page.evaluate(() => {
+        const seen = { reading: false };
+        const look = () => (seen.reading ||= document.body.innerText.includes('Reading…'));
+        new MutationObserver(look).observe(document.body, { childList: true, subtree: true, characterData: true });
+        (window as unknown as { readingSeen: typeof seen }).readingSeen = seen;
+      });
+    const readingSeen = () =>
+      app.page.evaluate(() => (window as unknown as { readingSeen: { reading: boolean } }).readingSeen.reading);
+    const table = app.page.getByRole('table', { name: 'What the editor looks for' });
+    const noLint = app.page.getByRole('button', { name: /^Fix: There is no lint command, in / });
+
+    // The first time, every project is read; each column is filled in as it is.
+    await app.page.goto(`${app.core.url}/#/health`);
+    await expect(table).toBeVisible();
+    await expect(table.getByText('Reading…')).toHaveCount(0);
+    await expect(noLint).toHaveCount(8);
+    expect(new Set(asked)).toEqual(new Set(names.values()));
+    await expect(app.page.getByRole('main')).toContainText('Eight things are missing, one in each project.');
+
+    // What was written a moment ago is never kept as read: once the files have settled, a reading is kept.
+    await app.page.waitForTimeout(2500);
+    await app.page.reload();
+    await expect(noLint).toHaveCount(8);
+    await expect(table.getByText('Reading…')).toHaveCount(0);
+
+    // A new window opens on all of it at once: nothing is read again, no column ever says it is being read.
+    asked.length = 0;
+    await app.page.goto(`${app.core.url}/#/`);
+    await app.page.reload();
+    await expect(app.page.getByRole('textbox', { name: 'New task' })).toBeVisible();
+    await watchReading();
+    await open(app, 'Health');
+    await expect(noLint).toHaveCount(8);
+    expect(await readingSeen()).toBe(false);
+    expect(asked).toEqual([]);
+
+    // The files of every project change while the table is scrolled to its last columns. The projects on screen
+    // are read first; every column keeps what it said until it is read again.
+    const scroller = app.page.locator('.health-scroll');
+    // The columns are in the order of the projects' names.
+    const columns = await table.locator('thead .health-project').allTextContents();
+    const [first, last] = [columns[0], columns[columns.length - 1]];
+    /** Scrolls the table to its last column, and gives the projects whose columns are on screen then. */
+    const atTheEnd = () =>
+      scroller.evaluate((element) => {
+        element.scrollLeft = element.scrollWidth;
+        const box = element.getBoundingClientRect();
+        return [...element.querySelectorAll('thead th[scope="col"] .health-project')]
+          .filter((name) => {
+            const place = name.closest('th')!.getBoundingClientRect();
+            return place.right > box.left && place.left < box.right;
+          })
+          .map((name) => name.textContent ?? '');
+      });
+    await expect.poll(atTheEnd).not.toContain(first);
+    const onScreen = await atTheEnd();
+    expect(onScreen.length).toBeGreaterThan(0);
+    expect(onScreen).toContain(last);
+    for (const one of made)
+      one.write('package.json', JSON.stringify({ scripts: { test: 'echo ok', lint: 'echo ok' } }));
+    // Turning a check of one of them reads Health again.
+    await table.getByRole('switch', { name: `Unit tests pass in ${last}` }).click();
+    await expect(noLint).toHaveCount(0);
+    expect(asked.slice(0, onScreen.length).sort()).toEqual([...onScreen].sort());
+    expect(new Set(asked)).toEqual(new Set(names.values()));
+    expect(await readingSeen()).toBe(false);
+    await expect(app.page.getByRole('main')).toContainText('Nothing is missing that the editor can see.');
+  });
+});
+
 test.describe("The editor's own tools for agents", () => {
   test('W-10 W-11 a note an agent leaves is in the conversation; a problem it reports is on Health', async ({
     app,
