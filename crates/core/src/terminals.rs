@@ -36,6 +36,10 @@ const SETTLED: Duration = Duration::from_millis(800);
 /// The longest command line a shell is named after.
 #[cfg(unix)]
 const MAX_COMMAND_CHARS: usize = 120;
+/// How long the terminal of a program that ended must give nothing more before all it printed is taken
+/// to be read, where the terminal does not say so itself, and how long that is waited for at most.
+const LAST_READ_QUIET: Duration = Duration::from_millis(100);
+const LAST_READ_MOST: Duration = Duration::from_secs(1);
 
 /// What the core writes into a shell's output where a line was typed and entered at the prompt.
 /// It draws nothing: an interface that knows it marks that line, so the commands of a session
@@ -121,6 +125,28 @@ struct Term {
 }
 
 impl Term {
+    /// Waits, once the program has ended, until what it printed last has been read from its terminal.
+    ///
+    /// The system hands a terminal's output over a moment after it was written; on Linux that moment
+    /// may come after the program is known to have ended, and its last line would be missing from
+    /// what is kept of it. A terminal says when there is nothing more to read, once no program holds
+    /// it. Where one it started still does, or on Windows, where the terminal stays until it is
+    /// closed, a short while with nothing new is taken for the end.
+    fn read_to_the_end(&self) {
+        let ended = Instant::now();
+        loop {
+            let (read_all, read_at) = {
+                let kept = self.kept.lock().unwrap();
+                (kept.read_all, kept.read_at)
+            };
+            let quiet_since = read_at.map_or(ended, |at| at.max(ended));
+            if read_all || quiet_since.elapsed() >= LAST_READ_QUIET || ended.elapsed() >= LAST_READ_MOST {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Tells the program to end, and with `force` ends it if it does not.
     ///
     /// The word is a hang-up, the one a terminal that is closed gives. A program may take its
@@ -176,6 +202,10 @@ impl Term {
 struct Kept {
     bytes: VecDeque<u8>,
     total: u64,
+    /// When something was last read from the terminal.
+    read_at: Option<Instant>,
+    /// The terminal said there is nothing more to read: everything the program printed is here.
+    read_all: bool,
     /// The newest text without colour codes, for finding an address in it.
     plain: String,
     /// Where the output stands: between two codes, or in the middle of one.
@@ -733,7 +763,10 @@ impl Terminals {
                 let mut buffer = [0u8; 8192];
                 loop {
                     match reader.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
+                        Ok(0) | Err(_) => {
+                            reading.kept.lock().unwrap().read_all = true;
+                            break;
+                        }
                         Ok(n) => {
                             let chunk = &buffer[..n];
                             // A file that cannot be written to whole is no record of all it printed: it goes.
@@ -749,6 +782,7 @@ impl Terminals {
                             let offset = kept.total;
                             kept.bytes.extend(chunk.iter().copied());
                             kept.total += n as u64;
+                            kept.read_at = Some(Instant::now());
                             kept.flow = kept.flow.after_all(chunk);
                             let extra = kept.bytes.len().saturating_sub(reading.keep);
                             kept.bytes.drain(..extra);
@@ -782,6 +816,8 @@ impl Terminals {
                 let code = child.wait().map(|status| status.exit_code()).unwrap_or(1);
                 let took = watched.started.elapsed();
                 watched.gone.store(true, Ordering::SeqCst);
+                // Whoever hears that it ended finds all it printed kept: its last words, for one.
+                watched.read_to_the_end();
                 // How it ended is known before the terminal is gone: whoever waits for
                 // "gone" can then ask "how" without a gap in between.
                 let closed = watched.stopped_on_purpose.load(Ordering::SeqCst);
@@ -1255,6 +1291,31 @@ mod tests {
             }
         };
         assert_eq!(code, 7, "the shell ended by itself, not killed");
+    }
+
+    /// The line a program prints as it falls is kept by the time its end is told, though the system may
+    /// hand it over later than that: on Linux it often comes after the program is gone.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_program_printed_as_it_ended_is_kept_when_its_end_is_told() {
+        let terminals = Arc::new(Terminals::new());
+        let mut events = terminals.subscribe();
+        let falls = ["-c".to_string(), "echo 'No such option.'; exit 3".to_string()];
+        for round in 0..20 {
+            let purpose = format!("job:falls-{round}");
+            let info =
+                terminals.program("task", &std::env::temp_dir(), "/bin/sh", &falls, &[], "sh", &purpose).unwrap();
+            let code = loop {
+                if let Ok(TermEvent::Exit { term_id, code, .. }) = events.blocking_recv()
+                    && term_id == info.term_id
+                {
+                    break code;
+                }
+            };
+            assert_eq!(code, 3);
+            let kept = terminals.last_output("task", &purpose).unwrap();
+            assert!(kept.contains("No such option."), "round {round}: {kept:?}");
+        }
     }
 
     #[test]
