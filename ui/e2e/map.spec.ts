@@ -74,7 +74,8 @@ test.describe('Map: pictures of what a task changed', () => {
   }) => {
     const shop = await project();
     const { folder } = await taskWithAnEdit(app, shop.dir);
-    // The limiter comes from a package, and a file the map cannot read changed too.
+    // The limiter comes from a package, and a file the map cannot read changed too. Both are written
+    // outside the editor while no agent works, so once the core has looked they are the user's too.
     writeIn(folder, DEMO_FILE, `import rateLimit from 'express-rate-limit';\n\n${readIn(folder, DEMO_FILE)}`);
     writeIn(folder, 'NOTES.md', '# Notes\n\nNow with a limit on sign-ins.\n');
     await backToMap(app);
@@ -84,7 +85,9 @@ test.describe('Map: pictures of what a task changed', () => {
     await expect(center(app)).toHaveValue('1');
     await expect(map(app).getByRole('tab')).toHaveText(['Modules', 'Flow', 'Dependencies', 'Calls']);
     await expect(tab(app, 'Modules')).toHaveAttribute('aria-selected', 'true');
-    await expect(map(app).getByRole('heading', { level: 2 })).toHaveText('2 files changed in 2 folders');
+    await expect(map(app).getByRole('heading', { level: 2 })).toHaveText(
+      '2 files changed in 2 folders · 2 files with changes of yours not committed',
+    );
     await expect(map(app).getByRole('button', { name: 'Ask agent to explain these changes' })).toBeEnabled();
     await expect(map(app).getByRole('checkbox', { name: 'Show files the task did not change' })).toBeChecked();
     // What the marks mean is said beside the picture.
@@ -100,7 +103,9 @@ test.describe('Map: pictures of what a task changed', () => {
       'rateLimit.ts',
       'express-rate-limit',
     ]);
-    await expect(button(panel(app), 'rateLimit.ts')).toHaveAccessibleName('rateLimit.ts, changed in this task');
+    await expect(button(panel(app), 'rateLimit.ts')).toHaveAccessibleName(
+      'rateLimit.ts, changed in this task, changed by you, not committed',
+    );
     await expect(row(app, 'rateLimit.ts').locator('.map-dot')).toHaveCount(1);
     await expect(row(app, 'rateLimit.ts').locator('.map-tag').first()).toHaveText(/^\+\d+( −\d+)?$/);
     await expect(row(app, 'rateLimit.ts').locator('.map-def')).toHaveText(['const loginLimiter']);
@@ -137,7 +142,9 @@ test.describe('Map: pictures of what a task changed', () => {
     await expect(deps.locator('.map-node')).toHaveCount(3);
     await expect(button(deps, 'app.ts')).toHaveAccessibleName('app.ts, needs rateLimit.ts');
     await expect(button(deps, 'app.ts')).toContainText('uses loginLimiter');
-    await expect(button(deps, 'rateLimit.ts')).toHaveAccessibleName('rateLimit.ts, changed in this task');
+    await expect(button(deps, 'rateLimit.ts')).toHaveAccessibleName(
+      'rateLimit.ts, changed in this task, changed by you, not committed',
+    );
     await expect(button(deps, 'rateLimit.ts')).toContainText('Changed in this task');
     const packageBox = button(deps, 'express-rate-limit');
     await expect(packageBox).toHaveAccessibleName('express-rate-limit, external package, needed by rateLimit.ts');

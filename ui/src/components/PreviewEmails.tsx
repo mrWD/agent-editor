@@ -213,9 +213,18 @@ export function EmailsView(props: { taskId: string }): JSX.Element {
   /** How wide the row of frames is, so that all of them stand side by side at one scale. */
   const [room, setRoom] = createSignal(0);
   const watchRoom = (el: HTMLDivElement) => {
-    const seen = new ResizeObserver(() => setRoom(el.clientWidth));
+    // The frames are scaled one frame later: scaling them changes the height of the row being
+    // watched, and a change to it in the same turn makes browsers report a loop.
+    let waiting = 0;
+    const seen = new ResizeObserver(() => {
+      cancelAnimationFrame(waiting);
+      waiting = requestAnimationFrame(() => setRoom(el.clientWidth));
+    });
     seen.observe(el);
-    onCleanup(() => seen.disconnect());
+    onCleanup(() => {
+      cancelAnimationFrame(waiting);
+      seen.disconnect();
+    });
   };
   const scale = () => framesScale(widths(), room(), FRAME_GAP);
 
