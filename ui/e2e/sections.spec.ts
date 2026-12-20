@@ -570,7 +570,7 @@ test.describe('Health on many projects', () => {
   // Which projects are read, and when, depends on every project of the core: this test shares it with nobody.
   test.use({ freshCore: true });
 
-  test('W-26 Health opens on what the core kept, and reads the projects whose files changed one by one, those on screen first', async ({
+  test('W-28 Health opens on what the core kept, and reads the projects whose files changed one by one, those on screen first', async ({
     app,
     project,
   }) => {
