@@ -1,13 +1,15 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
-import type { Locator } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import {
   APP_FILE,
   expect,
   setAvds,
+  setEmulatorApp,
   setEmulators,
+  setSimulatorApp,
   setSimulators,
   simulatorRuns,
   standInNote,
@@ -1039,14 +1041,18 @@ test.describe('The iOS simulator and the Android emulator', () => {
     );
     expect(core.calls('xcrun')).toEqual(['simctl list devices available -j']);
 
-    // The one that is off is started, and the app's own address is opened in it, page and all. The pages stay.
+    // The one that is off is started, and the app is opened in it, page and all, through a relay of its own
+    // (DV-09: so the page there carries the Mirror's script). The pages stay.
     await preview.pick('iPhone 17 Pro').check();
     await preview.picker.getByRole('button', { name: 'Done' }).click();
     const device = preview.device('iPhone 17 Pro', 'simulator');
     const screen = device.getByRole('img', { name: 'The screen of iPhone 17 Pro' });
     await expect(screen).toBeVisible();
     expect(simulatorRuns(core.toolsDir, PHONE)).toBe(true);
-    expect(standInNote(core.toolsDir, 'xcrun', `${PHONE}.url`)).toBe(`http://${shop.address}/login?next=1&tab=2`);
+    const opened = standInNote(core.toolsDir, 'xcrun', `${PHONE}.url`);
+    expect(opened).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/login\?next=1&tab=2$/);
+    expect(opened).not.toContain(shop.address);
+    const relay = new URL(opened).origin;
     await expect(preview.pageIn('Phone 320').getByRole('heading', { name: 'Sign in' })).toBeVisible();
     await expect(device).toContainText('iOS 27.0 · running');
     await expect(preview.bar.getByRole('button', { name: 'Show iPhone 17 Pro' })).toBeVisible();
@@ -1097,7 +1103,8 @@ test.describe('The iOS simulator and the Android emulator', () => {
     await preview.reloadButton.click();
     await expect.poll(() => asked(`simctl openurl ${PHONE}`)).toBe(2);
     await preview.show(`${shop.address}/cart`);
-    await expect.poll(() => standInNote(core.toolsDir, 'xcrun', `${PHONE}.url`)).toBe(`http://${shop.address}/cart`);
+    // The same relay, pointed at the new page: what the page stored under its address stays.
+    await expect.poll(() => standInNote(core.toolsDir, 'xcrun', `${PHONE}.url`)).toBe(`${relay}/cart`);
     expect(asked('simctl bootstatus')).toBe(1);
 
     // Taking it off the screen shuts down the simulator the core started, and no more pictures are taken.
@@ -1261,14 +1268,19 @@ test.describe('The iOS simulator and the Android emulator', () => {
     await expect(field).toHaveValue('привет');
     await preview.page.keyboard.press('Escape');
 
-    // "localhost" on the emulator is the emulator: the app's port is passed on to this computer, and the
-    // address is opened there as one word.
+    // "localhost" on the emulator is the emulator: the app's port is passed on to this computer, and so is
+    // the port of the relay the app is opened through (DV-09), and the address is opened there as one word.
     const calls = core.calls('adb');
     expect(calls).toContain(`-s emulator-5554 reverse tcp:${port} tcp:${port}`);
-    expect(calls).toContain(
-      `-s emulator-5554 shell am start -a android.intent.action.VIEW -d 'http://localhost:${port}/login?next=1&tab=2'`,
+    const opened = standInNote(core.toolsDir, 'adb', 'emulator-5554.url');
+    expect(opened).toMatch(/^'http:\/\/localhost:\d+\/login\?next=1&tab=2'$/);
+    const relay = new URL(opened.slice(1, -1)).port;
+    expect(relay).not.toBe(port);
+    expect(calls).toContain(`-s emulator-5554 reverse tcp:${relay} tcp:${relay}`);
+    expect(calls).toContain(`-s emulator-5554 shell am start -a android.intent.action.VIEW -d ${opened}`);
+    expect(standInNote(core.toolsDir, 'adb', 'emulator-5554.reverse')).toBe(
+      `UsbFfs tcp:${port} tcp:${port}\nUsbFfs tcp:${relay} tcp:${relay}`,
     );
-    expect(standInNote(core.toolsDir, 'adb', 'emulator-5554.reverse')).toBe(`UsbFfs tcp:${port} tcp:${port}`);
     await expect
       .poll(() => core.calls('adb').filter((call) => call.endsWith('exec-out screencap -p')).length)
       .toBeGreaterThan(1);
@@ -1277,6 +1289,7 @@ test.describe('The iOS simulator and the Android emulator', () => {
     await app.showView('Code');
     await expect.poll(() => standInNote(core.toolsDir, 'adb', 'emulator-5554.reverse')).toBe('');
     expect(core.calls('adb')).toContain(`-s emulator-5554 reverse --remove tcp:${port}`);
+    expect(core.calls('adb')).toContain(`-s emulator-5554 reverse --remove tcp:${relay}`);
   });
 
   test('PV-26 a missing tool, no device and no running app are each said in a sentence, and no screen is shown', async ({
@@ -1891,7 +1904,7 @@ test.describe('All devices on one screen', () => {
       const mirror = preview.view.getByRole('region', { name: 'Mirror' });
       await expect(mirror).toContainText('Phone 320 leads');
       await expect(mirror).toContainText(
-        'Mirror repeats in browser frames; simulators and emulators follow later, and a native app is left out.',
+        'A simulator or an emulator opens the app through the preview and follows like a frame',
       );
       await expect(preview.frame('Tablet 768').getByRole('checkbox', { name: 'Tablet 768 follows' })).toBeChecked();
       await expect(preview.status).toContainText('Phone 320 leads · 2 follow');
@@ -2032,6 +2045,303 @@ test.describe('All devices on one screen', () => {
     await fold.getByRole('button', { name: 'Half open' }).click();
     await expect.poll(() => core.calls('idb')).toContain(`hinge --udid ${DUO} 130`);
     await expect(fold.getByRole('button', { name: 'Half open' })).toHaveAttribute('aria-pressed', 'true');
+  });
+});
+
+test.describe('The Mirror on simulators and emulators', () => {
+  test.use({ freshCore: true });
+  let shop: TestApp;
+  test.beforeEach(async () => {
+    shop = await startPage();
+  });
+  test.afterEach(async () => {
+    await new Promise((resolve) => shop.server.close(resolve));
+  });
+
+  const PHONE = 'AAAA-1111';
+  const WATCH = 'WWWW-3333';
+
+  test('DV-09 the app on a simulator and an emulator follows the Mirror through the preview, and leads it from the device itself', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const settings = await startMirrorPage();
+    const browsers: Page[] = [];
+    try {
+      setSimulators(core.toolsDir, [{ udid: PHONE, name: 'iPhone 17 Pro', running: true }]);
+      setEmulators(core.toolsDir, [{ serial: 'emulator-5554', name: 'Pixel_9_API_35' }]);
+      const preview = await openPreview(app, (await project()).dir, shop.address);
+      await preview.show(`${settings.address}/settings/security`);
+      await expect(preview.pageIn('Phone 320').getByRole('heading', { name: 'Security settings' })).toBeVisible();
+      await preview.addDevices('iPhone 17 Pro', 'Pixel 9 API 35');
+      const iphone = preview.device('iPhone 17 Pro', 'simulator');
+      const android = preview.device('Pixel 9 API 35', 'emulator');
+      await expect(iphone.getByRole('img', { name: 'The screen of iPhone 17 Pro' })).toBeVisible();
+      await expect(android.getByRole('img', { name: 'The screen of Pixel 9 API 35' })).toBeVisible();
+
+      // Each device opened the app through a relay of its own, and the emulator was given a way to its port.
+      // The stand-ins only note the address: a page of the test's browser, as narrow as a phone, stands in
+      // for Safari on the simulator and for Chrome on the emulator.
+      const onPhone = standInNote(core.toolsDir, 'xcrun', `${PHONE}.url`);
+      expect(onPhone).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/settings\/security$/);
+      const onPixel = standInNote(core.toolsDir, 'adb', 'emulator-5554.url').slice(1, -1);
+      expect(onPixel).toMatch(/^http:\/\/localhost:\d+\/settings\/security$/);
+      const port = new URL(onPixel).port;
+      expect(core.calls('adb')).toContain(`-s emulator-5554 reverse tcp:${port} tcp:${port}`);
+      const browse = async (url: string) => {
+        const page = await app.page.context().newPage();
+        browsers.push(page);
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto(url);
+        await expect(page.getByRole('heading', { name: 'Security settings' })).toBeVisible();
+        return page;
+      };
+      const safari = await browse(onPhone);
+      const chrome = await browse(onPixel);
+      const did = (page: Page) => page.locator('#did');
+
+      await preview.bar.getByRole('button', { name: 'Mirror', exact: true }).click();
+      const mirror = preview.view.getByRole('region', { name: 'Mirror' });
+      const said = mirror.getByRole('status');
+      await expect(mirror).toContainText('Phone 320 leads');
+      await expect(iphone.getByRole('checkbox', { name: 'iPhone 17 Pro follows' })).toBeChecked();
+      await expect(android.getByRole('checkbox', { name: 'Pixel 9 API 35 follows' })).toBeChecked();
+      await expect(preview.status).toContainText('Phone 320 leads · 3 follow');
+
+      // A click in the frame of 320 is done in Safari on the simulator and in Chrome on the emulator, to the same element.
+      const phone = preview.pageIn('Phone 320');
+      await phone.locator('section', { hasText: 'Password policy' }).getByRole('button', { name: 'Edit' }).click();
+      await expect(did(safari)).toHaveText('edit Password policy');
+      await expect(did(chrome)).toHaveText('edit Password policy');
+      await expect(said).toContainText('Clicked Edit on Password policy · repeated on 3 of 3');
+      // What is typed is set in the field whole.
+      await phone.getByRole('spinbutton', { name: 'Minimum length' }).fill('16');
+      await expect(safari.getByRole('spinbutton', { name: 'Minimum length' })).toHaveValue('16');
+      await expect(chrome.getByRole('spinbutton', { name: 'Minimum length' })).toHaveValue('16');
+
+      // The simulator leads: what is done on it, here in its browser as in the Simulator's own window,
+      // is done in the frames and on the emulator.
+      await iphone.getByRole('button', { name: 'Lead from iPhone 17 Pro' }).click();
+      await expect(mirror).toContainText('iPhone 17 Pro leads');
+      await expect(iphone).toContainText('Leads');
+      await safari.locator('section', { hasText: 'Session length' }).getByRole('button', { name: 'Edit' }).click();
+      await expect(did(chrome)).toContainText('edit Session length');
+      await expect(phone.locator('#did')).toContainText('edit Session length');
+      await expect(preview.pageIn('Tablet 768').locator('#did')).toContainText('edit Session length');
+      await expect(said).toContainText('Clicked Edit on Session length · repeated on 3 of 3');
+
+      // What a device does not have, it looks for a while, then says so, and is out of step: it follows
+      // no more, rather than guess, until Follows is ticked again.
+      await preview.openWidths();
+      await preview.chip(1200).check();
+      await preview.picker.getByRole('button', { name: 'Done' }).click();
+      const wide = preview.pageIn('Desktop 1200');
+      await expect(wide.getByRole('heading', { name: 'Security settings' })).toBeVisible();
+      await preview.frame('Desktop 1200').getByRole('button', { name: 'Lead from Desktop 1200' }).click();
+      await wide.getByRole('button', { name: 'Export sign-ins' }).click();
+      await expect(said).toContainText('iPhone 17 Pro: no such button', { timeout: 15_000 });
+      await expect(said).toContainText('Pixel 9 API 35: no such button');
+      await expect(iphone).toContainText('Out of step: no such button');
+      await expect(iphone.getByRole('checkbox', { name: 'iPhone 17 Pro follows' })).not.toBeChecked();
+      await expect(android).toContainText('Out of step: no such button');
+      await expect(preview.status).toContainText('Desktop 1200 leads · 2 follow · 2 do not');
+      // The next step is not asked of a device out of step.
+      await wide.locator('section', { hasText: 'Two-factor sign-in' }).getByRole('button', { name: 'Edit' }).click();
+      await expect(said).toContainText('Clicked Edit on Two-factor sign-in · repeated on 2 of 2');
+      await expect(did(safari)).not.toContainText('Two-factor');
+      // Ticked again, it follows again: another page of the app is reached there too.
+      await iphone.getByRole('checkbox', { name: 'iPhone 17 Pro follows' }).check();
+      await expect(iphone).not.toContainText('Out of step');
+      await wide.getByRole('link', { name: 'Members' }).click();
+      await expect.poll(() => safari.evaluate(() => location.pathname)).toBe('/settings/members');
+      await expect(said).toContainText('Went to /settings/members · repeated on 3 of 3');
+      await expect.poll(() => chrome.evaluate(() => location.pathname)).toBe('/settings/security');
+
+      await mirror.getByRole('button', { name: 'Stop' }).click();
+      await expect(iphone.getByRole('checkbox', { name: 'iPhone 17 Pro follows' })).toHaveCount(0);
+    } finally {
+      for (const page of browsers) await page.close();
+      await new Promise((resolve) => settings.server.close(resolve));
+    }
+  });
+
+  test('DV-10 in an app of its own a tap on the picture of the iPhone is found on the Pixel by its id, text is set whole, and what is not there puts a device out of step', async ({
+    app,
+    core,
+    project,
+  }) => {
+    setSimulators(core.toolsDir, [{ udid: PHONE, name: 'iPhone 17 Pro', running: true }]);
+    setEmulators(core.toolsDir, [{ serial: 'emulator-5554', name: 'Pixel_9_API_35' }]);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: (await project()).dir });
+    const folder = await app.folderOf(taskId);
+    writeBuiltApp(folder, 'build/Build/Products/Debug-iphonesimulator/Shop.app', 'com.example.shop');
+    writeBuiltApk(folder, 'android/app/build/outputs/apk/debug/app-debug.apk', 'com.example.shop');
+    // One screen of the same app on each, laid out its own way: the ids are what the app gave its elements
+    // (testID), in points on the simulator and in pixels on the emulator. The gift card is only on the iPhone.
+    setSimulatorApp(core.toolsDir, PHONE, [
+      { id: 'email', label: 'Email', type: 'TextField', box: [0, 0, 20, 10] },
+      { id: 'pay', label: 'Pay now', type: 'Button', box: [0, 20, 20, 10] },
+      { id: 'gift', label: 'Gift card', type: 'Button', box: [0, 32, 20, 8] },
+    ]);
+    setEmulatorApp(core.toolsDir, 'emulator-5554', [
+      { id: 'email', label: 'Email', type: 'android.widget.EditText', box: [0, 0, 54, 30] },
+      { id: 'com.example.shop:id/pay', label: '', type: 'android.widget.Button', box: [0, 60, 54, 30] },
+    ]);
+    await app.showView('Preview');
+    const preview = new Preview(app);
+    await preview.addDevices('iPhone 17 Pro', 'Pixel 9 API 35');
+    const iphone = preview.device('iPhone 17 Pro', 'simulator');
+    const android = preview.device('Pixel 9 API 35', 'emulator');
+    for (const [name, device] of [
+      ['iPhone 17 Pro', iphone],
+      ['Pixel 9 API 35', android],
+    ] as const) {
+      await (
+        await preview.menuOf(name)
+      )
+        .getByRole('group', { name: `What ${name} shows` })
+        .getByRole('button', { name: 'Built app' })
+        .click();
+      await preview.page.keyboard.press('Escape');
+      await device.getByRole('button', { name: `Install on ${name}` }).click();
+      await expect(device.getByRole('img', { name: `The screen of ${name}` })).toBeVisible();
+    }
+    const idb = () => core.calls('idb');
+    const adb = () => core.calls('adb');
+
+    // No page is on show: a device leads, and the other app follows.
+    await preview.bar.getByRole('button', { name: 'Mirror', exact: true }).click();
+    const mirror = preview.view.getByRole('region', { name: 'Mirror' });
+    const said = mirror.getByRole('status');
+    await expect(mirror).toContainText('iPhone 17 Pro leads');
+    await expect(iphone).toContainText('Taps and text on its picture here repeat; swipes and buttons do not.');
+    await expect(android.getByRole('checkbox', { name: 'Pixel 9 API 35 follows' })).toBeChecked();
+
+    // A tap on the picture of the iPhone: the iPhone says what is there before it is tapped, and the Pixel
+    // taps the same element where it stands on its own screen, never the same place.
+    // Where a pixel of the picture is, from the picture's own corner: the frames are small, and the strip of
+    // the Mirror above them grows and shrinks as it speaks, so a place on the page would move under the mouse.
+    const tapOn = async (device: Locator, x: number, y: number) => {
+      const screen = device.getByRole('img');
+      const box = await drawnBox(screen);
+      const corner = await screen.evaluate((img: HTMLImageElement) => img.getBoundingClientRect());
+      const at = pixel(box, x, y);
+      await screen.click({ position: { x: at.x - corner.left, y: at.y - corner.top } });
+    };
+    await tapOn(iphone, 30, 75);
+    await expect.poll(idb).toContain(`ui describe-point --udid ${PHONE} --json 10 25`);
+    await expect.poll(idb).toContain(`ui tap --udid ${PHONE} 10 25`);
+    await expect.poll(adb).toContain('-s emulator-5554 exec-out uiautomator dump /dev/tty');
+    await expect.poll(adb).toContain('-s emulator-5554 shell input tap 27 75');
+    await expect(said).toContainText('Tapped Pay now · repeated on 1 of 1');
+
+    // A tap on a field, then text typed on the iPhone: the Pixel taps the same field and gets the text in one go.
+    await tapOn(iphone, 30, 15);
+    await expect.poll(adb).toContain('-s emulator-5554 shell input tap 27 15');
+    const keys = (await preview.menuOf('iPhone 17 Pro')).getByRole('group', { name: 'The buttons of iPhone 17 Pro' });
+    await keys.getByRole('textbox', { name: 'Type on iPhone 17 Pro' }).fill('shop at 5');
+    await keys.getByRole('button', { name: 'Type', exact: true }).click();
+    await preview.page.keyboard.press('Escape');
+    await expect.poll(adb).toContain("-s emulator-5554 shell input text 'shop%sat%s5'");
+    await expect(said).toContainText('Set text in Email · repeated on 1 of 1');
+    await expect(said).not.toContainText('shop at 5');
+
+    // The gift card is not on the Pixel: it looks for it a while, says so, and is out of step.
+    await tapOn(iphone, 30, 105);
+    await expect.poll(idb).toContain(`ui describe-point --udid ${PHONE} --json 10 35`);
+    await expect(said).toContainText('Tapped Gift card', { timeout: 15_000 });
+    await expect(said).toContainText('Pixel 9 API 35: no such button', { timeout: 15_000 });
+    await expect(android).toContainText('Out of step: no such button');
+    await expect(android).toContainText('Bring it to the same screen by hand, then tick Follows.');
+    await expect(mirror.getByRole('list', { name: 'Devices that do not follow' })).toContainText(
+      'Pixel 9 API 35 is out of step: no such button.',
+    );
+    await expect(android.getByRole('checkbox', { name: 'Pixel 9 API 35 follows' })).not.toBeChecked();
+    // A device that leads, one out of step and the Mirror's line pass the accessibility rules.
+    const read = await new AxeBuilder({ page: app.page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+      .include('section.preview')
+      .analyze();
+    expect(read.violations.flatMap((rule) => rule.nodes.map((node) => `${rule.id}: ${node.target.join(' ')}`))).toEqual(
+      [],
+    );
+    // Out of step, it is asked nothing more.
+    const tapsBefore = adb().filter((call) => call.includes('shell input tap')).length;
+    await tapOn(iphone, 30, 75);
+    await expect(said).toContainText('Tapped Pay now · no frame follows');
+    expect(adb().filter((call) => call.includes('shell input tap')).length).toBe(tapsBefore);
+
+    // Back in step, the Pixel leads: the iPhone waits for the element by its id and taps it.
+    await android.getByRole('checkbox', { name: 'Pixel 9 API 35 follows' }).check();
+    await android.getByRole('button', { name: 'Lead from Pixel 9 API 35' }).click();
+    await expect(mirror).toContainText('Pixel 9 API 35 leads');
+    await tapOn(android, 27, 75);
+    await expect.poll(adb).toContain('-s emulator-5554 shell input tap 27 75');
+    await expect.poll(idb).toContain(`ui wait --udid ${PHONE} --match-key AXUniqueId --timeout 5 -- pay`);
+    await expect.poll(idb).toContain(`ui tap --udid ${PHONE} --match-key AXUniqueId -- pay`);
+    await expect(said).toContainText('Tapped pay · repeated on 1 of 1');
+  });
+
+  test('DV-11 a watch stays out of the Mirror with its reason, and an app on a simulator says what it needs without idb', async ({
+    app,
+    core,
+    project,
+  }) => {
+    rmSync(path.join(core.toolsDir, 'idb'));
+    setSimulators(core.toolsDir, [
+      { udid: PHONE, name: 'iPhone 17 Pro', running: true },
+      { udid: WATCH, name: 'Apple Watch Series 11 (46mm)', running: true, runtime: 'watchOS-12-0' },
+    ]);
+    setEmulators(core.toolsDir, [{ serial: 'emulator-5554', name: 'Pixel_9_API_35' }]);
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: (await project()).dir });
+    const folder = await app.folderOf(taskId);
+    writeBuiltApp(folder, 'build/Build/Products/Debug-iphonesimulator/Shop.app', 'com.example.shop');
+    writeBuiltApk(folder, 'android/app/build/outputs/apk/debug/app-debug.apk', 'com.example.shop');
+    await app.showView('Preview');
+    const preview = new Preview(app);
+    await preview.addDevices('iPhone 17 Pro', 'Apple Watch Series 11 (46mm)', 'Pixel 9 API 35');
+    const iphone = preview.device('iPhone 17 Pro', 'simulator');
+    const watch = preview.device('Apple Watch Series 11 (46mm)', 'simulator');
+    const android = preview.device('Pixel 9 API 35', 'emulator');
+    await expect(watch.getByRole('img', { name: 'The screen of Apple Watch Series 11 (46mm)' })).toBeVisible();
+    for (const [name, device] of [
+      ['iPhone 17 Pro', iphone],
+      ['Pixel 9 API 35', android],
+    ] as const) {
+      await (
+        await preview.menuOf(name)
+      )
+        .getByRole('group', { name: `What ${name} shows` })
+        .getByRole('button', { name: 'Built app' })
+        .click();
+      await preview.page.keyboard.press('Escape');
+      await device.getByRole('button', { name: `Install on ${name}` }).click();
+      await expect(device.getByRole('img', { name: `The screen of ${name}` })).toBeVisible();
+    }
+
+    await preview.bar.getByRole('button', { name: 'Mirror', exact: true }).click();
+    const mirror = preview.view.getByRole('region', { name: 'Mirror' });
+    // An emulator needs nothing more than adb: it leads. The others say on their frame why they do not take part.
+    await expect(mirror).toContainText('Pixel 9 API 35 leads');
+    await expect(watch).toContainText('Not in the Mirror');
+    await expect(watch).toContainText(
+      'A watch has no Safari, and idb does not reach a watch: the Mirror leaves it out.',
+    );
+    await expect(watch.getByRole('checkbox')).toHaveCount(0);
+    await expect(iphone).toContainText('Not in the Mirror');
+    await expect(iphone).toContainText(
+      'Repeating in an app on a simulator needs idb on this Mac: brew install facebook/fb/idb-companion, then pipx install fb-idb.',
+    );
+    await expect(preview.status).toContainText('Pixel 9 API 35 leads · 0 follow · 2 do not');
+    // A frame is too narrow to say why whole: the Mirror's strip says it of each.
+    const apart = mirror.getByRole('list', { name: 'Devices that do not follow' }).getByRole('listitem');
+    await expect(apart).toHaveText([
+      /^iPhone 17 Pro is not in the Mirror: Repeating in an app on a simulator needs idb/,
+      /^Apple Watch Series 11 \(46mm\) is not in the Mirror: A watch has no Safari/,
+    ]);
   });
 });
 

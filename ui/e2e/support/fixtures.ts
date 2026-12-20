@@ -9,7 +9,9 @@ export * from './project';
 export {
   pullTemplate,
   setAvds,
+  setEmulatorApp,
   setEmulators,
+  setSimulatorApp,
   setSimulators,
   simulatorRuns,
   standInNote,
