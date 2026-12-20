@@ -492,10 +492,8 @@ fn sayings(events: &[(u64, Value)], cwd: &str) -> (Vec<Said>, Vec<usize>) {
     let mut said: Vec<Said> = Vec::new();
     let mut turns = Vec::new();
     let mut calls: HashMap<String, (usize, usize)> = HashMap::new();
-    let from_cwd = |path: &str| {
-        let start = format!("{}/", cwd.trim_end_matches('/'));
-        path.strip_prefix(&start).unwrap_or(path).to_string()
-    };
+    // As the rest of the editor names a file: from the folder, with `/`, also where the system writes `\`.
+    let from_cwd = |path: &str| crate::review::relative_to(Path::new(cwd), path).unwrap_or_else(|| path.to_string());
     for (at, event) in events {
         match event.get("type").and_then(Value::as_str) {
             Some("user_message") => {
@@ -633,9 +631,8 @@ fn left(cwd: &Path, edited: &BTreeSet<PathBuf>) -> Changed {
         .filter_map(|file| {
             let whole = top.join(&file.path);
             wanted.contains(&whole).then(|| Left {
-                path: whole
-                    .strip_prefix(&here)
-                    .map_or(file.path.clone(), |inside| inside.to_string_lossy().into_owned()),
+                // From the folder it worked in, with `/` as git writes it: on Windows `whole` is written with `\`.
+                path: crate::review::relative_to(&here, &whole.to_string_lossy()).unwrap_or_else(|| file.path.clone()),
                 kind: file.kind,
                 added: file.added,
                 removed: file.removed,
@@ -1095,12 +1092,13 @@ mod tests {
         };
         let done =
             |id: &str, status: &str| json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": status });
-        turns.update(call("e1", "edit", "Edit cart.ts", Some("/w/shop/src/cart.ts")), None);
-        turns.update(
-            done("e1", "completed"),
-            Some(json!({ "lines": [{ "path": "/w/shop/src/cart.ts", "added": 3, "removed": 1 }] })),
-        );
-        turns.update(call("e2", "edit", "Edit gone.ts", Some("/w/shop/src/gone.ts")), None);
+        // A made-up folder, whole on every system; the file in it as the system joins the two, which on
+        // Windows is with `\`.
+        let shop = crate::paths::here("/w/shop");
+        let cart = Path::new(&shop).join("src").join("cart.ts").to_string_lossy().into_owned();
+        turns.update(call("e1", "edit", "Edit cart.ts", Some(&cart)), None);
+        turns.update(done("e1", "completed"), Some(json!({ "lines": [{ "path": cart, "added": 3, "removed": 1 }] })));
+        turns.update(call("e2", "edit", "Edit gone.ts", Some(&crate::paths::here("/w/shop/src/gone.ts"))), None);
         turns.update(done("e2", "failed"), None);
         turns.update(call("c1", "execute", "`npm test`", None), None);
         turns.update(done("c1", "failed"), Some(json!({ "ended": { "passed": false, "code": 1 } })));
@@ -1111,7 +1109,7 @@ mod tests {
         let (title, started, events) = turns.done().unwrap();
         assert_eq!((title.as_str(), started), ("Fix the cart", 1_000));
 
-        let (said, starts) = sayings(&events, "/w/shop");
+        let (said, starts) = sayings(&events, &shop);
         assert_eq!(starts, [0, 3]);
         let told: Vec<(&str, &str, usize)> =
             said.iter().map(|one| (one.who, one.text.as_str(), one.steps.len())).collect();
@@ -1128,12 +1126,13 @@ mod tests {
         let steps = &said[1].steps;
         assert_eq!(
             (steps[0].tool.as_str(), steps[0].what.as_str(), steps[0].added, steps[0].removed),
-            ("apply_patch", "src/cart.ts", Some(3), Some(1))
+            ("apply_patch", "src/cart.ts", Some(3), Some(1)),
+            "named from the folder with `/`, as everywhere in the editor"
         );
         assert!(steps[1].failed && steps[1].added.is_none());
         assert_eq!((steps[2].what.as_str(), steps[2].passed, steps[2].code), ("npm test", Some(false), Some(1)));
         // Only the change that was made is counted as one.
-        assert_eq!(edited(&events, "/w/shop"), BTreeSet::from([PathBuf::from("/w/shop/src/cart.ts")]));
+        assert_eq!(edited(&events, &shop), BTreeSet::from([PathBuf::from(crate::paths::here("/w/shop/src/cart.ts"))]));
     }
 
     #[test]
