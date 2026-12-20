@@ -124,7 +124,8 @@ struct Judge {
 }
 
 /// One thing taken into the result that is kept: another result's file, whole, or the parts of it
-/// that are numbered in `parts` (see `parts::pieces`, which numbers them).
+/// that are numbered in `parts` (see `parts::pieces`, which numbers them). Parts of one file may
+/// come from several results, one of these for each; a file taken whole comes from one.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Taken {
@@ -133,9 +134,19 @@ pub struct Taken {
     pub from: String,
     #[serde(default)]
     pub parts: Option<Vec<usize>>,
-    /// What `race.versus` said the two files were when it numbered the parts.
+    /// The results the kept file was set against when its parts were numbered, `from` among
+    /// them. Just `from` when it is not given.
+    #[serde(default)]
+    pub against: Option<Vec<String>>,
+    /// What `race.versus` said the files were when it numbered the parts.
     #[serde(default)]
     pub fingerprint: Option<String>,
+}
+
+impl Taken {
+    fn against(&self) -> Vec<String> {
+        self.against.clone().unwrap_or_else(|| vec![self.from.clone()])
+    }
 }
 
 /// What taking writes into the kept copy: a file's new bytes, or `None` where the file goes.
@@ -809,13 +820,17 @@ impl Manager {
         }))
     }
 
-    /// One file of two results, cut into the parts where they differ (see `parts::pieces`).
-    /// `a` is the result that would be kept, `b` the one parts would be taken from.
-    pub fn race_versus(&self, race_id: &str, path: &str, a: &str, b: &str) -> Result<Value> {
+    /// One file of the result that would be kept, `a`, set against the same file of one or more
+    /// of the others, the ones parts would be taken from, and cut into the parts where any of
+    /// them differs (see `parts::pieces`).
+    pub fn race_versus(&self, race_id: &str, path: &str, a: &str, others: &[String]) -> Result<Value> {
         let record = self.race_record(race_id)?;
         let place = inside(path)?;
-        if a == b {
+        if others.is_empty() || others.iter().any(|other| other == a) {
             bail!("Pick two different results to set against each other");
+        }
+        if others.iter().enumerate().any(|(at, other)| others[..at].contains(other)) {
+            bail!("Set each result against this one once");
         }
         let read = |task_id: &str| -> Result<(String, Option<Vec<u8>>)> {
             let entrant = record
@@ -828,29 +843,34 @@ impl Manager {
             }
             Ok((self.agent_name(&entrant.agent_id), std::fs::read(Path::new(&entrant.cwd).join(place)).ok()))
         };
-        let ((a_name, a_bytes), (b_name, b_bytes)) = (read(a)?, read(b)?);
+        let (a_name, a_bytes) = read(a)?;
+        let theirs: Vec<(String, Option<Vec<u8>>)> = others.iter().map(|other| read(other)).collect::<Result<_>>()?;
         let side = |task_id: &str, name: &str, bytes: &Option<Vec<u8>>| json!({ "taskId": task_id, "agentName": name, "there": bytes.is_some() });
-        let (a_text, b_text) =
-            (a_bytes.as_deref().map_or(Some(""), parts::text_of), b_bytes.as_deref().map_or(Some(""), parts::text_of));
-        let (Some(a_text), Some(b_text)) = (a_text, b_text) else {
+        let sides: Vec<Value> =
+            others.iter().zip(&theirs).map(|(task_id, (name, bytes))| side(task_id, name, bytes)).collect();
+        let a_text = parts::text_or_nothing(a_bytes.as_deref());
+        let texts: Option<Vec<&str>> =
+            theirs.iter().map(|(_, bytes)| parts::text_or_nothing(bytes.as_deref())).collect();
+        let (Some(a_text), Some(texts)) = (a_text, texts) else {
             return Ok(json!({
-                "path": path, "binary": true, "a": side(a, &a_name, &a_bytes), "b": side(b, &b_name, &b_bytes),
+                "path": path, "binary": true, "a": side(a, &a_name, &a_bytes), "others": sides,
                 "pieces": [], "fingerprint": null,
             }));
         };
+        let named: Vec<(&str, &str)> = others.iter().map(String::as_str).zip(texts.iter().copied()).collect();
         Ok(json!({
             "path": path,
             "binary": false,
             "a": side(a, &a_name, &a_bytes),
-            "b": side(b, &b_name, &b_bytes),
-            "pieces": parts::pieces(a_text, b_text),
-            "fingerprint": parts::fingerprint(a_text, b_text),
+            "others": sides,
+            "pieces": parts::pieces(a_text, &named),
+            "fingerprint": parts::fingerprint(a_text, &texts),
         }))
     }
 
     /// What taking `taken` into the result of `keep` writes into its copy, worked out before
     /// anything is written: every file is read and every mix is made first, so a part that cannot
-    /// be taken leaves every file as it was.
+    /// be taken leaves every file as it was. The parts of one file may come from several results.
     fn plan_take(&self, record: &Record, keep: &str, taken: &[Taken]) -> Result<(Writes, Vec<String>)> {
         let kept = record
             .entrants
@@ -862,57 +882,105 @@ impl Manager {
         if busy(keep) {
             bail!("{kept_name} is still working. Wait for it or stop its turn, then take its result.");
         }
-        let mut writes: Writes = Vec::new();
-        let mut said = Vec::new();
-        let mut paths = BTreeSet::new();
-        for one in taken {
-            let place = inside(&one.path)?;
-            if !paths.insert(one.path.clone()) {
-                bail!("{} is taken twice. Take each file from one result.", one.path);
-            }
-            if one.from == keep {
-                bail!("{} is already {kept_name}'s: take parts from another result", one.path);
-            }
-            let from = record
+        // A result a file is read from: one of the race, with its copy still there.
+        let result = |task_id: &str| -> Result<(&Entrant, String)> {
+            let entrant = record
                 .entrants
                 .iter()
-                .find(|entrant| entrant.task_id == one.from)
+                .find(|entrant| entrant.task_id == task_id)
                 .ok_or_else(|| anyhow!("That result is not part of this race"))?;
-            let name = self.agent_name(&from.agent_id);
-            if !Path::new(&from.cwd).is_dir() {
+            let name = self.agent_name(&entrant.agent_id);
+            if !Path::new(&entrant.cwd).is_dir() {
                 bail!("{name}'s copy of the code is gone, so nothing can be taken from it");
             }
-            if busy(&from.task_id) {
-                bail!("{name} is still working, so its files may still change. Wait for it or stop its turn first.");
+            Ok((entrant, name))
+        };
+        // Every file once, with all that is taken into it, in the order it was given.
+        let mut files: Vec<(&str, Vec<&Taken>)> = Vec::new();
+        for one in taken {
+            match files.iter_mut().find(|(path, _)| *path == one.path) {
+                Some((_, all)) => all.push(one),
+                None => files.push((one.path.as_str(), vec![one])),
             }
-            let theirs = std::fs::read(Path::new(&from.cwd).join(place)).ok();
+        }
+        let mut writes: Writes = Vec::new();
+        let mut said = Vec::new();
+        for (path, all) in files {
+            let place = inside(path)?;
             let target = Path::new(&kept.cwd).join(place);
-            match &one.parts {
-                None => {
-                    said.push(format!("{} from {name}, the whole file", one.path));
-                    writes.push((target, theirs));
+            for one in &all {
+                if one.from == keep || one.against().iter().any(|id| id == keep) {
+                    bail!("{path} is already {kept_name}'s: take parts from another result");
                 }
-                Some(numbers) => {
-                    let mine = std::fs::read(&target).ok();
-                    let (Some(a), Some(b)) = (
-                        mine.as_deref().map_or(Some(""), parts::text_of),
-                        theirs.as_deref().map_or(Some(""), parts::text_of),
-                    ) else {
-                        bail!("{} is not text, so it is taken whole or not at all", one.path);
-                    };
-                    if one.fingerprint.as_deref() != Some(parts::fingerprint(a, b).as_str()) {
-                        bail!("{} changed since its parts were shown. Look at them again, then take them.", one.path);
-                    }
-                    let take: BTreeSet<usize> = numbers.iter().copied().collect();
-                    let mixed = parts::mix(a, b, &take).map_err(|problem| anyhow!("{}: {problem}", one.path))?;
-                    let count = if take.len() == 1 { "one part".to_string() } else { format!("{} parts", take.len()) };
-                    said.push(format!("{} from {name}, {count}", one.path));
-                    writes.push((
-                        target,
-                        if mine.is_none() && mixed.is_empty() { None } else { Some(mixed.into_bytes()) },
-                    ));
+                let (from, name) = result(&one.from)?;
+                if busy(&from.task_id) {
+                    bail!(
+                        "{name} is still working, so its files may still change. Wait for it or stop its turn first."
+                    );
                 }
             }
+            let first = all[0];
+            if all.len() > 1 && all.iter().any(|one| one.parts.is_none()) {
+                bail!("{path} is taken twice. Take each file from one result.");
+            }
+            if first.parts.is_none() {
+                let (from, name) = result(&first.from)?;
+                said.push(format!("{path} from {name}, the whole file"));
+                writes.push((target, std::fs::read(Path::new(&from.cwd).join(place)).ok()));
+                continue;
+            }
+            // In parts: numbered once, on the kept file set against the same results, so that
+            // each number is one place, whichever of them it is taken from.
+            let against = first.against();
+            if all.iter().any(|one| one.against() != against || one.fingerprint != first.fingerprint) {
+                bail!("The parts of {path} were picked in two comparisons. Look at it again, then take them.");
+            }
+            if against.iter().enumerate().any(|(at, id)| against[..at].contains(id)) {
+                bail!("{path} was set against one result twice. Look at it again, then take its parts.");
+            }
+            let mut read = Vec::new();
+            for task_id in &against {
+                let (entrant, name) = result(task_id)?;
+                read.push((name, std::fs::read(Path::new(&entrant.cwd).join(place)).ok()));
+            }
+            let mine = std::fs::read(&target).ok();
+            let theirs: Option<Vec<&str>> =
+                read.iter().map(|(_, bytes)| parts::text_or_nothing(bytes.as_deref())).collect();
+            let (Some(a), Some(theirs)) = (parts::text_or_nothing(mine.as_deref()), theirs) else {
+                bail!("{path} is not text, so it is taken whole or not at all");
+            };
+            if first.fingerprint.as_deref() != Some(parts::fingerprint(a, &theirs).as_str()) {
+                bail!("{path} changed since its parts were shown. Look at them again, then take them.");
+            }
+            // Each part from one result: of two that differ there, one or the other.
+            let mut take: BTreeMap<usize, usize> = BTreeMap::new();
+            let mut sources: Vec<usize> = Vec::new();
+            for one in &all {
+                let other = against.iter().position(|id| *id == one.from).ok_or_else(|| {
+                    anyhow!("{path}: a part is taken from a result it was not set against. Look at it again.")
+                })?;
+                if !sources.contains(&other) {
+                    sources.push(other);
+                }
+                for &part in one.parts.as_deref().unwrap_or_default() {
+                    if let Some(before) = take.insert(part, other)
+                        && before != other
+                    {
+                        bail!("Part {} of {path} is taken from two results. Take it from one.", part + 1);
+                    }
+                }
+            }
+            let mixed = parts::mix(a, &theirs, &take).map_err(|problem| anyhow!("{path}: {problem}"))?;
+            let from: Vec<String> = sources
+                .iter()
+                .map(|&other| {
+                    let count = take.values().filter(|&&one| one == other).count();
+                    let count = if count == 1 { "one part".to_string() } else { format!("{count} parts") };
+                    format!("from {}, {count}", read[other].0)
+                })
+                .collect();
+            said.push(format!("{path} {}", from.join(", and ")));
+            writes.push((target, if mine.is_none() && mixed.is_empty() { None } else { Some(mixed.into_bytes()) }));
         }
         Ok((writes, said))
     }
@@ -1328,9 +1396,14 @@ pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<V
         }
         "race.versus" => {
             let (race_id, path) = (text("raceId")?.to_string(), text("path")?.to_string());
-            let (a, b) = (text("a")?.to_string(), text("b")?.to_string());
+            let a = text("a")?.to_string();
+            // Against several others at once, or one, as `b`.
+            let others: Vec<String> = match params.get("others").and_then(Value::as_array) {
+                Some(listed) => listed.iter().filter_map(|id| id.as_str().map(str::to_string)).collect(),
+                None => vec![text("b")?.to_string()],
+            };
             let manager = manager.clone();
-            tokio::task::spawn_blocking(move || manager.race_versus(&race_id, &path, &a, &b)).await?
+            tokio::task::spawn_blocking(move || manager.race_versus(&race_id, &path, &a, &others)).await?
         }
         other => bail!("Unknown method: {other}"),
     }
