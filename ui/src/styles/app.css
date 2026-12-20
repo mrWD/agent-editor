@@ -1119,6 +1119,129 @@ textarea::placeholder {
 .home .new-task .what:focus-visible {
   outline-offset: 0;
 }
+/* What the new task starts from: a branch of its own, an open request or a branch that is there.
+   The requests and the branches are a list of rows under the line, each a button; the one picked
+   is marked, and under the list what the task will do with it, or what stands in its way. */
+select.select-button.icon-branch {
+  --select-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16' fill='none' stroke='%238B93A1' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='4.5' cy='3.5' r='1.5'/%3E%3Ccircle cx='4.5' cy='12.5' r='1.5'/%3E%3Ccircle cx='11.5' cy='5.5' r='1.5'/%3E%3Cpath d='M4.5 5v6M11.5 7c0 2.5-3 2.5-6.2 4.6'/%3E%3C/svg%3E");
+}
+.start-from {
+  --start-row-picked: color-mix(in srgb, var(--accent) 12%, transparent);
+  --start-row-picked-line: color-mix(in srgb, var(--accent) 55%, var(--line));
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 0 4px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.start-from-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.start-from-says {
+  flex: 1 1 260px;
+  color: var(--text-2);
+}
+.start-from-find {
+  flex: 0 1 280px;
+  height: 28px;
+  font-size: 13px;
+}
+.start-from-note {
+  margin: 0;
+  color: var(--text-3);
+}
+/* The names stand in one column, as wide as a request's number or a branch's usual name needs. */
+.start-from-list.of-request {
+  --start-key-width: 72px;
+}
+.start-from-list.of-branch {
+  --start-key-width: minmax(0, 240px);
+}
+.start-from-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 264px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.start-from-row {
+  display: grid;
+  grid-template-columns: var(--start-key-width) minmax(0, 1fr) auto;
+  grid-template-areas:
+    'key title tags'
+    'key line line';
+  align-items: baseline;
+  gap: 2px 12px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.start-from-row:hover:not(:disabled) {
+  background: var(--veil-2);
+}
+.start-from-row[aria-pressed='true'] {
+  border-color: var(--start-row-picked-line);
+  background: var(--start-row-picked);
+}
+.start-from-row:disabled {
+  color: var(--text-3);
+  cursor: not-allowed;
+}
+.start-from-key {
+  grid-area: key;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.start-from-title {
+  grid-area: title;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.start-from-tags {
+  grid-area: tags;
+  display: flex;
+  gap: 4px;
+}
+.start-from-line {
+  grid-area: line;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.start-from-picked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--text-2);
+}
+.start-from-picked.blocked {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--veil-2);
+  color: var(--text);
+}
 .home-empty {
   padding: 28px 4px;
   color: var(--text-2);

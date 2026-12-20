@@ -1733,6 +1733,23 @@ rail opens again when pressed. The list has the same groups, a row per task.
 The project switch, "Set up with an agent" and "Bring in a conversation"
 are at the head, the new task under it.
 
+A new task starts on a branch of its own, made from what the project has
+checked out. **Start from** beside the project picks instead **A merge
+request** (the project's open pull or merge requests, read through `gh` or
+`glab`: number, title, who opened it, its branch and where it goes, draft or
+not) or **A branch** (the project's branches here and on its remote, fetched
+first, the latest committed to first, each with its last commit). The task
+then works on that very branch in a copy of the code of its own, and a
+request is its own from the start: its card in Changes, its preview, its
+checks, and a push goes into it. A branch that has an open request goes on
+with that request. The text may be left empty: the agent is then told to go
+on with the request, from its title and description, or with the branch,
+from its last commit. A branch an open task works on already is not opened
+a second time: that task is named, with **Open that task**; nor is a branch
+another folder has checked out. A race from a request or a branch starts
+every agent from it, each on a branch of its own, and the result that is
+kept is compared with it.
+
 **Issues** is a list with the sources at its left, or a board. The list has
 every source with its count (each project with its tracker, the issues
 assigned to you in Linear, Sentry's errors), where Linear and Sentry are
