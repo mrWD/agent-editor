@@ -78,6 +78,10 @@ pub struct Finding {
     /// Whether `at` is where the missing thing would be written, not the thing.
     #[serde(skip)]
     pub near: bool,
+    /// How the page script finds the element again in the frames of the Preview, when it said so
+    /// (see `ShownPlace`). `None` for what is about the page as a whole.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
 }
 
 impl Finding {
@@ -93,6 +97,7 @@ impl Finding {
             sought: None,
             against: None,
             near: false,
+            selector: None,
         }
     }
 
