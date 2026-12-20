@@ -178,6 +178,11 @@ type Server = {
   root: string;
   capabilities: any;
   alive: boolean;
+  /**
+   * The files it had open when it was found gone here. A message to it may fail before the core says
+   * why it stopped: what it held is still known when that is heard.
+   */
+  held?: FileLink[];
   /** The problems of each open file, by its path. */
   problems: Map<string, Problem[]>;
   python?: PythonUse;
@@ -547,9 +552,9 @@ export class LspSession {
   private ended(server: Server, restarting = false) {
     if (!server.alive) return;
     server.alive = false;
+    server.held = [...this.files.values()].filter((file) => file.server === server);
     const host = this.options.host();
-    for (const file of this.files.values()) {
-      if (file.server !== server) continue;
+    for (const file of server.held) {
       clearTimeout(file.timer);
       file.server = null;
       file.synced = null;
@@ -595,8 +600,12 @@ export class LspSession {
         if (event.data.taskId !== taskId) return;
         this.endedRuns.add(Number(event.data.run));
         const server = this.servers.get(event.data.language);
-        if (!server || server.run !== event.data.run || !server.alive) return;
-        const held = [...this.files.values()].filter((file) => file.server === server);
+        if (!server || server.run !== event.data.run) return;
+        // A message to the server may have failed first and ended it here already, without a word: what it
+        // had open then is what it held. A file closed since is not given to anyone again.
+        const held = server.alive
+          ? [...this.files.values()].filter((file) => file.server === server)
+          : (server.held ?? []).filter((file) => this.files.get(file.path) === file && file.server === null);
         // The core stopped it because the project's Python changed (a venv made or taken away,
         // packages installed): its files go to a new one at once, which uses the Python as it is now.
         if (event.data.reason === 'environment') {

@@ -11,8 +11,12 @@ const AFTER_NAME =
 /** Presses the empty ground of the tree, under its last row: after that nothing in the tree is picked. */
 async function pressGround(app: App) {
   const tree = app.files.locator('.tree');
-  const box = (await tree.boundingBox())!;
-  await tree.click({ position: { x: box.width / 2, y: box.height - 8 } });
+  // Measured again for every try: the list of what the task changed comes above the tree a moment after a
+  // change, and pushes the tree down. A place measured before that may lie under the bar below by then.
+  await expect(async () => {
+    const box = (await tree.boundingBox())!;
+    await tree.click({ position: { x: box.width / 2, y: box.height - 8 }, timeout: 1000 });
+  }).toPass();
 }
 
 test.describe('Making, renaming and deleting files in the tree', () => {
@@ -871,6 +875,9 @@ test.describe('Moving files and folders in the tree', () => {
     const { mouse } = app.page;
     const label = app.files.locator('.tree-drag');
     const marked = app.files.locator('.tree-line.drop');
+    // The files the task changed are listed above the tree, a moment after a move. The tree moves down or
+    // up with that list: a row is measured only once the list says what the move made of it.
+    const changed = app.files.getByRole('list', { name: 'Changed by this task' }).getByRole('listitem');
 
     // A file that is open, with a line typed in it and not saved: it goes along.
     await app.openFile('README.md');
@@ -903,6 +910,7 @@ test.describe('Moving files and folders in the tree', () => {
 
     // Held over a closed folder, the folder opens; dropped on a file in it, it lands in that folder.
     await expect(row('middleware')).toHaveAttribute('aria-expanded', 'false');
+    await expect(changed).toHaveCount(2);
     const pack = await middleOf(row('package.json'));
     await mouse.move(pack.x, pack.y);
     await mouse.down();
@@ -919,6 +927,7 @@ test.describe('Moving files and folders in the tree', () => {
     expect(here('src/middleware/package.json')).toBe(true);
 
     // Dropped on the empty ground of the tree, it goes to the top folder; the whole tree is marked.
+    await expect(changed).toHaveCount(4);
     const back = await middleOf(row('package.json'));
     await mouse.move(back.x, back.y);
     await mouse.down();
@@ -932,10 +941,13 @@ test.describe('Moving files and folders in the tree', () => {
     expect(here('src/middleware/package.json')).toBe(false);
 
     // A folder moves with everything in it.
+    await expect(changed).toHaveCount(2);
     const middle = await middleOf(row('middleware'));
     await mouse.move(middle.x, middle.y);
     await mouse.down();
-    await mouse.move(tree.x + tree.width / 2, tree.y + tree.height - 10, { steps: 8 });
+    const ground = (await app.files.locator('.tree').boundingBox())!;
+    await mouse.move(ground.x + ground.width / 2, ground.y + ground.height - 10, { steps: 8 });
+    await expect(app.files.locator('.tree.drop')).toHaveCount(1);
     await mouse.up();
     await expect(
       app.files.locator('.tree > .tree-line').getByRole('button', { name: 'middleware', exact: true }),

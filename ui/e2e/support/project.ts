@@ -53,6 +53,21 @@ export const DEV_SCRIPT = "printf 'ready\\n  Local: http://localhost:4567/\\n'; 
 
 export type GithubIssue = { number: number; title: string; body?: string; labels?: string[] };
 
+/** An open pull request as the tests write it. Its base is `main` and its author `anna` when not said. */
+export type OpenPull = {
+  number: number;
+  title: string;
+  branch: string;
+  base?: string;
+  author?: string;
+  draft?: boolean;
+  body?: string;
+  /** When it last changed, as GitHub writes a time. */
+  updatedAt?: string;
+  /** From a fork: its branch is in another repository. */
+  fork?: boolean;
+};
+
 /** How a run of GitHub Actions, or one job of it, stands. `waiting`: held by an environment's rules. */
 export type RunState = 'success' | 'failure' | 'cancelled' | 'skipped' | 'running' | 'waiting';
 
@@ -163,6 +178,29 @@ export class Project {
     if (!this.slug) throw new Error('Only a project with a GitHub address has pull requests');
     const file = path.join(ghState(this.core.toolsDir, this.slug), `pull-${branch.replaceAll('/', '_')}.json`);
     writeFileSync(file, template.replaceAll('__NUMBER__', String(number)).replaceAll('__SLUG__', this.slug));
+  }
+
+  /**
+   * Says which pull requests of this project are open: `gh pr list` lists them, and `gh pr view`
+   * gives each of them by its number.
+   */
+  setOpenPulls(pulls: OpenPull[]) {
+    if (!this.slug) throw new Error('Only a project with a GitHub address has pull requests');
+    const listed = pulls.map((pull) => ({
+      number: pull.number,
+      title: pull.title,
+      url: `https://github.com/${this.slug}/pull/${pull.number}`,
+      state: 'OPEN',
+      isDraft: pull.draft ?? false,
+      headRefName: pull.branch,
+      baseRefName: pull.base ?? 'main',
+      isCrossRepository: pull.fork ?? false,
+      author: { login: pull.author ?? 'anna' },
+      updatedAt: pull.updatedAt ?? '2026-12-18T09:00:00Z',
+      body: pull.body ?? '',
+    }));
+    writeFileSync(path.join(ghState(this.core.toolsDir, this.slug), 'pulls.json'), JSON.stringify(listed));
+    for (const pull of listed) this.setPullWhole(pull.number, pull);
   }
 
   /** Says what the next pull request of this project looks like to `gh pr view`. */

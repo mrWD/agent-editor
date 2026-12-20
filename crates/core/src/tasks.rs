@@ -232,13 +232,18 @@ fn is_mode(option: &Value) -> bool {
         || option.get("id").and_then(Value::as_str) == Some("mode")
 }
 
-/// A branch that is there already, for a task that goes on with the work of a request instead of
-/// starting on a branch of its own.
+/// A branch that is there already, for a task that goes on with the work of a request or of a
+/// branch instead of starting on a branch of its own made from what the project has checked out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnBranch {
     pub branch: String,
     /// The branch the request is to be merged into: what the task's changes are compared with.
     pub base: Option<String>,
+    /// True when the task works apart from the branch: on a branch of its own made from it, which
+    /// is then what its changes are compared with. An entrant of a race does, since one branch
+    /// cannot be open in two working copies at once. The branch must be one the project has
+    /// itself (see `git::branch_here`).
+    pub apart: bool,
 }
 
 /// Owns every task and every running agent.
@@ -928,6 +933,18 @@ impl Manager {
             return Ok((project_path, None, None));
         }
         let short = &task_id[..4];
+        if let Some(on) = on.filter(|on| on.apart) {
+            // A branch of the task's own, made from the one given, which stays as it is.
+            let slug = git::slug(title);
+            let branch = format!("task/{slug}-{short}");
+            let dir = self
+                .data_dir
+                .join("worktrees")
+                .join(format!("{}-{}", git::slug(&project.name), &project.id[..4]))
+                .join(format!("{slug}-{short}"));
+            git::add_worktree_from(&project_path, &dir, &branch, &on.branch).await?;
+            return Ok((dir, Some(branch), Some(on.branch.clone())));
+        }
         if let Some(on) = on {
             // The work goes on where it is: the working copy is on the branch of the request, as it stands.
             let dir = self
@@ -1025,7 +1042,7 @@ impl Manager {
         let (live, incoming, init, _) = match self.start_agent(&agent, &cwd, None, Some(&id), &id).await {
             Ok(started) => started,
             Err(error) => {
-                self.drop_folder(&project, &cwd, branch.as_deref(), on.is_some()).await;
+                self.drop_folder(&project, &cwd, branch.as_deref(), on.as_ref().is_some_and(|on| !on.apart)).await;
                 return Err(error);
             }
         };

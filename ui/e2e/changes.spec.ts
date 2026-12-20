@@ -274,6 +274,11 @@ test.describe('Changes: what goes into a commit', () => {
     writeIn(folder, APP_FILE, APP_TWO_CHANGES);
     await app.showView('Changes');
     await expect(app.git.locator('.git-file')).toHaveCount(2);
+    // Both were written outside the editor while no agent worked: once the core has looked, they are the
+    // user's and their rows stand under "You, by hand". A press before that is on a row that is drawn anew there.
+    await expect(
+      app.git.getByRole('region', { name: 'The files that are not committed' }).getByRole('heading', { level: 3 }),
+    ).toHaveText([/You, by hand · 2 files$/]);
 
     // A file's row: the first press survives a new reading of the list, as when the agent changes a file meanwhile.
     const revert = app.git.getByTitle(`Put ${DEMO_FILE} back as it is in the last commit`);

@@ -5,6 +5,7 @@ import { core, type CoreEvent } from './client';
 import type { Detail as ConversationDetail, Listing } from './imports';
 import { forget } from './kept';
 import { doneSending, sendingIn, showSending } from './sending';
+import type { StartFrom } from './startFrom';
 import { setWork } from './work';
 
 export type AgentDef = {
@@ -992,14 +993,23 @@ export async function agentOffers(agentId: string): Promise<ConfigOption[]> {
 /**
  * Creates a task, starts its agent and sends the first message. Returns the new task's id.
  * `options` is what was chosen for it ahead of its agent: a setting's id and the value picked.
+ * `from`: an open request or a branch the task goes on with, on that branch; the text may then
+ * be empty, and the agent is told to go on with it.
  */
 export async function createTask(
   projectId: string,
   agentId: string,
   text: string,
   options: Record<string, string> = {},
+  from: StartFrom | null = null,
 ): Promise<string> {
-  const info = await core.request<TaskInfo>('tasks.create', { projectId, agentId, text, options });
+  const info = await core.request<TaskInfo>('tasks.create', {
+    projectId,
+    agentId,
+    text,
+    options,
+    ...(from ? { from } : {}),
+  });
   // The "task.created" event may already have added it and started loading; if not, do it here.
   if (!state.tasks[info.id]) {
     addTask(info);
@@ -1074,9 +1084,19 @@ async function takeIn(started: StartedRace): Promise<StartedRace> {
   return started;
 }
 
-/** Sends one task text to several agents at once, each in its own copy of the code. */
-export async function startRace(projectId: string, agentIds: string[], text: string): Promise<StartedRace> {
-  return takeIn(await core.request<StartedRace>('race.start', { projectId, agentIds, text }));
+/**
+ * Sends one task text to several agents at once, each in its own copy of the code. With `from`,
+ * each starts from that request's or branch's branch, on a branch of its own.
+ */
+export async function startRace(
+  projectId: string,
+  agentIds: string[],
+  text: string,
+  from: StartFrom | null = null,
+): Promise<StartedRace> {
+  return takeIn(
+    await core.request<StartedRace>('race.start', { projectId, agentIds, text, ...(from ? { from } : {}) }),
+  );
 }
 
 /** Starts a new race with the text and the agents of an earlier one. */

@@ -65,6 +65,7 @@ pub mod sitelines;
 pub mod snippets;
 pub mod sonar;
 pub mod starter;
+pub mod startfrom;
 pub mod startup;
 pub mod steps;
 pub mod store;

@@ -365,7 +365,7 @@ impl Manager {
         let (seat, events) = match self.start_seat(&id, &agent, &cwd, first.as_deref()) {
             Ok(started) => started,
             Err(error) => {
-                self.drop_folder(&project, &cwd, branch.as_deref(), on.is_some()).await;
+                self.drop_folder(&project, &cwd, branch.as_deref(), on.as_ref().is_some_and(|on| !on.apart)).await;
                 return Err(error);
             }
         };
