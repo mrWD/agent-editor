@@ -10182,7 +10182,8 @@ button.map-step:hover {
 /* ---------- Agents · A · Agent cards ----------
    What waits for a decision on top (tasks an agent's limit stopped, an agent near a limit), then a
    card per agent: what it does now, what it spent today and this week, its limits as it told them,
-   its tasks. Under the cards the daily budget, with cost by task and the rules opening below it. */
+   what is done by itself when it hits one, its tasks. Under the cards the daily budget, with cost by
+   task and the rules opening below it. */
 
 .page.agents {
   --agents-warn: var(--accent);
@@ -10454,6 +10455,31 @@ a.agents-now-what:hover {
 }
 .agents-window.tone-red .agents-bar > span {
   background: var(--red);
+}
+/* What is done by itself when the agent hits its limit: the box, what that means, and what it did. */
+.agents-rule {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.agents-rule .select-button {
+  width: 100%;
+  height: 30px;
+  font-size: 12.5px;
+}
+.agents-did {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 17px;
+}
+.agents-did li.failed > span:first-child {
+  color: var(--red);
 }
 .agents-tasks ul {
   margin: 6px 0 0;
