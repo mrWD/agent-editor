@@ -3761,8 +3761,9 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
                     </span>
                   </Show>
                   <Show when={view === 'plan' && (planOf(props.id)?.counts.total ?? 0) > 0}>
-                    <span class="count plain" title="blocks of the plan that are built">
-                      {planOf(props.id)!.counts.built} of {planOf(props.id)!.counts.total}
+                    <span class="count plain" title="blocks of the plan that are built or done by you">
+                      {planOf(props.id)!.counts.built + (planOf(props.id)!.counts.done ?? 0)} of{' '}
+                      {planOf(props.id)!.counts.total}
                     </span>
                   </Show>
                   <Show when={view === 'changes' && (uncommitted[props.id] ?? 0) > 0}>
