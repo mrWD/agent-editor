@@ -787,7 +787,7 @@ async fn a_task_goes_on_with_the_open_request_of_its_issue_on_that_request_s_bra
         found["requests"],
         json!([{ "number": 128, "name": "PR #128", "title": "feat(orders): pages",
             "url": "https://github.com/x/shop/pull/128", "state": "open", "draft": true,
-            "branch": "feat/order-pages", "base": "main", "own": true }])
+            "branch": "feat/order-pages", "base": "main", "own": true, "author": "", "updatedAt": 0, "body": "" }])
     );
     let viewed: Vec<String> =
         calls(&tools).lines().filter(|line| line.starts_with("pr view")).map(|line| line[..11].to_string()).collect();
@@ -950,4 +950,218 @@ async fn a_working_copy_on_a_branch_that_is_there_takes_what_was_pushed_and_neve
     ae_core::git::remove_worktree_only(&repo, &dir).await;
     assert!(!dir.exists());
     assert!(git(&repo, &["branch", "--list", "feat/pages"]).contains("feat/pages"));
+}
+
+/// A stand-in for `gh` that lists the open pull requests of the repository and knows them by
+/// their numbers: 128 is open on `feat/order-pages`, 130 is open from a fork. Asked for the
+/// request of a branch, it gives what `pull-of-<branch>.json` holds, with `/` written as `_`.
+fn gh_with_open_requests(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let pull = |number: u64, branch: &str, fork: bool, body: &str| {
+        json!({ "number": number, "title": "feat(orders): pages", "url": format!("https://github.com/x/shop/pull/{number}"),
+            "state": "OPEN", "isDraft": number == 128, "headRefName": branch, "baseRefName": "main",
+            "isCrossRepository": fork, "author": { "login": "ann" },
+            "updatedAt": if fork { "2026-11-01T08:00:00Z" } else { "2026-11-12T19:05:30Z" }, "body": body })
+    };
+    let open = [pull(128, "feat/order-pages", false, "Fifty a page.\n"), pull(130, "feat/from-a-fork", true, "")];
+    std::fs::write(dir.join("pulls.json"), json!(open).to_string()).unwrap();
+    for one in &open {
+        std::fs::write(dir.join(format!("pull-{}.json", one["number"])), one.to_string()).unwrap();
+    }
+    fake_tool(
+        dir,
+        "gh",
+        r#"here="$(dirname "$0")"
+echo "$@" >> "$here/calls.log"
+case "$1 $2" in
+  "auth status") exit 0 ;;
+  "pr list") cat "$here/pulls.json" ;;
+  "pr view")
+    case "$3" in
+      *[!0-9]*)
+        file="$here/pull-of-$(printf '%s' "$3" | tr '/' '_').json"
+        if [ -f "$file" ]; then cat "$file"; else echo "no pull requests found for branch \"$3\"" >&2; exit 1; fi ;;
+      *)
+        if [ -f "$here/pull-$3.json" ]; then cat "$here/pull-$3.json"; else echo "Could not resolve to a PullRequest" >&2; exit 1; fi ;;
+    esac ;;
+  *) echo "unexpected call: $*" >&2; exit 2 ;;
+esac
+"#,
+    )
+}
+
+/// A GitHub project where somebody pushed `feat/order-pages` with a commit, a branch this folder does not have.
+fn project_with_pushed_work(sandbox: &Sandbox) -> PathBuf {
+    let (repo, _) = github_project(sandbox);
+    git(&repo, &["checkout", "-q", "-b", "feat/order-pages"]);
+    std::fs::write(repo.join("pages.txt"), "fifty a page\n").unwrap();
+    git(&repo, &["add", "pages.txt"]);
+    git(&repo, &["commit", "-q", "-m", "Pages of fifty"]);
+    git(&repo, &["push", "-q", "origin", "feat/order-pages"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["branch", "-q", "-D", "feat/order-pages"]);
+    git(&repo, &["update-ref", "-d", "refs/remotes/origin/feat/order-pages"]);
+    repo
+}
+
+#[tokio::test]
+async fn a_new_task_starts_from_an_open_request_of_its_project_and_goes_on_with_it_when_told_nothing() {
+    let sandbox = Sandbox::new("from-request");
+    let tools = sandbox.0.join("tools");
+    let missing = PathBuf::from("/nonexistent/ae-test/tool");
+    let hosts =
+        Hosts::with(gh_with_open_requests(&tools), missing.clone(), missing, "http://127.0.0.1:9/graphql".into());
+    let state = AppState::new(sandbox.manager_with(hosts));
+    let manager = &state.manager;
+    let repo = project_with_pushed_work(&sandbox);
+    let project = manager.add_project(&repo.to_string_lossy(), None).unwrap();
+
+    // The open requests are listed with who opened them and where they go, and no task is on any yet.
+    let listed = dispatch(&state, "projects.requests", &json!({ "projectId": project.id })).await.unwrap();
+    assert_eq!(listed["host"]["word"], "pull request");
+    assert_eq!(listed["problem"], Value::Null);
+    let first = &listed["requests"][0];
+    assert_eq!((first["name"].as_str(), first["author"].as_str()), (Some("PR #128"), Some("ann")));
+    assert_eq!((first["branch"].as_str(), first["base"].as_str()), (Some("feat/order-pages"), Some("main")));
+    assert_eq!((first["draft"].as_bool(), first["taskId"].clone()), (Some(true), Value::Null));
+    assert_eq!(listed["requests"][1]["own"], false);
+    assert!(calls(&tools).contains("pr list -R x/shop --state open --limit 100 --json number,title,url,state"));
+
+    // A request from a fork has its branch elsewhere: nothing is started.
+    let fork = json!({ "projectId": project.id, "agentId": "mock", "text": "", "from": { "request": 130 } });
+    let refused = dispatch(&state, "tasks.create", &fork).await.unwrap_err().to_string();
+    assert!(refused.contains("PR #130 comes from another repository"), "{refused}");
+    assert!(manager.list().unwrap().is_empty());
+
+    // Started from 128 with nothing said, the task is on its branch, with what was pushed, and is
+    // told to go on with it: its title and description, then where the work is.
+    let mut events = manager.subscribe();
+    let asked = json!({ "projectId": project.id, "agentId": "mock", "text": " ", "from": { "request": 128 } });
+    let task = dispatch(&state, "tasks.create", &asked).await.unwrap();
+    let id = task["id"].as_str().unwrap().to_string();
+    assert_eq!((task["branch"].as_str(), task["baseBranch"].as_str()), (Some("feat/order-pages"), Some("main")));
+    assert_eq!(task["title"], "Go on with PR #128: feat(orders): pages");
+    let cwd = PathBuf::from(task["cwd"].as_str().unwrap());
+    assert_eq!(std::fs::read_to_string(cwd.join("pages.txt")).unwrap(), "fifty a page\n");
+    let seen = until(&mut events, &id, |e| state_is(e, "idle")).await;
+    let said = seen.iter().find(|e| is(e, "user_message")).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(
+        said.starts_with(
+            "Go on with PR #128: feat(orders): pages\n\nFifty a page.\n\nThe work on this goes on in PR #128"
+        ),
+        "{said}"
+    );
+    assert!(!git(&repo, &["branch", "--list", "task/*"]).contains("task/"));
+
+    // Listed again, the request names its task; started a second time, nothing is made beside it.
+    let listed = dispatch(&state, "projects.requests", &json!({ "projectId": project.id })).await.unwrap();
+    assert_eq!(listed["requests"][0]["taskId"], id.as_str());
+    let twice = dispatch(&state, "tasks.create", &asked).await.unwrap_err().to_string();
+    assert!(twice.contains("works on feat/order-pages already"), "{twice}");
+    let by_branch =
+        json!({ "projectId": project.id, "agentId": "mock", "text": "x", "from": { "branch": "feat/order-pages" } });
+    assert!(dispatch(&state, "tasks.create", &by_branch).await.unwrap_err().to_string().contains("already"));
+    assert_eq!(manager.list().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_task_starts_on_a_branch_of_the_project_or_of_its_remote_and_a_branch_with_a_request_goes_on_with_it() {
+    let sandbox = Sandbox::new("from-branch");
+    let tools = sandbox.0.join("tools");
+    let missing = PathBuf::from("/nonexistent/ae-test/tool");
+    let hosts =
+        Hosts::with(gh_with_open_requests(&tools), missing.clone(), missing, "http://127.0.0.1:9/graphql".into());
+    let state = AppState::new(sandbox.manager_with(hosts));
+    let manager = &state.manager;
+    let repo = project_with_pushed_work(&sandbox);
+    // A branch only this folder has, with a commit of its own.
+    git(&repo, &["checkout", "-q", "-b", "feat/limits"]);
+    std::fs::write(repo.join("limits.txt"), "six\n").unwrap();
+    git(&repo, &["add", "limits.txt"]);
+    git(&repo, &["commit", "-q", "-m", "Six a minute"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    let project = manager.add_project(&repo.to_string_lossy(), None).unwrap();
+
+    // Listed: the branches here and the ones only the remote has (fetched for the list), the
+    // folder's own branch named as open there.
+    let listed = dispatch(&state, "projects.branches", &json!({ "projectId": project.id })).await.unwrap();
+    assert_eq!((listed["git"].as_bool(), listed["current"].as_str()), (Some(true), Some("main")));
+    assert_eq!((listed["remote"].as_str(), listed["problem"].clone()), (Some("origin"), Value::Null));
+    let row = |name: &str| listed["branches"].as_array().unwrap().iter().find(|row| row["name"] == name).cloned();
+    let limits = row("feat/limits").expect("the branch here is listed");
+    assert_eq!((limits["local"].as_bool(), limits["remote"].as_bool()), (Some(true), Some(false)));
+    assert_eq!(limits["subject"], "Six a minute");
+    let pages = row("feat/order-pages").expect("the branch on the remote is listed");
+    assert_eq!((pages["local"].as_bool(), pages["remote"].as_bool()), (Some(false), Some(true)));
+    let main = row("main").expect("main is listed");
+    assert_eq!(main["openIn"], repo.to_string_lossy().as_ref());
+    assert!(row("HEAD").is_none());
+
+    // A name that is no branch's never reaches git as one; the folder's own branch is open there.
+    let start = |branch: &str, text: &str| json!({ "projectId": project.id, "agentId": "mock", "text": text, "from": { "branch": branch } });
+    let odd = dispatch(&state, "tasks.create", &start("--orphan", "")).await.unwrap_err().to_string();
+    assert!(odd.contains("is not the name of a branch"), "{odd}");
+    let open = dispatch(&state, "tasks.create", &start("main", "")).await.unwrap_err().to_string();
+    assert!(open.contains("The branch main is open in another folder of this project"), "{open}");
+
+    // Started on the branch here with nothing said: on it, told its last commit.
+    let mut events = manager.subscribe();
+    let task = dispatch(&state, "tasks.create", &start("feat/limits", "")).await.unwrap();
+    let id = task["id"].as_str().unwrap().to_string();
+    assert_eq!((task["branch"].as_str(), task["baseBranch"].as_str()), (Some("feat/limits"), Some("main")));
+    let cwd = PathBuf::from(task["cwd"].as_str().unwrap());
+    assert_eq!(std::fs::read_to_string(cwd.join("limits.txt")).unwrap(), "six\n");
+    let seen = until(&mut events, &id, |e| state_is(e, "idle")).await;
+    let said = seen.iter().find(|e| is(e, "user_message")).unwrap()["text"].as_str().unwrap().to_string();
+    assert_eq!(
+        said,
+        "Go on with the branch feat/limits\n\nIts last commit: Six a minute\n\nThe work on this is on the branch \
+         `feat/limits`: you are on that branch, and what is committed there already is part of this task."
+    );
+    let listed = dispatch(&state, "projects.branches", &json!({ "projectId": project.id })).await.unwrap();
+    let limits =
+        listed["branches"].as_array().unwrap().iter().find(|row| row["name"] == "feat/limits").unwrap().clone();
+    assert_eq!((limits["taskId"].as_str(), limits["openIn"].clone()), (Some(id.as_str()), Value::Null));
+    let twice = dispatch(&state, "tasks.create", &start("feat/limits", "Again")).await.unwrap_err().to_string();
+    assert!(twice.contains("works on feat/limits already"), "{twice}");
+
+    // The branch on the remote has an open request: the task goes on with that request.
+    std::fs::copy(tools.join("pull-128.json"), tools.join("pull-of-feat_order-pages.json")).unwrap();
+    let mut events = manager.subscribe();
+    let task = dispatch(&state, "tasks.create", &start("feat/order-pages", "Answer the review")).await.unwrap();
+    let id = task["id"].as_str().unwrap().to_string();
+    assert_eq!(task["branch"], "feat/order-pages");
+    let seen = until(&mut events, &id, |e| state_is(e, "idle")).await;
+    let said = seen.iter().find(|e| is(e, "user_message")).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(said.starts_with("Answer the review\n\nThe work on this goes on in PR #128"), "{said}");
+}
+
+#[tokio::test]
+async fn a_race_from_an_open_request_starts_every_agent_from_its_branch_made_here_from_the_remote() {
+    let sandbox = Sandbox::new("race-from-request");
+    let tools = sandbox.0.join("tools");
+    let missing = PathBuf::from("/nonexistent/ae-test/tool");
+    let hosts =
+        Hosts::with(gh_with_open_requests(&tools), missing.clone(), missing, "http://127.0.0.1:9/graphql".into());
+    let state = AppState::new(sandbox.manager_with(hosts));
+    let manager = &state.manager;
+    let repo = project_with_pushed_work(&sandbox);
+    let project = manager.add_project(&repo.to_string_lossy(), None).unwrap();
+
+    let asked =
+        json!({ "projectId": project.id, "agentIds": ["mock", "mock-load"], "text": "", "from": { "request": 128 } });
+    let started = dispatch(&state, "race.start", &asked).await.unwrap();
+    let entrants = started["tasks"].as_array().unwrap();
+    assert_eq!(entrants.len(), 2);
+    for entrant in entrants {
+        assert_eq!(entrant["title"], "Go on with PR #128: feat(orders): pages");
+        assert!(entrant["branch"].as_str().unwrap().starts_with("task/"), "{}", entrant["branch"]);
+        assert_eq!(entrant["baseBranch"], "feat/order-pages");
+        let cwd = PathBuf::from(entrant["cwd"].as_str().unwrap());
+        assert_eq!(std::fs::read_to_string(cwd.join("pages.txt")).unwrap(), "fifty a page\n");
+    }
+    // Only the remote had the request's branch: it is made here, following the remote's, and nobody is on it.
+    assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "feat/order-pages@{upstream}"]), "origin/feat/order-pages");
+    assert!(!git(&repo, &["worktree", "list"]).contains("[feat/order-pages]"));
+    manager.stop_all().await;
 }

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import {
+  AGENT,
   AGENT_LINE,
   DEMO_FILE,
   DEMO_TEXT,
@@ -10,6 +11,9 @@ import {
   readIn,
   test,
   unique,
+  writeIn,
+  type App,
+  type Project,
 } from './support/fixtures';
 import { issueTask, withPull } from './support/issueTasks';
 
@@ -17,6 +21,28 @@ const ISSUES = [
   { number: 12, title: 'Login allows unlimited attempts', body: 'Five a minute is enough.' },
   { number: 13, title: 'Orders need pagination' },
 ];
+
+/** What a new task starts from: "New branch", "A merge request" or "A branch". */
+const startFrom = (app: App) => app.page.getByLabel('Start from', { exact: true });
+const startButton = (app: App) => app.page.getByRole('button', { name: 'Start', exact: true });
+
+/** Somebody pushed a branch with one commit of a file; the project's folder is back on main and has it no more. */
+function pushedBranch(shop: Project, branch: string, file: string, text: string, subject: string) {
+  shop.git(['checkout', '-q', '-b', branch]);
+  shop.write(file, text);
+  shop.git(['add', file]);
+  shop.git(['commit', '-q', '-m', subject]);
+  shop.git(['push', '-q', 'origin', branch]);
+  shop.git(['checkout', '-q', 'main']);
+  shop.git(['branch', '-q', '-D', branch]);
+}
+
+/** Opens Home with a project picked for the next task, and the practice agent. */
+async function newTaskIn(app: App, shop: Project) {
+  await app.openHome();
+  await app.page.getByLabel('Project', { exact: true }).selectOption({ label: shop.name });
+  await app.page.getByLabel('Agent', { exact: true }).selectOption({ label: AGENT });
+}
 
 test.describe('Home on a core of its own', () => {
   test.use({ freshCore: true });
@@ -375,5 +401,198 @@ test.describe('Home', () => {
     await expect(app.page.getByRole('heading', { name: 'This task is not here' })).toBeVisible();
     await app.page.getByRole('link', { name: 'Go to Home' }).click();
     await expect(app.page.getByRole('textbox', { name: 'New task' })).toBeVisible();
+  });
+});
+
+test.describe('Home: a new task from a merge request or a branch', () => {
+  test('E-14 a task starts from an open pull request: on its branch, its request from the start, told to go on with it; a push goes into it', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github' });
+    pushedBranch(shop, 'feat/six-attempts', 'notes.txt', 'six a minute\n', 'Allow six attempts');
+    shop.setOpenPulls([
+      {
+        number: 128,
+        title: 'Allow six attempts',
+        branch: 'feat/six-attempts',
+        draft: true,
+        body: 'Six a minute is enough.',
+        updatedAt: '2026-12-18T09:00:00Z',
+      },
+      { number: 127, title: 'Pages of fifty', branch: 'feat/pages', author: 'bo', updatedAt: '2026-12-10T09:00:00Z' },
+      { number: 126, title: 'Dark login page', branch: 'feat/dark', fork: true, updatedAt: '2026-12-01T09:00:00Z' },
+    ]);
+    shop.setPullOf('feat/six-attempts', 128, pullTemplate({ checks: 'passed', draft: true }));
+    await app.addProject(shop.dir);
+    await newTaskIn(app, shop);
+
+    // As ever, a new task starts on a branch of its own; the other two are picked here.
+    await expect(startFrom(app)).toHaveValue('new');
+    await expect(startFrom(app).locator('option')).toHaveText(['New branch', 'A merge request', 'A branch']);
+    await startFrom(app).selectOption({ label: 'A merge request' });
+    const picker = app.page.getByRole('region', { name: 'Merge requests to start from' });
+    await expect(picker).toContainText(`Open pull requests of GitHub ${shop.slug}, the latest changed first.`);
+    const rows = picker.getByRole('list', { name: 'Open pull requests' }).getByRole('button');
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(0)).toContainText('PR #128Allow six attemptsDraft');
+    await expect(rows.nth(0)).toContainText('anna · feat/six-attempts into main · changed');
+    await expect(rows.nth(1)).toContainText('PR #127Pages of fifty');
+    await expect(rows.nth(1)).toContainText('bo · feat/pages into main');
+    // A request from a fork has its branch in another repository: there is nothing here to go on with.
+    await expect(rows.nth(2)).toContainText('From a fork');
+    await expect(rows.nth(2)).toBeDisabled();
+    expect(app.core.calls('gh')).toContainEqual(expect.stringContaining(`pr list -R ${shop.slug} --state open`));
+
+    // Nothing picked yet: Start says what is missing, and starts nothing.
+    await startButton(app).click();
+    await expect(app.page.getByRole('alert')).toHaveText('Pick the merge request to start from.');
+
+    await rows.nth(0).click();
+    await expect(rows.nth(0)).toHaveAttribute('aria-pressed', 'true');
+    await expect(picker.getByRole('status')).toContainText(
+      'The task works on feat/six-attempts, the branch of PR #128, in a copy of the code of its own: what it pushes goes into PR #128.',
+    );
+    await expect(app.page.getByRole('textbox', { name: 'New task' })).toHaveAttribute(
+      'placeholder',
+      'Describe what the agent should do, or leave it empty',
+    );
+
+    // Nothing written: the agent is told to go on with the request, from its title and description.
+    await startButton(app).click();
+    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await app.turnEnds();
+    const taskId = app.taskId();
+    const task = await app.core.task(taskId);
+    expect(task.branch).toBe('feat/six-attempts');
+    expect(task.baseBranch).toBe('main');
+    expect(readIn(task.cwd, 'notes.txt')).toBe('six a minute\n');
+    expect(shop.git(['branch', '--list', 'task/*'])).toBe('');
+    await expect(
+      app.page.getByRole('heading', { level: 1, name: 'Go on with PR #128: Allow six attempts' }),
+    ).toBeVisible();
+    await expect(app.messages.first()).toContainText('Six a minute is enough.');
+    await expect(app.messages.first()).toContainText(
+      `The work on this goes on in PR #128 (https://github.com/${shop.slug}/pull/128), on its branch \`feat/six-attempts\``,
+    );
+
+    // The request is the task's from its first moment, and what is committed is pushed into it.
+    await app.showView('Changes');
+    await expect(app.changesTab('PR #128')).toBeVisible();
+    writeIn(task.cwd, 'notes.txt', 'six a minute, from config\n');
+    await app.showChanges('Not committed');
+    await expect(app.git.getByText('goes into PR #128')).toBeVisible();
+    await app.git.getByRole('radio', { name: 'Push', exact: true }).check();
+    await app.commit('Six from config');
+    await expect
+      .poll(() => shop.git(['log', '-1', '--format=%s', 'feat/six-attempts'], shop.bare!))
+      .toBe('Six from config');
+    // The core is shared with other tests: only the calls about this project count.
+    expect(app.core.calls('gh').filter((call) => call.startsWith(`pr create -R ${shop.slug} `))).toEqual([]);
+
+    // Listed again, the request has its task, which is offered in place of a second copy.
+    await newTaskIn(app, shop);
+    await startFrom(app).selectOption({ label: 'A merge request' });
+    await expect(rows.nth(0)).toContainText('Has a task');
+    await rows.nth(0).click();
+    await expect(picker.getByRole('status')).toContainText(
+      '“Go on with PR #128: Allow six attempts” works on feat/six-attempts already. Open it to go on there.',
+    );
+    await expect(startButton(app)).toBeDisabled();
+    await picker.getByRole('link', { name: 'Open that task' }).click();
+    await expect(app.page).toHaveURL(new RegExp(`#/task/${taskId}/`));
+  });
+
+  test('E-15 a task starts on a branch of the project or of its remote; "Push and open a pull request" opens a request from it', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github' });
+    pushedBranch(shop, 'feat/limits', 'limits.txt', 'six\n', 'Six a minute');
+    shop.setPullTemplate(pullTemplate({ checks: 'passed' }));
+    await app.addProject(shop.dir);
+    await newTaskIn(app, shop);
+    await startFrom(app).selectOption({ label: 'A branch' });
+
+    // The branches here and on the remote, which are fetched first, the latest committed to first.
+    const picker = app.page.getByRole('region', { name: 'Branches to start from' });
+    await expect(picker).toContainText('Branches of the project, here and on origin, the latest committed to first.');
+    const rows = picker.getByRole('list', { name: 'Branches' }).getByRole('button');
+    const limits = rows.filter({ hasText: /^feat\/limits/ });
+    await expect(limits).toContainText('Six a minute');
+    await expect(limits).toContainText('only on origin');
+    const main = rows.filter({ hasText: /^main/ });
+    await expect(main).toContainText("Open in the project's folder");
+    // Nobody pushed main: it is this folder's alone.
+    await expect(main).toContainText('only here');
+
+    // The folder's own branch cannot be opened a second time: said, and Start waits.
+    await main.click();
+    await expect(picker.getByRole('status')).toContainText(
+      "main is checked out in the project's folder, and one branch cannot be open in two folders at once.",
+    );
+    await expect(startButton(app)).toBeDisabled();
+    await limits.click();
+    await expect(main).toHaveAttribute('aria-pressed', 'false');
+    await expect(startButton(app)).toBeEnabled();
+    await expect(picker.getByRole('status')).toContainText(
+      "The task works on feat/limits in a copy of the code of its own. It is made here from origin's.",
+    );
+    await startButton(app).click();
+    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await app.turnEnds();
+    const task = await app.core.task(app.taskId());
+    expect(task.branch).toBe('feat/limits');
+    expect(task.baseBranch).toBe('main');
+    expect(readIn(task.cwd, 'limits.txt')).toBe('six\n');
+    await expect(app.messages.first()).toContainText('Go on with the branch feat/limits');
+    await expect(app.messages.first()).toContainText('Its last commit: Six a minute');
+
+    // No request is open for it: its work becomes one, from this very branch.
+    await app.showView('Changes');
+    writeIn(task.cwd, 'limits.txt', 'seven\n');
+    await app.showChanges('Not committed');
+    await app.git.getByRole('radio', { name: 'Push and open a pull request' }).check();
+    await app.commit('Seven a minute');
+    await expect(app.changesTab('PR #128')).toBeVisible();
+    expect(app.core.calls('gh')).toContainEqual(
+      expect.stringContaining(`pr create -R ${shop.slug} --head feat/limits --base main`),
+    );
+  });
+
+  test('E-16 a branch a task works on already is not opened twice: that task is offered instead', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    const title = unique('Describe the limiter');
+    await app.openHome();
+    const taskId = await app.createTask({ text: title, folder: shop.dir });
+    const task = await app.core.task(taskId);
+    const before = (await app.core.request<unknown[]>('tasks.list')).length;
+    await newTaskIn(app, shop);
+    await startFrom(app).selectOption({ label: 'A branch' });
+
+    // Without a remote, the branches are this folder's own.
+    const picker = app.page.getByRole('region', { name: 'Branches to start from' });
+    await expect(picker).toContainText('Branches of the project, the latest committed to first.');
+    const row = picker.getByRole('list', { name: 'Branches' }).getByRole('button').filter({ hasText: task.branch! });
+    await expect(row).toContainText('Has a task');
+    await expect(row).toContainText('only here');
+    await row.click();
+    await expect(picker.getByRole('status')).toContainText(
+      `“${title}” works on ${task.branch} already. Open it to go on there.`,
+    );
+    await expect(startButton(app)).toBeDisabled();
+    expect((await app.core.request<unknown[]>('tasks.list')).length).toBe(before);
+
+    // Back to a branch of its own, the task can start as ever.
+    await startFrom(app).selectOption({ label: 'New branch' });
+    await expect(picker).toHaveCount(0);
+    await expect(startButton(app)).toBeEnabled();
+    await startFrom(app).selectOption({ label: 'A branch' });
+    await row.click();
+    await picker.getByRole('link', { name: 'Open that task' }).click();
+    await expect(app.page).toHaveURL(new RegExp(`#/task/${taskId}/`));
   });
 });

@@ -675,6 +675,61 @@ test.describe('A race: one task, several agents', () => {
     await app.turnEnds();
     await expect(views(app).getByRole('link', { name: 'Compare' })).toHaveCount(0);
   });
+
+  test('E-17 a race from a branch: every agent starts from it, each on a branch of its own, and the branch stays as it was', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    // Work under way on a branch, which the project's folder has left again.
+    shop.git(['checkout', '-q', '-b', 'feat/pages']);
+    shop.write('pages.txt', 'fifty a page\n');
+    shop.git(['add', 'pages.txt']);
+    shop.git(['commit', '-q', '-m', 'Pages of fifty']);
+    const tip = shop.git(['rev-parse', 'feat/pages']);
+    shop.git(['checkout', '-q', 'main']);
+    await app.addProject(shop.dir);
+    await app.openHome();
+    await app.page.getByLabel('Project', { exact: true }).selectOption({ label: shop.name });
+    await raceButton(app).click();
+    await app.page.getByRole('group', { name: 'Agents in the race' }).getByRole('checkbox', { name: SECOND }).check();
+
+    // The branch is picked as for one task; for a race, each agent gets a branch of its own made from it.
+    await app.page.getByLabel('Start from', { exact: true }).selectOption({ label: 'A branch' });
+    const picker = app.page.getByRole('region', { name: 'Branches to start from' });
+    await picker
+      .getByRole('list', { name: 'Branches' })
+      .getByRole('button')
+      .filter({ hasText: /^feat\/pages/ })
+      .click();
+    await expect(picker.getByRole('status')).toHaveText(
+      'Each agent starts from feat/pages in a copy of the code of its own, on a branch of its own. The result you keep is compared with feat/pages.',
+    );
+    // The project's folder has main checked out; a race may start from it all the same.
+    await picker.getByRole('list', { name: 'Branches' }).getByRole('button').filter({ hasText: /^main/ }).click();
+    await expect(app.page.getByRole('button', { name: 'Start the race' })).toBeEnabled();
+    await picker
+      .getByRole('list', { name: 'Branches' })
+      .getByRole('button')
+      .filter({ hasText: /^feat\/pages/ })
+      .click();
+    await app.page.getByRole('button', { name: 'Start the race' }).click();
+    await app.page.waitForURL(/#\/task\/[^/]+\/compare$/);
+
+    // Nothing was written: both are told to go on with the branch, from its last commit.
+    const title = 'Go on with the branch feat/pages';
+    const started = await entrants(core, title);
+    expect(started).toHaveLength(2);
+    for (const one of started) {
+      expect(one.branch).toMatch(/^task\//);
+      expect((await core.task(one.id)).baseBranch).toBe('feat/pages');
+      expect(readFileSync(path.join(one.cwd, 'pages.txt'), 'utf8')).toBe('fifty a page\n');
+    }
+    expect(started[0]!.branch).not.toBe(started[1]!.branch);
+    expect(shop.git(['rev-parse', 'feat/pages'])).toBe(tip);
+    await expect(raceBar(app)).toContainText('Same task, two agents, each in its own copy of the code');
+  });
 });
 
 test.describe('A race of three', () => {

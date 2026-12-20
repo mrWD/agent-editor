@@ -94,6 +94,15 @@ fn first_message(issue: &Issue) -> String {
     message
 }
 
+/// What tells the agent of a task that goes on with a request that it is on the request's branch.
+pub(crate) fn going_on_note(request: &RequestBranch) -> String {
+    format!(
+        "\n\nThe work on this goes on in {} ({}), on its branch `{}`: you are on that branch, and what is \
+         committed there already is part of this task.",
+        request.name, request.url, request.branch
+    )
+}
+
 /// Where it is kept that the Linear key may only read, once Linear has said so.
 const LINEAR_READ_ONLY: &str = "linear.readOnly";
 
@@ -401,6 +410,17 @@ impl Manager {
     /// The branch of an open request of a project's repository, for a task that goes on with it,
     /// and the words that tell the agent so.
     async fn on_request(self: &Arc<Self>, project_id: &str, number: u64) -> Result<(OnBranch, String)> {
+        let request = self.request_to_go_on(project_id, number).await?;
+        let note = going_on_note(&request);
+        Ok((
+            OnBranch { branch: request.branch, base: Some(request.base).filter(|base| !base.is_empty()), apart: false },
+            note,
+        ))
+    }
+
+    /// An open request of a project's repository, read from its host, that a task can go on with:
+    /// refused, in words, when it is merged or closed, or when its branch is in another repository.
+    pub(crate) async fn request_to_go_on(self: &Arc<Self>, project_id: &str, number: u64) -> Result<RequestBranch> {
         let project = self.store().project(project_id)?;
         let remote = crate::hosts::remote_of(Path::new(&project.path))
             .ok_or_else(|| anyhow!("This project's remote is not on GitHub or GitLab"))?;
@@ -419,12 +439,7 @@ impl Manager {
         if !request.own || request.branch.is_empty() {
             bail!("{} comes from another repository: its branch is not in this one.", request.name);
         }
-        let note = format!(
-            "\n\nThe work on this goes on in {} ({}), on its branch `{}`: you are on that branch, and what is \
-             committed there already is part of this task.",
-            request.name, request.url, request.branch
-        );
-        Ok((OnBranch { branch: request.branch, base: Some(request.base).filter(|base| !base.is_empty()) }, note))
+        Ok(request)
     }
 
     /// Starts a task for an issue. The issue's text is the first message to the agent. With the
