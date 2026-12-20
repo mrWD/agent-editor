@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { AGENT } from './support/app';
 import { expect, test } from './support/fixtures';
-import { BUILT_PAGE, startSite, type Site } from './support/seoPages';
+import { BUILT_PAGE, startSite, type Page, type Site } from './support/seoPages';
 import { openSiteChecks, teaSite } from './support/sitePages';
 
 /** A site as `teaSite` describes it, with one more page that builds itself in the browser. */
@@ -75,6 +75,52 @@ const GUIDE_FILES: Record<string, string> = {
     'export function Guide() {\n  return (\n    <main>\n      <meta name="robots" content="index, follow, nosnippet" />\n      <h1>How to brew green tea</h1>\n      <p>Updated 3 December 2026</p>\n      <h2>How hot should the water be?</h2>\n      <p>Between 70 and 80 degrees.</p>\n      <h2>How long does it steep?</h2>\n      <p>{LONG_ANSWER}</p>\n    </main>\n  );\n}\n',
   'public/robots.txt': GUIDE_ROBOTS,
   'public/llms.txt': GUIDE_LLMS,
+};
+
+/**
+ * A guide as a React app built for development serves it: rendered whole on the server, then taken
+ * over in the browser, where React (up to 18) notes on each element where it was written. The
+ * paragraph is too long to be quoted whole. `root` is the task's folder, which the notes name.
+ */
+const keepPage = (root: string) => `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>How to keep green tea</title>
+</head>
+<body>
+<main>
+<h1>How to keep green tea</h1>
+<p id="keep">${LONG_ANSWER}</p>
+</main>
+<script>
+  function Keep() {}
+  document.getElementById('keep')['__reactFiber$dev'] = {
+    type: 'p',
+    _debugSource: { fileName: ${JSON.stringify(`${root}/src/pages/Keep.tsx`)}, lineNumber: 6, columnNumber: 7 },
+    return: { type: Keep, return: null },
+  };
+</script>
+</body>
+</html>
+`;
+
+/** The component the guide was written in: its paragraph over many lines of JSX, as such text is. */
+const KEEP_FILES: Record<string, string> = {
+  'src/pages/Keep.tsx': [
+    'export function Keep() {',
+    '  return (',
+    '    <main>',
+    '      <h1>How to keep green tea</h1>',
+    '      {/* Written as the text reads, one sentence to a line. */}',
+    '      <p>',
+    ...LONG_ANSWER.split(/(?<=\.) /).map((sentence) => `        ${sentence}`),
+    '      </p>',
+    '    </main>',
+    '  );',
+    '}',
+    '',
+  ].join('\n'),
 };
 
 /**
@@ -410,31 +456,43 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
     await expect(goes.getByLabel('What was found')).toContainText(/- geo( "\/[a-z]+")?: no errors; no warnings/);
   });
 
-  /** Looks at the guide, its page set in the field for it. */
-  const lookAtGuide = async (app: Parameters<typeof openSiteChecks>[0], folder: string, files = false) => {
-    const served = await site(guide);
+  /**
+   * Looks at a site, `page` set in the field for the page that is gone through. `pageAt` is given
+   * the task's folder too; `files` are written into it first.
+   */
+  const lookAt = async (
+    app: Parameters<typeof openSiteChecks>[0],
+    folder: string,
+    pageAt: (path: string, root: string) => Page,
+    page: string,
+    files: Record<string, string> = {},
+  ) => {
+    let root = '';
+    const served = await site((at) => pageAt(at, root));
     const { site: checks, taskId } = await openSiteChecks(app, folder, served.address);
-    if (files) {
-      const root = await app.folderOf(taskId);
-      for (const [file, text] of Object.entries(GUIDE_FILES)) {
-        mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-        writeFileSync(path.join(root, file), text);
-      }
+    root = await app.folderOf(taskId);
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      writeFileSync(path.join(root, file), text);
     }
     await checks.row('AI search').click();
     const panel = checks.panel('AI search');
     const kept = await checks.openKept(panel);
     const field = kept.getByRole('textbox', { name: 'The page that is gone through rule by rule' });
-    await field.fill('/guide');
+    await field.fill(page);
     await field.blur();
     await expect
       .poll(() => app.core.request<{ path: string }>('aisearch.get', { taskId }).then((one) => one.path))
-      .toBe('/guide');
+      .toBe(page);
     await kept.locator('summary').click();
     await checks.head.getByRole('button', { name: 'Look at the site', exact: true }).click();
     await expect(checks.head.getByRole('button', { name: 'Look again' })).toBeVisible();
     return { checks, panel, taskId, served };
   };
+
+  /** Looks at the guide, its page set in the field for it. */
+  const lookAtGuide = (app: Parameters<typeof openSiteChecks>[0], folder: string, files = false) =>
+    lookAt(app, folder, guide, '/guide', files ? GUIDE_FILES : {});
 
   test('GEO-14 the page is shown as a crawler gets it, the passages the findings are about marked and numbered', async ({
     app,
@@ -534,6 +592,25 @@ test.describe('What an AI search makes of the site a task serves, in Checks', ()
     await marks.nth(1).getByRole('button', { name: 'Open Guide.tsx:6' }).click();
     await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
     await expect(app.tab('Guide.tsx')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.page.getByText(/^Line 6, column \d+$/)).toBeVisible();
+  });
+
+  test('GEO-17 a paragraph written over several lines of JSX opens on the line it begins on, as React noted it', async ({
+    app,
+    project,
+  }) => {
+    const home =
+      '<!doctype html><html lang="en"><title>Tea shop</title><h1>Tea shop</h1><a href="/keep">Keep</a></html>';
+    const keep = (at: string, root: string) => (at === '/keep' ? keepPage(root) : at === '/' ? home : null);
+    const { panel } = await lookAt(app, (await project()).dir, keep, '/keep', KEEP_FILES);
+    const marks = panel.getByRole('list', { name: 'Marked on this page' }).getByRole('listitem');
+    const long = marks.filter({ hasText: 'One paragraph is longer than 150 words; the longest has 162.' });
+    await expect(long).toHaveCount(1);
+    // Its words stand on no one line of the file: only the page's own word says where it is.
+    await expect(long.getByRole('button', { name: /^Open / })).toHaveText('Open Keep.tsx:6');
+    await long.getByRole('button', { name: 'Open Keep.tsx:6' }).click();
+    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await expect(app.tab('Keep.tsx')).toHaveAttribute('aria-selected', 'true');
     await expect(app.page.getByText(/^Line 6, column \d+$/)).toBeVisible();
   });
 

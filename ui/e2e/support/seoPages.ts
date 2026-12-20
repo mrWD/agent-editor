@@ -36,6 +36,31 @@ export const WHOLE_PAGE = `<!doctype html>
 </html>
 `;
 
+/**
+ * A page with two pictures nobody described, and a title too short to say much: three findings,
+ * two of them about an element that can be pointed at on the page, one about the page as a whole.
+ */
+export const PICTURES_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tea shop</title>
+<meta name="description" content="Loose leaf green tea, picked in May on the slopes above the river.">
+<link rel="canonical" href="/pictures">
+<meta property="og:title" content="Green tea from Uji">
+<meta property="og:description" content="Loose leaf green tea.">
+<meta property="og:image" content="/tea.png">
+</head>
+<body style="margin: 16px">
+<h1>Green tea</h1>
+<img src="/leaf.png" width="64" height="40" style="display: block">
+<p>Picked in May on the slopes above the river.</p>
+<img src="/tea.png" width="64" height="40" style="display: block; margin-left: 40px">
+</body>
+</html>
+`;
+
 /** The whole page as a server sends it that leaves no trace of where its tags were written. */
 export const BARE_PAGE = WHOLE_PAGE.replace(/ data-source="[^"]*"/g, '');
 
@@ -277,6 +302,26 @@ export class Seo {
   /** How much of the page's text the HTML has. */
   get share(): Locator {
     return this.panel.getByRole('status', { name: 'How much of the text is in the HTML' });
+  }
+
+  /** "Mark the findings on the page", in the head of the list. */
+  get marking(): Locator {
+    return this.panel.getByRole('checkbox', { name: 'Mark the findings on the page' });
+  }
+
+  /** What the page's script drew in a frame for the finding numbered `n`: the box on its element. */
+  box(frame: string, n: number): Locator {
+    return this.preview.pageIn(frame).locator(`[data-ae-preview] [data-seo-box="${n}"]`);
+  }
+
+  /** The number of a finding on the page of a frame, which picks the finding when pressed. */
+  number(frame: string, n: number): Locator {
+    return this.preview.pageIn(frame).getByRole('button', { name: `SEO finding ${n}`, exact: true });
+  }
+
+  /** The top right corner of a frame, where the numbers of what is about the page as a whole stand. */
+  corner(frame: string): Locator {
+    return this.preview.pageIn(frame).locator('[data-ae-preview] [data-seo-corner]');
   }
 
   /** What is kept for the pages of the project, opened. */
