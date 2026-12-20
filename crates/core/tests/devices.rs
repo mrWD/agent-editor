@@ -261,6 +261,18 @@ fn built_apk(folder: &Path, apk: &str, package: Option<&str>) -> PathBuf {
     apk
 }
 
+/// The port of the relay an address was opened through on a device, from the address the device was given.
+/// The device is never given the app's own port: the page goes through the relay, which carries the Mirror.
+fn relay_port(url: &str) -> u16 {
+    let rest = url.trim_matches('\'').split("://").nth(1).unwrap();
+    rest.split('/').next().unwrap().rsplit(':').next().unwrap().parse().unwrap()
+}
+
+/// Whether something listens on a port of this computer.
+fn listens(port: u16) -> bool {
+    std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+}
+
 async fn close(state: &AppState, task_id: &str) {
     dispatch(state, "devices.close", &json!({ "taskId": task_id })).await.unwrap();
 }
@@ -283,7 +295,8 @@ async fn a_simulator_is_listed_started_shown_and_shut_down_again_when_its_tab_is
     );
     assert_eq!(asked(&tools, "xcrun"), vec!["simctl list devices available -j"]);
 
-    // Picking the one that is off starts it and opens the app's own address in it, page and all.
+    // Picking the one that is off starts it and opens the app in it, page and all, through a relay of
+    // the slot's own: the page there carries the script of the Mirror.
     let opened = open(&state, &task_id, "ios", OFF, "localhost:3000/login?next=/cart&tab=2").await.unwrap();
     assert_eq!(
         opened,
@@ -291,7 +304,10 @@ async fn a_simulator_is_listed_started_shown_and_shut_down_again_when_its_tab_is
                 "system": "iOS 27.0", "family": "iPhone", "usb": false, "browser": true, "rotate": true })
     );
     assert_eq!(note(&tools, &format!("{OFF}.state")), "Booted");
-    assert_eq!(note(&tools, &format!("{OFF}.url")), "http://localhost:3000/login?next=/cart&tab=2");
+    let relay = relay_port(&note(&tools, &format!("{OFF}.url")));
+    assert_ne!(relay, 3000);
+    assert_eq!(note(&tools, &format!("{OFF}.url")), format!("http://127.0.0.1:{relay}/login?next=/cart&tab=2"));
+    assert!(listens(relay));
     let calls = asked(&tools, "xcrun");
     assert!(calls.contains(&format!("simctl bootstatus {OFF} -b")), "{calls:?}");
 
@@ -315,14 +331,15 @@ async fn a_simulator_is_listed_started_shown_and_shut_down_again_when_its_tab_is
 
     // Opened again, as Reload does: the address goes to the simulator once more, and it is not started twice.
     open(&state, &task_id, "ios", OFF, "localhost:3000/cart").await.unwrap();
-    assert_eq!(note(&tools, &format!("{OFF}.url")), "http://localhost:3000/cart");
+    assert_eq!(note(&tools, &format!("{OFF}.url")), format!("http://127.0.0.1:{relay}/cart"));
     let calls = asked(&tools, "xcrun");
     assert_eq!(calls.iter().filter(|call| call.starts_with("simctl bootstatus")).count(), 1, "{calls:?}");
     assert_eq!(calls.iter().filter(|call| call.starts_with("simctl shutdown")).count(), 0, "{calls:?}");
 
-    // Another app, on another port: the simulator the core started stays on for it.
+    // Another app, on another port: the simulator the core started stays on for it, and so does the
+    // relay, pointed at the other app: what the page stored under its address stays.
     open(&state, &task_id, "ios", OFF, "localhost:5173").await.unwrap();
-    assert_eq!(note(&tools, &format!("{OFF}.url")), "http://localhost:5173/");
+    assert_eq!(note(&tools, &format!("{OFF}.url")), format!("http://127.0.0.1:{relay}/"));
     let calls = asked(&tools, "xcrun");
     assert_eq!(calls.iter().filter(|call| call.starts_with("simctl bootstatus")).count(), 1, "{calls:?}");
     assert_eq!(calls.iter().filter(|call| call.starts_with("simctl shutdown")).count(), 0, "{calls:?}");
@@ -333,6 +350,7 @@ async fn a_simulator_is_listed_started_shown_and_shut_down_again_when_its_tab_is
     assert!(asked(&tools, "xcrun").contains(&format!("simctl shutdown {OFF}")));
     let error = dispatch(&state, "devices.screen", &json!({ "taskId": task_id })).await.unwrap_err().to_string();
     assert_eq!(error, "No device is on show for this task. Pick one again.");
+    assert!(!listens(relay), "the relay goes with the tab");
     // Leaving twice is the same as leaving once.
     close(&state, &task_id).await;
     assert_eq!(asked(&tools, "xcrun").iter().filter(|call| call.starts_with("simctl shutdown")).count(), 1);
@@ -349,7 +367,9 @@ async fn a_simulator_that_was_running_already_is_never_shut_down() {
     // Left by its tab.
     let opened = open(&state, &task_id, "ios", RUNNING, "127.0.0.1:5173").await.unwrap();
     assert_eq!(opened["startedHere"], false);
-    assert_eq!(note(&tools, &format!("{RUNNING}.url")), "http://127.0.0.1:5173/");
+    let url = note(&tools, &format!("{RUNNING}.url"));
+    assert_eq!(url, format!("http://127.0.0.1:{}/", relay_port(&url)));
+    assert_ne!(relay_port(&url), 5173);
     assert!(!asked(&tools, "xcrun").iter().any(|call| call.starts_with("simctl bootstatus")), "nothing was started");
     close(&state, &task_id).await;
     // Left because its task was archived.
@@ -453,8 +473,8 @@ async fn an_emulator_is_listed_given_a_way_to_the_app_shown_and_left_as_it_was()
         ] })
     );
 
-    // The port of the app is passed on from the emulator to this computer, and the address is opened
-    // there as one word, whatever it holds.
+    // The ports of the app and of the slot's relay are passed on from the emulator to this computer,
+    // and the address is opened there through the relay, as one word, whatever it holds.
     let opened = open(&state, &task_id, "android", EMULATOR, "http://localhost:3000/login?a=1&b=2;c").await.unwrap();
     assert_eq!(
         opened,
@@ -462,12 +482,15 @@ async fn an_emulator_is_listed_given_a_way_to_the_app_shown_and_left_as_it_was()
                 "system": "Android 15", "family": "Android", "usb": false, "browser": true, "rotate": true })
     );
     let calls = asked(&tools, "adb");
+    let relay = relay_port(&note(&tools, &format!("{EMULATOR}.url")));
     assert!(calls.contains(&format!("-s {EMULATOR} reverse tcp:3000 tcp:3000")), "{calls:?}");
+    assert!(calls.contains(&format!("-s {EMULATOR} reverse tcp:{relay} tcp:{relay}")), "{calls:?}");
     let view = format!(
-        "-s {EMULATOR} shell am start -a android.intent.action.VIEW -d 'http://localhost:3000/login?a=1&b=2;c'"
+        "-s {EMULATOR} shell am start -a android.intent.action.VIEW -d 'http://localhost:{relay}/login?a=1&b=2;c'"
     );
     assert!(calls.contains(&view), "{calls:?}");
-    assert_eq!(note(&tools, &format!("{EMULATOR}.reverse")), "UsbFfs tcp:3000 tcp:3000");
+    let both = |app: u16| format!("UsbFfs tcp:{app} tcp:{app}\nUsbFfs tcp:{relay} tcp:{relay}");
+    assert_eq!(note(&tools, &format!("{EMULATOR}.reverse")), both(3000));
 
     let screen = dispatch(&state, "devices.screen", &json!({ "taskId": task_id })).await.unwrap();
     assert_eq!(screen["png"], PIXEL);
@@ -475,21 +498,27 @@ async fn an_emulator_is_listed_given_a_way_to_the_app_shown_and_left_as_it_was()
     let error = dispatch(&state, "devices.front", &json!({ "taskId": task_id })).await.unwrap_err().to_string();
     assert!(error.contains("cannot be brought forward from here"), "{error}");
 
-    // Opened again: the way to the port is there already and is not made twice.
+    // Opened again: the ways to the ports are there already and are not made twice.
     open(&state, &task_id, "android", EMULATOR, "localhost:3000").await.unwrap();
     assert_eq!(asked(&tools, "adb").iter().filter(|call| call.ends_with("reverse tcp:3000 tcp:3000")).count(), 1);
-    // Another app, on another port: the old way is closed and a new one made.
+    let to_relay = format!("reverse tcp:{relay} tcp:{relay}");
+    assert_eq!(asked(&tools, "adb").iter().filter(|call| call.ends_with(&to_relay)).count(), 1);
+    // Another app, on another port: the old way is closed and a new one made. The relay stays where it is.
     open(&state, &task_id, "android", EMULATOR, "localhost:4000").await.unwrap();
-    assert_eq!(note(&tools, &format!("{EMULATOR}.reverse")), "UsbFfs tcp:4000 tcp:4000");
-    // An emulator that was started again has lost its ways: opening the address again makes this one anew.
+    assert_eq!(
+        note(&tools, &format!("{EMULATOR}.reverse")),
+        format!("UsbFfs tcp:{relay} tcp:{relay}\nUsbFfs tcp:4000 tcp:4000")
+    );
+    // An emulator that was started again has lost its ways: opening the address again makes them anew.
     std::fs::write(tools.join(format!("{EMULATOR}.reverse")), "").unwrap();
     open(&state, &task_id, "android", EMULATOR, "localhost:4000").await.unwrap();
-    assert_eq!(note(&tools, &format!("{EMULATOR}.reverse")), "UsbFfs tcp:4000 tcp:4000");
+    assert_eq!(note(&tools, &format!("{EMULATOR}.reverse")), both(4000));
 
     // Leaving the tab takes back what the core made.
     close(&state, &task_id).await;
     assert_eq!(note(&tools, &format!("{EMULATOR}.reverse")), "");
     assert!(asked(&tools, "adb").contains(&format!("-s {EMULATOR} reverse --remove tcp:4000")));
+    assert!(asked(&tools, "adb").contains(&format!("-s {EMULATOR} reverse --remove tcp:{relay}")));
 
     // A way to the port that was there before the tab is somebody else's: it is used, and it stays.
     std::fs::write(tools.join(format!("{EMULATOR}.reverse")), "UsbFfs tcp:8081 tcp:8081\n").unwrap();
@@ -662,13 +691,17 @@ async fn an_emulator_that_is_off_is_started_from_here_and_shut_down_again_when_i
     // Asked for by its name again, as Reload does: it runs by now and is not started twice.
     open(&state, &task_id, "android", off, "localhost:3000/cart").await.unwrap();
     assert_eq!(asked(&tools, "emulator").iter().filter(|call| call.starts_with("-avd")).count(), 1);
-    assert_eq!(note(&tools, &format!("{STARTED}.url")), "'http://localhost:3000/cart'");
+    let relay = relay_port(&note(&tools, &format!("{STARTED}.url")));
+    assert_eq!(note(&tools, &format!("{STARTED}.url")), format!("'http://localhost:{relay}/cart'"));
 
     // Another app on another port: the emulator the core started stays on, and only the way to the port changes.
     open(&state, &task_id, "android", off, "localhost:4000").await.unwrap();
     assert!(!asked(&tools, "adb").iter().any(|call| call.ends_with("emu kill")));
     assert_eq!(asked(&tools, "emulator").iter().filter(|call| call.starts_with("-avd")).count(), 1);
-    assert_eq!(note(&tools, &format!("{STARTED}.reverse")), "UsbFfs tcp:4000 tcp:4000");
+    assert_eq!(
+        note(&tools, &format!("{STARTED}.reverse")),
+        format!("UsbFfs tcp:{relay} tcp:{relay}\nUsbFfs tcp:4000 tcp:4000")
+    );
     open(&state, &task_id, "android", off, "localhost:3000").await.unwrap();
 
     // Another task shows the same emulator: it stays on until both have let go.
@@ -898,7 +931,8 @@ async fn an_app_built_for_the_simulator_is_found_installed_started_and_left_inst
 
     // The tab goes back to the address of an app that runs here: the same simulator stays on for it.
     open(&state, &task_id, "ios", OFF, "localhost:3000").await.unwrap();
-    assert_eq!(note(&tools, &format!("{OFF}.url")), "http://localhost:3000/");
+    let url = note(&tools, &format!("{OFF}.url"));
+    assert_eq!(url, format!("http://127.0.0.1:{}/", relay_port(&url)));
     assert_eq!(asked(&tools, "xcrun").iter().filter(|call| call.starts_with("simctl shutdown")).count(), 0);
 
     // Leaving shuts down the simulator the core started. The app is not taken off it.
@@ -1006,9 +1040,15 @@ async fn an_apk_is_found_installed_on_an_emulator_and_started_without_a_way_to_a
 
     // The address of an app that runs here was on show first: the emulator has a way to its port.
     open(&state, &task_id, "android", EMULATOR, "localhost:3000").await.unwrap();
-    assert_eq!(note(&tools, &format!("{EMULATOR}.reverse")), "UsbFfs tcp:3000 tcp:3000");
+    let relay = relay_port(&note(&tools, &format!("{EMULATOR}.url")));
+    assert_eq!(
+        note(&tools, &format!("{EMULATOR}.reverse")),
+        format!("UsbFfs tcp:3000 tcp:3000\nUsbFfs tcp:{relay} tcp:{relay}")
+    );
+    assert!(listens(relay));
 
-    // The build goes onto the same emulator: the way to the port is taken back, the .apk is put over
+    // The build goes onto the same emulator: the ways to the ports are taken back, the relay of the page
+    // stops (a build has no page), the .apk is put over
     // the one that is there and the app started by the name Gradle noted beside the file.
     let shown = install(&state, &task_id, "android", EMULATOR, found[0]["path"].as_str().unwrap()).await.unwrap();
     assert_eq!(
@@ -1021,6 +1061,7 @@ async fn an_apk_is_found_installed_on_an_emulator_and_started_without_a_way_to_a
         })
     );
     assert_eq!(note(&tools, &format!("{EMULATOR}.reverse")), "");
+    assert!(!listens(relay));
     assert_eq!(note(&tools, &format!("{EMULATOR}.installed")), apk.to_string_lossy());
     assert_eq!(note(&tools, &format!("{EMULATOR}.launched")), "com.example.shop.debug");
     let calls = asked(&tools, "adb");

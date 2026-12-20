@@ -522,6 +522,8 @@ impl Manager {
     /// Lends the relays of the Preview to what runs without a whole core at hand. Lent again, the
     /// newer ones take the place of the older.
     pub fn lend_previews(&self, previews: Arc<crate::preview::Previews>) {
+        // What the app's page on a simulator or an emulator says reaches the windows as an event.
+        previews.devices.tell_through(self.events.clone());
         *self.previews.write().unwrap() = Some(previews);
     }
 
