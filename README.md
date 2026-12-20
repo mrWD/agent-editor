@@ -1757,6 +1757,20 @@ A place that is missing says so with "Fix" (a task for the agent picked in
 "Ignored" and has "Show again"; "Show them again" under the table brings
 back all. Each project's column and each part say how many things there
 are to fix.
+
+Health opens at once on many projects. The core keeps what it read of each
+project's files and gives it again while they have not changed: it looks
+only at names, times and sizes (the files at the top of the project, what
+is added to its own folders there, the workflows of GitHub, the
+configuration of CircleCI, and git's index and configuration), never at
+what is in them. A project whose files changed, or that was never read, is
+read by itself, a few side by side, the ones whose columns are on screen
+first; until then its column says "Reading…", or, when the screen showed it
+before, keeps what it said. What was written in the last two seconds is
+read every time: a second change in the same tick of the file system's
+clock would look like none. A test file added deeper in a folder, and not
+yet given to git, is seen with the next change of any of these.
+
 ## Agents
 
 **Agents** (in the top bar) says what the agents cost, how close they are to
