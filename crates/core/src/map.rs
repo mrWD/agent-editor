@@ -569,7 +569,7 @@ impl Manager {
 
     /// The folder of a task, what it changed there, and how many lines git says each file gained
     /// and lost (`None` without git to ask).
-    fn task_changes_counted(&self, task_id: &str) -> Result<(PathBuf, Changed, Option<Counts>)> {
+    pub(crate) fn task_changes_counted(&self, task_id: &str) -> Result<(PathBuf, Changed, Option<Counts>)> {
         let task = self.store().task(task_id)?;
         let root = PathBuf::from(&task.cwd);
         let (changed, counts) = match &task.branch {

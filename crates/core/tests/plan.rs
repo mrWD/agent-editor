@@ -130,12 +130,13 @@ async fn a_block_is_built_by_one_turn_and_keeps_the_files_that_turn_changed() {
             "rev": 0,
             "blocks": [],
             "arrows": [],
+            "links": [],
             "only": true,
             "problem": null,
             "busy": null,
             "next": null,
             "nextWhy": "The plan has no blocks yet. Add a step first.",
-            "counts": { "built": 0, "total": 0, "building": 0, "planned": 0, "proposed": 0 }
+            "counts": { "built": 0, "total": 0, "building": 0, "planned": 0, "proposed": 0, "done": 0 }
         })
     );
     assert_eq!(bench.refusal("build", json!({})).await, "The plan has no blocks yet. Add a step first.");
@@ -189,7 +190,10 @@ async fn a_block_is_built_by_one_turn_and_keeps_the_files_that_turn_changed() {
         (&json!("built"), &json!("Answer 429"), &json!("Practice agent"))
     );
     assert_eq!((&plan["busy"], &plan["next"]), (&Value::Null, &json!("b2")));
-    assert_eq!(plan["counts"], json!({ "built": 1, "total": 2, "building": 0, "planned": 1, "proposed": 0 }));
+    assert_eq!(
+        plan["counts"],
+        json!({ "built": 1, "total": 2, "building": 0, "planned": 1, "proposed": 0, "done": 0 })
+    );
     let folder = bench.state.manager.cwd(&bench.id).unwrap();
     assert!(std::fs::read_to_string(folder.join(DEMO)).unwrap().contains("limit: limits.login,"));
 
@@ -332,7 +336,10 @@ async fn a_draft_arrives_as_proposed_blocks_and_a_drawing_of_the_code_as_what_wa
             { "from": "b2", "to": "b4", "label": "no" }
         ])
     );
-    assert_eq!(plan["counts"], json!({ "built": 0, "total": 4, "building": 0, "planned": 0, "proposed": 4 }));
+    assert_eq!(
+        plan["counts"],
+        json!({ "built": 0, "total": 4, "building": 0, "planned": 0, "proposed": 4, "done": 0 })
+    );
     assert_eq!((&plan["busy"], &plan["problem"], &plan["next"]), (&Value::Null, &Value::Null, &Value::Null));
     assert_eq!(
         bench.refusal("build", json!({})).await,
@@ -348,7 +355,10 @@ async fn a_draft_arrives_as_proposed_blocks_and_a_drawing_of_the_code_as_what_wa
     assert_eq!(plan["blocks"].as_array().unwrap().len(), 3);
     assert_eq!(plan["arrows"].as_array().unwrap().len(), 2, "its arrow went with it");
     let plan = bench.plan("accept", json!({})).await;
-    assert_eq!(plan["counts"], json!({ "built": 0, "total": 3, "building": 0, "planned": 3, "proposed": 0 }));
+    assert_eq!(
+        plan["counts"],
+        json!({ "built": 0, "total": 3, "building": 0, "planned": 3, "proposed": 0, "done": 0 })
+    );
 
     // "Draw from the code": what is there now, each step with its place, and nothing of it to build.
     bench.plan("draft", json!({ "from": "code" })).await;
@@ -393,7 +403,10 @@ async fn a_block_the_agent_proposes_waits_for_a_yes_or_a_no() {
         json!([{ "from": "b1", "to": "b2", "label": null }]),
         "it hangs after the block that was built"
     );
-    assert_eq!(plan["counts"], json!({ "built": 1, "total": 2, "building": 0, "planned": 0, "proposed": 1 }));
+    assert_eq!(
+        plan["counts"],
+        json!({ "built": 1, "total": 2, "building": 0, "planned": 0, "proposed": 1, "done": 0 })
+    );
     assert_eq!(plan["next"], Value::Null, "nothing is built until the user says yes");
 
     // "Not needed": it leaves the plan.
@@ -587,4 +600,64 @@ async fn a_built_block_names_its_proof_and_the_conversation_keeps_what_was_added
     let seen = bench.answer("reject-once").await;
     assert!(!answer_text(&seen).contains("PROVED BY"));
     assert!(block(&bench.plan("get", json!({})).await, "b1").get("proved").is_none());
+}
+
+#[tokio::test]
+async fn a_block_given_to_another_agent_is_built_by_it_and_is_matched_with_its_lines() {
+    let mut bench = Bench::new("plan-give", true, "What does the limiter do?").await;
+    bench.plan("add", json!({ "kind": "step", "text": "Limit the login attempts" })).await;
+    bench.plan("add", json!({ "kind": "step", "text": "Tell the form how long to wait", "after": "b1" })).await;
+
+    // Only an agent that is here can be given a block. Given, the block names it.
+    let missing = bench.refusal("give", json!({ "blockIds": ["b1"], "agentId": "mock-missing" })).await;
+    assert!(missing.contains("not available"), "{missing}");
+    let plan = bench.plan("give", json!({ "blockIds": ["b1"], "agentId": "mock-paid" })).await;
+    assert_eq!(block(&plan, "b1")["agent"], "mock-paid");
+    assert!(block(&plan, "b2").get("agent").is_none());
+
+    // Built: the task is handed to that agent first, and the block is built by it, with how many lines
+    // its turn put in and took out and the definition they are in.
+    bench.plan("build", json!({})).await;
+    let seen = bench.answer("allow-once").await;
+    assert!(seen.iter().any(|e| is(e, "agent_switched") && e["to"] == "mock-paid"), "the conversation says so");
+    assert_eq!(bench.state.manager.task(&bench.id).unwrap().row.agent_id, "mock-paid");
+    let plan = bench.plan("get", json!({})).await;
+    let built = block(&plan, "b1");
+    assert_eq!((&built["state"], &built["byName"]), (&json!("built"), &json!("Paid practice agent")));
+    assert_eq!((&built["added"], &built["removed"], &built["how"]), (&json!(1), &json!(1), &json!("loginLimiter")));
+
+    // Where each block is: the lines it was built in, and nothing for a block whose words are nowhere.
+    let matched = bench.plan("match", json!({ "blockIds": ["b1", "b2"] })).await;
+    let found = &matched["blocks"][0]["found"];
+    assert_eq!(
+        (&found[0]["why"], &found[0]["place"], &found[0]["name"], &found[0]["changed"]),
+        (&json!("built"), &json!({ "path": DEMO, "line": 3 }), &json!("loginLimiter"), &json!(true))
+    );
+    assert_eq!(found[0]["excerpt"], json!([[3, "  limit: limits.login,"]]));
+    assert_eq!(matched["blocks"][1], json!({ "blockId": "b2", "found": [] }));
+    assert_eq!(matched["files"], json!([DEMO]));
+
+    // The user says where a block is, or that it is not in the code yet; a place must be in the folder.
+    let place = json!({ "path": DEMO, "line": 1, "to": 4 });
+    let plan = bench.plan("code", json!({ "blockId": "b1", "place": place, "why": "picked" })).await;
+    assert_eq!(block(&plan, "b1")["code"], json!({ "place": place, "why": "picked" }));
+    let plan = bench.plan("code", json!({ "blockId": "b2" })).await;
+    assert_eq!(block(&plan, "b2")["code"], json!({ "place": null, "why": "none" }));
+    let outside = json!({ "blockId": "b1", "place": { "path": "../outside.ts", "line": 1 } });
+    assert!(bench.refusal("code", outside).await.contains("no file"));
+    let past = json!({ "blockId": "b1", "place": { "path": DEMO, "line": 9 } });
+    assert_eq!(bench.refusal("code", past).await, format!("{DEMO} has 4 lines"));
+    // What the user said comes first when the block is matched again.
+    let matched = bench.plan("match", json!({ "blockIds": ["b1"] })).await;
+    assert_eq!(matched["blocks"][0]["found"][0]["why"], "picked");
+    assert_eq!(matched["blocks"][0]["found"][0]["place"], place);
+
+    // A sequence along the arrows, done by you, and the text of a race on the plan.
+    assert_eq!(bench.plan("sequence", json!({ "from": "b2", "to": "b1" })).await, json!({ "ids": ["b1", "b2"] }));
+    let plan = bench.plan("done", json!({ "blockIds": ["b2"] })).await;
+    assert_eq!(block(&plan, "b2")["state"], "done");
+    assert_eq!(plan["counts"]["done"], 1);
+    let race = bench.plan("raceText", json!({})).await;
+    assert!(race["text"].as_str().unwrap().starts_with("Build the plan of “"), "{race}");
+    assert!(race["projectId"].is_string());
 }
