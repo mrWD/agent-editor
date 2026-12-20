@@ -842,12 +842,15 @@ test.describe('The menus of Changes, the Plan and the lists of tasks', () => {
     // An automation is turned off and on from its row.
     await app.page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Automations' }).click();
     const automation = app.page.locator('.auto-item').first();
-    const turnedOn = (await automation.getByRole('button', { pressed: true }).count()) > 0;
+    // The switch of the row, named with how it stands. The row's other button has no pressed state,
+    // which a search by "not pressed" would count as well.
+    const toggle = automation.getByRole('button', { name: /: (on|off)$/ });
+    const turnedOn = (await toggle.getAttribute('aria-pressed')) === 'true';
     await rightClick(automation, { x: 40, y: 12 });
     await item(app, turnedOn ? 'Turn off' : 'Turn on').click();
-    await expect(automation.getByRole('button', { pressed: !turnedOn })).toHaveCount(1);
+    await expect(toggle).toHaveAttribute('aria-pressed', String(!turnedOn));
     await rightClick(automation, { x: 40, y: 12 });
     await item(app, turnedOn ? 'Turn on' : 'Turn off').click();
-    await expect(automation.getByRole('button', { pressed: turnedOn })).toHaveCount(1);
+    await expect(toggle).toHaveAttribute('aria-pressed', String(turnedOn));
   });
 });

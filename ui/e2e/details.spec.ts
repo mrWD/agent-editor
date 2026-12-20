@@ -548,6 +548,9 @@ test.describe('The jobs of a request that wait for a person', () => {
     const task = await app.core.task(taskId);
     writeIn(task.cwd, DEMO_FILE, DEMO_TEXT.replace('limit: 5,', 'limit: 6,'));
     await app.showView('Changes');
+    // The line of the pipeline comes above the commit once GitHub has answered, and moves it down: what
+    // comes after the commit is picked when that line stands, or the press lands on the choice above.
+    await expect(app.git.getByRole('button', { name: /^Pipeline waits for a person/ })).toBeVisible();
     await app.git.getByRole('radio', { name: 'Push and open a pull request' }).check();
     await app.git.getByLabel('Commit message').fill('Deploy it');
     await app.git.getByRole('button', { name: /^Commit \d+ files?/ }).click();

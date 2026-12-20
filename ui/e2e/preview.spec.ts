@@ -1003,6 +1003,25 @@ async function drawnBox(screen: Locator) {
 function pixel(box: Awaited<ReturnType<typeof drawnBox>>, x: number, y: number) {
   return { x: box.x + ((x + 0.5) / box.natural[0]) * box.width, y: box.y + ((y + 0.5) / box.natural[1]) * box.height };
 }
+/**
+ * A whole pixel of the page near the middle of one pixel of a picture of a screen, and the pixel of the
+ * picture that is under it. WebKit and Firefox press only at whole pixels of the page, and a stand-in's
+ * small screen may be drawn with several of its pixels to one of the page: the press is made where it falls
+ * well inside one of them, and that one is where it lands.
+ */
+function wholePixel(box: Awaited<ReturnType<typeof drawnBox>>, x: number, y: number) {
+  const along = (start: number, size: number, natural: number, wanted: number) => {
+    const middle = Math.round(start + ((wanted + 0.5) / natural) * size);
+    for (const step of [0, -1, 1, -2, 2, -3, 3]) {
+      const exact = ((middle + step - start) / size) * natural;
+      const inside = exact - Math.floor(exact);
+      if (inside > 0.2 && inside < 0.8) return { page: middle + step, pixel: Math.floor(exact) };
+    }
+    throw new Error(`No whole pixel of the page falls well inside a pixel of the picture near ${wanted}`);
+  };
+  const [across, down] = [along(box.x, box.width, box.natural[0], x), along(box.y, box.height, box.natural[1], y)];
+  return { x: across.page, y: down.page, pixel: `${across.pixel} ${down.pixel}` };
+}
 
 test.describe('The iOS simulator and the Android emulator', () => {
   // `xcrun` and `adb` are stand-ins that write down what they are asked: with a core of its own, a test sees only its own.
@@ -1219,16 +1238,16 @@ test.describe('The iOS simulator and the Android emulator', () => {
     // a drag is a swipe from where it began to where it ended.
     const did = (call: string) => expect.poll(() => core.calls('adb')).toContain(`-s emulator-5554 shell ${call}`);
     const box = await drawnBox(screen);
-    const middle = pixel(box, 27, 60);
+    const middle = wholePixel(box, 27, 60);
     await app.page.mouse.click(middle.x, middle.y);
-    await did('input tap 27 60');
-    const [from, to] = [pixel(box, 27, 90), pixel(box, 27, 30)];
+    await did(`input tap ${middle.pixel}`);
+    const [from, to] = [wholePixel(box, 27, 90), wholePixel(box, 27, 30)];
     await app.page.mouse.move(from.x, from.y);
     await app.page.mouse.down();
-    await app.page.mouse.move(from.x, (from.y + to.y) / 2, { steps: 3 });
+    await app.page.mouse.move(from.x, Math.round((from.y + to.y) / 2), { steps: 3 });
     await app.page.mouse.move(to.x, to.y, { steps: 3 });
     await app.page.mouse.up();
-    await did('input swipe 27 90 27 30 250');
+    await did(`input swipe ${from.pixel} ${to.pixel} 250`);
     // Typed text goes with Enter in the field; the buttons are the emulator's own.
     const keys = (await preview.menuOf('Pixel 9 API 35')).getByRole('group', { name: 'The buttons of Pixel 9 API 35' });
     const field = keys.getByRole('textbox', { name: 'Type on Pixel 9 API 35' });
