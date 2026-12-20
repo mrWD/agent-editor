@@ -1,4 +1,5 @@
 import { DEMO_FILE, expect, test, unique, writeIn, type App, type Project } from './support/fixtures';
+import { openStarted } from './support/issueTasks';
 
 test.describe('The search over everything', () => {
   // The search looks through every task the core has, so each test gets a core with only its own tasks.
@@ -765,7 +766,7 @@ test.describe('The search over everything: grouped, with the picked result besid
       .getByRole('button', { name: /^Start/ })
       .first()
       .click();
-    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await openStarted(app, side);
     await app.turnEnds();
     const taskId = app.taskId();
     await app.page.getByRole('link', { name: 'Issues', exact: true }).click();
