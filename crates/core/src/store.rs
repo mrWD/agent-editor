@@ -609,6 +609,7 @@ impl Store {
 
     /// Every note an agent left about cost and limits, and every start of an
     /// agent, for all tasks ever, archived ones too: task by task, in order.
+    /// The errors that ended a task's turns come too: one may say a limit refused the turn.
     /// The chats beside a task come after the task's own conversation, each in its own order.
     pub fn usage_events(&self) -> Result<Vec<UsageRow>> {
         let conn = self.conn.lock().unwrap();
@@ -616,6 +617,7 @@ impl Store {
             "SELECT e.task_id, NULL, t.agent_id, t.project_id, t.title, t.archived_at IS NOT NULL, e.at, e.body, e.seq
              FROM events e JOIN tasks t ON t.id = e.task_id
              WHERE e.body LIKE '%\"usage_update\"%' OR e.body LIKE '%\"agent_started\"%'
+                OR e.body LIKE '%\"type\":\"error\"%'
              UNION ALL
              SELECT c.task_id, c.id, c.agent_id, t.project_id, t.title, t.archived_at IS NOT NULL, e.at, e.body, e.seq
              FROM chat_events e JOIN chats c ON c.id = e.chat_id JOIN tasks t ON t.id = c.task_id

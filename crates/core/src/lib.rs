@@ -33,6 +33,7 @@ pub mod imports;
 pub mod infra;
 pub mod integrations;
 pub mod jobs;
+pub mod limits;
 pub mod load;
 pub mod lsp;
 pub mod map;

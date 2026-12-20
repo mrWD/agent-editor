@@ -102,6 +102,9 @@ struct Live {
     takes_embedded: bool,
     /// What is known for sure of the agent's steps: the lines a change made, how a command ended.
     steps: Mutex<crate::steps::Steps>,
+    /// The last thing the agent said about its limits in this turn (`_claude/rateLimit`), if it did:
+    /// whether a limit refused the turn is read from it when the turn is over (see `limits`).
+    limit_note: Mutex<Option<Value>>,
 }
 
 impl Live {
@@ -740,6 +743,7 @@ impl Manager {
             takes_audio,
             takes_embedded,
             steps: Mutex::new(crate::steps::Steps::default()),
+            limit_note: Mutex::new(None),
         });
         for params in &replayed {
             live.note_config(params.get("update").unwrap_or(&Value::Null));
@@ -1130,6 +1134,9 @@ impl Manager {
                         continue;
                     }
                     let finished_call = note_touched(&live, &update);
+                    if let Some(limit) = update.pointer("/_meta/_claude~1rateLimit").filter(|limit| limit.is_object()) {
+                        *live.limit_note.lock().unwrap() = Some(limit.clone());
+                    }
                     let event = live.event_of(update);
                     self.emit(&task_id, event);
                     if finished_call {
@@ -1278,6 +1285,7 @@ impl Manager {
             (live, needs_recap) = self.agent_for_message(&row).await?;
         }
         live.touched.lock().unwrap().clear();
+        live.limit_note.lock().unwrap().take();
         let edited: Vec<String> =
             self.manual.lock().unwrap().remove(task_id).map(|set| set.into_iter().collect()).unwrap_or_default();
 
@@ -1326,6 +1334,8 @@ impl Manager {
             }
         }
 
+        // The task goes on now: a reset it waited for is waited for no more.
+        self.limit_wait_forget(task_id);
         match shown {
             Some(event) => self.emit(task_id, event),
             None => {
@@ -1366,13 +1376,21 @@ impl Manager {
                 )
                 .await;
             let ended_well = result.as_ref().is_ok_and(|answer| answer["stopReason"] == "end_turn");
+            // What the agent last said of its limits in this turn: a turn a limit refused ends with an
+            // error that names the window, or with a note on usage that says the window refused it.
+            let mut limit = live.limit_note.lock().unwrap().take();
             match result {
                 Ok(answer) => {
                     let stop = answer.get("stopReason").cloned().unwrap_or(Value::Null);
                     manager.emit(&task_id, json!({ "type": "turn_end", "stopReason": stop }));
                 }
                 Err(error) => {
-                    manager.emit(&task_id, json!({ "type": "error", "message": error.message, "code": error.code }));
+                    let mut said = json!({ "type": "error", "message": error.message, "code": error.code });
+                    if let Some(refused) = crate::limits::refusal_of(error.code, error.data.as_ref()) {
+                        said["limit"] = refused.clone();
+                        limit = Some(refused);
+                    }
+                    manager.emit(&task_id, said);
                 }
             }
             // Everything that changed during the turn is the agent's.
@@ -1382,6 +1400,10 @@ impl Manager {
             manager.plan_turn_ended(&task_id, &text, turn, ended_well).await;
             if *live.state.lock().unwrap() != TaskState::Asleep {
                 manager.set_state(&task_id, &live, TaskState::Idle);
+            }
+            // A limit that refused the turn may have a rule of what to do now.
+            if let Some(limit) = limit {
+                manager.limit_turn_ended(&task_id, &limit);
             }
         });
         Ok(())

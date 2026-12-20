@@ -49,7 +49,7 @@ fn round(amount: f64) -> f64 {
 /// moment the last such window resets, in milliseconds. An agent that goes on with extra
 /// usage was not stopped. The note is Claude's (`_claude/rateLimit`): either one window,
 /// `{ status, resetsAt, rateLimitType, utilization }`, or several under `unifiedWindows`.
-fn refused_until(limit: &Value, now: u64) -> Option<Option<u64>> {
+pub(crate) fn refused_until(limit: &Value, now: u64) -> Option<Option<u64>> {
     let refused = |window: &Value| -> Option<Option<u64>> {
         let status = window["status"].as_str()?;
         if matches!(status, "allowed" | "allowed_warning") || window["isUsingOverage"] == true {
@@ -104,6 +104,17 @@ impl Manager {
                 // it counts from zero, even when its first note says as much as the old one's last.
                 if event["loaded"] != true {
                     last.remove(talk);
+                }
+                continue;
+            }
+            if event["type"] == "error" {
+                // A turn a limit refused before the agent had any usage to tell ends with an error that
+                // names the window (see `limits::refusal_of`): that is what the agent said of its limits.
+                let Some(limit) = event.get("limit").filter(|limit| limit.is_object()) else { continue };
+                let agent = agent_of.get(talk).cloned().unwrap_or_else(|| row.agent_id.clone());
+                limits.insert(agent.clone(), (row.at, limit.clone()));
+                if row.chat_id.is_none() {
+                    last_note.insert(row.task_id.clone(), (agent, Some(limit.clone()), row.at));
                 }
                 continue;
             }
@@ -169,6 +180,7 @@ impl Manager {
         for tasks in stopped.values_mut() {
             tasks.sort_by_key(|task| task["at"].as_u64());
         }
+        let waiting = self.limit_waiting(&live);
         let agents: Vec<Value> = self
             .registry()
             .list()
@@ -197,6 +209,11 @@ impl Manager {
                     "limit": limits.get(&agent.id).map(|(at, limit)| json!({ "at": at, "info": limit })),
                     // Its tasks that its limit stopped, the earliest first.
                     "stopped": stopped.get(&agent.id).cloned().unwrap_or_default(),
+                    // What is done by itself when it hits its limit, what that did lately, and the
+                    // tasks that wait for its limit to reset by that rule (see `limits`).
+                    "onLimit": self.on_limit(&agent.id),
+                    "ruleDid": self.limit_did(&agent.id),
+                    "waiting": waiting.get(&agent.id).cloned().unwrap_or_default(),
                     // The decided races it ran in, and how many of them it won.
                     "racesRun": races.get(&agent.id).map_or(0, |(run, _)| *run),
                     "racesWon": races.get(&agent.id).map_or(0, |(_, won)| *won),
@@ -271,6 +288,8 @@ impl Manager {
         }
         self.stop_agent_and_wait(task_id).await?;
         self.store().set_task_agent(task_id, agent_id)?;
+        // Another agent goes on with it: the old one's reset is nothing to wait for.
+        self.limit_wait_forget(task_id);
         let from = match self.registry().get(&task.agent_id) {
             Some(agent) => agent.name.clone(),
             // A task that was worked on by hand had nobody to take it from.
