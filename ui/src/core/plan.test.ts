@@ -1,17 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { layoutFlow } from './flow';
 import {
+  codeStatus,
   countsLine,
   describeBlock,
+  doneLine,
+  elementSize,
   filesOf,
-  hasStateLine,
   isTestFile,
+  layoutEngineering,
   layoutPlan,
   linesOf,
   movedBy,
+  numbersOf,
   proofOf,
   stateWord,
+  whyWords,
   type Block,
+  type Found,
   type PlanArrow,
 } from './plan';
 
@@ -73,7 +79,8 @@ describe('laying a plan out', () => {
       nodes: blocks.map((one) => ({
         id: one.id,
         kind: one.kind === 'ask' ? 'ask' : 'step',
-        text: one.text,
+        // A block's number and its mark stand beside its name and take the room of four letters.
+        text: `    ${one.text}`,
         changed: false,
         path: null,
         line: null,
@@ -133,24 +140,26 @@ describe('laying a plan out', () => {
     expect(layoutPlan({ blocks: [], arrows: [] })).toEqual({ width: 0, height: 0, boxes: [], lines: [], plus: [] });
   });
 
-  it('gives a block that shows a line under its name the room for it', () => {
-    expect(hasStateLine(block('a', 'One'))).toBe(false);
-    expect(hasStateLine(block('a', 'One', { state: 'built' }))).toBe(false);
-    expect(hasStateLine(block('a', 'One', { state: 'building' }))).toBe(true);
-    expect(hasStateLine(block('a', 'One', { state: 'yours' }))).toBe(true);
-    expect(hasStateLine(block('a', 'One', { state: 'proposed', kind: 'ask' }))).toBe(true);
-    expect(hasStateLine(block('a', 'One', { state: 'proposed', kind: 'note' }))).toBe(false);
-
+  it('draws a block the same whatever its state: who and how are said when it is pointed at', () => {
     const heightOf = (one: Block) => layoutPlan({ blocks: [one], arrows: [] }).boxes[0];
     expect(heightOf(block('a', 'Log the blocked attempt')).h).toBe(44);
-    expect(heightOf(block('a', 'Log the blocked attempt', { state: 'yours' })).h).toBe(60);
+    expect(heightOf(block('a', 'Log the blocked attempt', { state: 'yours' })).h).toBe(44);
     expect(heightOf(block('a', 'Over the limit?', { kind: 'ask' }))).toMatchObject({ w: 220, h: 88 });
     expect(heightOf(block('a', 'Over the limit?', { kind: 'ask', state: 'building' }))).toMatchObject({
-      w: 260,
-      h: 104,
+      w: 220,
+      h: 88,
     });
+    // A note has no number and no mark, so it gets no room for them.
+    expect(heightOf(block('n', 'x'.repeat(44), { kind: 'note' })).h).toBe(44);
+    expect(heightOf(block('s', 'x'.repeat(44))).h).toBe(83);
     // What waits for a yes cannot be built on yet: it has no button under it.
     expect(layoutPlan({ blocks: [block('a', 'One', { state: 'proposed' })], arrows: [] }).plus).toEqual([]);
+  });
+
+  it('leaves the elements of Engineering mode out of the Simple chart', () => {
+    const modal = block('b5', 'PasswordPolicyModal', { kind: 'class' });
+    const loop = block('b6', 'for each f in e.fields', { kind: 'loop' });
+    expect(layoutPlan({ blocks: [...blocks, modal, loop], arrows })).toEqual(layoutPlan({ blocks, arrows }));
   });
 
   it('moves the paths of the flow layout to the right and down', () => {
@@ -158,6 +167,125 @@ describe('laying a plan out', () => {
     expect(movedBy('M 220 140 H 275', 0, 100)).toBe('M 220 240 H 275');
     expect(movedBy('M 110 56 V 76 H 300 V 91', 20, 10)).toBe('M 130 66 V 86 H 320 V 101');
     expect(movedBy('M 200 34 H 416 V 180 H 205', 5, 6)).toBe('M 205 40 H 421 V 186 H 210');
+  });
+});
+
+describe('the quiet chart and the head', () => {
+  it('numbers each step and question in the order of the plan, but not a note or what waits for a yes', () => {
+    const numbers = numbersOf([
+      ...blocks,
+      block('n', 'A note', { kind: 'note' }),
+      block('p', 'Proposed', { state: 'proposed' }),
+      block('c', 'PasswordPolicyModal', { kind: 'class' }),
+      block('b5', 'Log it', { state: 'done' }),
+    ]);
+    expect([...numbers]).toEqual([
+      ['b1', 1],
+      ['b2', 2],
+      ['b3', 3],
+      ['b4', 4],
+      ['b5', 5],
+    ]);
+  });
+
+  it('counts what the user did apart from what agents built', () => {
+    const counts = { built: 3, total: 7, building: 1, planned: 2, proposed: 1, done: 0 };
+    expect(doneLine(counts)).toBe('3 of 7 built');
+    expect(doneLine({ ...counts, done: 1 })).toBe('4 of 7 done, 1 of them by you');
+    expect(doneLine({ ...counts, total: 0 })).toBe('Nothing to build yet');
+    expect(countsLine({ ...counts, done: 1 })).toBe(
+      '3 of 7 built · 1 done by you · 1 being built · 2 planned · 1 proposed',
+    );
+    expect(stateWord('done')).toBe('Done by you');
+    expect(describeBlock(block('b9', 'Strings in en and de', { state: 'done' }), { blocks, arrows })).toBe(
+      'Step: Strings in en and de. Done by you.',
+    );
+    expect(describeBlock(block('c', 'CompanyApi', { kind: 'interface' }), { blocks, arrows })).toBe(
+      'Interface: CompanyApi.',
+    );
+  });
+});
+
+describe('where a block is in the code', () => {
+  const at = (why: string): Found => ({
+    place: { path: 'src/a.ts', line: 3, to: 9 },
+    why,
+    name: 'save',
+    kind: 'function',
+    changed: true,
+    excerpt: [],
+  });
+
+  it('marks a block in the code, with a place proposed, or not in it, by what is known', () => {
+    const built = block('b1', 'One', { state: 'built', files: [{ path: 'src/a.ts', line: 3 }] });
+    const planned = block('b2', 'Two');
+    expect(codeStatus(built, undefined)).toBe('in');
+    expect(
+      codeStatus(block('b1', 'One', { state: 'built', files: [{ path: 'src/a.ts', line: null }] }), undefined),
+    ).toBe(null);
+    expect(codeStatus(planned, undefined)).toBe(null);
+    expect(codeStatus(planned, [at('name')])).toBe('proposed');
+    expect(codeStatus(planned, [])).toBe('none');
+    // What the user said wins over what was found.
+    expect(codeStatus({ ...planned, code: { place: null, why: 'none' } }, [at('name')])).toBe('none');
+    expect(codeStatus({ ...built, code: { place: { path: 'src/b.ts', line: 1 }, why: 'picked' } }, [])).toBe('in');
+  });
+
+  it('says how sure a place is by the rule that found it, not by a number', () => {
+    expect(whyWords('built', 'Claude')).toBe('Built here by Claude');
+    expect(whyWords('same')).toBe('The name is the same');
+    expect(whyWords('name')).toBe('The name matches');
+    expect(whyWords('words')).toBe('Only the words match');
+    expect(whyWords('picked')).toBe('You picked this place');
+    expect(whyWords('none')).toBe('Not in the code yet');
+  });
+});
+
+describe('laying Engineering mode out', () => {
+  const modal = block('b5', 'PasswordPolicyModal', { kind: 'class', members: ['draft: Policy', 'save()'] });
+  const api = block('b6', 'CompanyApi', { kind: 'interface' });
+
+  it('keeps the flow where Simple puts it and stands the elements under it, in a row', () => {
+    const simple = layoutPlan({ blocks, arrows });
+    const eng = layoutEngineering({ blocks: [...blocks, modal, api], arrows, links: [] });
+    const box = (id: string) => eng.boxes.find((one) => one.id === id)!;
+    const first = simple.boxes[0];
+    expect(box('b1').x - first.x).toBe(box('b3').x - simple.boxes[2].x);
+    expect(box('b5').y).toBeGreaterThan(Math.max(...['b1', 'b2', 'b3', 'b4'].map((id) => box(id).y + box(id).h)));
+    expect(box('b6').y).toBe(box('b5').y);
+    expect(box('b6').x).toBeGreaterThan(box('b5').x + box('b5').w);
+    // As narrow as the flow, so the picture is not shrunk for what was added.
+    expect(eng.width).toBeLessThanOrEqual(Math.max(640, simple.width + 24) + 24);
+    expect(box('b5')).toMatchObject(elementSize(modal));
+    expect(elementSize(modal).h).toBeGreaterThan(elementSize(api).h - 14);
+  });
+
+  it('puts an element where the user put it, and draws a container around what it holds', () => {
+    const placed = { ...modal, pos: { x: 400, y: 300 }, inside: 'b7' };
+    const loop = block('b7', 'for each f in e.fields', { kind: 'loop' });
+    const inner = { ...blocks[2], inside: 'b7' };
+    const eng = layoutEngineering({
+      blocks: [blocks[0], blocks[1], inner, blocks[3], placed, api, loop],
+      arrows,
+      links: [{ from: 'b5', to: 'b6', kind: 'call', label: null }],
+    });
+    const box = (id: string) => eng.boxes.find((one) => one.id === id)!;
+    expect(box('b5')).toMatchObject({ x: 400, y: 300 });
+    const around = box('b7');
+    expect(around.container).toBe(true);
+    for (const id of ['b3', 'b5']) {
+      expect(box(id).x).toBeGreaterThan(around.x);
+      expect(box(id).y).toBeGreaterThan(around.y);
+      expect(box(id).x + box(id).w).toBeLessThan(around.x + around.w);
+      expect(box(id).y + box(id).h).toBeLessThan(around.y + around.h);
+    }
+    // A container is drawn first, under what it holds.
+    expect(eng.boxes[0].id).toBe('b7');
+    // A link runs from the edge of one box to the edge of the other.
+    const link = eng.lines.find((line) => line.kind === 'call')!;
+    expect(link.x1).toBeGreaterThanOrEqual(box('b5').x);
+    expect(link.x1).toBeLessThanOrEqual(box('b5').x + box('b5').w);
+    expect(eng.lines.filter((line) => line.kind === 'flow')).toHaveLength(3);
   });
 });
 

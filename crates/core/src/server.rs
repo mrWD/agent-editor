@@ -1738,9 +1738,9 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             Ok(json!({}))
         }
         "plan.get" | "plan.add" | "plan.edit" | "plan.connect" | "plan.disconnect" | "plan.remove" | "plan.take"
-        | "plan.accept" | "plan.decline" | "plan.only" | "plan.dismiss" | "plan.build" | "plan.draft" => {
-            manager.plan_command(method, params).await
-        }
+        | "plan.accept" | "plan.decline" | "plan.only" | "plan.dismiss" | "plan.build" | "plan.draft" | "plan.done"
+        | "plan.give" | "plan.sequence" | "plan.link" | "plan.unlink" | "plan.inside" | "plan.place"
+        | "plan.members" | "plan.code" | "plan.match" | "plan.raceText" => manager.plan_command(method, params).await,
         "overlaps.list" => {
             let task_id = text_param(params, "taskId")?.to_string();
             let manager = manager.clone();

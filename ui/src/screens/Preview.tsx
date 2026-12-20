@@ -1989,7 +1989,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               </Glyph>
               Requests{' '}
               <Show when={asking() !== null && requested().list.length > 0}>
-                <span class="rail-count" classList={{ bad: failedCount() > 0 }} aria-hidden="true">
+                <span class="tool-count" classList={{ bad: failedCount() > 0 }} aria-hidden="true">
                   {failedCount() > 0 ? failedCount() : requested().list.length}
                 </span>
               </Show>
@@ -2010,7 +2010,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               </Glyph>
               SEO{' '}
               <span
-                class="rail-count count"
+                class="tool-count count"
                 classList={{
                   warn: !seoBadge(seo.result()).bad,
                   bad: seoBadge(seo.result()).bad,
@@ -2041,7 +2041,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               </Show>
               <Show when={!speed.going() && (speedBadge(speed.result())?.count ?? 0) > 0}>
                 <span
-                  class="rail-count"
+                  class="tool-count"
                   classList={{ warn: !speedBadge(speed.result())!.poor, bad: speedBadge(speed.result())!.poor }}
                   aria-hidden="true"
                 >
