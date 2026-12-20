@@ -1774,6 +1774,22 @@ estimated: the numbers are what each agent reports with its answers.
   is used) is one line: "Claude has used 84% of this week's Opus limit. It
   resets on Monday at 09:00.", with "Start new tasks with Codex" while new
   tasks start with that agent.
+- **What is done by itself when an agent hits its limit** is chosen on its
+  card, under "When it hits its limit": "Ask me" (the question above, as
+  before), "Switch by itself to Codex" or "Wait for the reset". With
+  "Switch", the moment the limit refuses a turn the core hands the task to
+  that agent, says so in the task's conversation and asks it to go on where
+  the task stopped; an agent that cannot take it (not installed, at its own
+  limit, or the task is one of a race) leaves the question to you. With
+  "Wait", the core keeps when the limit resets, through a restart too, and
+  then asks the same agent to go on; on top it says "“…” waits for the reset.
+  It goes on by itself at 18:40.", with a button to hand it to another agent
+  now. A message of yours, handing the task over or another rule ends the
+  wait. Under the box the card lists what the rule did lately ("Handed “…”
+  to Codex", "Went on with “…” after the reset"). The core knows a refusal
+  from the note Claude's agent leaves, or from the error a refused turn ends
+  with (-32003, "Quota exceeded", with the window that refused); Codex and
+  Gemini tell no limits, so their rule never comes into play.
 - **A card per agent**: whether it is working, idle or hit its limit; what it
   does now (the task, its project and the step of its plan, the question it
   asks, or its last words; or what its tasks wait for); what it spent today
