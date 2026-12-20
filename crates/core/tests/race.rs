@@ -972,3 +972,52 @@ async fn one_result_is_removed_for_good_and_the_race_goes_on() {
     assert!(refusal(track.ask("race.judge", alone).await).contains("Only one result is left"));
     track.manager.stop_all().await;
 }
+
+#[tokio::test]
+async fn a_race_from_a_branch_starts_every_agent_from_it_each_on_a_branch_of_its_own() {
+    let track = Track::new("from-branch");
+    // Work under way on a branch of its own, which the project's folder has left again.
+    git(&track.repo, &["checkout", "-q", "-b", "feat/pages"]);
+    std::fs::write(track.repo.join("pages.txt"), "fifty a page\n").unwrap();
+    git(&track.repo, &["add", "pages.txt"]);
+    git(&track.repo, &["commit", "-q", "-m", "Pages of fifty"]);
+    let tip = git(&track.repo, &["rev-parse", "feat/pages"]);
+    git(&track.repo, &["checkout", "-q", "main"]);
+
+    // Nothing said: every agent is told to go on with the branch, and that it starts from there apart.
+    let from = json!({ "projectId": track.project_id, "agentIds": ["red", "green"], "text": "", "from": { "branch": "feat/pages" } });
+    let started = track.ask("race.start", from).await.expect("the race starts");
+    let race_id = started["race"]["id"].as_str().unwrap().to_string();
+    let listed = started["tasks"].as_array().unwrap().clone();
+    assert_eq!(listed.len(), 2);
+    for task in &listed {
+        assert_eq!(task["title"], "Go on with the branch feat/pages");
+        assert_eq!(task["baseBranch"], "feat/pages", "what it changes is measured from the branch it started from");
+        assert!(task["branch"].as_str().unwrap().starts_with("task/"), "{}", task["branch"]);
+        let cwd = PathBuf::from(task["cwd"].as_str().unwrap());
+        assert_eq!(std::fs::read_to_string(cwd.join("pages.txt")).unwrap(), "fifty a page\n");
+    }
+    assert_ne!(listed[0]["branch"], listed[1]["branch"]);
+    // The branch they started from is as it was: nobody works on it.
+    assert_eq!(git(&track.repo, &["rev-parse", "feat/pages"]), tip);
+    for task in &listed {
+        let id = task["id"].as_str().unwrap();
+        track.until_state(id, TaskState::Idle).await;
+        let said = track.manager.history(id).unwrap()[1]["text"].as_str().unwrap().to_string();
+        assert!(said.starts_with("Go on with the branch feat/pages\n\nIts last commit: Pages of fifty"), "{said}");
+        assert!(said.ends_with("other agents start from the same place, and one result is kept."), "{said}");
+    }
+    // What came with the branch is not counted as the entrants' own.
+    let race = track.get(&race_id).await;
+    for task in &listed {
+        assert_eq!(entrant(&race, task["id"].as_str().unwrap())["files"], json!([]));
+    }
+
+    // Run again, the race starts from the same branch.
+    let again = track.ask("race.again", json!({ "raceId": race_id })).await.unwrap();
+    for task in again["tasks"].as_array().unwrap() {
+        assert_eq!(task["baseBranch"], "feat/pages");
+        assert!(PathBuf::from(task["cwd"].as_str().unwrap()).join("pages.txt").is_file());
+    }
+    track.manager.stop_all().await;
+}

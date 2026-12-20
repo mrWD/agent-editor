@@ -501,6 +501,12 @@ pub struct RequestBranch {
     pub base: String,
     /// False for a request from a fork: its branch is in another repository, and cannot be gone on with here.
     pub own: bool,
+    /// Who opened it, as the host names people: a login on GitHub, a user name on GitLab. Empty when not said.
+    pub author: String,
+    /// When it last changed, in milliseconds. Zero when not said.
+    pub updated_at: u64,
+    /// What it says of itself, in Markdown. Empty when not said.
+    pub body: String,
 }
 
 /// The number of a request, read from its address, when the address is of a request in this very
@@ -524,48 +530,82 @@ pub fn request_number_in(remote: &Remote, url: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+/// The fields of a pull request that `github_request_branch` reads, for `gh pr view` and `gh pr list`.
+const GITHUB_REQUEST_BRANCH: &str =
+    "number,title,url,state,isDraft,headRefName,baseRefName,isCrossRepository,author,updatedAt,body";
+
 /// A pull request as `gh pr view --json number,title,url,state,isDraft,headRefName,baseRefName,isCrossRepository` prints it.
 pub fn parse_github_request_branch(json: &str) -> Result<RequestBranch> {
     let item: Value = serde_json::from_str(json).context("GitHub's answer could not be read")?;
+    Ok(github_request_branch(&item))
+}
+
+/// The open pull requests of a repository as `gh pr list --json …` prints them, the latest changed first.
+pub fn parse_github_request_list(json: &str) -> Result<Vec<RequestBranch>> {
+    let list: Vec<Value> = serde_json::from_str(json).context("GitHub's answer could not be read")?;
+    let mut found: Vec<RequestBranch> = list.iter().map(github_request_branch).collect();
+    found.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.number.cmp(&a.number)));
+    Ok(found)
+}
+
+fn github_request_branch(item: &Value) -> RequestBranch {
     let number = item.get("number").and_then(Value::as_u64).unwrap_or(0);
-    Ok(RequestBranch {
+    RequestBranch {
         number,
         name: format!("PR #{number}"),
-        title: text_of(&item, "title"),
-        url: text_of(&item, "url"),
-        state: match text_of(&item, "state").as_str() {
+        title: text_of(item, "title"),
+        url: text_of(item, "url"),
+        state: match text_of(item, "state").as_str() {
             "MERGED" => "merged",
             "CLOSED" => "closed",
             _ => "open",
         },
         draft: item.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
-        branch: text_of(&item, "headRefName"),
-        base: text_of(&item, "baseRefName"),
+        branch: text_of(item, "headRefName"),
+        base: text_of(item, "baseRefName"),
         own: !item.get("isCrossRepository").and_then(Value::as_bool).unwrap_or(false),
-    })
+        author: item.pointer("/author/login").and_then(Value::as_str).unwrap_or_default().to_string(),
+        updated_at: parse_time(&text_of(item, "updatedAt")),
+        body: text_of(item, "body"),
+    }
 }
 
 /// A merge request as GitLab's API gives it.
 pub fn parse_gitlab_request_branch(json: &str) -> Result<RequestBranch> {
     let item: Value = serde_json::from_str(json).context("GitLab's answer could not be read")?;
+    Ok(gitlab_request_branch(&item))
+}
+
+/// The open merge requests of a project as GitLab's API lists them, the latest changed first.
+pub fn parse_gitlab_request_list(json: &str) -> Result<Vec<RequestBranch>> {
+    let list: Vec<Value> = serde_json::from_str(json).context("GitLab's answer could not be read")?;
+    let mut found: Vec<RequestBranch> = list.iter().map(gitlab_request_branch).collect();
+    found.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.number.cmp(&a.number)));
+    Ok(found)
+}
+
+fn gitlab_request_branch(item: &Value) -> RequestBranch {
     let number = item.get("iid").and_then(Value::as_u64).unwrap_or(0);
     let project = |key: &str| item.get(key).and_then(Value::as_u64);
-    Ok(RequestBranch {
+    RequestBranch {
         number,
         name: format!("MR !{number}"),
-        title: text_of(&item, "title"),
-        url: text_of(&item, "web_url"),
-        state: match text_of(&item, "state").as_str() {
+        title: text_of(item, "title"),
+        url: text_of(item, "web_url"),
+        state: match text_of(item, "state").as_str() {
             "merged" => "merged",
             "closed" | "locked" => "closed",
             _ => "open",
         },
         draft: item.get("draft").and_then(Value::as_bool).unwrap_or(false),
-        branch: text_of(&item, "source_branch"),
-        base: text_of(&item, "target_branch"),
+        branch: text_of(item, "source_branch"),
+        base: text_of(item, "target_branch"),
         // Where the two are not said, the request is taken to be the repository's own.
         own: project("source_project_id") == project("target_project_id"),
-    })
+        author: item.pointer("/author/username").and_then(Value::as_str).unwrap_or_default().to_string(),
+        updated_at: parse_time(&text_of(item, "updated_at")),
+        body: text_of(item, "description"),
+    }
 }
 
 /// A merge request as `glab mr view --output json` prints it.
@@ -1170,13 +1210,42 @@ impl Hosts {
             .collect())
     }
 
+    /// The open requests of a repository, with the branches they join, the latest changed first.
+    /// At most a hundred: the ones changed last.
+    pub fn open_requests(&self, remote: &Remote) -> Result<Vec<RequestBranch>> {
+        match remote.kind {
+            HostKind::GitHub => {
+                let args = [
+                    "pr",
+                    "list",
+                    "-R",
+                    &remote.slug,
+                    "--state",
+                    "open",
+                    "--limit",
+                    "100",
+                    "--json",
+                    GITHUB_REQUEST_BRANCH,
+                ];
+                parse_github_request_list(&self.run_at(HostKind::GitHub, Some(&remote.host), &args)?)
+            }
+            HostKind::GitLab => {
+                let path = format!(
+                    "projects/{}/merge_requests?state=opened&order_by=updated_at&per_page=100",
+                    gitlab_project(&remote.slug)
+                );
+                let args = ["api", "--hostname", &remote.host, &path];
+                parse_gitlab_request_list(&self.run_at(HostKind::GitLab, Some(&remote.host), &args)?)
+            }
+        }
+    }
+
     /// One request of a repository by its number, with the branches it joins.
     pub fn request_by_number(&self, remote: &Remote, number: u64) -> Result<RequestBranch> {
         let number = number.to_string();
         match remote.kind {
             HostKind::GitHub => {
-                let fields = "number,title,url,state,isDraft,headRefName,baseRefName,isCrossRepository";
-                let args = ["pr", "view", &number, "-R", &remote.slug, "--json", fields];
+                let args = ["pr", "view", &number, "-R", &remote.slug, "--json", GITHUB_REQUEST_BRANCH];
                 parse_github_request_branch(&self.run_at(HostKind::GitHub, Some(&remote.host), &args)?)
             }
             HostKind::GitLab => {
@@ -1584,6 +1653,34 @@ mod tests {
         let fork = merge.replace(r#""source_project_id":7"#, r#""source_project_id":9"#);
         assert!(!parse_gitlab_request_branch(&fork).unwrap().own);
         assert_eq!(parse_gitlab_request_branch(r#"{"iid":1,"state":"merged"}"#).unwrap().state, "merged");
+    }
+
+    #[test]
+    fn the_open_requests_of_a_repository_are_read_with_who_opened_them_the_latest_changed_first() {
+        let pulls = r#"[
+            {"number":127,"title":"Old","url":"u","state":"OPEN","isDraft":false,"headRefName":"feat/old",
+             "baseRefName":"main","isCrossRepository":false,"author":{"login":"bo"},"updatedAt":"2026-11-01T10:00:00Z","body":""},
+            {"number":128,"title":"Pages","url":"u","state":"OPEN","isDraft":true,"headRefName":"feat/pages",
+             "baseRefName":"main","isCrossRepository":true,"author":{"login":"ann"},"updatedAt":"2026-11-12T19:05:30Z",
+             "body":"Fifty a page."}]"#;
+        let read = parse_github_request_list(pulls).unwrap();
+        assert_eq!(read.iter().map(|one| one.number).collect::<Vec<_>>(), [128, 127]);
+        assert_eq!((read[0].author.as_str(), read[0].body.as_str(), read[0].own), ("ann", "Fifty a page.", false));
+        assert_eq!(read[0].updated_at, 1_794_510_330_000);
+        assert!(read[0].draft && !read[1].draft);
+        assert!(parse_github_request_list("[]").unwrap().is_empty());
+        assert!(parse_github_request_list("not json").is_err());
+
+        let merges = r#"[
+            {"iid":48,"title":"Skills","web_url":"u","state":"opened","draft":false,"source_branch":"feat/skills",
+             "target_branch":"develop","source_project_id":7,"target_project_id":7,"author":{"username":"ann"},
+             "updated_at":"2026-11-12T19:05:30.000Z","description":"Adds skills."},
+            {"iid":49,"title":"Newer","web_url":"u","state":"opened","draft":true,"source_branch":"feat/newer",
+             "target_branch":"develop","source_project_id":7,"target_project_id":7,"updated_at":"2026-11-13T08:00:00.000Z"}]"#;
+        let read = parse_gitlab_request_list(merges).unwrap();
+        assert_eq!(read.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["MR !49", "MR !48"]);
+        assert_eq!((read[1].author.as_str(), read[1].body.as_str()), ("ann", "Adds skills."));
+        assert_eq!((read[0].author.as_str(), read[0].body.as_str()), ("", ""));
     }
 
     #[test]

@@ -107,6 +107,10 @@ struct Record {
     /// The agent last asked to pick the best result.
     #[serde(default)]
     judge: Option<Judge>,
+    /// The branch every entrant started from, each on a branch of its own, when the race went on
+    /// with a request or a branch. `None`: they started from what the project has checked out.
+    #[serde(default)]
+    from_branch: Option<String>,
 }
 
 /// An agent of the race that was asked to pick the best of its results.
@@ -351,9 +355,28 @@ impl Manager {
     /// and the answer says who failed and why. With fewer than two started
     /// there is nothing to compare, so no race is recorded.
     pub async fn race_start(self: &Arc<Self>, project_id: &str, agent_ids: &[String], text: &str) -> Result<Value> {
-        if text.trim().is_empty() {
-            bail!("Describe the task first");
-        }
+        self.race_start_from(project_id, agent_ids, text, None).await
+    }
+
+    /// A race that goes on with an open request or a branch, when `from` says one: every entrant
+    /// starts from that branch, each on a branch of its own, and the text may be empty: the agents
+    /// are then told to go on with the request or the branch.
+    pub async fn race_start_from(
+        self: &Arc<Self>,
+        project_id: &str,
+        agent_ids: &[String],
+        text: &str,
+        from: Option<&crate::startfrom::StartFrom>,
+    ) -> Result<Value> {
+        let Some(from) = from else { return self.race_begin(project_id, agent_ids, text, None).await };
+        self.race_check(project_id, agent_ids).await?;
+        let start = self.start_point(project_id, text, from, true).await?;
+        self.race_begin(project_id, agent_ids, &start.text, Some(start.on.branch)).await
+    }
+
+    /// Whether a race of these agents can start in a project: two to four of them, each once and
+    /// installed, and a project with git, since each works in its own copy of the code.
+    async fn race_check(&self, project_id: &str, agent_ids: &[String]) -> Result<crate::store::Project> {
         if !(MIN_AGENTS..=MAX_AGENTS).contains(&agent_ids.len()) {
             bail!("A race needs two to four agents, and {} were picked", agent_ids.len());
         }
@@ -381,6 +404,25 @@ impl Manager {
                 project.name
             );
         }
+        Ok(project)
+    }
+
+    /// Starts the entrants of a race and keeps its record. `from_branch`: the branch each starts
+    /// from, on a branch of its own; brought up to what the remote has of it first.
+    async fn race_begin(
+        self: &Arc<Self>,
+        project_id: &str,
+        agent_ids: &[String],
+        text: &str,
+        from_branch: Option<String>,
+    ) -> Result<Value> {
+        if text.trim().is_empty() {
+            bail!("Describe the task first");
+        }
+        let project = self.race_check(project_id, agent_ids).await?;
+        if let Some(branch) = &from_branch {
+            crate::git::branch_here(Path::new(&project.path), branch).await?;
+        }
 
         // The entrants are started one after another, not side by side. Git cannot add two
         // working copies to one repository at the same moment: the second reads the notes
@@ -398,7 +440,7 @@ impl Manager {
                 waiting.push(agent_id.clone());
                 continue;
             }
-            match self.create(project_id, agent_id, text).await {
+            match self.race_entrant(project_id, agent_id, text, from_branch.as_deref()).await {
                 Ok(task) => started.push(task),
                 Err(error) => failed.push(json!({
                     "agentId": agent_id,
@@ -444,6 +486,7 @@ impl Manager {
             waiting,
             archived: Vec::new(),
             judge: None,
+            from_branch,
         };
         self.save_race(&record)?;
         for entrant in &record.entrants {
@@ -491,7 +534,8 @@ impl Manager {
             let Ok(record) = self.race_record(&race_id) else { continue };
             let mut joined = Vec::new();
             for agent_id in record.waiting.iter().filter(|_| !record.decided()) {
-                match self.create(&record.project_id, agent_id, &record.text).await {
+                match self.race_entrant(&record.project_id, agent_id, &record.text, record.from_branch.as_deref()).await
+                {
                     Ok(task) => {
                         let _ = self.store().set_setting(&pointer_key(&task.row.id), Some(&record.id));
                         joined.push(Entrant {
@@ -522,10 +566,25 @@ impl Manager {
         }
     }
 
-    /// Starts a new race with the text and the agents of an earlier one. The earlier one stays as it is.
+    /// Starts a new race with the text and the agents of an earlier one, from where that one
+    /// started. The earlier one stays as it is.
     pub async fn race_again(self: &Arc<Self>, race_id: &str) -> Result<Value> {
         let record = self.race_record(race_id)?;
-        self.race_start(&record.project_id, &record.agent_ids, &record.text).await
+        self.race_begin(&record.project_id, &record.agent_ids, &record.text, record.from_branch.clone()).await
+    }
+
+    /// One entrant's task: an ordinary one, on a branch of its own made from `from_branch` when
+    /// there is one, else from what the project has checked out.
+    async fn race_entrant(
+        self: &Arc<Self>,
+        project_id: &str,
+        agent_id: &str,
+        text: &str,
+        from_branch: Option<&str>,
+    ) -> Result<TaskInfo> {
+        let on =
+            from_branch.map(|branch| crate::tasks::OnBranch { branch: branch.to_string(), base: None, apart: true });
+        self.create_on(project_id, agent_id, text, None, &[], on).await
     }
 
     /// Where an entrant's branch left the branch it started from: the base its change is
@@ -1283,7 +1342,9 @@ pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<V
                 .iter()
                 .filter_map(|id| id.as_str().map(str::to_string))
                 .collect();
-            manager.race_start(text("projectId")?, &agents, text("text")?).await
+            // From an open request or a branch, every entrant starts from that branch.
+            let from = crate::startfrom::StartFrom::of(params)?;
+            manager.race_start_from(text("projectId")?, &agents, text("text")?, from.as_ref()).await
         }
         "race.get" => {
             // By the race's own id, or by the id of one of its tasks.
@@ -1374,6 +1435,7 @@ mod tests {
             waiting: vec![],
             archived: vec![],
             judge: None,
+            from_branch: None,
         }
     }
 
