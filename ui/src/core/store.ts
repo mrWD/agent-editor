@@ -1902,6 +1902,15 @@ export async function startIssue(
   return info.id;
 }
 
+/**
+ * Lets a task go of its issue (#123): the task, its conversation and its folder stay, and the issue
+ * can be started anew.
+ */
+export async function unlinkIssue(taskId: string): Promise<void> {
+  const info = await core.request<TaskInfo>('issues.unlink', { taskId });
+  if (state.tasks[info.id]) setState('tasks', info.id, 'info', info);
+}
+
 /** An open request an issue points at, with the branches it joins: work under way that a task can go on with. */
 export type IssueRequest = {
   number: number;

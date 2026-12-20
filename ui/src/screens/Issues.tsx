@@ -52,8 +52,10 @@ import {
   setLinearKey,
   setLinearTeam,
   startIssue,
+  archiveTask,
   state,
   taskIssueRequests,
+  unlinkIssue,
   type Integrations,
   type Issue,
   type IssueRequest,
@@ -85,8 +87,16 @@ function steady<T>(before: T[], now: T[]): T[] {
   return now.map((item) => kept.get(JSON.stringify(item)) ?? item);
 }
 
-/** What can be done with the issue that is open at the side: start a task on it, or go to the one it has. */
-function IssueFoot(props: { taskId: string | null; busy: boolean; onStart: () => void }): JSX.Element {
+/**
+ * What can be done with the issue that is open at the side: start a task on it, or go to the one it
+ * has, or start over without that one.
+ */
+function IssueFoot(props: {
+  taskId: string | null;
+  busy: boolean;
+  onStart: () => void;
+  onStartOver: () => void;
+}): JSX.Element {
   return (
     <Show
       when={props.taskId}
@@ -103,13 +113,23 @@ function IssueFoot(props: { taskId: string | null; busy: boolean; onStart: () =>
       }
     >
       {(taskId) => (
-        <a
-          class="btn"
-          href={taskHref(taskId())}
-          title="Open its task in the editor: the agent, the code, the changes and the preview"
-        >
-          Open task
-        </a>
+        <>
+          <a
+            class="btn"
+            href={taskHref(taskId())}
+            title="Open its task in the editor: the agent, the code, the changes and the preview"
+          >
+            Open task
+          </a>
+          <button
+            type="button"
+            class="btn ghost"
+            title="Let the task go of this issue, to start the issue from scratch"
+            onClick={() => props.onStartOver()}
+          >
+            Start over…
+          </button>
+        </>
       )}
     </Show>
   );
@@ -424,6 +444,31 @@ export function Issues(): JSX.Element {
   } | null>(null);
 
   /**
+   * An issue to start from scratch (#123): the task it has lets go of it. Whether that task is
+   * archived as well is the user's to say; it is, unless they say not.
+   */
+  const [over, setOver] = createSignal<{ entry: Entry; taskId: string; archive: boolean } | null>(null);
+
+  /** Lets the task go of the issue, archives it when asked, and with `again` starts a new task on the issue. */
+  const startOver = (again: boolean) =>
+    // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
+    act(async () => {
+      const asked = over();
+      if (!asked) return;
+      setOver(null);
+      const { entry, taskId, archive } = asked;
+      await unlinkIssue(taskId);
+      if (archive) await archiveTask(taskId);
+      // The rows say "No task yet" at once, before the lists are read again.
+      const freed = <T extends Issue>(issues: T[]): T[] =>
+        issues.map((one) => (one.taskId === taskId ? { ...one, taskId: null } : one));
+      setMine((was) => was && { ...was, issues: freed(was.issues) });
+      setProjects((was) => was?.map((one) => ({ ...one, issues: freed(one.issues) })) ?? null);
+      if (!archive) void sync();
+      if (again) await start(entry.projectId(), entry.issue, entry.source);
+    });
+
+  /**
    * Starts the task, on the branch of a request when one is given. The list stays on screen (#121):
    * one issue after another can be handed out, and the row, and the panel, lead to the task.
    */
@@ -630,6 +675,10 @@ export function Issues(): JSX.Element {
       taskId={taskOf(entry)}
       busy={starting() !== null || chosenAgent() === '' || entry.projectId() === ''}
       onStart={() => void start(entry.projectId(), entry.issue, entry.source)}
+      onStartOver={() => {
+        const taskId = taskOf(entry);
+        if (taskId) setOver({ entry, taskId, archive: true });
+      }}
     />
   );
   const opened = (entry: Entry) => issueOpened(entry, openFoot(entry));
@@ -1858,6 +1907,57 @@ export function Issues(): JSX.Element {
                   Start on a new branch
                 </button>
                 <button type="button" class="btn small ghost" onClick={() => setUnderWay(null)}>
+                  Cancel
+                </button>
+              </div>
+            </section>
+          </>
+        )}
+      </Show>
+      <Show when={over()}>
+        {(asked) => (
+          <>
+            <div class="scrim" onClick={() => setOver(null)} />
+            <section
+              class="ask-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Start ${asked().entry.issue.key} over`}
+              onKeyDown={(event) => event.key === 'Escape' && (event.stopPropagation(), setOver(null))}
+            >
+              <h2 class="ask-title">Start {asked().entry.issue.key} over</h2>
+              <p class="soft">
+                Its task lets go of the issue. What the task did stays where it is: its conversation, its folder and its
+                branch. The issue can then get a new task, from scratch.
+              </p>
+              <label class="ask-check">
+                <input
+                  type="checkbox"
+                  checked={asked().archive}
+                  onChange={(event) => setOver({ ...asked(), archive: event.currentTarget.checked })}
+                />
+                Archive the old task: its agent stops, and it leaves Home
+              </label>
+              <div class="actions">
+                <button
+                  type="button"
+                  class="btn small primary"
+                  ref={(el) => queueMicrotask(() => el.focus())}
+                  disabled={starting() !== null || chosenAgent() === '' || asked().entry.projectId() === ''}
+                  title="Start a new task on the issue at once, with the agent chosen above"
+                  onClick={() => void startOver(true)}
+                >
+                  Start a new task
+                </button>
+                <button
+                  type="button"
+                  class="btn small"
+                  title="Only let go: the issue shows no task, and Start makes one when you want it"
+                  onClick={() => void startOver(false)}
+                >
+                  Only let go
+                </button>
+                <button type="button" class="btn small ghost" onClick={() => setOver(null)}>
                   Cancel
                 </button>
               </div>

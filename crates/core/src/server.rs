@@ -1422,6 +1422,8 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
                 params.get("number").and_then(Value::as_u64).ok_or_else(|| anyhow!("Missing parameter: number"))?;
             Ok(json!(manager.join_request(text_param(params, "taskId")?, number).await?))
         }
+        // A task let go of its issue: see `Manager::unlink_issue`.
+        "issues.unlink" => Ok(json!(manager.unlink_issue(text_param(params, "taskId")?)?)),
         "issues.start" => {
             let (project, key, agent) =
                 (text_param(params, "projectId")?, text_param(params, "key")?, text_param(params, "agentId")?);

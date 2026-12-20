@@ -4920,6 +4920,12 @@ a.run-at:hover {
   border-radius: 8px;
   background: var(--ground);
 }
+.ask-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
 .ask-what {
   flex: 1 1 0;
   min-width: 0;

@@ -442,6 +442,16 @@ impl Manager {
         Ok(request)
     }
 
+    /// Takes a task off its issue, for the issue to be started anew (#123). The task, its
+    /// conversation, its folder and its branch stay as they are; only the link goes. The issue
+    /// then shows no task, and "Start" makes a new one.
+    pub fn unlink_issue(&self, task_id: &str) -> Result<TaskInfo> {
+        self.store().unlink_task_issue(task_id)?;
+        let info = self.task(task_id)?;
+        self.broadcast("task.updated", json!(info));
+        Ok(info)
+    }
+
     /// Starts a task for an issue. The issue's text is the first message to the agent. With the
     /// number of a request, the task goes on with that request's branch instead of a new one.
     pub async fn start_issue(
