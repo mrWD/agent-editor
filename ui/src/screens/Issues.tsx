@@ -938,7 +938,7 @@ export function Issues(): JSX.Element {
   );
   const StartWith = () => (
     <Show when={agents().length > 0}>
-      <div class="issues-agent">
+      <div class="issues-agent issues-start">
         <label class="issues-agent">
           Start with
           <select value={chosenAgent()} onChange={(event) => setAgentId(event.currentTarget.value)}>
