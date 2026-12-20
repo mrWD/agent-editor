@@ -7,12 +7,14 @@ const SAID: Record<Place['mark'], string> = {
   missing: 'Missing',
   serious: 'Serious',
   none: 'Not yet',
+  reading: 'Reading',
   ignored: 'Ignored',
 };
 
 /**
  * The mark at the start of a place of Health: a tick for what is in place, an exclamation mark for what
- * is missing (red when it is serious), a dashed ring for what has nothing to say yet or is ignored.
+ * is missing (red when it is serious), a dashed ring for what has nothing to say yet or is ignored, and a dashed
+ * ring that turns while the project's files are read.
  */
 export function Mark(props: { mark: Place['mark']; label?: string }): JSX.Element {
   return (
