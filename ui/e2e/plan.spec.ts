@@ -840,6 +840,9 @@ test.describe('Plan: the quiet chart, picking, giving, matching with the code', 
     await expect(view.getByRole('alert')).toContainText(
       'There is no way along the arrows from “Check the password” to “Log it”.',
     );
+    // The pointer rests on the last block pressed, and its tip may be up by now: the first Escape
+    // would put the tip away (as it should) and leave the pick. Away from the blocks first.
+    await app.page.mouse.move(1, 1);
     await app.page.keyboard.press('Escape');
     await expect(detail).toContainText('No block is picked');
     await expect(frame).toHaveCount(0);
@@ -856,6 +859,9 @@ test.describe('Plan: the quiet chart, picking, giving, matching with the code', 
     await expect(picked.getByRole('heading')).toHaveText('2 blocks selected');
     await expect(frame).toHaveText('2 blocks selected · by lasso');
     await expect(picked.locator('.plan-picked-list li')).toHaveText(['1Request to POST /login', '2Over the limit?']);
+    // The pointer rests on the last block pressed, and its tip may be up by now: the first Escape
+    // would put the tip away (as it should) and leave the pick. Away from the blocks first.
+    await app.page.mouse.move(1, 1);
     await app.page.keyboard.press('Escape');
     await expect(detail).toContainText('No block is picked');
   });
@@ -1143,10 +1149,12 @@ test.describe('Plan: Engineering mode', () => {
       return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     };
     // The places are measured right before each drag: on a busy machine the chart may still be settling,
-    // and a drop that missed is tried again rather than taken as an answer.
+    // and a drop that missed is tried again rather than taken as an answer. The chart may have scrolled to
+    // the elements just added, with the flow out of sight above them: the step is brought into sight first.
     await expect(async () => {
       const now = (await core.request<Kept>('plan.get', { taskId })).links;
       if ((now ?? []).length < 2) {
+        await blockIn('Answer 429').scrollIntoViewIfNeeded();
         const from = await centre(eng.locator(`[data-handle="${ids.PasswordPolicyModal}"]`));
         const to = await centre(blockIn('Answer 429'));
         await app.page.mouse.move(from.x, from.y);

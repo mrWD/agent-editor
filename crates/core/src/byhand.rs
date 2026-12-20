@@ -85,7 +85,7 @@ fn worktrees_in(listed: &str) -> Vec<Worktree> {
 }
 
 /// The working copies of a repository, its own folder first.
-async fn worktrees_of(repo: &Path) -> Vec<Worktree> {
+pub(crate) async fn worktrees_of(repo: &Path) -> Vec<Worktree> {
     let listed = tokio::process::Command::new("git")
         .arg("-C")
         .arg(repo)

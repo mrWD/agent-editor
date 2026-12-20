@@ -27,8 +27,11 @@ async function openByHand(
   if (options.where) {
     // The places are asked of the core once the project is picked.
     const where = page.getByLabel('Where to work');
-    await expect(where.locator('option').filter({ hasText: options.where })).toHaveCount(1);
-    const label = (await where.locator('option').allTextContents()).find((text) => options.where!.test(text));
+    const one = where.locator('option').filter({ hasText: options.where });
+    await expect(one).toHaveCount(1);
+    // The option's own text, read from it alone: Firefox's page crashes when all the options of this row
+    // are read at once after a pick in it.
+    const label = await one.textContent();
     await where.selectOption({ label: label! });
   }
   if (options.branch) await page.getByLabel('Name of the new branch').fill(options.branch);

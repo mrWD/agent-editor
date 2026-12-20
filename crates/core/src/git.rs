@@ -116,6 +116,173 @@ pub async fn add_worktree_on(repo: &Path, dir: &Path, branch: &str) -> Result<()
     Ok(())
 }
 
+/// Makes sure `branch` is a branch of `repo` itself, as far along as the remote has it, for working
+/// copies to branch off it: the start of a race's entrants. What the remote has is fetched first.
+/// A branch only the remote has is made here from it, following it. One this repository has is
+/// brought up to the remote only where that adds to it and the branch is not open in a folder;
+/// it is never reset, and never moved back.
+pub async fn branch_here(repo: &Path, branch: &str) -> Result<()> {
+    let (theirs, there, fetch_said) = fetch_branch(repo, branch).await;
+    let here = has_ref(repo, &format!("refs/heads/{branch}")).await;
+    match (here, &theirs) {
+        (true, Some(theirs)) if there => {
+            // Only a step forward: git refuses anything else, and a branch that is open in a folder.
+            let _ = git(repo, &["fetch", ".", &format!("refs/remotes/{theirs}:refs/heads/{branch}")]).await;
+        }
+        (true, _) => {}
+        (false, Some(theirs)) if there => {
+            let output = git(repo, &["branch", "--track", branch, theirs]).await?;
+            if !output.status.success() {
+                bail!("git could not make the branch {branch}: {}", String::from_utf8_lossy(&output.stderr).trim());
+            }
+        }
+        _ => {
+            let why = if fetch_said.is_empty() { String::new() } else { format!(" git said: {fetch_said}") };
+            bail!("The branch {branch} is neither in this project's folder nor on its remote.{why}");
+        }
+    }
+    Ok(())
+}
+
+/// Creates a new working copy of `repo` in `dir`, on a new branch made from `start`, a branch
+/// `repo` has, which stays as it is.
+pub async fn add_worktree_from(repo: &Path, dir: &Path, branch: &str, start: &str) -> Result<()> {
+    if let Some(parent) = dir.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let dir_text = dir.to_string_lossy();
+    let output = git(repo, &["worktree", "add", "--no-track", "-b", branch, &dir_text, start]).await?;
+    if !output.status.success() {
+        bail!("git could not make a working copy: {}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(())
+}
+
+/// Whether `name` may be the name of a branch, as git says: no spaces, no `..`, not starting with
+/// a dash, and so on. A name that is not one never reaches another git command.
+pub async fn is_branch_name(repo: &Path, name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && git(repo, &["check-ref-format", "--branch", name]).await.is_ok_and(|output| output.status.success())
+}
+
+/// The subject of the last commit of a branch: of the one this repository has, else of the remote's.
+pub async fn last_subject(repo: &Path, branch: &str) -> Option<String> {
+    let mut places = vec![format!("refs/heads/{branch}")];
+    if let Some(remote) = remote_name(repo).await {
+        places.push(format!("refs/remotes/{remote}/{branch}"));
+    }
+    for place in places {
+        let Ok(output) = git(repo, &["log", "-1", "--format=%s", &place, "--"]).await else { continue };
+        let subject = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if output.status.success() && !subject.is_empty() {
+            return Some(subject);
+        }
+    }
+    None
+}
+
+/// Fetches every branch of the remote, so that what was pushed from elsewhere can be listed.
+/// Gives up after `patience`: a remote that asks for a password, or a network that is down,
+/// must not hold the list. `Some` with what went wrong when it did not fetch.
+pub async fn fetch_all(repo: &Path, remote: &str, patience: std::time::Duration) -> Option<String> {
+    let fetching = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        // Never a prompt for a password: nobody is there to answer it.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["fetch", "--quiet", remote])
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(patience, fetching).await {
+        Ok(Ok(output)) if output.status.success() => None,
+        Ok(Ok(output)) => Some(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+        Ok(Err(error)) => Some(format!("Could not run git: {error}")),
+        Err(_) => Some(format!("{remote} did not answer in {} seconds", patience.as_secs())),
+    }
+}
+
+/// A branch of a repository: here, on the remote, or both, with its last commit.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchTip {
+    pub name: String,
+    /// This repository has it.
+    pub local: bool,
+    /// The remote has it, as far as the last fetch knows.
+    pub remote: bool,
+    /// When its last commit was made, in milliseconds: the later of the two where both have it.
+    pub at: u64,
+    pub subject: String,
+    pub author: String,
+}
+
+/// What `git for-each-ref` prints in `TIPS_FORMAT`.
+const TIPS_FORMAT: &str = "%(refname)%09%(committerdate:unix)%09%(authorname)%09%(subject)";
+
+/// Reads the branches out of what `git for-each-ref --format=TIPS_FORMAT` printed for
+/// `refs/heads/` and the remote's `refs/remotes/<remote>/`. A branch both have is one row; the
+/// remote's own `HEAD` is no branch. The latest committed to come first.
+pub fn tips_in(listed: &str, remote: Option<&str>) -> Vec<BranchTip> {
+    let theirs = remote.map(|remote| format!("refs/remotes/{remote}/"));
+    let mut found: Vec<BranchTip> = Vec::new();
+    for line in listed.lines() {
+        let mut parts = line.splitn(4, '\t');
+        let (Some(reference), Some(at), Some(author), subject) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let (name, local) = if let Some(name) = reference.strip_prefix("refs/heads/") {
+            (name, true)
+        } else if let Some(name) = theirs.as_deref().and_then(|theirs| reference.strip_prefix(theirs)) {
+            (name, false)
+        } else {
+            continue;
+        };
+        if name.is_empty() || (!local && name == "HEAD") {
+            continue;
+        }
+        let at = at.trim().parse::<u64>().unwrap_or(0) * 1000;
+        let subject = subject.unwrap_or_default().trim().to_string();
+        match found.iter_mut().find(|tip| tip.name == name) {
+            Some(tip) => {
+                tip.local |= local;
+                tip.remote |= !local;
+                if at > tip.at {
+                    (tip.at, tip.subject, tip.author) = (at, subject, author.to_string());
+                }
+            }
+            None => found.push(BranchTip {
+                name: name.to_string(),
+                local,
+                remote: !local,
+                at,
+                subject,
+                author: author.to_string(),
+            }),
+        }
+    }
+    found.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.name.cmp(&b.name)));
+    found
+}
+
+/// The branches of a repository, its own and the remote's, the latest committed to first. Only
+/// what is known here is read: `fetch_all` brings in what the remote has.
+pub async fn branch_tips(repo: &Path, remote: Option<&str>) -> Result<Vec<BranchTip>> {
+    let format = format!("--format={TIPS_FORMAT}");
+    let mut args = vec!["for-each-ref".to_string(), format, "refs/heads/".to_string()];
+    if let Some(remote) = remote {
+        args.push(format!("refs/remotes/{remote}/"));
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = git(repo, &args).await?;
+    if !output.status.success() {
+        bail!("git could not list the branches: {}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(tips_in(&String::from_utf8_lossy(&output.stdout), remote))
+}
+
 /// What the remote has of a branch, fetched: `true` when it has the branch. Without the network
 /// it says what was known before.
 async fn fetch_branch(repo: &Path, branch: &str) -> (Option<String>, bool, String) {
@@ -249,5 +416,37 @@ mod tests {
         assert_eq!(slug("  Fix: crash!!  "), "fix-crash");
         assert_eq!(slug("Починить вход"), "task");
         assert!(slug(&"word ".repeat(30)).len() <= 40);
+    }
+
+    #[test]
+    fn branches_here_and_on_the_remote_are_one_list_the_latest_first() {
+        let listed = "refs/heads/main\t1794500000\tAnn\tStart\n\
+                      refs/heads/feat/pages\t1794510000\tAnn\tPages of fifty\n\
+                      refs/remotes/origin/HEAD\t1794500000\tAnn\tStart\n\
+                      refs/remotes/origin/main\t1794500000\tAnn\tStart\n\
+                      refs/remotes/origin/feat/pages\t1794520000\tBo\tPages of twenty\twith a tab\n\
+                      refs/remotes/origin/feat/only-there\t1794490000\tCy\tFar away\n\
+                      refs/remotes/upstream/feat/elsewhere\t1794530000\tDee\tNot ours\n\
+                      broken line\n";
+        let tips = tips_in(listed, Some("origin"));
+        let names: Vec<&str> = tips.iter().map(|tip| tip.name.as_str()).collect();
+        assert_eq!(names, ["feat/pages", "main", "feat/only-there"]);
+        // Where both have it, the newer commit is the one told.
+        assert_eq!(
+            tips[0],
+            BranchTip {
+                name: "feat/pages".into(),
+                local: true,
+                remote: true,
+                at: 1_794_520_000_000,
+                subject: "Pages of twenty\twith a tab".into(),
+                author: "Bo".into(),
+            }
+        );
+        assert_eq!((tips[1].local, tips[1].remote), (true, true));
+        assert_eq!((tips[2].local, tips[2].remote, tips[2].author.as_str()), (false, true, "Cy"));
+        // Without a remote, only the branches here are read.
+        let alone: Vec<String> = tips_in(listed, None).into_iter().map(|tip| tip.name).collect();
+        assert_eq!(alone, ["feat/pages", "main"]);
     }
 }
