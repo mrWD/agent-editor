@@ -6,6 +6,11 @@ use common::*;
 use serde_json::{Value, json};
 use std::path::Path;
 
+fn sorted(mut list: Vec<String>) -> Vec<String> {
+    list.sort();
+    list
+}
+
 fn titles(health: &Value) -> Vec<String> {
     health["findings"].as_array().unwrap().iter().map(|f| f["title"].as_str().unwrap().to_string()).collect()
 }
@@ -272,4 +277,157 @@ async fn what_is_in_place_is_said_by_the_names_it_has_in_the_files() {
     let audits: Vec<&str> =
         health["projects"].as_array().unwrap().iter().map(|one| one["audit"]["state"].as_str().unwrap()).collect();
     assert_eq!(audits, ["read", "noAnswer"]);
+}
+
+#[tokio::test]
+async fn health_opens_on_what_was_kept_and_reads_only_the_projects_that_changed() {
+    let sandbox = Sandbox::new("health-kept");
+    let shop = git_project(&sandbox);
+    std::fs::write(shop.join("package.json"), json!({ "scripts": { "test": "vitest run" } }).to_string()).unwrap();
+    std::fs::write(shop.join(".gitignore"), "node_modules/\n").unwrap();
+    let notes = sandbox.0.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(notes.join("Makefile"), "build:\n\techo build\n").unwrap();
+    let manager = sandbox.manager();
+    let shop_id = manager.add_project(&shop.to_string_lossy(), None).unwrap().id;
+    let notes_id = manager.add_project(&notes.to_string_lossy(), None).unwrap().id;
+    let reading = |health: &Value| -> Vec<String> {
+        let projects = health["projects"].as_array().unwrap();
+        let ids = projects
+            .iter()
+            .filter(|one| one["reading"] == true)
+            .map(|one| one["projectId"].as_str().unwrap().into())
+            .collect::<Vec<String>>();
+        sorted(ids)
+    };
+    let column = |health: &Value, id: &str| -> Value {
+        health["projects"].as_array().unwrap().iter().find(|one| one["projectId"] == id).unwrap().clone()
+    };
+    let both = sorted(vec![shop_id.clone(), notes_id.clone()]);
+
+    // Nothing was read yet: at once, every project is said to be read, with the stamp of its files.
+    let kept = manager.health_kept().unwrap();
+    assert_eq!(reading(&kept), both);
+    assert!(column(&kept, &shop_id)["stamp"].as_str().is_some_and(|stamp| stamp.len() == 16));
+    assert!(titles(&kept).is_empty());
+    assert!(kept["sonar"].is_object() && kept["crawlers"].is_array());
+
+    // One project read by itself is its column and its findings, as the whole of Health has them.
+    let one = manager.health_project(&shop_id).unwrap();
+    let whole = manager.health().unwrap();
+    assert_eq!(one["project"], column(&whole, &shop_id));
+    let of_shop: Vec<&Value> =
+        whole["findings"].as_array().unwrap().iter().filter(|f| f["projectId"] == shop_id.as_str()).collect();
+    assert_eq!(one["findings"].as_array().unwrap().iter().collect::<Vec<_>>(), of_shop);
+    assert_eq!(titles(&json!({ "findings": one["findings"] })), ["There is no lint command"]);
+    assert!(manager.health_project("no-such-project").is_err());
+
+    // Read once its files have settled, every project is kept: Health opens on all of it at once.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let whole = manager.health().unwrap();
+    let kept = manager.health_kept().unwrap();
+    assert!(reading(&kept).is_empty());
+    assert_eq!(kept, whole);
+
+    // What the user ignores is said at once too: it is not in the files.
+    manager.health_ignore(Some(&format!("{notes_id}:no-tests"))).unwrap();
+    let kept = manager.health_kept().unwrap();
+    assert!(reading(&kept).is_empty());
+    assert_eq!((kept["ignored"].clone(), column(&kept, &notes_id)["ignoredCount"].clone()), (json!(1), json!(1)));
+
+    // A project whose files changed is read again, by itself; the other stays as it was kept.
+    std::fs::write(
+        shop.join("package.json"),
+        json!({ "scripts": { "test": "vitest run", "lint": "eslint ." } }).to_string(),
+    )
+    .unwrap();
+    let kept = manager.health_kept().unwrap();
+    assert_eq!(reading(&kept), [shop_id.as_str()]);
+    assert_ne!(column(&kept, &shop_id)["stamp"], column(&whole, &shop_id)["stamp"]);
+    assert!(manager.health_project(&shop_id).unwrap()["findings"].as_array().unwrap().is_empty());
+}
+
+/// Seventy projects of five kinds, each a git repository with a few dozen files, as Health finds them on
+/// a machine with many projects. Their files are made a while ago: what was written a moment ago is never
+/// trusted to be kept (a second change in the same tick of the clock would go unseen).
+fn seventy_projects(sandbox: &Sandbox) -> Vec<std::path::PathBuf> {
+    let write = |root: &Path, path: &str, text: &str| {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    (0..70)
+        .map(|n| {
+            let root = sandbox.0.join("many").join(format!("project-{n:02}"));
+            std::fs::create_dir_all(&root).unwrap();
+            write(&root, "README.md", "# A project\n");
+            for (folder, files) in [("src", 12), ("src/parts", 10), ("src/parts/deep", 8), ("docs", 6)] {
+                for file in 0..files {
+                    write(&root, &format!("{folder}/file{file}.ts"), "export const x = 1;\n");
+                }
+            }
+            match n % 5 {
+                0 => {
+                    let package = json!({ "scripts": { "lint": "eslint .", "test": "vitest run" }, "dependencies": { "a": "1" } });
+                    write(&root, "package.json", &package.to_string());
+                    write(&root, "package-lock.json", "{}");
+                    write(&root, ".gitignore", "node_modules/\n");
+                    write(&root, ".github/workflows/ci.yml", "jobs:\n  lint:\n    steps:\n      - run: npm run lint\n");
+                }
+                // As the projects of the browser tests are: a script to run it, and no test.
+                1 => write(&root, "package.json", &json!({ "scripts": { "dev": "node app.js" } }).to_string()),
+                2 => {
+                    write(&root, "Cargo.toml", "[package]\nname = \"x\"\n");
+                    write(&root, ".gitignore", "target/\n");
+                    write(&root, ".gitlab-ci.yml", "test:\n  script: cargo test\n");
+                }
+                3 => {
+                    write(&root, "pyproject.toml", "[project]\nname = \"api\"\n");
+                    write(&root, "requirements.txt", "flask\n");
+                    write(&root, ".env", "SECRET=1\n");
+                }
+                _ => write(&root, "Makefile", "build:\n\techo build\n"),
+            }
+            git(&root, &["init", "-q", "-b", "main"]);
+            git(&root, &["add", "-f", "."]);
+            git(&root, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "Start"]);
+            if n % 2 == 0 {
+                git(&root, &["remote", "add", "origin", &format!("git@github.com:acme/project-{n:02}.git")]);
+            }
+            root
+        })
+        .collect()
+}
+
+/// How long Health takes over seventy projects. Run by hand, with its output:
+/// `cargo test -p ae-core --test health -- --ignored --nocapture seventy`.
+#[test]
+#[ignore = "a measurement, not a check: it prints how long Health takes"]
+fn seventy_projects_measured() {
+    let sandbox = Sandbox::new("health-seventy");
+    let roots = seventy_projects(&sandbox);
+    let manager = sandbox.manager();
+    let ids: Vec<String> =
+        roots.iter().map(|root| manager.add_project(&root.to_string_lossy(), None).unwrap().id).collect();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let timed = |what: &str, work: &dyn Fn() -> Value| {
+        let start = std::time::Instant::now();
+        let health = work();
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "{what}: {ms:.0} ms ({} projects, {} findings)",
+            health["projects"].as_array().unwrap().len(),
+            titles(&health).len()
+        );
+    };
+    // What the screen does: everything kept at once, then the project of its first column.
+    timed("health.get kept, nothing read yet", &|| manager.health_kept().unwrap());
+    let start = std::time::Instant::now();
+    manager.health_project(&ids[0]).unwrap();
+    println!("health.project, the first column: {:.0} ms", start.elapsed().as_secs_f64() * 1000.0);
+    timed("health.get, every project read", &|| manager.health().unwrap());
+    timed("health.get, again, nothing changed", &|| manager.health().unwrap());
+    timed("health.get kept, nothing changed", &|| manager.health_kept().unwrap());
+    std::fs::write(roots[1].join("package.json"), json!({ "scripts": { "test": "vitest" } }).to_string()).unwrap();
+    timed("health.get, one project changed", &|| manager.health().unwrap());
 }
