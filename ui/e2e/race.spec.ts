@@ -7,6 +7,8 @@ import { AGENT, AGENT_LINE, DEMO_FILE, expect, test, unique, type App, type Proj
 
 /** The second practice agent, as the core with `twoAgents` names it. */
 const SECOND = 'Second practice agent';
+/** The third practice agent, there with `threeAgents`. */
+const THIRD = 'Third practice agent';
 /** What the practice agent says after an edit it was allowed to make. */
 const DONE = 'Done. The limit now comes from config instead of a fixed 5. One file changed.';
 const NOT_ALLOWED = 'I left the file as it was, because the edit was not allowed.';
@@ -672,6 +674,107 @@ test.describe('A race: one task, several agents', () => {
     await app.page.waitForURL(/#\/task\/[^/]+\/code$/);
     await app.turnEnds();
     await expect(views(app).getByRole('link', { name: 'Compare' })).toHaveCount(0);
+  });
+});
+
+test.describe('A race of three', () => {
+  test.use({ threeAgents: true });
+
+  test('RC-19 one file against two other results at once: parts are taken from both, and where those two differ, from one of them', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    const limits = 'src/limits.ts';
+    const base =
+      'export const limits = {\n  login: 5,\n  signup: 3,\n  reset: 2,\n};\n\nexport const windows = {\n  login: 60,\n  signup: 600,\n  reset: 3600,\n};\n';
+    shop.write(limits, base);
+    shop.git(['add', '.']);
+    shop.git(['commit', '-q', '-m', 'Limits']);
+    const title = unique('Describe the limits');
+    await app.openHome();
+    await app.page.getByRole('textbox', { name: 'New task' }).fill(title);
+    await app.page.getByLabel('Project', { exact: true }).selectOption({ label: 'Another folder' });
+    await app.page.getByLabel('Folder of the new project').fill(shop.dir);
+    await raceButton(app).click();
+    const ticks = app.page.getByRole('group', { name: 'Agents in the race' });
+    await ticks.getByRole('checkbox', { name: SECOND }).check();
+    await ticks.getByRole('checkbox', { name: THIRD }).check();
+    await app.page.getByRole('button', { name: 'Start the race' }).click();
+    await app.page.waitForURL(/#\/task\/[^/]+\/compare$/);
+    await expect(raceBar(app).getByRole('status')).toHaveText(/^Finished /);
+    const [first, second, third] = await entrants(core, title);
+
+    // Each changes the file in its own place; the third also changes the line the first changed, its own way.
+    const kept = base.replace('login: 5,', 'login: 10,');
+    writeIn(first!, limits, kept);
+    writeIn(second!, limits, base.replace('login: 60,', 'login: 30,'));
+    writeIn(third!, limits, base.replace('login: 5,', 'login: 8,').replace('reset: 3600,', 'reset: 900,'));
+    await app.openTask(first!.id, 'compare');
+    await tab(app, 'By file').click();
+    const byFile = app.page.getByRole('region', { name: 'By file' });
+    const file = byFile.getByRole('combobox', { name: 'File' });
+    await expect(file.locator('option', { hasText: limits })).toHaveCount(1);
+    await file.selectOption(limits);
+    await byFile.getByRole('button', { name: 'Against each other' }).click();
+
+    // The one in the chat against both others at once, a column each.
+    await expect(byFile.getByRole('combobox', { name: 'Against' })).toHaveValue('');
+    for (const name of [AGENT, SECOND, THIRD]) await expect(byFile).toContainText(`${name}'s file`);
+    const part = (n: number) => byFile.getByRole('region', { name: `Part ${n} of 3` });
+    await expect(part(1)).toContainText(`${SECOND} and ${THIRD} differ here`);
+    await expect(part(2)).toContainText(`only in ${SECOND}'s`);
+    await expect(part(3)).toContainText(`only in ${THIRD}'s`);
+    await expect(part(3)).toContainText(`As in ${AGENT}'s`);
+
+    // Where the two differ, one of them: taking the third's takes it instead of the second's.
+    await part(1)
+      .getByRole('button', { name: `Take this part from ${SECOND}` })
+      .click();
+    await expect(part(1)).toContainText(`Taken from ${SECOND}`);
+    await part(1)
+      .getByRole('button', { name: `Take this part from ${THIRD}` })
+      .click();
+    await expect(part(1)).toContainText(`Taken from ${THIRD}`);
+    await expect(part(1).getByRole('button', { name: `Take this part from ${SECOND}` })).toBeVisible();
+    await part(1)
+      .getByRole('button', { name: `Keep ${AGENT}'s` })
+      .click();
+    await expect(part(1)).toContainText(`Now: ${AGENT}'s`);
+    // A part from each of the two others, in the same file.
+    await part(2)
+      .getByRole('button', { name: `Take this part from ${SECOND}` })
+      .click();
+    await part(3)
+      .getByRole('button', { name: `Take this part from ${THIRD}` })
+      .click();
+    const mix = app.page.getByRole('group', { name: 'The mix' });
+    await expect(mix).toContainText(`Mix: ${AGENT}'s result + 1 part from ${SECOND} + 1 part from ${THIRD}`);
+
+    // Against one of them alone, the parts are numbered anew and the mix says what it holds.
+    await byFile.getByRole('combobox', { name: 'Against' }).selectOption({ label: THIRD });
+    await expect(byFile.getByRole('region', { name: 'Part 2 of 2' })).toContainText('reset: 900,');
+    await expect(byFile).toContainText(
+      `In the mix this file takes from ${SECOND} and ${THIRD}. Taking a part here starts it again.`,
+    );
+    await byFile.getByRole('combobox', { name: 'Against' }).selectOption({ label: 'All the others' });
+    await expect(part(2)).toContainText(`Taken from ${SECOND}`);
+    await expect(part(3)).toContainText(`Taken from ${THIRD}`);
+    expect(readFileSync(path.join(first!.cwd, limits), 'utf8')).toBe(kept);
+
+    await mix.getByRole('button', { name: 'Take this mix' }).click();
+    await mix.getByRole('button', { name: 'Really remove the other two?' }).click();
+    await app.page.waitForURL(new RegExp(`#/task/${first!.id}/changes$`));
+    // Its own change, the second's and the third's, in one file.
+    expect(readFileSync(path.join(first!.cwd, limits), 'utf8')).toBe(
+      kept.replace('login: 60,', 'login: 30,').replace('reset: 3600,', 'reset: 900,'),
+    );
+    expect(existsSync(second!.cwd) || existsSync(third!.cwd)).toBe(false);
+    expect((await entrants(core, title)).map((task) => task.id)).toEqual([first!.id]);
+    await expect(pane(app, AGENT)).toContainText(
+      `Taken into this result from the others: ${limits} from ${SECOND}, one part, and from ${THIRD}, one part.`,
+    );
   });
 });
 
