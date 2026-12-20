@@ -206,6 +206,19 @@ test.describe('Issues', () => {
     await expect(keys).toHaveText(['#7', '#12', '#13', '#20']);
     await sort.selectOption({ label: 'As the tracker lists them' });
     await expect(keys).toHaveText(['#12', '#13', '#7', '#20']);
+
+    // In groups (#120): a GitHub issue has no project and no priority, so all are in one group.
+    const group = app.page.getByRole('combobox', { name: 'Group' });
+    await expect(group).toHaveValue('none');
+    await group.selectOption({ label: 'By project' });
+    await expect(rows.first()).toHaveAttribute('data-group', 'No project · 4');
+    await group.selectOption({ label: 'By priority' });
+    await expect(rows.first()).toHaveAttribute('data-group', 'No priority · 4');
+    await expect(keys).toHaveText(['#12', '#13', '#7', '#20']);
+    await app.page.reload();
+    await expect(group).toHaveValue('priority');
+    await group.selectOption({ label: 'No groups' });
+    await expect(rows.first()).not.toHaveAttribute('data-group');
   });
 
   test('N-20 N-21 an issue that has a request open already: the task goes on with it, on its branch, when asked to', async ({

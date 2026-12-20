@@ -3,10 +3,13 @@ import {
   countWords,
   cycleWhen,
   cycleWords,
+  groupOf,
   holds,
   inCycle,
+  inGroups,
   ISSUE_SORTS,
   looked,
+  readGroup,
   readSort,
   statesOf,
   wordsOf,
@@ -83,7 +86,15 @@ describe('a list of issues that is ordered', () => {
   });
 
   it('reads a kept order only when it is one there is', () => {
-    expect(ISSUE_SORTS.map(([sort]) => sort)).toEqual(['tracker', 'newest', 'oldest', 'name', 'key', 'state']);
+    expect(ISSUE_SORTS.map(([sort]) => sort)).toEqual([
+      'tracker',
+      'newest',
+      'oldest',
+      'name',
+      'key',
+      'state',
+      'priority',
+    ]);
     expect(readSort('name')).toBe('name');
     expect(readSort('sideways')).toBe('tracker');
     expect(readSort(null)).toBe('tracker');
@@ -193,5 +204,59 @@ describe('the cycle an issue is planned for', () => {
     expect(cycleWords(current, now)).toBe('Cycle 41, now');
     expect(cycleWords(next, now)).toBe('Cycle 42');
     expect(cycleWords(later, now)).toBe('Launch');
+  });
+});
+
+describe('a list of issues by priority and in groups (#120)', () => {
+  type Item = Read & { id: string };
+  const item = (id: string, more: Partial<Read>): Item => ({
+    id,
+    key: id,
+    title: id,
+    state: 'Todo',
+    changedAt: 0,
+    ...more,
+  });
+  const list: Item[] = [
+    item('none', { project: 'Appose Agent' }),
+    item('low', { priority: 4, priorityLabel: 'Low', project: null, state: 'Backlog', stateType: 'backlog' }),
+    item('urgent', {
+      priority: 1,
+      priorityLabel: 'Urgent',
+      project: 'Billing',
+      stateType: 'started',
+      state: 'In Progress',
+    }),
+    item('high', { priority: 2, priorityLabel: 'High', project: 'Appose Agent' }),
+  ];
+  const ids = (items: Item[]) => items.map((one) => one.id);
+  const same = (one: Item) => one;
+
+  it('orders by priority: urgent first, and the issues with none set last', () => {
+    expect(ids(looked(list, '', 'priority', same))).toEqual(['urgent', 'high', 'low', 'none']);
+  });
+
+  it('puts the issues in groups by project, by name, with the ones of no project last', () => {
+    expect(ids(inGroups(list, 'project', same))).toEqual(['none', 'high', 'urgent', 'low']);
+    expect(groupOf(list[1]!, 'project').name).toBe('No project');
+  });
+
+  it('puts the issues in groups by priority, each group named as the tracker names it', () => {
+    expect(ids(inGroups(list, 'priority', same))).toEqual(['urgent', 'high', 'low', 'none']);
+    expect(list.map((one) => groupOf(one, 'priority').name)).toEqual(['No priority', 'Low', 'Urgent', 'High']);
+  });
+
+  it('keeps the order picked inside a group, and the list as it is without groups', () => {
+    const byName = looked(list, '', 'name', same);
+    expect(ids(inGroups(byName, 'project', same))).toEqual(['high', 'none', 'urgent', 'low']);
+    expect(ids(inGroups(list, 'none', same))).toEqual(ids(list));
+    // By state in the order of the work: started, then backlog, then states of no known kind.
+    expect(ids(inGroups(list, 'state', same))).toEqual(['urgent', 'low', 'none', 'high']);
+  });
+
+  it('reads a kept grouping, and anything else as none', () => {
+    expect(readGroup('project')).toBe('project');
+    expect(readGroup('colour')).toBe('none');
+    expect(readGroup(null)).toBe('none');
   });
 });

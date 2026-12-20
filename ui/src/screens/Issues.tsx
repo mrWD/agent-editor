@@ -30,14 +30,20 @@ import {
   countWords,
   CYCLE_FILTERS,
   cycleWords,
+  groupOf,
   inCycle,
+  inGroups,
+  ISSUE_GROUPS,
   ISSUE_SORTS,
+  issueGroup,
   issueSort,
   looked,
+  setIssueGroup,
   setIssueSort,
   statesOf,
   wordsOf,
   type CycleFilter,
+  type IssueGroup,
   type IssueSort,
   type Read,
 } from '../core/issueList';
@@ -525,8 +531,16 @@ export function Issues(): JSX.Element {
     title: issue.title,
     state: issue.state,
     changedAt: issue.updatedAt,
-    more: [...issue.labels, issue.assignee],
+    more: [
+      ...issue.labels,
+      issue.assignee,
+      issue.project ?? null,
+      issue.priority ? (issue.priorityLabel ?? null) : null,
+    ],
     stateType: issue.stateType,
+    project: issue.project ?? null,
+    priority: issue.priority ?? 0,
+    priorityLabel: issue.priorityLabel ?? '',
   });
   /** The states the lists on show have issues in, in the order of the work. */
   const states = createMemo(() => statesOf(listed().map(readOf)));
@@ -556,15 +570,24 @@ export function Issues(): JSX.Element {
         (stateNow() === '' || issue.state === stateNow()) &&
         inCycle(issue.cycle, cycleNow(), now, cycles()),
     );
-    return looked(left, query(), issueSort(), readOf);
+    return inGroups(looked(left, query(), issueSort(), readOf), groupNow(), readOf);
   };
   /**
-   * What stands over the first issue of each state when the list is ordered by state: the state
-   * and how many are in it. `null` for every other row, and in every other order.
+   * What the list is put in groups by: the grouping picked, or, with none picked, the state when
+   * the list is ordered by state (#120).
+   */
+  const groupNow = (): IssueGroup => (issueGroup() === 'none' && issueSort() === 'state' ? 'state' : issueGroup());
+  /**
+   * What stands over the first issue of each group: the group and how many are in it. `undefined`
+   * for every other row, and when the list is not in groups.
    */
   const groupHead = (list: Issue[], at: number): string | undefined => {
-    if (issueSort() !== 'state' || (at > 0 && list[at - 1]!.state === list[at]!.state)) return undefined;
-    return `${list[at]!.state} · ${list.filter((one) => one.state === list[at]!.state).length}`;
+    const group = groupNow();
+    if (group === 'none') return undefined;
+    const nameOf = (issue: Issue) => groupOf(readOf(issue), group).name;
+    const name = nameOf(list[at]!);
+    if (at > 0 && nameOf(list[at - 1]!) === name) return undefined;
+    return `${name} · ${list.filter((one) => nameOf(one) === name).length}`;
   };
   /** Why a list that has issues shows none: the search found nothing, a filter left none, or every one has a task. */
   const noneWords = (list: Issue[], allTaken: string, none: string) => {
@@ -740,6 +763,26 @@ export function Issues(): JSX.Element {
           </div>
           <div class="issues-sub">
             <span>{props.entry.from}</span>
+            <Show when={props.entry.issue.project}>
+              {(project) => (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span class="issue-project" title="The project it belongs to">
+                    {project()}
+                  </span>
+                </>
+              )}
+            </Show>
+            <Show when={(props.entry.issue.priority ?? 0) > 0}>
+              <span aria-hidden="true">·</span>
+              <span
+                class="issue-priority"
+                data-priority={props.entry.issue.priority}
+                title="How urgent it is, as the tracker says"
+              >
+                {props.entry.issue.priorityLabel || `Priority ${props.entry.issue.priority}`}
+              </span>
+            </Show>
             <span aria-hidden="true">·</span>
             <span class="issue-state">
               {props.entry.issue.state}
@@ -1322,6 +1365,12 @@ export function Issues(): JSX.Element {
               Sort
               <select value={issueSort()} onChange={(event) => setIssueSort(event.currentTarget.value as IssueSort)}>
                 <For each={ISSUE_SORTS}>{([sort, words]) => <option value={sort}>{words}</option>}</For>
+              </select>
+            </label>
+            <label class="issues-agent">
+              Group
+              <select value={issueGroup()} onChange={(event) => setIssueGroup(event.currentTarget.value as IssueGroup)}>
+                <For each={ISSUE_GROUPS}>{([group, words]) => <option value={group}>{words}</option>}</For>
               </select>
             </label>
             <Pickers />

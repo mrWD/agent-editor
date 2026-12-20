@@ -1831,6 +1831,12 @@ export type Issue = {
   stateType?: string;
   /** The cycle it is planned for, where the tracker has cycles and it is in one. Times in milliseconds. */
   cycle?: IssueCycle | null;
+  /** The project it belongs to, where the tracker has projects (Linear's). */
+  project?: string | null;
+  /** How urgent it is, as Linear numbers it: 1 urgent, 2 high, 3 medium, 4 low, 0 none set. */
+  priority?: number;
+  /** The tracker's word for it: "Urgent", "High", "Medium", "Low", "No priority". */
+  priorityLabel?: string;
 };
 
 /** A cycle of Linear: a stretch of days a team plans its work for. */

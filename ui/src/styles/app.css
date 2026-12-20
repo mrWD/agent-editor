@@ -6265,6 +6265,13 @@ button.issue-chip[aria-expanded='true'] {
   grid-column: 1 / -1;
   margin: 4px 0 6px;
 }
+.issue-priority[data-priority='1'] {
+  color: var(--red);
+  font-weight: 600;
+}
+.issue-priority[data-priority='2'] {
+  color: var(--accent);
+}
 .issues-table-head .issues-who {
   color: var(--text-3);
   font-size: 11px;

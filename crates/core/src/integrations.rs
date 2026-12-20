@@ -1060,6 +1060,9 @@ mod tests {
             links: vec![],
             state_type: String::new(),
             cycle: None,
+            project: None,
+            priority: 0,
+            priority_label: String::new(),
         };
         assert_eq!(
             first_message(&issue),
@@ -1094,6 +1097,9 @@ mod tests {
             ],
             state_type: "unstarted".into(),
             cycle: None,
+            project: None,
+            priority: 0,
+            priority_label: String::new(),
         };
         assert_eq!(
             first_message(&issue),
