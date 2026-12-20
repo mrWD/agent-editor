@@ -13536,6 +13536,28 @@ button.api-change-op:hover {
   font-weight: 400;
   color: var(--text-2);
 }
+/* The findings on the page: the switch that puts their numbers on it, and the finding picked there or here. */
+.seo-marks {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.seo-marks input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.seo-card.chosen {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.seo-on-page[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
 .seo-fine summary {
   color: var(--text-2);
   cursor: default;

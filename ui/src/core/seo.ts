@@ -46,6 +46,12 @@ export type SeoFinding = {
   sought?: SeoSought | null;
   /** Whether the base has it too, once the page was set against the base. */
   against: 'new' | 'before' | null;
+  /**
+   * How the page's script finds the element it is about in the frames, to put the finding's number
+   * on it. `null` for what is about the page as a whole, or an element that cannot be pointed at.
+   * Lists of other checks leave it out.
+   */
+  selector?: string | null;
 };
 
 /** The page as the server sent it. */
@@ -163,6 +169,7 @@ function readFindings(raw: unknown): SeoFinding[] {
         place: readPlace(data.place),
         sought: readSought(data.sought),
         against: data.against === 'new' || data.against === 'before' ? data.against : null,
+        selector: textOrNull(data.selector, 1000),
       } satisfies SeoFinding,
     ];
   });
@@ -266,8 +273,11 @@ export function readSeoKept(raw: unknown): SeoKept {
 }
 
 /** The page as it stands, as the page's script said it; or why there is none. */
+/** A place as the page's script gives it, with the selector it finds the element by, when it gave one. */
+export type StandingPlace = SeoPlace & { selector?: string };
+
 export type Standing =
-  { html: string; places: SeoPlace[]; path: string | null } | { html: null; why: 'long' | 'failed' };
+  { html: string; places: StandingPlace[]; path: string | null } | { html: null; why: 'long' | 'failed' };
 
 /** Reads the answer of a page that was asked how it stands. `null` when it is not an answer to `id`. */
 export function readStanding(raw: unknown, id: number): Standing | null {
@@ -277,7 +287,11 @@ export function readStanding(raw: unknown, id: number): Standing | null {
   if (typeof data.html !== 'string' || !data.html) return { html: null, why: 'failed' };
   const places = list(data.places)
     .slice(0, 4000)
-    .map((one) => readPlace(one) ?? { file: '', line: null, column: null, nearby: false });
+    .map((one): StandingPlace => {
+      const place = readPlace(one) ?? { file: '', line: null, column: null, nearby: false };
+      const selector = textOrNull(record(one)?.selector, 1000);
+      return selector ? { ...place, selector } : place;
+    });
   const path = typeof data.path === 'string' && data.path.startsWith('/') ? data.path.slice(0, 2048) : null;
   return { html: data.html, places, path };
 }
@@ -478,6 +492,43 @@ export function seoNumbered(result: SeoResult): SeoFinding[] {
   return [...groups.filter((group) => !group.before), ...groups.filter((group) => group.before)].flatMap(
     (group) => group.findings,
   );
+}
+
+/**
+ * What tells a finding from every other in the list, to keep it picked when the page is checked
+ * again: its kind and subject, and which of the findings so named it is.
+ */
+export function seoChoice(numbered: SeoFinding[], n: number): string | null {
+  const finding = numbered[n - 1];
+  if (!finding) return null;
+  const key = `${finding.kind} ${finding.subject}`;
+  const before = numbered.slice(0, n - 1).filter((one) => `${one.kind} ${one.subject}` === key).length;
+  return `${key} #${before + 1}`;
+}
+
+/** The number of the finding a choice names, in the list as it stands now. `null` when the list no longer has it. */
+export function seoChosen(numbered: SeoFinding[], choice: string | null): number | null {
+  if (choice === null) return null;
+  const at = numbered.findIndex((_, index) => seoChoice(numbered, index + 1) === choice);
+  return at < 0 ? null : at + 1;
+}
+
+/** One finding as the page's script puts it on the page: its number, its element, and how grave it is. */
+export type SeoPageMark = { n: number; selector: string | null; level: SeoLevel; label: string };
+
+/**
+ * The findings as numbered in the list, for the frames: each on the element it is about, by its
+ * selector, and what is about the page as a whole without one (it goes in a corner).
+ */
+export function seoPageMarks(result: SeoResult | null): SeoPageMark[] {
+  if (!result) return [];
+  return seoNumbered(result).map((finding, index) => ({
+    n: index + 1,
+    // A result kept from before selectors were given has none: its numbers go in the corner.
+    selector: finding.selector ?? null,
+    level: finding.level,
+    label: finding.text.replace(/`/g, '').slice(0, 160),
+  }));
 }
 
 /** Where search results cut a title and a description, as the core counts them. */
