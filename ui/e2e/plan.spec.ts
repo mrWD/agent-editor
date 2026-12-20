@@ -1149,10 +1149,12 @@ test.describe('Plan: Engineering mode', () => {
       return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     };
     // The places are measured right before each drag: on a busy machine the chart may still be settling,
-    // and a drop that missed is tried again rather than taken as an answer.
+    // and a drop that missed is tried again rather than taken as an answer. The chart may have scrolled to
+    // the elements just added, with the flow out of sight above them: the step is brought into sight first.
     await expect(async () => {
       const now = (await core.request<Kept>('plan.get', { taskId })).links;
       if ((now ?? []).length < 2) {
+        await blockIn('Answer 429').scrollIntoViewIfNeeded();
         const from = await centre(eng.locator(`[data-handle="${ids.PasswordPolicyModal}"]`));
         const to = await centre(blockIn('Answer 429'));
         await app.page.mouse.move(from.x, from.y);

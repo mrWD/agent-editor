@@ -60,6 +60,8 @@ export type TaskInfo = {
   title: string;
   cwd: string;
   branch: string | null;
+  /** The branch the task's branch was started from: what its changes are compared with. */
+  baseBranch?: string | null;
   state: string;
 };
 
