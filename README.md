@@ -236,9 +236,21 @@ view.
   is (its id, its test id, its label, its role and name), never by where it
   stands, so it works across widths; a frame that cannot find it says so
   ("Phone 320: no such button"). Each frame can stop following and be kept as
-  it was, to compare with. Simulators and emulators do not follow yet, and an
-  app of their own needs the accessibility tools of idb or Android, which are
-  not used here.
+  it was, to compare with. A simulator or an emulator takes part too. It
+  opens the app through a relay of its own, so the page there carries the same
+  script, which talks to the core over a WebSocket (`adb reverse` gives an
+  emulator its port): it follows like a frame, and leads like one, also when
+  you click right in the Simulator's window. An app of its own on a device is
+  mirrored by the ids it gives its elements (`testID`, `accessibilityIdentifier`,
+  a Semantics identifier): a tap on its picture here is described by the device
+  (`idb ui describe-point` on a simulator, `uiautomator dump` on an emulator),
+  and the others find that element and tap it or set its text whole (`idb ui
+  wait`, `ui tap`, `ui set-value` matched by `AXUniqueId`; on Android the
+  middle of the element and `input text`). A device waits a while for the
+  element; when it does not come, it says so, is marked out of step and stops
+  following until Follows is ticked again. Pages follow pages and apps follow
+  apps. An Apple Watch is left out (no Safari, and idb does not reach it), and
+  an app on a simulator needs idb, which the frame says how to install.
 
 Each frame has **⋯** with its buttons: See it big, Screenshot (a picture
 into your next message), how it looks (as all, light or dark), Hide and
