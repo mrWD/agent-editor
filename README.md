@@ -2224,9 +2224,11 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   card with **Take its pick** and **Not this one**. **Files** lists every file
   any result changed, as a tree or a list, with what each did to it. **By
   file** lays one file of every result along the lines of the base, or sets
-  two against each other in parts: a part or a whole file taken from the
-  other goes into a mix, and **Take this mix** writes it into the kept copy
-  before the others are removed. **By agent** shows one result's whole change
+  the kept one against all the others at once (or one of them) in parts: a
+  part can be taken from any of them, and where two change the same lines
+  each their own way, from one of the two. Parts and whole files taken go
+  into a mix, and **Take this mix** writes it into the kept copy before the
+  others are removed. **By agent** shows one result's whole change
   with marks where the others changed the same lines. The Plan
   view: the work as blocks the agent keeps to, joined by dragging, each
   built block keeping the very lines it was built in and the test that
