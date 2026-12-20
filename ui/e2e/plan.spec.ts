@@ -34,10 +34,24 @@ const proposals = (app: App) =>
   app.conversation.getByRole('region', { name: 'Blocks the agent wants to add to the plan' });
 
 type Kept = {
-  blocks: { id: string; kind: string; text: string; state: string; details: string }[];
+  blocks: {
+    id: string;
+    kind: string;
+    text: string;
+    state: string;
+    details: string;
+    agent?: string;
+    inside?: string;
+    pos?: { x: number; y: number };
+    code?: { place: { path: string; line: number; to?: number } | null; why: string };
+  }[];
   arrows: { from: string; to: string; label: string | null }[];
+  links?: { from: string; to: string; kind: string; label: string | null }[];
   only: boolean;
 };
+
+/** The second practice agent, as the core with `twoAgents` names it. */
+const SECOND = 'Second practice agent';
 
 /** Adds a block through the core, for cases that are not about adding. Returns its id. */
 async function add(core: Core, taskId: string, text: string, more: Record<string, unknown> = {}): Promise<string> {
@@ -57,7 +71,7 @@ async function typeName(app: App, text: string) {
   await expect(name).toBeFocused();
   await app.page.keyboard.type(text);
   await app.page.keyboard.press('Enter');
-  await expect(plan(app).detail.getByRole('heading')).toHaveText(text);
+  await expect(plan(app).detail.getByRole('heading', { level: 2 })).toHaveText(text);
 }
 
 test.describe('Plan: the flow chart a task is built from', () => {
@@ -86,6 +100,8 @@ test.describe('Plan: the flow chart a task is built from', () => {
       'Built',
       'Being built',
       'Planned',
+      'Yours',
+      'YouDone by you',
       'Proposed by an agent',
       'Was in the code before',
     ]);
@@ -215,8 +231,10 @@ test.describe('Plan: the flow chart a task is built from', () => {
     await expect(app.messages.last()).toContainText('step b1: Answer 429');
     await expect(app.messages.last()).toContainText('Build only this block: `b1`, “Answer 429”.');
 
-    // While it is being built the block says so, and nothing else can be started.
-    await expect(block('Answer 429')).toContainText(`${AGENT} is building`);
+    // While it is being built the block says so by its mark, its tip says who, and nothing else can be started.
+    await expect(block('Answer 429').locator('.plan-mark.building')).toHaveCount(1);
+    await block('Answer 429').hover();
+    await expect(app.page.getByRole('tooltip')).toContainText(`Built now byPr${AGENT}`);
     await expect(block('Answer 429')).toHaveAccessibleName(
       'Step: Answer 429. Being built. Then Tell the form how long to wait.',
     );
@@ -269,7 +287,8 @@ test.describe('Plan: the flow chart a task is built from', () => {
     // "I will do it myself": the block is the user's, and with it nothing is left for the agent.
     await block('Tell the form how long to wait').click();
     await detail.getByRole('button', { name: 'I will do it myself' }).click();
-    await expect(block('Tell the form how long to wait')).toContainText('planned, yours');
+    await expect(block('Tell the form how long to wait')).toHaveAccessibleName(/Planned, yours\./);
+    await expect(block('Tell the form how long to wait').locator('.plan-mark.yours')).toHaveCount(1);
     await expect(detail.locator('.plan-state')).toHaveText('Planned, yours');
     await expect(detail.getByRole('button', { name: /^Build/ })).toHaveCount(0);
     await expect(next).toBeDisabled();
@@ -304,7 +323,8 @@ test.describe('Plan: the flow chart a task is built from', () => {
     const proposed = block('Reset the count after a correct password');
     await expect(proposed).toHaveCSS('border-top-style', 'dashed');
     await expect(proposed).toHaveCSS('border-top-color', ACCENT);
-    await expect(proposed).toContainText('proposed, waits for you');
+    await proposed.hover();
+    await expect(app.page.getByRole('tooltip')).toContainText(`Proposed byPr${AGENT}`);
     await expect(chart.locator('.plan-lines-proposed path[marker-end]')).toHaveCount(1);
     await expect(counts).toHaveText('1 of 2 built · 1 proposed');
     await expect(tool('Build the next block')).toBeDisabled();
@@ -709,5 +729,492 @@ test.describe('Plan: joining by hand, proof, and the conversation', () => {
     await expect(app.page).toHaveURL(new RegExp(`#/task/${taskId}/plan$`));
     await proposals(app).getByRole('button', { name: 'Not needed' }).click();
     await expect(waits).toHaveCount(0);
+  });
+});
+
+test.describe('Plan: the quiet chart, picking, giving, matching with the code', () => {
+  test('PL-16 a block shows its number, name and mark; pointing at it says the rest; "Show indicators" hides the marks', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    const taskId = await newTask(app, shop.dir);
+    const first = await add(core, taskId, 'Answer 429');
+    await add(core, taskId, 'Tell the form how long to wait', { after: first });
+    await add(core, taskId, 'Never hardcode the limit', { kind: 'note' });
+    await app.showView('Plan');
+    const { view, chart, block } = plan(app);
+    await core.request('plan.build', { taskId, blockId: first });
+    await app.answer('Allow this edit');
+    await app.turnEnds();
+
+    // The block says its number, its name and how it stands, by its mark; a note has neither.
+    await expect(block('Answer 429')).toHaveText('1Answer 429');
+    await expect(block('Answer 429').locator('.plan-mark.built')).toHaveCount(1);
+    await expect(block('Tell the form how long to wait').locator('.plan-num')).toHaveText('2');
+    await expect(block('Tell the form how long to wait').locator('.plan-mark.planned')).toHaveCount(1);
+    await expect(block('Never hardcode the limit').locator('.plan-num, .plan-mark')).toHaveCount(0);
+    await expect(view.locator('.plan-head-line strong')).toHaveText('1 of 2 built');
+
+    // Pointing at it says who built it, where and how.
+    const tip = app.page.getByRole('tooltip');
+    await block('Answer 429').hover();
+    await expect(tip).toContainText('1Answer 429');
+    await expect(tip).toContainText(`Built byPr${AGENT} · just now`);
+    await expect(tip).toContainText(`Code${DEMO_FILE}, line 3`);
+    await expect(tip).toContainText('HowloginLimiter +1 −1');
+    await expect(tip).toContainText('Proved byNo test was named');
+    const tipId = await tip.getAttribute('id');
+    await expect(block('Answer 429')).toHaveAttribute('aria-describedby', tipId!);
+    // The keyboard reaches it too, and Escape puts it away.
+    await app.page.mouse.move(0, 0);
+    await expect(tip).toHaveCount(0);
+    await block('Tell the form how long to wait').focus();
+    await expect(tip).toContainText(`Builds itPr${AGENT}, the task’s agent`);
+    await app.page.keyboard.press('Escape');
+    await expect(tip).toHaveCount(0);
+
+    // Indicators off: every block alike, and the legend says where the rest went. The choice is kept.
+    const indicators = view.getByRole('switch', { name: 'Show indicators' });
+    await expect(indicators).toHaveAttribute('aria-checked', 'true');
+    await indicators.click();
+    await expect(chart.locator('.plan-mark')).toHaveCount(0);
+    await expect(block('Answer 429')).not.toHaveCSS('border-top-color', GREEN);
+    await expect(block('Tell the form how long to wait')).toHaveCSS('border-top-style', 'solid');
+    await expect(view.locator('.plan-legend')).toContainText('Indicators are off. Point at a block for how it stands.');
+    await app.page.reload();
+    await expect(indicators).toHaveAttribute('aria-checked', 'false');
+    await expect(block('Answer 429')).toBeVisible();
+    await expect(chart.locator('.plan-mark')).toHaveCount(0);
+    await block('Answer 429').hover();
+    await expect(tip).toContainText('StandsBuilt');
+    await indicators.click();
+    await expect(block('Answer 429').locator('.plan-mark.built')).toHaveCount(1);
+  });
+
+  test('PL-17 blocks are picked with Shift-click, a lasso, or along the arrows; Escape lets go', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    const taskId = await newTask(app, shop.dir);
+    const request = await add(core, taskId, 'Request to POST /login');
+    const over = await add(core, taskId, 'Over the limit?', { kind: 'ask', after: request });
+    const refuse = await add(core, taskId, 'Respond 429', { after: over, label: 'yes' });
+    await add(core, taskId, 'Log it', { after: refuse });
+    await add(core, taskId, 'Check the password', { after: over, label: 'no' });
+    await app.showView('Plan');
+    const { view, chart, block, detail, tool } = plan(app);
+    const picked = view.getByRole('region', { name: 'The selected blocks' });
+    const frame = chart.locator('.plan-selection');
+
+    // Shift-click adds a block, and takes it out again.
+    await block('Request to POST /login').click();
+    await block('Respond 429').click({ modifiers: ['Shift'] });
+    await expect(picked.getByRole('heading')).toHaveText('2 blocks selected');
+    await expect(frame).toHaveText('2 blocks selected');
+    await expect(block('Respond 429')).toHaveAttribute('aria-pressed', 'true');
+    await block('Respond 429').click({ modifiers: ['Shift'] });
+    await expect(detail.getByRole('heading')).toHaveText('Request to POST /login');
+    await expect(frame).toHaveCount(0);
+
+    // A sequence: the first block, then the last; every block on the way along the arrows.
+    await tool('Sequence').click();
+    await expect(view).toContainText('Sequence: click the first block, then the last.');
+    await block('Request to POST /login').click();
+    await expect(view).toContainText('From “Request to POST /login”: now click the last block.');
+    await block('Log it').click();
+    await expect(picked.getByRole('heading')).toHaveText('4 blocks selected');
+    await expect(picked.locator('.plan-picked-list li')).toHaveText([
+      '1Request to POST /login',
+      '2Over the limit?',
+      '3Respond 429',
+      '4Log it',
+    ]);
+    await expect(frame).toHaveText('4 blocks selected · a sequence');
+    // Where there is no way along the arrows, it says so.
+    await block('Check the password').click();
+    await block('Log it').click();
+    await expect(view.getByRole('alert')).toContainText(
+      'There is no way along the arrows from “Check the password” to “Log it”.',
+    );
+    await app.page.keyboard.press('Escape');
+    await expect(detail).toContainText('No block is picked');
+    await expect(frame).toHaveCount(0);
+
+    // A lasso: what it is drawn around is picked.
+    await tool('Lasso').click();
+    const top = (await block('Request to POST /login').boundingBox())!;
+    const question = (await block('Over the limit?').boundingBox())!;
+    await app.page.mouse.move(top.x - 12, top.y - 12);
+    await app.page.mouse.down();
+    await app.page.mouse.move(question.x + question.width / 2, question.y + 12, { steps: 6 });
+    await expect(view.locator('.plan-lasso')).toHaveCount(1);
+    await app.page.mouse.up();
+    await expect(picked.getByRole('heading')).toHaveText('2 blocks selected');
+    await expect(frame).toHaveText('2 blocks selected · by lasso');
+    await expect(picked.locator('.plan-picked-list li')).toHaveText(['1Request to POST /login', '2Over the limit?']);
+    await app.page.keyboard.press('Escape');
+    await expect(detail).toContainText('No block is picked');
+  });
+
+  test('PL-18 "Match with the code" proposes places by rules it says, and keeps what the user answers', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    const taskId = await newTask(app, shop.dir);
+    const built = await add(core, taskId, 'Answer 429');
+    await add(core, taskId, 'Set up the login limiter');
+    await add(core, taskId, 'Tell the form how long to wait');
+    await app.showView('Plan');
+    const { view, block } = plan(app);
+    await core.request('plan.build', { taskId, blockId: built });
+    await app.answer('Allow this edit');
+    await app.turnEnds();
+
+    await block('Answer 429').click();
+    await block('Set up the login limiter').click({ modifiers: ['Shift'] });
+    await block('Tell the form how long to wait').click({ modifiers: ['Shift'] });
+    await view
+      .getByRole('region', { name: 'The selected blocks' })
+      .getByRole('button', { name: 'Match with the code' })
+      .click();
+    const panel = view.getByRole('region', { name: 'Match with the code' });
+    const card = (text: string) => panel.getByRole('region', { name: `Where “${text}” is in the code` });
+    const tag = (text: string) => card(text).locator('.plan-match-tag');
+    await expect(panel.locator('.plan-match-count')).toHaveText('3 blocks · 1, 2 and 3');
+
+    // Built by the agent: in the code, in the lines it was built in.
+    await expect(tag('Answer 429')).toHaveText('In the code');
+    await expect(card('Answer 429')).toContainText(`${DEMO_FILE}, line 3 · loginLimiter`);
+    await expect(card('Answer 429')).toContainText(`${AGENT} built the block in these lines.`);
+    await expect(card('Answer 429').getByLabel(`The code at ${DEMO_FILE}, line 3`)).toHaveText(
+      '3  limit: limits.login,',
+    );
+    // A name of the code made of the block's words: proposed, with the rule that found it.
+    await expect(tag('Set up the login limiter')).toHaveText('The name matches');
+    await expect(card('Set up the login limiter')).toContainText(`${DEMO_FILE}, lines 1 to 4 · loginLimiter`);
+    await expect(card('Set up the login limiter')).toContainText('This task changed these lines.');
+    // Nothing answers to the words: nothing is made up.
+    await expect(tag('Tell the form how long to wait')).toHaveText('Nothing found');
+    // The marks at the corners of the blocks.
+    await expect(block('Answer 429').locator('.plan-code-mark.in')).toHaveCount(1);
+    await expect(block('Set up the login limiter').locator('.plan-code-mark.proposed')).toHaveCount(1);
+    await expect(block('Tell the form how long to wait').locator('.plan-code-mark.none')).toHaveCount(1);
+    await expect(view.locator('.plan-legend > span:not(.fine)')).toHaveText([
+      'In the code',
+      'A place is proposed',
+      'Not in the code yet',
+    ]);
+
+    // "Yes, this is it": the place is the block's.
+    await card('Set up the login limiter').getByRole('button', { name: 'Yes, this is it' }).click();
+    await expect(tag('Set up the login limiter')).toHaveText('In the code');
+    await expect(block('Set up the login limiter').locator('.plan-code-mark.in')).toHaveCount(1);
+    // "Pick another place": a file and its lines.
+    await card('Tell the form how long to wait').getByRole('button', { name: 'Pick another place' }).click();
+    const other = card('Tell the form how long to wait').getByRole('group', { name: 'Another place' });
+    await other.getByLabel('File').fill(DEMO_FILE);
+    await other.getByLabel('First line').fill('2');
+    await other.getByLabel('Last line').fill('3');
+    await other.getByRole('button', { name: 'Save the place' }).click();
+    await expect(card('Tell the form how long to wait')).toContainText('You picked these lines.');
+    await expect(card('Tell the form how long to wait')).toContainText(`${DEMO_FILE}, lines 2 to 3`);
+    // "Not in the code yet", and taking that back.
+    await card('Answer 429').getByRole('button', { name: 'Not in the code yet' }).click();
+    await expect(tag('Answer 429')).toHaveText('Not in the code yet');
+    await expect(block('Answer 429').locator('.plan-code-mark.none')).toHaveCount(1);
+    await card('Answer 429').getByRole('button', { name: 'Forget what I said' }).click();
+    await expect(tag('Answer 429')).toHaveText('In the code');
+
+    // The core keeps what was said, and the tip of a block says it.
+    const kept = await core.request<Kept>('plan.get', { taskId });
+    expect(kept.blocks.map((one) => one.code ?? null)).toEqual([
+      null,
+      { place: { path: DEMO_FILE, line: 1, to: 4 }, why: 'name', name: 'loginLimiter' },
+      { place: { path: DEMO_FILE, line: 2, to: 3 }, why: 'picked' },
+    ]);
+    await panel.getByRole('button', { name: 'Done matching' }).click();
+    await expect(view.locator('.plan-code-mark')).toHaveCount(0);
+    await block('Set up the login limiter').hover();
+    await expect(app.page.getByRole('tooltip')).toContainText(`In the code${DEMO_FILE}, lines 1 to 4`);
+  });
+});
+
+test.describe('Plan: blocks given to agents, done by the user, raced', () => {
+  test.use({ twoAgents: true });
+
+  test('PL-19 a block given to another agent is built by it; "Done by me" counts as done', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    const taskId = await newTask(app, shop.dir);
+    const first = await add(core, taskId, 'Answer 429');
+    const second = await add(core, taskId, 'Tell the form how long to wait', { after: first });
+    await add(core, taskId, 'Log the blocked attempt', { after: second });
+    await app.showView('Plan');
+    const { view, block, detail, tool } = plan(app);
+
+    // One block given to the second agent. Now that the chart has two agents, each block carries its mark.
+    await expect(block('Answer 429').locator('.plan-agent-mark')).toHaveCount(0);
+    await block('Answer 429').click();
+    await detail.getByRole('button', { name: 'Give it to…' }).click();
+    const menu = app.page.getByRole('menu', { name: 'Give the 1 block to' });
+    await expect(menu.getByRole('menuitem')).toHaveText([
+      `${AGENT}, the task’s agent · builds 3`,
+      `${SECOND} · free now`,
+    ]);
+    await menu.getByRole('menuitem', { name: new RegExp(`^${SECOND}`) }).click();
+    await expect(block('Answer 429').locator('.plan-agent-mark')).toHaveText('P2');
+    await expect(block('Tell the form how long to wait').locator('.plan-agent-mark')).toHaveText('Pr');
+    await expect(detail.locator('.plan-given')).toHaveText(
+      `Built by P2 ${SECOND}: the task is handed to it for this block`,
+    );
+    await expect(tool('Build the next block')).toHaveAttribute('title', `Builds “Answer 429”, with ${SECOND}`);
+
+    // Built: the task is handed to the second agent first, and it builds the block.
+    await tool('Build the next block').click();
+    const pane = app.page.getByRole('complementary', { name: `Conversation with ${SECOND}` });
+    await expect(pane).toBeVisible();
+    await pane.getByRole('button', { name: 'Allow this edit' }).click();
+    await expect(pane.getByText(`${SECOND} finished this turn.`)).toBeVisible();
+    await expect(block('Answer 429')).toHaveAccessibleName(/^Step: Answer 429\. Built\./);
+    await block('Answer 429').hover();
+    await expect(app.page.getByRole('tooltip')).toContainText(`Built byP2${SECOND}`);
+    await app.page.mouse.move(0, 0);
+
+    // "Done by me" on a sequence of two: done, counted as done, and nothing is left to build.
+    await tool('Sequence').click();
+    await block('Tell the form how long to wait').click();
+    await block('Log the blocked attempt').click();
+    const picked = view.getByRole('region', { name: 'The selected blocks' });
+    await picked.getByRole('button', { name: 'Done by me' }).click();
+    await expect(block('Log the blocked attempt').locator('.plan-mark.done')).toHaveCount(1);
+    await expect(block('Log the blocked attempt').locator('.plan-agent-mark')).toHaveText('You');
+    await expect(block('Log the blocked attempt')).toHaveAccessibleName(/Done by you\./);
+    await expect(view.locator('.plan-head-line strong')).toHaveText('3 of 3 done, 2 of them by you');
+    await expect(plan(app).counts).toHaveText('1 of 3 built · 2 done by you');
+    await expect(planLink(app)).toHaveText(/^Plan\s*3 of 3$/);
+    await expect(tool('Build the next block')).toBeDisabled();
+    await picked.getByRole('button', { name: 'Not done by me' }).click();
+    await expect(view.locator('.plan-head-line strong')).toHaveText('1 of 3 built');
+
+    // The whole chart to one agent: every block that is left to build, and the built one for next time.
+    await view.getByRole('button', { name: /^Give the whole chart to/ }).click();
+    await app.page
+      .getByRole('menu', { name: 'Give the whole chart to' })
+      .getByRole('menuitem', { name: new RegExp(`^${AGENT}`) })
+      .click();
+    await expect
+      .poll(async () => (await core.request<Kept>('plan.get', { taskId })).blocks.map((one) => one.agent))
+      .toEqual(['mock', 'mock', 'mock']);
+    await expect(view.getByRole('button', { name: /^Give the whole chart to/ })).toHaveText(
+      `Give the whole chart toPr${AGENT}▾`,
+    );
+  });
+
+  test('PL-20 "Race agents on the chart" starts the app’s race with the plan as the task', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    const taskId = await newTask(app, shop.dir);
+    const first = await add(core, taskId, 'Answer 429');
+    const second = await add(core, taskId, 'Tell the form how long to wait', { after: first });
+    await add(core, taskId, 'Log the blocked attempt', { after: second });
+    await app.showView('Plan');
+    const { view, block, tool } = plan(app);
+
+    // A part of the chart that needs work of this task cannot be raced: each agent starts from the project's code.
+    await block('Tell the form how long to wait').click();
+    await block('Log the blocked attempt').click({ modifiers: ['Shift'] });
+    await view
+      .getByRole('region', { name: 'The selected blocks' })
+      .getByRole('button', { name: 'Race agents on it' })
+      .click();
+    const part = view.getByRole('region', { name: 'Race agents on the 2 blocks picked' });
+    await part.getByRole('group', { name: 'Agents in the race' }).getByRole('checkbox', { name: SECOND }).check();
+    await part.getByRole('button', { name: 'Start the race' }).click();
+    await expect(part.getByRole('alert')).toContainText(
+      '“Tell the form how long to wait” comes after “Answer 429”, which is not in that code: pick it too, or race the whole chart.',
+    );
+    await part.getByRole('button', { name: 'Cancel' }).click();
+
+    // The whole chart: two agents at least, then the race begins and its comparison is shown.
+    await tool('Race agents on the chart').click();
+    const race = view.getByRole('region', { name: 'Race agents on the chart' });
+    const ticks = race.getByRole('group', { name: 'Agents in the race' });
+    await expect(ticks.getByRole('checkbox', { name: AGENT, exact: true })).toBeChecked();
+    await race.getByRole('button', { name: 'Start the race' }).click();
+    await expect(race.getByRole('alert')).toHaveText('Tick at least two agents for a race.');
+    await ticks.getByRole('checkbox', { name: SECOND }).check();
+    await race.getByRole('button', { name: 'Start the race' }).click();
+    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/compare$/);
+    const tasks = await core.request<{ id: string; race: unknown; title: string }[]>('tasks.list');
+    const entrants = tasks.filter((task) => task.race && task.id !== taskId);
+    expect(entrants).toHaveLength(2);
+    expect(entrants[0].title).toMatch(/^Build the plan of “Describe the limiter/);
+  });
+});
+
+test.describe('Plan: Engineering mode', () => {
+  test('PL-21 Engineering mode draws classes, interfaces, loops and links beside the flow; Simple stays as it was', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    const taskId = await newTask(app, shop.dir);
+    const first = await add(core, taskId, 'Answer 429');
+    await add(core, taskId, 'Tell the form how long to wait', { after: first });
+    await app.showView('Plan');
+    const { view, block, detail, tool } = plan(app);
+    /** Where the second block stands from the first, and how large it is. */
+    const shape = async () => {
+      const one = (await block('Answer 429').boundingBox())!;
+      const two = (await block('Tell the form how long to wait').boundingBox())!;
+      return [two.x - one.x, two.y - one.y, two.width, two.height];
+    };
+    const before = await shape();
+
+    await tool('Engineering').click();
+    await expect(tool('Engineering')).toHaveAttribute('aria-pressed', 'true');
+    const eng = view.getByRole('group', { name: 'The plan in Engineering mode' });
+    const palette = view.getByRole('complementary', { name: 'Palette' });
+    await expect(palette.getByRole('group', { name: 'Add to the structure' }).getByRole('button')).toHaveText([
+      'Interface«interface»',
+      'Class',
+      'Abstract class«abstract»',
+      'Component',
+      'Outside system',
+    ]);
+    await expect(palette.getByRole('group', { name: 'Kinds of link' }).getByRole('button')).toHaveText([
+      'Inheritanceextends',
+      'Realisationimplements',
+      'Compositionowns',
+      'Aggregationhas',
+      'Dependencyuses',
+      'Callcalls',
+      'Data flowpasses',
+      'Async messagesends',
+    ]);
+    const blockIn = (text: string) => eng.getByRole('button', { name: new RegExp(`^Step: ${text}`) });
+    await expect(blockIn('Answer 429')).toBeVisible();
+
+    // A class from the palette, with its fields and methods.
+    await palette.getByRole('button', { name: 'Class', exact: true }).click();
+    await typeName(app, 'PasswordPolicyModal');
+    const members = detail.getByLabel('Fields and methods, one to a line');
+    await members.fill('save()\napplyFieldErrors(e)');
+    await members.press('Tab');
+    const modal = eng.getByRole('button', { name: 'Class: PasswordPolicyModal.' });
+    await expect(modal.locator('.plan-el-members > span')).toHaveText(['save()', 'applyFieldErrors(e)']);
+
+    // An interface, linked to from the class's panel.
+    await palette.getByRole('button', { name: 'Interface', exact: true }).click();
+    await typeName(app, 'CompanyApi');
+    await modal.click();
+    await detail.getByLabel('Kind of link').selectOption('call');
+    await detail.getByLabel('Link it to').selectOption({ label: 'CompanyApi' });
+    await detail.getByRole('button', { name: 'Link', exact: true }).click();
+    await expect(detail.getByRole('group', { name: 'Its links' })).toContainText(
+      'PasswordPolicyModal calls CompanyApi',
+    );
+    await expect(eng.locator('.plan-link.call')).toHaveCount(1);
+
+    // Dragging from the dot of an element draws the link the palette has picked.
+    await palette.getByRole('button', { name: 'Dependency', exact: true }).click();
+    await expect(palette.getByRole('button', { name: 'Dependency', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const ids = Object.fromEntries(
+      (await core.request<Kept>('plan.get', { taskId })).blocks.map((one) => [one.text, one.id]),
+    );
+    const centre = async (locator: ReturnType<typeof eng.locator>) => {
+      const box = (await locator.boundingBox())!;
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
+    // The places are measured right before each drag: on a busy machine the chart may still be settling,
+    // and a drop that missed is tried again rather than taken as an answer.
+    await expect(async () => {
+      const now = (await core.request<Kept>('plan.get', { taskId })).links;
+      if ((now ?? []).length < 2) {
+        const from = await centre(eng.locator(`[data-handle="${ids.PasswordPolicyModal}"]`));
+        const to = await centre(blockIn('Answer 429'));
+        await app.page.mouse.move(from.x, from.y);
+        await app.page.mouse.down();
+        await app.page.mouse.move(to.x, to.y, { steps: 6 });
+        await app.page.mouse.up();
+      }
+      expect((await core.request<Kept>('plan.get', { taskId })).links).toEqual([
+        { from: ids.PasswordPolicyModal, to: ids.CompanyApi, kind: 'call', label: null },
+        { from: ids.PasswordPolicyModal, to: first, kind: 'dependency', label: null },
+      ]);
+    }).toPass({ timeout: 20_000 });
+    await expect(eng.locator('.plan-link.dependency')).toHaveCount(1);
+
+    // A loop holds the step it repeats, and is drawn around it.
+    await palette.getByRole('button', { name: 'Loop', exact: true }).click();
+    await typeName(app, 'for each field');
+    await blockIn('Tell the form how long to wait').click();
+    await detail.getByLabel('Stands inside').selectOption({ label: 'Loop for each field' });
+    const loop = eng.getByRole('button', { name: 'Loop: for each field.' });
+    const holdsIt = async () => {
+      const around = (await loop.boundingBox())!;
+      const inner = (await blockIn('Tell the form how long to wait').boundingBox())!;
+      return (
+        inner.x > around.x &&
+        inner.y > around.y &&
+        inner.x + inner.width < around.x + around.width &&
+        inner.y + inner.height < around.y + around.height
+      );
+    };
+    await expect.poll(holdsIt).toBe(true);
+
+    // The panel of an element says where it is in the code.
+    await modal.click();
+    await expect(detail.getByRole('region', { name: 'Where “PasswordPolicyModal” is in the code' })).toContainText(
+      'Nothing found',
+    );
+
+    // An element is moved by dragging it, and stays where it was put.
+    const at = (await modal.boundingBox())!;
+    await app.page.mouse.move(at.x + 30, at.y + 12);
+    await app.page.mouse.down();
+    await app.page.mouse.move(at.x + 130, at.y + 92, { steps: 6 });
+    await app.page.mouse.up();
+    await expect
+      .poll(
+        async () =>
+          (await core.request<Kept>('plan.get', { taskId })).blocks.find((one) => one.id === ids.PasswordPolicyModal)
+            ?.pos,
+      )
+      .toBeTruthy();
+    const moved = (await modal.boundingBox())!;
+    expect(moved.x).toBeGreaterThan(at.x + 40);
+
+    // Simple: the flow alone, laid out as before; it says what Engineering adds.
+    await tool('Simple').click();
+    await expect(
+      view.getByRole('group', { name: 'The plan as a flow chart' }).getByRole('button', { name: /^Class/ }),
+    ).toHaveCount(0);
+    await expect(view).toContainText('Engineering mode adds 3 elements and 2 links beside the flow.');
+    expect(await shape()).toEqual(before);
+
+    // The mode is kept, and so is everything drawn in it.
+    await view.getByRole('button', { name: 'Show them' }).click();
+    await app.page.reload();
+    await expect(tool('Engineering')).toHaveAttribute('aria-pressed', 'true');
+    await expect(modal).toBeVisible();
+    expect(Math.round((await modal.boundingBox())!.x)).toBe(Math.round(moved.x));
+    await tool('Simple').click();
   });
 });

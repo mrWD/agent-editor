@@ -18,6 +18,18 @@
 //! what is in the plan" is on, every other message carries the plan too, and
 //! an agent that misses something ends its answer with `PROPOSE: <text>`
 //! lines. Those become blocks that wait for the user's yes.
+//!
+//! A block may be given to another agent than the task's: building it then
+//! hands the task to that agent first, as a team does between its steps. The
+//! user may mark blocks as done by themselves, and say where in the code a
+//! block is: [`find_places`] proposes places by rules that can be said in
+//! words, and the user says yes, picks another place, or says it is not in
+//! the code yet.
+//!
+//! Beside the flow, Engineering mode draws the structure: classes,
+//! interfaces, components, loops and systems outside, joined by links that
+//! say what one is to the other. None of it is built and none of it is
+//! counted; an agent is told it under the flow, in words.
 
 use crate::gitops;
 use crate::review;
@@ -252,6 +264,8 @@ const MAX_DETAILS: usize = 1000;
 const MAX_PROPOSALS: usize = 5;
 /// How many files a built block lists.
 const MAX_FILES: usize = 50;
+/// How many fields and methods an element of Engineering mode lists.
+const MAX_MEMBERS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -262,6 +276,115 @@ pub enum Kind {
     Ask,
     /// A remark on the plan. It is not built and has no arrows.
     Note,
+    // What Engineering mode adds. None of it is built, and only links join it.
+    /// A class, with its fields and methods.
+    Class,
+    /// An «interface»: what a class promises.
+    Interface,
+    /// An «abstract» class.
+    Abstract,
+    /// The boundary of a component: it holds other elements.
+    Component,
+    /// A loop, "for each …" or "while …": it holds the steps it repeats.
+    Loop,
+    /// A system outside the code: a backend, a service.
+    Outside,
+}
+
+impl Kind {
+    /// A step or a question: part of the flow, joined by arrows and built by an agent.
+    pub fn in_flow(self) -> bool {
+        matches!(self, Kind::Step | Kind::Ask)
+    }
+
+    /// What may hold other elements in Engineering mode.
+    pub fn holds(self) -> bool {
+        matches!(self, Kind::Component | Kind::Loop)
+    }
+
+    /// What it is called in a sentence.
+    fn word(self) -> &'static str {
+        match self {
+            Kind::Step => "step",
+            Kind::Ask => "question",
+            Kind::Note => "note",
+            Kind::Class => "class",
+            Kind::Interface => "interface",
+            Kind::Abstract => "abstract class",
+            Kind::Component => "component",
+            Kind::Loop => "loop",
+            Kind::Outside => "system outside the code",
+        }
+    }
+}
+
+/// What a link of Engineering mode says one element is to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkKind {
+    /// It extends the other.
+    Inheritance,
+    /// It implements the other, an interface.
+    Realisation,
+    /// It owns the other: the other lives and ends with it.
+    Composition,
+    /// It has the other, which lives on without it.
+    Aggregation,
+    /// It uses the other.
+    Dependency,
+    /// It calls the other.
+    Call,
+    /// It passes data to the other.
+    Data,
+    /// It sends the other a message and does not wait for the answer.
+    Async,
+}
+
+impl LinkKind {
+    /// "A extends B": the verb between the two names, as an agent is told it.
+    fn verb(self) -> &'static str {
+        match self {
+            LinkKind::Inheritance => "extends",
+            LinkKind::Realisation => "implements",
+            LinkKind::Composition => "owns",
+            LinkKind::Aggregation => "has",
+            LinkKind::Dependency => "uses",
+            LinkKind::Call => "calls",
+            LinkKind::Data => "passes data to",
+            LinkKind::Async => "sends a message, without waiting, to",
+        }
+    }
+}
+
+/// A link of Engineering mode: what one element is to another. Links are not arrows of the flow: they
+/// do not decide what is built next.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub from: String,
+    pub to: String,
+    pub kind: LinkKind,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// Where the user put an element in Engineering mode, in the units of the chart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pos {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Where in the code a block is, as the user said: a place, or not in the code yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeLink {
+    /// `None`: the user said it is not in the code yet.
+    #[serde(default)]
+    pub place: Option<Place>,
+    /// How the place was found: "built", "drawn", "same", "name", "words" or "picked" (by hand).
+    pub why: String,
+    /// The definition at the place, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,11 +401,13 @@ pub enum State {
     Yours,
     /// It was in the code before the task: drawn from the code, nothing to build.
     Before,
+    /// The user built it themselves and said so: done by you.
+    Done,
 }
 
 /// What is done as far as the blocks after it are concerned.
 fn settled(state: State) -> bool {
-    matches!(state, State::Built | State::Yours | State::Before)
+    matches!(state, State::Built | State::Yours | State::Before | State::Done)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,6 +442,29 @@ pub struct Block {
     /// The tests the agent named as proof that the built block works.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proved: Vec<String>,
+    /// For a built block: how many lines its turn put in and took out, as git counts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+    /// For a built block: the definition the first lines it was built in are part of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
+    /// The agent the block is given to: it builds the block. `None`: whichever agent the task has then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Where in the code the user said the block is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<CodeLink>,
+    /// Engineering mode: the fields and methods of a class or an interface, one to a line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<String>,
+    /// Engineering mode: the component or the loop it stands in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<String>,
+    /// Engineering mode: where the user put it. `None`: where the chart lays it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<Pos>,
 }
 
 impl Block {
@@ -334,6 +482,14 @@ impl Block {
             from: None,
             built_from: None,
             proved: Vec::new(),
+            added: None,
+            removed: None,
+            how: None,
+            agent: None,
+            code: None,
+            members: Vec::new(),
+            inside: None,
+            pos: None,
         }
     }
 
@@ -350,6 +506,23 @@ impl Block {
         self.at = None;
         self.files.clear();
         self.proved.clear();
+        self.added = None;
+        self.removed = None;
+        self.how = None;
+    }
+
+    /// Whether it can be built by an agent now, or why not.
+    fn buildable(&self) -> Result<()> {
+        match (self.kind, self.state) {
+            (Kind::Note, _) => bail!("A note is not built"),
+            (kind, _) if !kind.in_flow() => {
+                bail!("A {} is drawn, not built. Match it with the code instead.", kind.word())
+            }
+            (_, State::Proposed) => bail!("This block is not in the plan yet. Add it to the plan first."),
+            (_, State::Yours) => bail!("You took this block for yourself. Give it back first."),
+            (_, State::Done) => bail!("You built this block yourself. Say it is not done first."),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -384,11 +557,22 @@ pub struct Plan {
     /// Counts the changes made to the plan, so a window can tell a newer plan from an older one.
     #[serde(default)]
     rev: u64,
+    /// The links of Engineering mode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
 }
 
 impl Default for Plan {
     fn default() -> Self {
-        Self { blocks: Vec::new(), arrows: Vec::new(), only: true, problem: None, next_id: 0, rev: 0 }
+        Self {
+            blocks: Vec::new(),
+            arrows: Vec::new(),
+            only: true,
+            problem: None,
+            next_id: 0,
+            rev: 0,
+            links: Vec::new(),
+        }
     }
 }
 
@@ -431,6 +615,8 @@ pub struct Counts {
     /// Planned, the user's own among them.
     pub planned: usize,
     pub proposed: usize,
+    /// Done by the user, who said so.
+    pub done: usize,
 }
 
 impl Plan {
@@ -468,20 +654,10 @@ impl Plan {
     /// an arrow, or loose. Returns the new block's id.
     pub fn add(&mut self, kind: Kind, text: &str, after: Option<&str>, label: Option<&str>) -> Result<String> {
         self.room_for(1)?;
-        let text = if text.trim().is_empty() {
-            match kind {
-                Kind::Step => STAND_IN_NAMES[0].to_string(),
-                Kind::Ask => STAND_IN_NAMES[1].to_string(),
-                Kind::Note => STAND_IN_NAMES[2].to_string(),
-            }
-        } else {
-            name_of(kind, text)?
-        };
+        let text = if text.trim().is_empty() { stand_in_name(kind).to_string() } else { name_of(kind, text)? };
         let label = label_of(label)?;
-        if let Some(after) = after
-            && (kind == Kind::Note || self.block(after)?.kind == Kind::Note)
-        {
-            bail!("A note stands on its own. Arrows join steps and questions.");
+        if let Some(after) = after {
+            joinable(kind, self.block(after)?.kind)?;
         }
         let id = self.new_id();
         self.put(Block::new(id.clone(), kind, text, State::Planned), after, label);
@@ -523,7 +699,7 @@ impl Plan {
             changed |= details != block.details;
             block.details = details;
         }
-        if changed && block.state == State::Built {
+        if changed && matches!(block.state, State::Built | State::Done) {
             block.unbuild(State::Planned);
         }
         Ok(())
@@ -535,9 +711,7 @@ impl Plan {
         if from == to {
             bail!("A block cannot come after itself");
         }
-        if self.block(from)?.kind == Kind::Note || self.block(to)?.kind == Kind::Note {
-            bail!("A note stands on its own. Arrows join steps and questions.");
-        }
+        joinable(self.block(from)?.kind, self.block(to)?.kind)?;
         match self.arrows.iter_mut().find(|arrow| arrow.from == from && arrow.to == to) {
             Some(arrow) => arrow.label = label,
             None => self.arrows.push(Arrow { from: from.to_string(), to: to.to_string(), label }),
@@ -571,7 +745,18 @@ impl Plan {
             self.arrows.push(Arrow { from: before.from.clone(), to: after.to.clone(), label: before.label.clone() });
         }
         self.blocks.remove(index);
+        self.forget(&HashSet::from([id.to_string()]));
         Ok(())
+    }
+
+    /// Takes away what pointed at blocks that are gone: their links, and what stood inside them stands loose.
+    fn forget(&mut self, gone: &HashSet<String>) {
+        self.links.retain(|link| !gone.contains(&link.from) && !gone.contains(&link.to));
+        for block in &mut self.blocks {
+            if block.inside.as_ref().is_some_and(|inside| gone.contains(inside)) {
+                block.inside = None;
+            }
+        }
     }
 
     /// "I will do it myself", and giving the block back.
@@ -580,7 +765,9 @@ impl Plan {
         match (block.state, mine) {
             (State::Building, _) => bail!("This block is being built. Stop the turn first."),
             (State::Proposed, _) => bail!("This block is not in the plan yet. Add it to the plan first."),
-            (_, true) if block.kind == Kind::Note => bail!("A note is not built, so there is nothing to take"),
+            (_, true) if !block.kind.in_flow() => {
+                bail!("A {} is not built, so there is nothing to take", block.kind.word())
+            }
             (State::Yours, false) => block.state = State::Planned,
             (_, false) => bail!("This block is not yours"),
             (_, true) => block.unbuild(State::Yours),
@@ -621,6 +808,7 @@ impl Plan {
             .collect();
         self.blocks.retain(|block| !gone.contains(&block.id));
         self.arrows.retain(|arrow| !gone.contains(&arrow.from) && !gone.contains(&arrow.to));
+        self.forget(&gone);
         Ok(gone.len())
     }
 
@@ -692,12 +880,12 @@ impl Plan {
         let loops = self.loops();
         self.blocks
             .iter()
-            .find(|block| block.kind != Kind::Note && block.state == State::Planned && self.allowed(&block.id, &loops))
+            .find(|block| block.kind.in_flow() && block.state == State::Planned && self.allowed(&block.id, &loops))
     }
 
     /// Why there is no next block, for the user.
     fn why_no_next(&self) -> &'static str {
-        let built: Vec<&Block> = self.blocks.iter().filter(|block| block.kind != Kind::Note).collect();
+        let built: Vec<&Block> = self.blocks.iter().filter(|block| block.kind.in_flow()).collect();
         if built.is_empty() {
             "The plan has no blocks yet. Add a step first."
         } else if built.iter().any(|block| block.state == State::Planned) {
@@ -713,10 +901,11 @@ impl Plan {
 
     pub fn counts(&self) -> Counts {
         let mut counts = Counts::default();
-        for block in self.blocks.iter().filter(|block| block.kind != Kind::Note) {
+        for block in self.blocks.iter().filter(|block| block.kind.in_flow()) {
             match block.state {
                 State::Before => continue,
                 State::Built => counts.built += 1,
+                State::Done => counts.done += 1,
                 State::Building => counts.building += 1,
                 State::Planned | State::Yours => counts.planned += 1,
                 State::Proposed => counts.proposed += 1,
@@ -730,7 +919,7 @@ impl Plan {
     /// it, with a `*` on what is built. What is only proposed is left out.
     pub fn to_flow(&self) -> Flow {
         let inside =
-            |id: &str| self.block(id).is_ok_and(|block| block.kind != Kind::Note && block.state != State::Proposed);
+            |id: &str| self.block(id).is_ok_and(|block| block.kind.in_flow() && block.state != State::Proposed);
         let mut nodes: Vec<FlowNode> = self
             .blocks
             .iter()
@@ -739,7 +928,7 @@ impl Plan {
                 id: block.id.clone(),
                 ask: block.kind == Kind::Ask,
                 text: block.text.clone(),
-                changed: block.state == State::Built,
+                changed: matches!(block.state, State::Built | State::Done),
                 place: block.files.iter().find(|place| place.line.is_some()).cloned(),
             })
             .collect();
@@ -764,7 +953,7 @@ impl Plan {
         let own: Vec<String> = self
             .blocks
             .iter()
-            .filter(|block| block.kind != Kind::Note && block.state == State::Yours)
+            .filter(|block| block.kind.in_flow() && block.state == State::Yours)
             .map(|block| format!("`{}`", block.id))
             .collect();
         if !own.is_empty() {
@@ -772,6 +961,15 @@ impl Plan {
                 "\nThe user builds these blocks themselves, so leave them alone: {}",
                 own.join(", ")
             ));
+        }
+        let done: Vec<String> = self
+            .blocks
+            .iter()
+            .filter(|block| block.kind.in_flow() && block.state == State::Done)
+            .map(|block| format!("`{}`", block.id))
+            .collect();
+        if !done.is_empty() {
+            text.push_str(&format!("\nThe user built these blocks themselves: {}", done.join(", ")));
         }
         let notes: Vec<&Block> =
             self.blocks.iter().filter(|block| block.kind == Kind::Note && block.state != State::Proposed).collect();
@@ -781,12 +979,313 @@ impl Plan {
                 text.push_str(&format!("\n- {}", note.wording()));
             }
         }
+        text.push_str(&self.structure());
         text
+    }
+
+    /// What Engineering mode adds to the plan, in words: the elements, what they hold, and the links.
+    /// Empty when there is none of it.
+    fn structure(&self) -> String {
+        let name = |id: &str| self.block(id).map(|block| block.text.clone()).unwrap_or_default();
+        let mut lines: Vec<String> = Vec::new();
+        for block in self.blocks.iter().filter(|block| !block.kind.in_flow() && block.kind != Kind::Note) {
+            let mut line = match block.kind {
+                Kind::Loop => format!("- a loop, “{}”", block.text),
+                kind => format!("- the {} {}", kind.word(), block.text),
+            };
+            if !block.members.is_empty() {
+                line.push_str(&format!(": {}", block.members.join("; ")));
+            }
+            let held: Vec<String> = self
+                .blocks
+                .iter()
+                .filter(|inner| inner.inside.as_deref() == Some(block.id.as_str()))
+                .map(|inner| if inner.kind.in_flow() { format!("`{}`", inner.id) } else { inner.text.clone() })
+                .collect();
+            if !held.is_empty() {
+                line.push_str(&format!(". It holds {}", held.join(", ")));
+            }
+            if !block.details.is_empty() {
+                line.push_str(&format!(". {}", block.details));
+            }
+            lines.push(line);
+        }
+        for link in &self.links {
+            let label = link.label.as_ref().map(|label| format!(" ({label})")).unwrap_or_default();
+            lines.push(format!("- {} {} {}{label}", name(&link.from), link.kind.verb(), name(&link.to)));
+        }
+        if lines.is_empty() {
+            String::new()
+        } else {
+            format!("\nThe structure the user drew beside the flow:\n{}", lines.join("\n"))
+        }
     }
 
     /// Whether there is anything to hold an agent to.
     fn has_blocks(&self) -> bool {
         !self.to_flow().nodes.is_empty()
+    }
+
+    /// The blocks of a list of ids, or every block when there is no list: each once, in the order of the plan.
+    fn chosen<'a>(&'a self, ids: Option<&[String]>) -> Result<Vec<&'a Block>> {
+        if let Some(ids) = ids {
+            for id in ids {
+                self.block(id)?;
+            }
+        }
+        Ok(self.blocks.iter().filter(|block| ids.is_none_or(|ids| ids.contains(&block.id))).collect())
+    }
+
+    /// "Done by me" for each block that can be: a step or a question that is planned or the user's. `done`
+    /// false puts a block that was done back to planned. Returns how many changed.
+    pub fn mark_done(&mut self, ids: &[String], done: bool, at: u64) -> Result<usize> {
+        let ids: Vec<String> = self.chosen(Some(ids))?.into_iter().map(|block| block.id.clone()).collect();
+        let mut changed = 0;
+        for id in &ids {
+            let block = self.block_mut(id)?;
+            match (block.kind.in_flow(), block.state, done) {
+                (true, State::Planned | State::Yours, true) => {
+                    block.unbuild(State::Done);
+                    block.at = Some(at);
+                    changed += 1;
+                }
+                (true, State::Done, false) => {
+                    block.unbuild(State::Planned);
+                    changed += 1;
+                }
+                _ => {}
+            }
+        }
+        if changed == 0 {
+            if done {
+                bail!("Only a step or a question that is planned or yours can be marked done by you");
+            }
+            bail!("None of these blocks is marked done by you");
+        }
+        Ok(changed)
+    }
+
+    /// Gives blocks to an agent: it builds them. A block that was the user's goes back to planned, for
+    /// the agent to build. A block that is being built, was in the code before, or is not built at all
+    /// is left as it is. Returns how many were given.
+    pub fn give(&mut self, ids: Option<&[String]>, agent: &str) -> Result<usize> {
+        let ids: Vec<String> = self.chosen(ids)?.into_iter().map(|block| block.id.clone()).collect();
+        let mut given = 0;
+        for id in &ids {
+            let block = self.block_mut(id)?;
+            if !block.kind.in_flow() || matches!(block.state, State::Building | State::Before) {
+                continue;
+            }
+            if matches!(block.state, State::Yours | State::Done) {
+                block.unbuild(State::Planned);
+            }
+            block.agent = Some(agent.to_string());
+            given += 1;
+        }
+        if given == 0 {
+            bail!(
+                "Nothing here can be given to an agent: a block that is being built or was in the code before stays as it is"
+            );
+        }
+        Ok(given)
+    }
+
+    /// The blocks along the arrows from one block to another, both included, in the order of the plan:
+    /// every block on a way from the first to the last. An arrow back up a loop is not a way on. When
+    /// the way goes from the last to the first, that is the sequence.
+    pub fn sequence(&self, first: &str, last: &str) -> Result<Vec<String>> {
+        self.block(first)?;
+        self.block(last)?;
+        if first == last {
+            return Ok(vec![first.to_string()]);
+        }
+        let loops = self.loops();
+        let forward: Vec<&Arrow> = self
+            .arrows
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !loops.contains(index))
+            .map(|(_, arrow)| arrow)
+            .collect();
+        let reach = |from: &str, ahead: bool| -> HashSet<String> {
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut open = vec![from.to_string()];
+            while let Some(at) = open.pop() {
+                for arrow in &forward {
+                    let (here, there) = if ahead { (&arrow.from, &arrow.to) } else { (&arrow.to, &arrow.from) };
+                    if *here == at && seen.insert(there.clone()) {
+                        open.push(there.clone());
+                    }
+                }
+            }
+            seen
+        };
+        let (first, last) = if reach(first, true).contains(last) {
+            (first, last)
+        } else if reach(last, true).contains(first) {
+            (last, first)
+        } else {
+            bail!(
+                "There is no way along the arrows from “{}” to “{}”. Pick the blocks one by one with Shift-click instead.",
+                self.block(first)?.text,
+                self.block(last)?.text
+            );
+        };
+        let (after, before) = (reach(first, true), reach(last, false));
+        Ok(self
+            .blocks
+            .iter()
+            .filter(|block| {
+                block.id == first || block.id == last || (after.contains(&block.id) && before.contains(&block.id))
+            })
+            .map(|block| block.id.clone())
+            .collect())
+    }
+
+    /// Draws a link of Engineering mode, or changes the label of the one of that kind that is there.
+    pub fn link(&mut self, from: &str, to: &str, kind: LinkKind, label: Option<&str>) -> Result<()> {
+        let label = label_of(label)?;
+        if from == to {
+            bail!("An element cannot be linked to itself");
+        }
+        if self.block(from)?.kind == Kind::Note || self.block(to)?.kind == Kind::Note {
+            bail!("A note stands on its own. Links join the other elements.");
+        }
+        match self.links.iter_mut().find(|link| link.from == from && link.to == to && link.kind == kind) {
+            Some(link) => link.label = label,
+            None => self.links.push(Link { from: from.to_string(), to: to.to_string(), kind, label }),
+        }
+        Ok(())
+    }
+
+    pub fn unlink(&mut self, from: &str, to: &str, kind: LinkKind) -> Result<()> {
+        let before = self.links.len();
+        self.links.retain(|link| !(link.from == from && link.to == to && link.kind == kind));
+        if self.links.len() == before {
+            bail!("There is no such link between these two");
+        }
+        Ok(())
+    }
+
+    /// Puts an element inside a component or a loop, or takes it out with `None`.
+    pub fn put_inside(&mut self, id: &str, into: Option<&str>) -> Result<()> {
+        if let Some(into) = into {
+            let holder = self.block(into)?;
+            if !holder.kind.holds() {
+                bail!("Only a component or a loop holds other elements");
+            }
+            if self.block(id)?.kind == Kind::Note {
+                bail!("A note stands on its own");
+            }
+            // Never inside itself, however deep.
+            let mut at = Some(into.to_string());
+            while let Some(here) = at {
+                if here == id {
+                    bail!("An element cannot stand inside itself");
+                }
+                at = self.block(&here)?.inside.clone();
+            }
+        }
+        self.block_mut(id)?.inside = into.map(str::to_string);
+        Ok(())
+    }
+
+    /// The fields and methods of a class or an interface, one to a line.
+    pub fn set_members(&mut self, id: &str, members: &str) -> Result<()> {
+        let block = self.block_mut(id)?;
+        if !matches!(block.kind, Kind::Class | Kind::Interface | Kind::Abstract | Kind::Outside | Kind::Component) {
+            bail!("Only a class, an interface, a component or a system outside has members");
+        }
+        let lines: Vec<String> = members.lines().map(one_line).filter(|line| !line.is_empty()).collect();
+        if lines.len() > MAX_MEMBERS || lines.iter().any(|line| line.chars().count() > MAX_TEXT) {
+            bail!("An element has at most {MAX_MEMBERS} members, each of at most {MAX_TEXT} characters");
+        }
+        block.members = lines;
+        Ok(())
+    }
+
+    /// Says where in the code a block is, that it is not there yet (`place` `None`), or forgets what was
+    /// said (`link` `None`).
+    pub fn set_code(&mut self, id: &str, link: Option<CodeLink>) -> Result<()> {
+        if let Some(Place { line: Some(line), to: Some(to), .. }) = link.as_ref().and_then(|link| link.place.as_ref())
+            && to < line
+        {
+            bail!("The last line comes after the first");
+        }
+        self.block_mut(id)?.code = link;
+        Ok(())
+    }
+
+    /// The text of a race on the plan: the whole of it, or the blocks named. Each agent of a race starts
+    /// from the project's code, without this task's work, so a part of the plan can be raced only when
+    /// everything it comes after is part of it or was in the code before.
+    pub fn race_text(&self, title: &str, ids: Option<&[String]>) -> Result<String> {
+        let racing: Vec<&Block> = self
+            .chosen(ids)?
+            .into_iter()
+            .filter(|block| block.kind.in_flow() && !matches!(block.state, State::Proposed | State::Before))
+            .collect();
+        if racing.is_empty() {
+            bail!("There is nothing to build here: race steps or questions that are in the plan");
+        }
+        let named: HashSet<&str> = racing.iter().map(|block| block.id.as_str()).collect();
+        if ids.is_some() {
+            let loops = self.loops();
+            for block in &racing {
+                for (_, arrow) in self
+                    .arrows
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, arrow)| arrow.to == block.id && !loops.contains(index))
+                {
+                    let before = self.block(&arrow.from)?;
+                    if !named.contains(arrow.from.as_str()) && before.state != State::Before && before.kind.in_flow() {
+                        bail!(
+                            "Each agent of a race starts from the project's code, without this task's work. “{}” comes after “{}”, which is not in that code: pick it too, or race the whole chart.",
+                            block.text,
+                            before.text
+                        );
+                    }
+                }
+            }
+        }
+        // Built here is not built there: only what was in the code before is marked as there.
+        let mut fresh = self.clone();
+        for block in &mut fresh.blocks {
+            if matches!(block.state, State::Built | State::Done) {
+                block.unbuild(State::Planned);
+            }
+            if block.state == State::Before {
+                block.state = State::Built;
+            }
+        }
+        let flow = write_flow(&fresh.to_flow());
+        let which = if ids.is_some() {
+            let list: Vec<String> =
+                racing.iter().map(|block| format!("- `{}`, “{}”", block.id, block.wording())).collect();
+            format!("Build only these blocks of it:\n{}", list.join("\n"))
+        } else {
+            let more: Vec<String> = racing
+                .iter()
+                .filter(|block| !block.details.is_empty())
+                .map(|block| format!("- `{}`: {}", block.id, block.details))
+                .collect();
+            if more.is_empty() {
+                "Build every block of it that is not marked.".to_string()
+            } else {
+                format!("Build every block of it that is not marked. What some of them should do:\n{}", more.join("\n"))
+            }
+        };
+        Ok([
+            format!("Build the plan of “{}”.", one_line(title)),
+            format!(
+                "The plan, in the editor's flow format (`*` marks a block that is in the code already):\n\n{flow}{}",
+                self.structure()
+            ),
+            which,
+            "When you are done, say in a few lines what you built, and what you left out and why.".to_string(),
+        ]
+        .join("\n\n"))
     }
 
     /// Adds a block an agent thinks is missing. It hangs after the block the
@@ -853,6 +1352,7 @@ impl Plan {
             .collect();
         self.blocks.retain(|block| !old.contains(&block.id));
         self.arrows.retain(|arrow| !old.contains(&arrow.from) && !old.contains(&arrow.to));
+        self.forget(&old);
         self.room_for(flow.nodes.len())?;
 
         let mut ids: HashMap<&str, String> = HashMap::new();
@@ -948,8 +1448,43 @@ fn marked_lines(answer: &str, mark: &str) -> Vec<String> {
     found
 }
 
-/// What a block is called until the user names it: a step, a question, a note.
-const STAND_IN_NAMES: [&str; 3] = ["New step", "New question?", "New note"];
+/// What a block is called until the user names it: a step, a question, a note, and the elements of Engineering mode.
+const STAND_IN_NAMES: [&str; 9] = [
+    "New step",
+    "New question?",
+    "New note",
+    "NewClass",
+    "NewInterface",
+    "NewAbstract",
+    "new/component",
+    "for each item in items",
+    "Outside system",
+];
+
+fn stand_in_name(kind: Kind) -> &'static str {
+    STAND_IN_NAMES[match kind {
+        Kind::Step => 0,
+        Kind::Ask => 1,
+        Kind::Note => 2,
+        Kind::Class => 3,
+        Kind::Interface => 4,
+        Kind::Abstract => 5,
+        Kind::Component => 6,
+        Kind::Loop => 7,
+        Kind::Outside => 8,
+    }]
+}
+
+/// Whether an arrow of the flow may join two kinds of block: only steps and questions are joined so.
+fn joinable(from: Kind, to: Kind) -> Result<()> {
+    if from == Kind::Note || to == Kind::Note {
+        bail!("A note stands on its own. Arrows join steps and questions.");
+    }
+    if !from.in_flow() || !to.in_flow() {
+        bail!("Arrows of the flow join steps and questions. Join the rest with a link.");
+    }
+    Ok(())
+}
 
 /// How many stretches of lines one file of a built block is told with.
 const MAX_STRETCHES: usize = 3;
@@ -966,6 +1501,235 @@ fn stretches_of_lines(changes: &[gitops::Stretch]) -> Vec<(u32, u32)> {
         }
     }
     found
+}
+
+// ----- where in the code a block is -----
+
+/// Words that say nothing about where a block is in the code.
+const STOP_WORDS: [&str; 40] = [
+    "the", "and", "for", "with", "from", "into", "that", "this", "its", "each", "then", "when", "what", "are", "was",
+    "has", "have", "not", "one", "all", "any", "our", "your", "their", "them", "they", "there", "here", "but", "can",
+    "may", "will", "should", "does", "did", "let", "out", "off", "per", "via",
+];
+/// How many places are proposed for one block.
+const MAX_FOUND: usize = 5;
+/// How many lines of a place are shown with it.
+const EXCERPT: u32 = 6;
+/// How many files are read to find a place, and how large one may be.
+const MAX_SOURCES: usize = 300;
+const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
+
+/// The words of a text or of a name in the code, lower case, each as one stem: `applyFieldErrors`,
+/// "apply field errors" and "Apply the field error" have the same ones. A word of fewer than three
+/// letters, and a word that says nothing (see [`STOP_WORDS`]), is left out.
+pub fn stems(text: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for token in text.split(|c: char| !c.is_alphanumeric()) {
+        // camelCase and PascalCase, and a run of capitals before a word: "HTTPClient" is "HTTP" and "Client".
+        let chars: Vec<char> = token.chars().collect();
+        let mut start = 0;
+        for at in 1..=chars.len() {
+            let cut = at == chars.len()
+                || (chars[at].is_uppercase() && chars[at - 1].is_lowercase())
+                || (chars[at].is_uppercase()
+                    && chars[at - 1].is_uppercase()
+                    && chars.get(at + 1).is_some_and(|next| next.is_lowercase()))
+                || (chars[at].is_ascii_digit() != chars[at - 1].is_ascii_digit());
+            if cut {
+                let word: String = chars[start..at].iter().collect::<String>().to_lowercase();
+                start = at;
+                if word.chars().count() < 3
+                    || word.chars().all(|c| c.is_ascii_digit())
+                    || STOP_WORDS.contains(&word.as_str())
+                {
+                    continue;
+                }
+                let stem = if let Some(base) = word.strip_suffix("ies").filter(|base| base.len() >= 2) {
+                    format!("{base}y")
+                } else if word.len() > 3 && word.ends_with('s') && !word.ends_with("ss") {
+                    word[..word.len() - 1].to_string()
+                } else {
+                    word
+                };
+                if !words.contains(&stem) {
+                    words.push(stem);
+                }
+            }
+        }
+    }
+    words
+}
+
+/// How a name in the code answers to a block's words, by the rules the user is told:
+/// - "same": the name says what the block says, word for word;
+/// - "name": every word of the name is the block's, or all but one and at least two are.
+pub fn name_rule(block: &[String], name: &str) -> Option<&'static str> {
+    let words = stems(name);
+    if words.is_empty() || block.is_empty() {
+        return None;
+    }
+    let hits = words.iter().filter(|word| block.contains(word)).count();
+    if hits == words.len() && hits == block.len() {
+        return Some("same");
+    }
+    let all = hits == words.len() && (hits >= 2 || words[0].chars().count() >= 4);
+    let most = hits >= 2 && hits + 1 >= words.len();
+    (all || most).then_some("name")
+}
+
+/// How many of a block's words a stretch of code holds, when that is enough to propose it: two, or the
+/// block's only word.
+pub fn words_rule(block: &[String], code: &str) -> Option<usize> {
+    if block.is_empty() {
+        return None;
+    }
+    let there = stems(code);
+    let hits = block.iter().filter(|word| there.contains(word)).count();
+    (hits >= block.len().min(2)).then_some(hits)
+}
+
+/// A file read to find places in, with the lines the task changed in it.
+pub struct Source {
+    pub path: String,
+    pub text: String,
+    /// `None`: the task did not change it.
+    pub changed: Option<crate::map::Lines>,
+}
+
+/// A place proposed for a block, with the rule that found it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Found {
+    pub place: Place,
+    /// The rule: "built" (the agent built it there), "drawn" (named when the code was drawn), "same",
+    /// "name", "words", or what the user said ("picked", or the rule of the place they said yes to).
+    pub why: String,
+    /// The definition at the place, and what kind it is.
+    pub name: Option<String>,
+    pub kind: Option<&'static str>,
+    /// The task changed lines of it.
+    pub changed: bool,
+    /// Its first lines as they are now, each with its number.
+    pub excerpt: Vec<(u32, String)>,
+}
+
+fn overlaps(changed: Option<&crate::map::Lines>, from: u32, to: u32) -> bool {
+    match changed {
+        None => false,
+        Some(crate::map::Lines::All) => true,
+        Some(crate::map::Lines::Some(stretches)) => stretches.iter().any(|(a, b)| *a <= to && from <= *b),
+    }
+}
+
+/// The place of a definition or of a stretch of lines, with what is known of it.
+fn found_at(
+    source: Option<&Source>,
+    path: &str,
+    line: u32,
+    to: u32,
+    why: &str,
+    def: Option<(&str, &'static str)>,
+) -> Found {
+    let excerpt = source
+        .map(|source| {
+            source
+                .text
+                .lines()
+                .enumerate()
+                .skip(line.saturating_sub(1) as usize)
+                .take((to.saturating_sub(line) + 1).min(EXCERPT) as usize)
+                .map(|(index, text)| (index as u32 + 1, text.chars().take(160).collect()))
+                .collect()
+        })
+        .unwrap_or_default();
+    // A place found by its lines is told with the definition it is in, the innermost one.
+    let def = def.map(|(name, kind)| (name.to_string(), kind)).or_else(|| {
+        let source = source?;
+        let defs = crate::map::definitions(&source.path, &source.text)?;
+        defs.into_iter()
+            .filter(|(_, _, first, last)| *first <= line && line <= *last)
+            .min_by_key(|(_, _, first, last)| last - first)
+            .map(|(name, kind, _, _)| (name, kind))
+    });
+    Found {
+        place: Place { path: path.to_string(), line: Some(line), to: (to > line).then_some(to) },
+        why: why.to_string(),
+        name: def.as_ref().map(|(name, _)| name.clone()),
+        kind: def.map(|(_, kind)| kind),
+        changed: overlaps(source.and_then(|source| source.changed.as_ref()), line, to),
+        excerpt,
+    }
+}
+
+/// Proposes where in the code a block is, from what is known exactly and then by rules that can be said
+/// in words, the surest first:
+/// 1. "built": the lines an agent built the block in, as its turn changed them;
+/// 2. "drawn": the place an agent named when it drew the code;
+/// 3. "same" and "name": a definition whose name answers to the block's words (see [`name_rule`]);
+/// 4. "words": a definition whose code holds the block's words (see [`words_rule`]).
+///
+/// Of two places found by the same rule, the one in lines this task changed comes first.
+pub fn find_places(block: &Block, sources: &[Source]) -> Vec<Found> {
+    let source = |path: &str| sources.iter().find(|source| source.path == path);
+    let mut found: Vec<(u8, bool, usize, Found)> = Vec::new();
+    let why = match block.state {
+        State::Built => Some("built"),
+        State::Before => Some("drawn"),
+        _ => None,
+    };
+    if let Some(why) = why {
+        for place in &block.files {
+            let Some(line) = place.line else { continue };
+            let at = found_at(source(&place.path), &place.path, line, place.to.unwrap_or(line), why, None);
+            found.push((0, true, 0, at));
+        }
+    }
+    let mut said = block.text.clone();
+    for more in [&block.details].into_iter().chain(block.members.iter()) {
+        said.push(' ');
+        said.push_str(more);
+    }
+    let words = stems(&said);
+    for source in sources {
+        let Some(defs) = crate::map::definitions(&source.path, &source.text) else { continue };
+        let lines: Vec<&str> = source.text.lines().collect();
+        for (name, kind, first, last) in defs {
+            let rank = match name_rule(&words, &name) {
+                Some("same") => Some((1, usize::MAX)),
+                Some(_) => Some((2, usize::MAX)),
+                None => {
+                    let body = lines
+                        .get(first.saturating_sub(1) as usize..(last as usize).min(lines.len()))
+                        .map(|body| body.join("\n"))
+                        .unwrap_or_default();
+                    words_rule(&words, &body).map(|hits| (3, hits))
+                }
+            };
+            let Some((order, hits)) = rank else { continue };
+            let why = ["built", "same", "name", "words"][order as usize];
+            let at = found_at(Some(source), &source.path, first, last, why, Some((&name, kind)));
+            let changed = at.changed;
+            found.push((order, changed, hits, at));
+        }
+    }
+    found.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(b.1.cmp(&a.1))
+            .then(b.2.cmp(&a.2))
+            .then(a.3.place.path.cmp(&b.3.place.path))
+            .then(a.3.place.line.cmp(&b.3.place.line))
+    });
+    let mut out: Vec<Found> = Vec::new();
+    for (_, _, _, at) in found {
+        if out.iter().any(|known| known.place.path == at.place.path && known.place.line == at.place.line) {
+            continue;
+        }
+        out.push(at);
+        if out.len() == MAX_FOUND {
+            break;
+        }
+    }
+    out
 }
 
 /// The message that asks an agent to build one block.
@@ -1169,6 +1933,7 @@ impl Manager {
             "rev": plan.rev,
             "blocks": plan.blocks,
             "arrows": plan.arrows,
+            "links": plan.links,
             "only": plan.only,
             "problem": plan.problem,
             "busy": busy,
@@ -1252,7 +2017,21 @@ impl Manager {
     /// block is marked as being built and the agent gets the plan and the
     /// block's name. The end of that turn decides how the block stands.
     pub async fn plan_build(self: &Arc<Self>, task_id: &str, block_id: Option<&str>) -> Result<Value> {
-        let task = self.store().task(task_id)?;
+        let mut task = self.store().task(task_id)?;
+        // A block given to another agent than the task's is built by that agent: the task is handed to it
+        // first, as a team hands it on between its steps, with the conversation so far.
+        self.plan_agent_is_free(&task)?;
+        let plan = self.load_plan(task_id)?;
+        let wanted = match block_id {
+            Some(id) => id.to_string(),
+            None => plan.next().map(|block| block.id.clone()).ok_or_else(|| anyhow!(plan.why_no_next()))?,
+        };
+        let given = plan.block(&wanted)?;
+        given.buildable()?;
+        if let Some(agent) = given.agent.clone().filter(|agent| *agent != task.agent_id) {
+            self.switch_agent(task_id, &agent).await?;
+            task = self.store().task(task_id)?;
+        }
         let author = self.plan_author(&task);
         let (was, message) = self.change_plan(task_id, |plan| {
             // Asked here, where one change is made at a time: two windows cannot both start a block.
@@ -1262,12 +2041,7 @@ impl Manager {
                 None => plan.next().map(|block| block.id.clone()).ok_or_else(|| anyhow!(plan.why_no_next()))?,
             };
             let block = plan.block(&id)?.clone();
-            match (block.kind, block.state) {
-                (Kind::Note, _) => bail!("A note is not built"),
-                (_, State::Proposed) => bail!("This block is not in the plan yet. Add it to the plan first."),
-                (_, State::Yours) => bail!("You took this block for yourself. Give it back first."),
-                _ => {}
-            }
+            block.buildable()?;
             let message = build_message(plan, &block);
             let building = plan.block_mut(&id)?;
             building.state = State::Building;
@@ -1365,12 +2139,26 @@ impl Manager {
         let answer = answer_of(turn);
         match &job.doing {
             Doing::Build(id) => {
-                let files = if ended_well { self.files_of_turn(&task, turn, job.started_at) } else { Vec::new() };
+                let (files, counted) =
+                    if ended_well { self.files_of_turn(&task, turn, job.started_at) } else { (Vec::new(), None) };
+                let how = files.iter().find_map(|place| {
+                    let line = place.line?;
+                    let text = std::fs::read_to_string(Path::new(&task.cwd).join(&place.path)).ok()?;
+                    let defs = crate::map::definitions(&place.path, &text)?;
+                    defs.into_iter()
+                        .filter(|(_, _, first, last)| *first <= line && line <= *last)
+                        .min_by_key(|(_, _, first, last)| last - first)
+                        .map(|(name, ..)| name)
+                });
                 let proved = if ended_well { proofs_in(&answer) } else { Vec::new() };
                 let mut built = None;
                 self.change_plan(task_id, |plan| {
                     self.plans.jobs.lock().unwrap().remove(task_id);
                     plan.build_ended(id, ended_well, files, proved, &author);
+                    if ended_well && let Ok(block) = plan.block_mut(id) {
+                        (block.added, block.removed) = counted.unzip();
+                        block.how = how;
+                    }
                     if ended_well {
                         built = plan.blocks.iter().find(|block| block.id == *id).map(|block| block.text.clone());
                         for said in proposals_in(&answer) {
@@ -1402,11 +2190,13 @@ impl Manager {
     /// The files a turn changed: those its finished edits name, and in a git
     /// project everything that differs from the code as it was when the
     /// turn's message was sent. That covers what a command of the agent changed.
-    fn files_of_turn(&self, task: &TaskRow, turn: &[Value], started_at: u64) -> Vec<Place> {
+    /// With them, in a git project, how many lines the turn put in and took out.
+    fn files_of_turn(&self, task: &TaskRow, turn: &[Value], started_at: u64) -> (Vec<Place>, Option<(u32, u32)>) {
         let root = Path::new(&task.cwd);
         let mut files = edited_in(turn, root);
         // In a git project the turn's own lines are known too: the stretches it put in.
         let mut lines: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
+        let mut counted = None;
         if task.branch.is_some()
             && let Ok(checkpoints) = self.store().checkpoints(&task.id)
             && let Some(before) = checkpoints
@@ -1420,9 +2210,13 @@ impl Manager {
         {
             files.extend(changed.into_iter().map(|file| file.path));
             if let Ok(stretches) = gitops::stretches_between(root, &before.tree, &now) {
+                let (mut added, mut removed) = (0, 0);
                 for (path, list) in stretches {
+                    added += list.iter().map(|change| change.added.len() as u32).sum::<u32>();
+                    removed += list.iter().map(|change| change.removed.len() as u32).sum::<u32>();
                     lines.insert(path, stretches_of_lines(&list));
                 }
+                counted = Some((added, removed));
             }
         }
         let mut places = Vec::new();
@@ -1438,7 +2232,77 @@ impl Manager {
                 None => places.push(Place { path, line: None, to: None }),
             }
         }
-        places
+        (places, counted)
+    }
+
+    /// Proposes where in the code each block is (see [`find_places`]). It reads the files the task changed
+    /// and the files the plan names. Blocking: call it from `spawn_blocking`.
+    pub fn plan_match(&self, task_id: &str, ids: &[String]) -> Result<Value> {
+        let plan = self.load_plan(task_id)?;
+        let blocks = plan.chosen(Some(ids))?;
+        let (root, changed, _) = self.task_changes_counted(task_id)?;
+        let mut paths: BTreeSet<String> = changed.keys().cloned().collect();
+        for block in &plan.blocks {
+            paths.extend(block.files.iter().map(|place| place.path.clone()));
+            paths.extend(block.code.iter().filter_map(|code| code.place.as_ref()).map(|place| place.path.clone()));
+        }
+        let sources: Vec<Source> = paths
+            .iter()
+            .take(MAX_SOURCES)
+            .filter_map(|path| {
+                let file = root.join(path);
+                let size = std::fs::metadata(&file).ok().filter(|meta| meta.is_file())?.len();
+                let text = (size <= MAX_SOURCE_BYTES).then(|| std::fs::read_to_string(&file).ok()).flatten()?;
+                Some(Source { path: path.clone(), text, changed: changed.get(path).cloned() })
+            })
+            .collect();
+        let answers: Vec<Value> = blocks
+            .iter()
+            .map(|block| {
+                let mut found = find_places(block, &sources);
+                // What the user said comes first, as it is now in the file.
+                if let Some(CodeLink { place: Some(place), why, name }) = &block.code {
+                    found.retain(|other| !(other.place.path == place.path && other.place.line == place.line));
+                    let source = sources.iter().find(|source| source.path == place.path);
+                    let line = place.line.unwrap_or(1);
+                    let mut said = found_at(source, &place.path, line, place.to.unwrap_or(line), why, None);
+                    said.name = name.clone().or(said.name);
+                    found.insert(0, said);
+                }
+                json!({ "blockId": block.id, "found": found })
+            })
+            .collect();
+        let files: Vec<&String> = sources.iter().map(|source| &source.path).collect();
+        Ok(json!({ "blocks": answers, "files": files }))
+    }
+
+    /// What the user says of where a block is: a place they said yes to or picked, or not in the code yet.
+    fn code_from(&self, task_id: &str, params: &Value) -> Result<Option<CodeLink>> {
+        if params.get("clear").and_then(Value::as_bool) == Some(true) {
+            return Ok(None);
+        }
+        let why = params.get("why").and_then(Value::as_str).unwrap_or("picked").to_string();
+        if !["built", "drawn", "same", "name", "words", "picked", "none"].contains(&why.as_str()) {
+            bail!("Unknown rule: {why}");
+        }
+        let Some(place) = params.get("place").filter(|place| !place.is_null()) else {
+            return Ok(Some(CodeLink { place: None, why: "none".into(), name: None }));
+        };
+        let place: Place = serde_json::from_value(place.clone()).map_err(|_| anyhow!("A place is a path and lines"))?;
+        let root = std::path::PathBuf::from(&self.store().task(task_id)?.cwd);
+        let inside = Path::new(&place.path).components().all(|part| matches!(part, std::path::Component::Normal(_)));
+        let file = root.join(&place.path);
+        if place.path.is_empty() || !inside || !file.is_file() {
+            bail!("There is no file {} in this task's folder", place.path);
+        }
+        let count = std::fs::read_to_string(&file).map(|text| text.lines().count() as u32).unwrap_or(u32::MAX);
+        if let Some(line) = place.line
+            && (line == 0 || line > count || place.to.is_some_and(|to| to > count))
+        {
+            bail!("{} has {count} lines", place.path);
+        }
+        let name = params.get("name").and_then(Value::as_str).map(str::to_string);
+        Ok(Some(CodeLink { place: Some(place), why, name }))
     }
 
     /// What an agent is told about the task's plan with a message, if anything.
@@ -1466,11 +2330,39 @@ impl Manager {
         let need = |name: &str| text(name).ok_or_else(|| anyhow!("Missing parameter: {name}"));
         let flag = |name: &str| params.get(name).and_then(Value::as_bool).unwrap_or(true);
         let task_id = need("taskId")?;
+        let ids = |name: &str| -> Option<Vec<String>> {
+            params
+                .get(name)
+                .and_then(Value::as_array)
+                .map(|list| list.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
+        };
         match method {
             "plan.get" => return self.plan_of(task_id),
             "plan.build" => return self.plan_build(task_id, text("blockId")).await,
             "plan.draft" => return self.plan_draft(task_id, text("from") == Some("code")).await,
+            "plan.sequence" => {
+                let plan = self.load_plan(task_id)?;
+                return Ok(json!({ "ids": plan.sequence(need("from")?, need("to")?)? }));
+            }
+            "plan.match" => {
+                let (manager, task_id, ids) = (self.clone(), task_id.to_string(), ids("blockIds").unwrap_or_default());
+                return tokio::task::spawn_blocking(move || manager.plan_match(&task_id, &ids)).await?;
+            }
+            "plan.raceText" => {
+                let task = self.store().task(task_id)?;
+                let text = self.load_plan(task_id)?.race_text(&task.title, ids("blockIds").as_deref())?;
+                return Ok(json!({ "projectId": task.project_id, "text": text }));
+            }
             _ => {}
+        }
+        let code = if method == "plan.code" { self.code_from(task_id, params)? } else { None };
+        if method == "plan.give" {
+            let agent = need("agentId")?;
+            match self.registry().get(agent) {
+                None => bail!("No such agent: {agent}"),
+                Some(found) if !found.available => bail!("{} is not available on this computer", found.name),
+                Some(_) => {}
+            }
         }
         let mut added = None;
         // A block made in the interface starts under a stand-in name; the name it gets next is its first real one.
@@ -1478,8 +2370,12 @@ impl Manager {
         self.change_plan(task_id, |plan| {
             match method {
                 "plan.add" => {
-                    let kind = serde_json::from_value(params.get("kind").cloned().unwrap_or(json!("step")))
-                        .map_err(|_| anyhow!("A block is a step, a question (\"ask\") or a note"))?;
+                    let kind =
+                        serde_json::from_value(params.get("kind").cloned().unwrap_or(json!("step"))).map_err(|_| {
+                            anyhow!(
+                                "A block is a step, a question (\"ask\"), a note, or an element of Engineering mode"
+                            )
+                        })?;
                     added = Some(plan.add(kind, text("text").unwrap_or_default(), text("after"), text("label"))?);
                 }
                 "plan.edit" => {
@@ -1499,6 +2395,28 @@ impl Manager {
                 "plan.decline" => drop(plan.decline(text("blockId"))?),
                 "plan.only" => plan.only = flag("on"),
                 "plan.dismiss" => plan.problem = None,
+                "plan.done" => drop(plan.mark_done(&ids("blockIds").unwrap_or_default(), flag("done"), now_ms())?),
+                "plan.give" => drop(plan.give(ids("blockIds").as_deref(), need("agentId")?)?),
+                "plan.link" | "plan.unlink" => {
+                    let kind: LinkKind = serde_json::from_value(params.get("kind").cloned().unwrap_or_default())
+                        .map_err(|_| anyhow!("Unknown kind of link"))?;
+                    if method == "plan.link" {
+                        plan.link(need("from")?, need("to")?, kind, text("label"))?;
+                    } else {
+                        plan.unlink(need("from")?, need("to")?, kind)?;
+                    }
+                }
+                "plan.inside" => plan.put_inside(need("blockId")?, text("container"))?,
+                "plan.place" => {
+                    let at = |name: &str| params.get(name).and_then(Value::as_f64).map(|value| value.round() as i32);
+                    let pos = match (at("x"), at("y")) {
+                        (Some(x), Some(y)) => Some(Pos { x: x.clamp(0, 20_000), y: y.clamp(0, 20_000) }),
+                        _ => None,
+                    };
+                    plan.block_mut(need("blockId")?)?.pos = pos;
+                }
+                "plan.members" => plan.set_members(need("blockId")?, text("members").unwrap_or_default())?,
+                "plan.code" => plan.set_code(need("blockId")?, code.clone())?,
                 other => bail!("Unknown method: {other}"),
             }
             Ok(())
@@ -1749,7 +2667,7 @@ mod tests {
     #[test]
     fn blocks_change_state_as_the_user_and_the_agent_act_on_them() {
         let (mut plan, [request, over, refuse, check]) = login_plan();
-        assert_eq!(plan.counts(), Counts { built: 0, total: 4, building: 0, planned: 4, proposed: 0 });
+        assert_eq!(plan.counts(), Counts { built: 0, total: 4, building: 0, planned: 4, proposed: 0, done: 0 });
 
         // Built at the end of a good turn, with the files of that turn.
         plan.block_mut(&refuse).unwrap().state = State::Building;
@@ -1794,7 +2712,7 @@ mod tests {
         let first = plan.propose("Reset the count after a correct password", Some(&check), &author()).unwrap();
         assert_eq!(plan.propose("reset the count after a correct password", None, &author()), None, "not twice");
         let second = plan.propose("Log the blocked attempt", None, &author()).unwrap();
-        assert_eq!(plan.counts(), Counts { built: 0, total: 6, building: 0, planned: 4, proposed: 2 });
+        assert_eq!(plan.counts(), Counts { built: 0, total: 6, building: 0, planned: 4, proposed: 2, done: 0 });
         assert_eq!(plan.block(&first).unwrap().from.as_deref(), Some("build"));
         assert!(plan.arrows.contains(&Arrow { from: check.clone(), to: first.clone(), label: None }));
         assert!(
@@ -1998,6 +2916,233 @@ mod tests {
         assert_eq!(turn.len(), events.len() - 3);
         assert_eq!(answer_of(turn), "Done. One file changed.");
         assert_eq!(edited_in(turn, root).into_iter().collect::<Vec<_>>(), vec!["src/a.ts", "src/b.ts"]);
+    }
+
+    #[test]
+    fn a_block_done_by_you_counts_as_done_and_lets_what_follows_be_built() {
+        let (mut plan, [request, over, refuse, check]) = login_plan();
+        plan.take(&over, true).unwrap();
+        // Planned and yours can be marked; the answer says how many were.
+        assert_eq!(plan.mark_done(&[request.clone(), over.clone()], true, 9).unwrap(), 2);
+        let done = plan.block(&over).unwrap();
+        assert_eq!((done.state, done.at, &done.by), (State::Done, Some(9), &None));
+        assert_eq!(plan.counts(), Counts { built: 0, total: 4, building: 0, planned: 2, proposed: 0, done: 2 });
+        // What comes after a block done by you can be built, and an agent is told it is done.
+        assert_eq!(plan.next().map(|block| block.id.clone()), Some(refuse.clone()));
+        let written = plan.written();
+        assert!(written.contains("step* b1: Request to POST /login"), "{written}");
+        assert!(written.contains("\nThe user built these blocks themselves: `b1`, `b2`"), "{written}");
+        // It is not built by an agent, and a block that is built already is not marked.
+        assert!(plan.block(&request).unwrap().buildable().unwrap_err().to_string().contains("yourself"));
+        plan.block_mut(&refuse).unwrap().state = State::Built;
+        assert!(
+            plan.mark_done(std::slice::from_ref(&refuse), true, 9)
+                .unwrap_err()
+                .to_string()
+                .contains("planned or yours")
+        );
+        assert!(plan.mark_done(&["b99".into()], true, 9).is_err());
+        // Its text changes: it is planned again. And it can be said not to be done.
+        plan.edit(&request, Some("Request to POST /signin"), None).unwrap();
+        assert_eq!(plan.block(&request).unwrap().state, State::Planned);
+        assert_eq!(plan.mark_done(&[over.clone(), check.clone()], false, 9).unwrap(), 1);
+        assert_eq!(plan.block(&over).unwrap().state, State::Planned);
+        assert!(plan.mark_done(std::slice::from_ref(&check), false, 9).is_err());
+        // A note is never done, and an older plan without the word still reads.
+        let note = plan.add(Kind::Note, "Keep it small", None, None).unwrap();
+        assert!(plan.mark_done(&[note], true, 9).is_err());
+        let kept: Plan = serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
+        assert_eq!(kept, plan);
+    }
+
+    #[test]
+    fn blocks_are_given_to_an_agent_and_a_block_of_yours_goes_back_to_be_built() {
+        let (mut plan, [request, over, refuse, check]) = login_plan();
+        plan.take(&over, true).unwrap();
+        plan.block_mut(&check).unwrap().state = State::Before;
+        let note = plan.add(Kind::Note, "Keep it small", None, None).unwrap();
+        assert_eq!(plan.give(Some(&[over.clone(), check.clone(), note.clone()]), "codex").unwrap(), 1);
+        let given = plan.block(&over).unwrap();
+        assert_eq!((given.state, given.agent.as_deref()), (State::Planned, Some("codex")));
+        assert_eq!(plan.block(&check).unwrap().agent, None, "what was in the code before stays as it is");
+        assert!(plan.give(Some(&[check.clone(), note]), "codex").unwrap_err().to_string().contains("Nothing here"));
+        // The whole chart: every step and question that is to be built.
+        plan.block_mut(&refuse).unwrap().state = State::Building;
+        assert_eq!(plan.give(None, "gemini").unwrap(), 2);
+        let agents: Vec<Option<&str>> = plan.blocks.iter().map(|block| block.agent.as_deref()).collect();
+        assert_eq!(agents, [Some("gemini"), Some("gemini"), None, None, None]);
+        assert_eq!(plan.block(&request).unwrap().agent.as_deref(), Some("gemini"));
+        let value = serde_json::to_value(plan.block(&request).unwrap()).unwrap();
+        assert_eq!(value["agent"], "gemini");
+        assert!(serde_json::to_value(plan.block(&check).unwrap()).unwrap().get("agent").is_none());
+    }
+
+    #[test]
+    fn a_sequence_is_every_block_on_the_way_along_the_arrows() {
+        // Request → Over? → yes: Respond 429 → Log it; no: Check the password. And a loop back from Log it.
+        let (mut plan, [request, over, refuse, check]) = login_plan();
+        let log = plan.add(Kind::Step, "Log it", Some(&refuse), None).unwrap();
+        plan.connect(&log, &request, Some("again")).unwrap();
+        let loose = plan.add(Kind::Step, "Loose", None, None).unwrap();
+        assert_eq!(
+            plan.sequence(&request, &log).unwrap(),
+            [request.clone(), over.clone(), refuse.clone(), log.clone()]
+        );
+        // The other answer of the question is not on the way.
+        assert_eq!(plan.sequence(&over, &check).unwrap(), [over.clone(), check.clone()]);
+        // Picked the other way round, it is the same sequence; the loop back is no way on.
+        assert_eq!(plan.sequence(&log, &over).unwrap(), [over.clone(), refuse.clone(), log.clone()]);
+        assert_eq!(plan.sequence(&refuse, &refuse).unwrap(), std::slice::from_ref(&refuse));
+        let none = plan.sequence(&check, &log).unwrap_err().to_string();
+        assert!(none.starts_with("There is no way along the arrows from “Check the password” to “Log it”."), "{none}");
+        assert!(plan.sequence(&request, &loose).is_err() && plan.sequence(&request, "b99").is_err());
+    }
+
+    #[test]
+    fn the_words_of_a_block_and_of_a_name_in_the_code_are_compared_by_rules() {
+        assert_eq!(stems("Put each error under its field"), ["put", "error", "under", "field"]);
+        assert_eq!(stems("applyFieldErrors"), ["apply", "field", "error"]);
+        assert_eq!(stems("HTTPClient policies v2"), ["http", "client", "policy"]);
+        let block = stems("Put each error under its field");
+        assert_eq!(
+            name_rule(&block, "applyFieldErrors"),
+            Some("name"),
+            "all but one of the name's words, two at least"
+        );
+        assert_eq!(name_rule(&block, "fieldErrors"), Some("name"));
+        assert_eq!(name_rule(&block, "apply"), None);
+        assert_eq!(name_rule(&block, "renderForm"), None);
+        assert_eq!(name_rule(&stems("PasswordPolicyModal"), "PasswordPolicyModal"), Some("same"));
+        assert_eq!(name_rule(&stems("Save"), "save"), Some("same"));
+        assert_eq!(name_rule(&stems("Check values before Save"), "save"), Some("name"), "one long word of the block");
+        assert_eq!(name_rule(&stems("Check values before Save"), "run"), None);
+        assert_eq!(words_rule(&block, "for (const f of fields) setError(f.field, f.message)"), Some(2));
+        assert_eq!(words_rule(&block, "return null"), None);
+        assert_eq!(words_rule(&[], "anything"), None);
+    }
+
+    #[test]
+    fn places_are_proposed_the_surest_first_and_the_changed_lines_before_the_rest() {
+        let source = |path: &str, text: &str, changed: Option<crate::map::Lines>| Source {
+            path: path.into(),
+            text: text.into(),
+            changed,
+        };
+        let form = "export function applyFieldErrors(e) {\n  for (const f of e.fields) setError(f.field, f.message);\n}\n\nexport function renderForm() {\n  return showError(field);\n}\n";
+        let old = "export function applyFieldErrors(e) {\n  return e;\n}\n";
+        let sources =
+            [source("src/old.ts", old, None), source("src/form.ts", form, Some(crate::map::Lines::Some(vec![(2, 2)])))];
+        let mut plan = Plan::default();
+        let id = plan.add(Kind::Step, "Put each error under its field", None, None).unwrap();
+        let found = find_places(plan.block(&id).unwrap(), &sources);
+        let said: Vec<(&str, Option<u32>, &str, bool)> =
+            found.iter().map(|one| (one.place.path.as_str(), one.place.line, one.why.as_str(), one.changed)).collect();
+        assert_eq!(
+            said,
+            [
+                ("src/form.ts", Some(1), "name", true),
+                ("src/old.ts", Some(1), "name", false),
+                ("src/form.ts", Some(5), "words", false),
+            ]
+        );
+        assert_eq!(found[0].name.as_deref(), Some("applyFieldErrors"));
+        assert_eq!(found[0].place.to, Some(3));
+        assert_eq!(found[0].excerpt[1], (2, "  for (const f of e.fields) setError(f.field, f.message);".to_string()));
+
+        // Built by an agent: the lines it was built in come first, told with the definition they are in.
+        let block = plan.block_mut(&id).unwrap();
+        block.state = State::Built;
+        block.files = vec![Place { path: "src/form.ts".into(), line: Some(2), to: Some(2) }];
+        let found = find_places(plan.block(&id).unwrap(), &sources);
+        assert_eq!(
+            (found[0].why.as_str(), found[0].place.line, found[0].name.as_deref()),
+            ("built", Some(2), Some("applyFieldErrors"))
+        );
+        assert_eq!(found.len(), 4, "the same definition found by its name is not lost");
+
+        // Nothing that answers to the words: nothing is proposed.
+        let other = plan.add(Kind::Step, "Close the modal", None, None).unwrap();
+        assert!(find_places(plan.block(&other).unwrap(), &sources).is_empty());
+    }
+
+    #[test]
+    fn engineering_elements_stand_beside_the_flow_and_are_told_to_an_agent_in_words() {
+        let (mut plan, [request, _, refuse, _]) = login_plan();
+        let modal = plan.add(Kind::Class, "PasswordPolicyModal", None, None).unwrap();
+        let api = plan.add(Kind::Interface, "", None, None).unwrap();
+        assert_eq!(plan.block(&api).unwrap().text, "NewInterface");
+        plan.edit(&api, Some("CompanyApi"), None).unwrap();
+        plan.set_members(&api, "getPasswordPolicy()\n\n  updatePasswordPolicy(p)  ").unwrap();
+        assert_eq!(plan.block(&api).unwrap().members, ["getPasswordPolicy()", "updatePasswordPolicy(p)"]);
+        assert!(plan.set_members(&request, "x").is_err());
+        let each = plan.add(Kind::Loop, "for each f in e.fields", None, None).unwrap();
+        let settings = plan.add(Kind::Component, "settings/security", None, None).unwrap();
+
+        // Arrows of the flow join steps and questions only; links join the rest.
+        assert!(plan.connect(&modal, &api, None).unwrap_err().to_string().contains("Join the rest with a link"));
+        assert!(plan.add(Kind::Step, "After a class", Some(&modal), None).is_err());
+        plan.link(&modal, &api, LinkKind::Call, Some("on save")).unwrap();
+        plan.link(&modal, &api, LinkKind::Call, None).unwrap();
+        plan.link(&modal, &api, LinkKind::Dependency, None).unwrap();
+        assert_eq!(plan.links.len(), 2, "one link of each kind between two elements");
+        assert!(plan.link(&modal, &modal, LinkKind::Call, None).is_err());
+        plan.unlink(&modal, &api, LinkKind::Dependency).unwrap();
+        assert!(plan.unlink(&modal, &api, LinkKind::Dependency).is_err());
+
+        // What stands inside what, never inside itself.
+        plan.put_inside(&modal, Some(&settings)).unwrap();
+        plan.put_inside(&refuse, Some(&each)).unwrap();
+        plan.put_inside(&each, Some(&settings)).unwrap();
+        assert!(plan.put_inside(&settings, Some(&each)).unwrap_err().to_string().contains("inside itself"));
+        assert!(plan.put_inside(&request, Some(&api)).is_err());
+
+        // None of it is built or counted, and the flow stays the flow.
+        assert_eq!(plan.counts().total, 4);
+        assert_eq!(plan.to_flow().nodes.len(), 4);
+        assert!(plan.block(&modal).unwrap().buildable().unwrap_err().to_string().contains("drawn, not built"));
+        assert!(plan.take(&modal, true).is_err());
+        let written = plan.written();
+        assert!(
+            written.ends_with(
+                "\nThe structure the user drew beside the flow:\n- the class PasswordPolicyModal\n- the interface CompanyApi: getPasswordPolicy(); updatePasswordPolicy(p)\n- a loop, “for each f in e.fields”. It holds `b3`\n- the component settings/security. It holds PasswordPolicyModal, for each f in e.fields\n- PasswordPolicyModal calls CompanyApi"
+            ),
+            "{written}"
+        );
+
+        // Removed, an element takes its links with it, and what it held stands loose.
+        plan.remove(&settings).unwrap();
+        assert_eq!(plan.block(&modal).unwrap().inside, None);
+        plan.remove(&api).unwrap();
+        assert!(plan.links.is_empty());
+        // Kept and read back, with the place the user gave an element.
+        plan.block_mut(&modal).unwrap().pos = Some(Pos { x: 40, y: 600 });
+        let kept: Plan = serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
+        assert_eq!(kept, plan);
+    }
+
+    #[test]
+    fn a_race_on_the_plan_builds_the_whole_of_it_or_a_part_that_needs_nothing_of_this_task() {
+        let (mut plan, [request, over, refuse, check]) = login_plan();
+        plan.block_mut(&request).unwrap().state = State::Before;
+        plan.block_mut(&over).unwrap().state = State::Built;
+        plan.edit(&check, None, Some("Compare it with the stored hash.")).unwrap();
+        let whole = plan.race_text("Rate limit /login", None).unwrap();
+        assert!(whole.starts_with("Build the plan of “Rate limit /login”."), "{whole}");
+        // What is built in this task is not built in a new copy of the code; what was there before is.
+        assert!(whole.contains("```flow\nstep* b1: Request to POST /login\nask b2: Over the limit?\n"), "{whole}");
+        assert!(whole.contains("Build every block of it that is not marked. What some of them should do:\n- `b4`: Compare it with the stored hash."));
+        // A part: everything it comes after must be part of it or in the code before.
+        let part = plan.race_text("Rate limit /login", Some(&[over.clone(), refuse.clone()])).unwrap();
+        assert!(
+            part.contains("Build only these blocks of it:\n- `b2`, “Over the limit?”\n- `b3`, “Respond 429”"),
+            "{part}"
+        );
+        let refused = plan.race_text("Rate limit /login", Some(std::slice::from_ref(&refuse))).unwrap_err().to_string();
+        assert!(
+            refused.contains("“Respond 429” comes after “Over the limit?”, which is not in that code"),
+            "{refused}"
+        );
+        assert!(plan.race_text("x", Some(std::slice::from_ref(&request))).is_err(), "nothing to build");
     }
 
     #[test]
