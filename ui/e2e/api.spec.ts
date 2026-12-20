@@ -148,8 +148,9 @@ async function startService(ofTask: boolean): Promise<Service> {
       if (url.pathname === '/health') return say(200, { up: true });
       if (url.pathname === '/report') return say(200, { rows: [{ day: 'Mon', sum: ofTask ? 41 : 40 }] });
       if (url.pathname === '/now') return say(200, { made: calls++, zone: 'UTC' });
-      // The task's branch made this one fast: the base takes its time.
-      if (url.pathname === '/slow') return void setTimeout(() => say(200, { done: true }), ofTask ? 0 : 60);
+      // The slowest of the task's requests, by far more than the noise of a busy machine (a few ms),
+      // and still made fast by the task's branch: the base takes three times as long.
+      if (url.pathname === '/slow') return void setTimeout(() => say(200, { done: true }), ofTask ? 30 : 90);
       if (url.pathname === '/timed') {
         // What the service says of its own time, the way a framework's middleware writes it.
         response.writeHead(200, {
