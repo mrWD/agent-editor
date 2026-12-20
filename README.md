@@ -2230,7 +2230,17 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   with marks where the others changed the same lines. The Plan
   view: the work as blocks the agent keeps to, joined by dragging, each
   built block keeping the very lines it was built in and the test that
-  proves it. Rules of a project are told to
+  proves it. A block shows its number, its name and a mark of how it
+  stands; pointing at it says who built it, where, how and what proves it,
+  and **Show indicators** hides even the marks. Blocks are picked with
+  Shift-click, a lasso or along the arrows (**Sequence**), given to an agent
+  (building one hands the task to that agent first), marked **Done by me**,
+  raced (**Race agents on the chart**, the app's own race), and matched with
+  the code: the core proposes where each block is by rules it says in
+  words, and the user says yes, picks another place or says it is not
+  written yet. **Engineering** adds classes, interfaces, components, loops
+  and systems outside, joined by eight kinds of link; Simple draws the flow
+  alone, as before. Rules of a project are told to
   every agent, and rewriting an agent's line offers to make a rule of it. The
   core is a tool server for its agents: they see the other tasks, leave notes
   for the next agent and report what they noticed.
