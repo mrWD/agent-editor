@@ -236,13 +236,27 @@ pub(super) fn patched(patch: &str) -> Vec<(String, Option<(usize, usize)>)> {
     files
 }
 
-/// A path as an agent named it, made whole from the folder it worked in.
+/// A path as an agent named it, made whole from the folder it worked in, with the slashes the folder
+/// is written with. On Windows Codex works in `C:\w\shop` and its patches name `src/cart.ts`: joined
+/// as they are, the two make `C:\w\shop\src/cart.ts`, which no other agent writes.
 fn whole(path: &str, cwd: &str) -> String {
-    if Path::new(path).is_absolute() {
-        path.to_string()
-    } else {
-        Path::new(cwd).join(path).to_string_lossy().into_owned()
+    whole_on(path, cwd, cfg!(windows))
+}
+
+/// [`whole`] on Windows, where `\` parts a path as `/` does, or on another system, where `\` is part
+/// of a name.
+fn whole_on(path: &str, cwd: &str, windows: bool) -> String {
+    if cwd.is_empty() || Path::new(path).is_absolute() || Path::new(path).has_root() {
+        return path.to_string();
     }
+    let slashes: &[char] = if windows { &['/', '\\'] } else { &['/'] };
+    let slash = if windows && cwd.contains('\\') { '\\' } else { '/' };
+    let mut whole = cwd.trim_end_matches(slashes).to_string();
+    for part in path.split(slashes).filter(|part| !part.is_empty() && *part != ".") {
+        whole.push(slash);
+        whole.push_str(part);
+    }
+    whole
 }
 
 /// A command given as its words: `["bash", "-lc", "npm test"]` is `npm test`.
@@ -682,5 +696,24 @@ mod tests {
             answered(&json!([{ "type": "input_text", "text": "Script completed" }])),
             ("Script completed".into(), None)
         );
+    }
+
+    #[test]
+    fn a_file_a_patch_names_is_made_whole_with_the_slashes_of_its_folder() {
+        // On Windows: the folder as Codex says it, the file as its patch names it.
+        assert_eq!(whole_on("src/cart.ts", r"C:\w\shop", true), r"C:\w\shop\src\cart.ts");
+        assert_eq!(whole_on(r".\src\cart.ts", r"C:\w\shop\", true), r"C:\w\shop\src\cart.ts");
+        assert_eq!(whole_on(r"src\cart.ts", "C:/w/shop", true), "C:/w/shop/src/cart.ts");
+        assert_eq!(whole_on("src/cart.ts", "/w/shop", true), "/w/shop/src/cart.ts");
+        // Elsewhere `\` is a letter of a name.
+        assert_eq!(whole_on("./src/cart.ts", "/w/shop/", false), "/w/shop/src/cart.ts");
+        assert_eq!(whole_on(r"src\cart.ts", "/w/shop", false), r"/w/shop/src\cart.ts");
+        assert_eq!(whole_on("src/cart.ts", "/", false), "/src/cart.ts");
+        // A path that is whole already stays as it is.
+        assert_eq!(whole_on("/w/other/a.ts", "/w/shop", false), "/w/other/a.ts");
+        // This system's own.
+        let folder = if cfg!(windows) { r"C:\w\shop" } else { "/w/shop" };
+        let file = if cfg!(windows) { r"C:\w\shop\src\cart.ts" } else { "/w/shop/src/cart.ts" };
+        assert_eq!(whole("src/cart.ts", folder), file);
     }
 }

@@ -891,15 +891,13 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         }
         "tasks.create" => {
             let choices = choices_of(params);
-            let task = manager
-                .create_with(
-                    text_param(params, "projectId")?,
-                    text_param(params, "agentId")?,
-                    text_param(params, "text")?,
-                    None,
-                    &choices,
-                )
-                .await?;
+            let (project, agent, text) =
+                (text_param(params, "projectId")?, text_param(params, "agentId")?, text_param(params, "text")?);
+            // From an open request or a branch that is there, the task goes on with it, on its branch.
+            let task = match crate::startfrom::StartFrom::of(params)? {
+                Some(from) => manager.start_from(project, agent, text, &choices, &from).await?,
+                None => manager.create_with(project, agent, text, None, &choices).await?,
+            };
             // Started by the user, so it starts whatever the load; it says so when the load is over the limit.
             manager.load_warns_new(&task.row.id);
             Ok(json!(task))
@@ -923,6 +921,8 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             Ok(json!(manager.open_by_hand(text_param(params, "projectId")?, title, place).await?))
         }
         "projects.places" => Ok(json!(manager.places(text_param(params, "projectId")?).await?)),
+        // What a new task can start from besides a branch of its own: open requests, branches.
+        "projects.requests" | "projects.branches" => crate::startfrom::command(manager, method, params).await,
         "setup.start" => {
             // An agent sets the editor up: it is told to follow the guide, then what the user said about their team.
             let told = params.get("text").and_then(Value::as_str).unwrap_or_default().trim();

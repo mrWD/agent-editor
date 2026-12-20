@@ -81,6 +81,8 @@ import {
 } from '../core/store';
 import { BringIn } from './BringIn';
 import { SetUp } from './SetUp';
+import { StartFromPicker, titleOf } from './StartFrom';
+import { blockedWhy, startFromOf, type Branch, type OpenRequest, type StartKind } from '../core/startFrom';
 import { showMenu } from '../menus/show';
 import { listItems } from '../menus/tasks';
 
@@ -144,6 +146,17 @@ function NewTask(): JSX.Element {
   const [agentId, setAgentId] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   const [problem, setProblem] = createSignal<string | null>(null);
+
+  // What the task starts from: a branch of its own as ever, or the branch of an open request or a
+  // branch that is there already, which it then goes on with. Picked again for each project.
+  const [kind, setKind] = createSignal<StartKind>('new');
+  const [fromRequest, setFromRequest] = createSignal<OpenRequest | null>(null);
+  const [fromBranch, setFromBranch] = createSignal<Branch | null>(null);
+  const forgetPicked = () => {
+    setFromRequest(null);
+    setFromBranch(null);
+  };
+  createEffect(on(projectId, forgetPicked, { defer: true }));
 
   // Fill in the defaults once the core has told us what it has.
   createEffect(() => {
@@ -230,6 +243,15 @@ function NewTask(): JSX.Element {
   /** Set when the day's budget is spent: what to tell the user before the second press. */
   const [overBudget, setOverBudget] = createSignal<string | null>(null);
   const addingFolder = () => projectId() === NEW_FOLDER;
+  /** Whether "start from" is offered: for an agent's task or a race in a project that is there. */
+  const startsFromChoice = () => !byHand() && !addingFolder() && projectId() !== '';
+  /** What the core is told the task starts from; `null` for a branch of its own. */
+  const from = () => (startsFromChoice() ? startFromOf(kind(), fromRequest(), fromBranch()) : null);
+  /** Set when the pick cannot be opened for one task: an open task works on it, or a folder has it checked out. */
+  const blocked = () =>
+    startsFromChoice() && kind() !== 'new'
+      ? blockedWhy({ request: fromRequest(), branch: fromBranch() }, racing(), null, titleOf)
+      : null;
 
   // Only the desktop app has a folder dialog. In a browser the path is typed, and typing works in the app too.
   const hasFolderDialog = shellMark() !== null;
@@ -253,8 +275,12 @@ function NewTask(): JSX.Element {
 
   const submit = async (event: Event) => {
     event.preventDefault();
-    if (busy()) return;
-    if (what().trim() === '' && !byHand()) {
+    if (busy() || blocked()) return;
+    if (startsFromChoice() && kind() !== 'new' && !from()) {
+      setProblem(kind() === 'request' ? 'Pick the merge request to start from.' : 'Pick the branch to start from.');
+      return;
+    }
+    if (what().trim() === '' && !byHand() && !from()) {
       setProblem('Describe the task first.');
       return;
     }
@@ -319,14 +345,18 @@ function NewTask(): JSX.Element {
         setProjectId(target);
         setFolder('');
       }
+      const startedFrom = from();
       if (racing()) {
         const started = await startRace(
           target,
           racers().map((agent) => agent.id),
           what().trim(),
+          startedFrom,
         );
         const note = failedNote(started);
         setWhat('');
+        setKind('new');
+        forgetPicked();
         if (started.race) {
           setRaceNotice(started.race.id, note);
           setRacing(false);
@@ -339,7 +369,10 @@ function NewTask(): JSX.Element {
       }
       // The numbers a measurement left go with the task, under the line it is called by.
       const text = measured() ? `${what().trim()}\n\n${measured()!.text}` : what().trim();
-      const id = await createTask(target, agentId(), text, choices());
+      const id = await createTask(target, agentId(), text, choices(), startedFrom);
+      // The next task starts on a branch of its own again, unless the user picks otherwise.
+      setKind('new');
+      forgetPicked();
       // With more tasks of the same measurement waiting, the next comes into the box and Home
       // stays: the one that was started is on the lists below.
       if (behind().length > 0) {
@@ -365,7 +398,13 @@ function NewTask(): JSX.Element {
         id="task-what"
         class="field what"
         type="text"
-        placeholder={byHand() ? 'What you are going to do (it can be left empty)' : 'Describe what the agent should do'}
+        placeholder={
+          byHand()
+            ? 'What you are going to do (it can be left empty)'
+            : from()
+              ? 'Describe what the agent should do, or leave it empty'
+              : 'Describe what the agent should do'
+        }
         value={what()}
         onInput={(event) => setWhat(event.currentTarget.value)}
       />
@@ -378,6 +417,23 @@ function NewTask(): JSX.Element {
         <For each={state.projects}>{(project) => <option value={project.id}>{project.name}</option>}</For>
         <option value={NEW_FOLDER}>Another folder</option>
       </select>
+      <Show when={startsFromChoice()}>
+        <select
+          class="select-button icon-branch"
+          aria-label="Start from"
+          title="What the task starts from: a branch of its own, or work that is under way"
+          value={kind()}
+          onChange={(event) => {
+            setKind(event.currentTarget.value as StartKind);
+            forgetPicked();
+            setProblem(null);
+          }}
+        >
+          <option value="new">New branch</option>
+          <option value="request">A merge request</option>
+          <option value="branch">A branch</option>
+        </select>
+      </Show>
       <Show when={addingFolder()}>
         <input
           class="field where"
@@ -493,7 +549,7 @@ function NewTask(): JSX.Element {
           </div>
         </Show>
       </Show>
-      <button type="submit" class="btn primary tall" disabled={busy()}>
+      <button type="submit" class="btn primary tall" disabled={busy() || blocked() !== null}>
         {byHand()
           ? busy()
             ? 'Opening'
@@ -506,6 +562,23 @@ function NewTask(): JSX.Element {
                 ? 'Start the race'
                 : 'Start'}
       </button>
+      <Show when={startsFromChoice() && kind() !== 'new'}>
+        <StartFromPicker
+          kind={kind() as 'request' | 'branch'}
+          projectId={projectId()}
+          racing={racing()}
+          request={fromRequest()}
+          branch={fromBranch()}
+          onRequest={(request) => {
+            setFromRequest(request);
+            setProblem(null);
+          }}
+          onBranch={(branch) => {
+            setFromBranch(branch);
+            setProblem(null);
+          }}
+        />
+      </Show>
       <Show when={overBudget()}>
         <p class="form-note" role="status">
           {overBudget()} The budget is set under Agents.
@@ -1320,9 +1393,18 @@ function Board(props: {
   const [pinned, setPinned] = createSignal<string[]>([]);
   let board: HTMLDivElement | undefined;
   onMount(() => {
-    const watch = new ResizeObserver(() => setWidth(board!.clientWidth));
+    // The columns are folded one frame later: folding them changes the height of the board being
+    // watched, and a change to it in the same turn makes browsers report a loop.
+    let waiting = 0;
+    const watch = new ResizeObserver(() => {
+      cancelAnimationFrame(waiting);
+      waiting = requestAnimationFrame(() => setWidth(board!.clientWidth));
+    });
     watch.observe(board!);
-    onCleanup(() => watch.disconnect());
+    onCleanup(() => {
+      cancelAnimationFrame(waiting);
+      watch.disconnect();
+    });
   });
   const counted = () => COLUMNS.map((id) => ({ id, count: countOf(id) }));
   const folded = createMemo(() => foldedColumns(width(), counted(), pinned()));

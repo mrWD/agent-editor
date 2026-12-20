@@ -67,15 +67,16 @@ jobs:
       - run: npm run build
 
   e2e:
-    # One job for each engine: a hosted machine runs the tests one at a time, and all three engines
-    # in a row take about an hour.
-    name: Browser tests in ${{ matrix.engine }}
+    # Two jobs for each engine, each running half of the tests: a hosted machine runs them nearly one
+    # at a time, and all of one engine's tests in a row take about an hour.
+    name: Browser tests in ${{ matrix.engine }} (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         engine: [chromium, webkit, firefox]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -89,13 +90,13 @@ jobs:
         working-directory: ui
       - run: npx playwright install --with-deps ${{ matrix.engine }}
         working-directory: ui
-      # Builds the core and the interface itself, then runs every test in this job's engine.
-      - run: npm run e2e -- --project=${{ matrix.engine }}
+      # Builds the core and the interface itself, then runs this job's half of the tests in its engine.
+      - run: npm run e2e -- --project=${{ matrix.engine }} --shard=${{ matrix.shard }}/2
         working-directory: ui
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: playwright-report-${{ matrix.engine }}
+          name: playwright-report-${{ matrix.engine }}-${{ matrix.shard }}
           path: ui/playwright-report
 
   # The desktop app is a workspace of its own (crates/shell), so the jobs above

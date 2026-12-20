@@ -83,6 +83,9 @@ case "$1 $2" in
   "issue view")
     # One issue, whole: what a test wrote for its number.
     if [ -f "$state/issue-$3.json" ]; then cat "$state/issue-$3.json"; else echo "GraphQL: Could not resolve to an Issue with the number of $3." >&2; exit 1; fi ;;
+  "pr list")
+    # The open pull requests of a repository: what a test wrote, or none.
+    if [ -f "$state/pulls.json" ]; then cat "$state/pulls.json"; else echo "[]"; fi ;;
   "pr view")
     case "$3" in
       *[!0-9]*)
