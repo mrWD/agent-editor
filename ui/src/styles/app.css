@@ -4926,6 +4926,14 @@ a.run-at:hover {
   gap: 8px;
   cursor: pointer;
 }
+.ask-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ask-field select {
+  flex: 1 1 auto;
+}
 .ask-what {
   flex: 1 1 0;
   min-width: 0;

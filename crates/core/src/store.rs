@@ -614,6 +614,27 @@ impl Store {
         Ok(())
     }
 
+    /// Puts an open task in another project's folder. The old agent's session means nothing there.
+    pub fn move_task(
+        &self,
+        id: &str,
+        project_id: &str,
+        cwd: &str,
+        branch: Option<&str>,
+        base: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE tasks SET project_id = ?2, cwd = ?3, branch = ?4, base_branch = ?5, agent_session = NULL
+             WHERE id = ?1 AND archived_at IS NULL",
+            params![id, project_id, cwd, branch, base],
+        )?;
+        if changed == 0 {
+            bail!("No such task");
+        }
+        Ok(())
+    }
+
     /// Gives a task to another agent. The old agent's session means nothing to the new one.
     pub fn set_task_agent(&self, id: &str, agent_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();

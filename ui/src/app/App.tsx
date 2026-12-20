@@ -2,6 +2,7 @@ import {
   createEffect,
   createMemo,
   ErrorBoundary,
+  For,
   lazy,
   Match,
   onCleanup,
@@ -12,6 +13,7 @@ import {
 } from 'solid-js';
 import { refuseStrayDrops } from '../components/Attached';
 import { ContextMenu } from '../components/ContextMenu';
+import { MoveTaskDialog } from '../components/MoveTask';
 import { Header } from '../components/Header';
 import { ProjectsRail } from '../components/ProjectsRail';
 import { SearchPalette } from '../components/SearchPalette';
@@ -24,7 +26,7 @@ import { Onboarding } from '../screens/Onboarding';
 import { Settings } from '../screens/Settings';
 import { placeToReopen, rememberedPlace } from '../core/reopen';
 import { shellMark } from '../core/shell';
-import { state } from '../core/store';
+import { state, timesMoved } from '../core/store';
 import { route, type View } from './router';
 
 // The editor is the heavy part of the interface. Home opens without it; it is fetched with the first task.
@@ -83,7 +85,10 @@ export function App(): JSX.Element {
               )}
             >
               <Suspense>
-                <TaskScreen id={shownTask()!.id} view={shownTask()!.view} />
+                {/* A task moved to another folder is drawn anew: its files and changes are that folder's. */}
+                <For each={[`${shownTask()!.id}#${timesMoved(shownTask()!.id)}`]}>
+                  {() => <TaskScreen id={shownTask()!.id} view={shownTask()!.view} />}
+                </For>
               </Suspense>
             </ErrorBoundary>
           </Match>
@@ -108,6 +113,7 @@ export function App(): JSX.Element {
       <SearchPalette />
       <Onboarding />
       <ContextMenu />
+      <MoveTaskDialog />
     </div>
   );
 }

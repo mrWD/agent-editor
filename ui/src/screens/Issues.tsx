@@ -13,6 +13,7 @@ import {
   type IssueHost,
   type Previews,
 } from '../components/Previews';
+import { askToMove, canMove } from '../core/moving';
 import { ShownAsSwitch } from '../components/ShownAs';
 import { createSentry, SentryConnect, SentryIssues } from '../components/SentryIssues';
 import type { Detail } from '../core/details';
@@ -121,6 +122,16 @@ function IssueFoot(props: {
           >
             Open task
           </a>
+          <Show when={canMove(taskId())}>
+            <button
+              type="button"
+              class="btn ghost"
+              title="Move its task to another project's folder: the backend's task that turned out to be the frontend's"
+              onClick={() => askToMove(taskId())}
+            >
+              Move…
+            </button>
+          </Show>
           <button
             type="button"
             class="btn ghost"

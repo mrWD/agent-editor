@@ -13,6 +13,7 @@ import {
 } from 'solid-js';
 import { createKept, recall, remember } from '../core/kept';
 import { kindOf } from '../components/AgentChoices';
+import { askToMove, canMove } from '../core/moving';
 import { TASK_DRAFT } from '../components/PreviewApi';
 import {
   createPreviews,
@@ -1120,6 +1121,16 @@ function TaskActions(props: { task: Task; facts: Facts; does: Doings; compact?: 
         <a class="btn small primary" href={taskHref(props.task.info.id)}>
           Reply
         </a>
+        <Show when={canMove(id())}>
+          <button
+            type="button"
+            class="btn small ghost"
+            title="Move this task to another project's folder"
+            onClick={() => askToMove(id())}
+          >
+            Move…
+          </button>
+        </Show>
         <button type="button" class="btn small ghost" onClick={() => archiveTask(id())}>
           Archive
         </button>
@@ -1131,6 +1142,16 @@ function TaskActions(props: { task: Task; facts: Facts; does: Doings; compact?: 
         <Show when={!props.compact}>{open}</Show>
       </Match>
       <Match when={props.facts.stage === 'hand'}>
+        <Show when={canMove(id())}>
+          <button
+            type="button"
+            class="btn small ghost"
+            title="Move this task to another project's folder"
+            onClick={() => askToMove(id())}
+          >
+            Move…
+          </button>
+        </Show>
         <button type="button" class="btn small ghost" onClick={() => archiveTask(id())}>
           Archive
         </button>
