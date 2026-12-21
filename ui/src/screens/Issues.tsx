@@ -16,6 +16,7 @@ import {
 import { ShownAsSwitch } from '../components/ShownAs';
 import { createSentry, SentryConnect, SentryIssues } from '../components/SentryIssues';
 import type { Detail } from '../core/details';
+import { placeOfIssue } from '../core/issuePlace';
 import { refreshRequests, requests, requestsLoaded } from '../core/requests';
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack, type JSX } from 'solid-js';
 import { createKept, remember } from '../core/kept';
@@ -464,15 +465,23 @@ export function Issues(): JSX.Element {
   };
 
   /**
-   * The project a Linear issue of the user's would start in: the one picked here, else the project that takes
-   * its issues from the issue's team ("OPS-12" from team OPS), else the first project.
+   * The project a Linear issue of the user's would start in: the one picked here, else the one its
+   * labels speak of ("Frontend" in the frontend's folder, #122), else the project that takes its
+   * issues from the issue's team ("OPS-12" from team OPS), else the first project.
    */
-  const placeFor = (key: string): string => {
-    const picked = placeOf()[key];
+  const placeFor = (issue: Issue): string => {
+    const picked = placeOf()[issue.key];
     const all = projects() ?? [];
     if (picked && all.some((project) => project.projectId === picked)) return picked;
-    const team = key.split('-')[0];
-    return all.find((project) => project.linearTeam === team)?.projectId ?? all[0]?.projectId ?? '';
+    return placeOfIssue(
+      issue.key,
+      issue.labels,
+      all.map((project) => ({
+        projectId: project.projectId,
+        name: projectName(project.projectId),
+        linearTeam: project.linearTeam,
+      })),
+    );
   };
 
   const saveKey = () =>
@@ -610,7 +619,7 @@ export function Issues(): JSX.Element {
   const mineEntries = (issues: Issue[]): Entry[] =>
     issues.map((issue) => ({
       issue,
-      projectId: () => placeFor(issue.key),
+      projectId: () => placeFor(issue),
       source: 'linear',
       host: 'linear',
       from: `Linear · ${issue.key.split('-')[0]}`,
@@ -684,7 +693,7 @@ export function Issues(): JSX.Element {
         <select
           class="issue-place"
           aria-label={`Project for ${props.entry.issue.key}`}
-          value={placeFor(props.entry.issue.key)}
+          value={placeFor(props.entry.issue)}
           onChange={(event) => setPlaceOf({ ...placeOf(), [props.entry.issue.key]: event.currentTarget.value })}
         >
           <For each={projects() ?? []}>
