@@ -7,7 +7,7 @@ import { createSignal } from 'solid-js';
  */
 
 /** How a list is ordered. */
-export type IssueSort = 'tracker' | 'newest' | 'oldest' | 'name' | 'key' | 'state';
+export type IssueSort = 'tracker' | 'newest' | 'oldest' | 'name' | 'key' | 'state' | 'priority';
 
 /** The orders there are, each with the words it is picked by. The first is how the tracker lists them. */
 export const ISSUE_SORTS: readonly (readonly [IssueSort, string])[] = [
@@ -17,6 +17,7 @@ export const ISSUE_SORTS: readonly (readonly [IssueSort, string])[] = [
   ['name', 'By name'],
   ['key', 'By key'],
   ['state', 'By state'],
+  ['priority', 'By priority'],
 ];
 
 /** What of an issue is searched and ordered by. */
@@ -31,7 +32,19 @@ export type Read = {
   more?: readonly (string | null)[];
   /** What kind of state it is, where the tracker says: the order of the work goes by it. */
   stateType?: string;
+  /** The project it belongs to, where the tracker has projects. */
+  project?: string | null;
+  /** How urgent it is, as Linear numbers it: 1 urgent … 4 low, 0 (or nothing) none set. */
+  priority?: number;
+  /** The tracker's word for the priority, such as "High". */
+  priorityLabel?: string;
 };
+
+/** Where a priority stands: urgent first, low last, and an issue with none set after all. */
+export function priorityRank(read: Pick<Read, 'priority'>): number {
+  const priority = read.priority ?? 0;
+  return priority >= 1 && priority <= 4 ? priority : 5;
+}
 
 /**
  * Where a kind of state stands in the order of the work: what is being done first, then what is
@@ -127,6 +140,7 @@ export function looked<T>(list: readonly T[], query: string, sort: IssueSort, re
     key: (a, b) => byText(a.key, b.key),
     // In the order of the work where the tracker says what kind a state is, then by its name.
     state: (a, b) => stateRank(a) - stateRank(b) || byText(a.state, b.state),
+    priority: (a, b) => priorityRank(a) - priorityRank(b),
   };
   // Sorting keeps the order of what compares the same, in every engine the interface runs in.
   return found.sort((a, b) => order[sort](read(a), read(b)));
@@ -167,6 +181,78 @@ export function setIssueSort(sort: IssueSort) {
   try {
     if (sort === 'tracker') localStorage.removeItem(ISSUE_SORT_KEY);
     else localStorage.setItem(ISSUE_SORT_KEY, sort);
+  } catch {
+    // The choice then holds for this window only.
+  }
+}
+
+/** What a list is put in groups by, each group under a head: nothing, the state, the project, the priority. */
+export type IssueGroup = 'none' | 'state' | 'project' | 'priority';
+
+export const ISSUE_GROUPS: readonly (readonly [IssueGroup, string])[] = [
+  ['none', 'No groups'],
+  ['state', 'By state'],
+  ['project', 'By project'],
+  ['priority', 'By priority'],
+];
+
+/** The group an issue is in, as its head says it, and where the group stands among the others. */
+export function groupOf(read: Read, group: Exclude<IssueGroup, 'none'>): { name: string; rank: number | string } {
+  if (group === 'state') return { name: read.state, rank: stateRank(read) };
+  if (group === 'priority') {
+    const rank = priorityRank(read);
+    return { name: rank === 5 ? 'No priority' : read.priorityLabel || `Priority ${rank}`, rank };
+  }
+  // Projects by name, and the issues of no project after them.
+  return read.project
+    ? { name: read.project, rank: read.project.toLowerCase() }
+    : { name: 'No project', rank: '\uffff' };
+}
+
+/**
+ * A list put in groups: the groups in their order (the order of the work, urgent first, projects
+ * by name), and inside a group the order the list was in. With no groups, the list as it is.
+ */
+export function inGroups<T>(list: readonly T[], group: IssueGroup, read: (item: T) => Read): T[] {
+  if (group === 'none') return [...list];
+  const rankOf = (item: T) => {
+    const { name, rank } = groupOf(read(item), group);
+    return [rank, name] as const;
+  };
+  const compare = (a: T, b: T) => {
+    const [ra, na] = rankOf(a);
+    const [rb, nb] = rankOf(b);
+    if (ra !== rb) return typeof ra === 'number' && typeof rb === 'number' ? ra - rb : String(ra) < String(rb) ? -1 : 1;
+    return byText(na, nb);
+  };
+  return [...list].sort(compare);
+}
+
+/** Where the grouping is kept: in this browser, as the order is. */
+export const ISSUE_GROUP_KEY = 'ae.issues.group';
+
+export function readGroup(kept: string | null): IssueGroup {
+  return ISSUE_GROUPS.find(([group]) => group === kept)?.[0] ?? 'none';
+}
+
+function storedGroup(): IssueGroup {
+  try {
+    return readGroup(localStorage.getItem(ISSUE_GROUP_KEY));
+  } catch {
+    return 'none';
+  }
+}
+
+const [issueGroup, setGroup] = createSignal<IssueGroup>(storedGroup());
+
+/** What the lists of issues are put in groups by. */
+export { issueGroup };
+
+export function setIssueGroup(group: IssueGroup) {
+  setGroup(group);
+  try {
+    if (group === 'none') localStorage.removeItem(ISSUE_GROUP_KEY);
+    else localStorage.setItem(ISSUE_GROUP_KEY, group);
   } catch {
     // The choice then holds for this window only.
   }
