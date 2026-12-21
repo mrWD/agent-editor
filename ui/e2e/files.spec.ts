@@ -860,7 +860,18 @@ test.describe('Moving files and folders in the tree', () => {
   // or the mouse would press whatever is there instead (where rows are taller, the list overflows).
   const middleOf = async (row: ReturnType<App['files']['getByRole']>) => {
     await row.scrollIntoViewIfNeeded();
-    const box = (await row.boundingBox())!;
+    // And where it stays: what comes in above the tree (a file the task changed) moves it down, and a
+    // press taken from where it was lands on whatever is there now.
+    // The first look has nothing to compare with: the next one, a moment later, does.
+    let box: Awaited<ReturnType<typeof row.boundingBox>> = null;
+    await expect
+      .poll(async () => {
+        const was = box;
+        box = await row.boundingBox();
+        return was !== null && box !== null && was.x === box.x && was.y === box.y;
+      })
+      .toBe(true);
+    box = box!;
     return { x: box.x + box.width / 3, y: box.y + box.height / 2 };
   };
 
@@ -984,6 +995,10 @@ test.describe('Moving files and folders in the tree', () => {
     await expect(row('middleware')).toBeVisible();
     writeFileSync(path.join(folder, 'src/README.md'), 'another\n');
     await expect(row('README.md')).toHaveCount(2);
+    // The new file is listed as changed above the tree, and the list grows with each change after it,
+    // moving the tree down under a drag. Folded, it stays one line.
+    await expect(app.files.getByRole('list', { name: 'Changed by this task' }).getByRole('listitem')).toHaveCount(1);
+    await app.files.getByRole('button', { name: 'Fold the list' }).click();
 
     // A folder into a folder of its own, and a file onto the folder it is in: no mark, no move, no complaint.
     await drag('src', 'middleware');

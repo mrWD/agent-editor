@@ -5953,6 +5953,12 @@ button.search-link:hover {
 .issues-agent .task-option {
   max-width: 180px;
 }
+/* The agent and what it is given: as many boxes as the agent offers, so the row goes on below
+   rather than past the edge of what holds it. */
+.issues-start {
+  flex-wrap: wrap;
+  min-width: 0;
+}
 .issues-agent select {
   height: 30px;
   padding: 0 8px;
@@ -16451,6 +16457,52 @@ li[data-level='warning'] > .ai-dot {
   height: 6px;
   border-radius: 50%;
   background: var(--accent);
+}
+.jobs-run-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+/* The switch between the last run through the queue and the last run here: when each started, the
+   way, and a mark of how it ended. */
+.jobs-runs {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.jobs-runs-one {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+}
+.jobs-runs-one .mono {
+  font-size: 12px;
+}
+.jobs-runs-mark[data-tone='good']::before {
+  content: '✓';
+  color: var(--green);
+}
+.jobs-runs-mark[data-tone='bad']::before {
+  content: '✕';
+  color: var(--red);
+}
+.jobs-runs-mark[data-running='true']::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.jobs-runs-one[aria-pressed='false'] .jobs-runs-mark[data-tone='good'] {
+  opacity: 0.7;
 }
 .jobs-count[data-mark='warn'] {
   color: var(--jobs-warn);
