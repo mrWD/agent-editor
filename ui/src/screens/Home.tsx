@@ -12,7 +12,7 @@ import {
   type JSX,
 } from 'solid-js';
 import { createKept, recall, remember } from '../core/kept';
-import { kindOf } from '../components/AgentChoices';
+import { kindOf, optionText } from '../components/AgentChoices';
 import { askToMove, canMove } from '../core/moving';
 import { TASK_DRAFT } from '../components/PreviewApi';
 import {
@@ -515,7 +515,7 @@ function NewTask(): JSX.Element {
             <For each={option.options}>
               {(one) => (
                 <option value={one.value} title={one.description ?? undefined}>
-                  {one.name}
+                  {optionText(option, one)}
                 </option>
               )}
             </For>

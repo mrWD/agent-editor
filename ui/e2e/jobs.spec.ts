@@ -301,6 +301,97 @@ test.describe('The background jobs of a task', () => {
     await expect(app.page.getByText('Line 5, column 1')).toBeVisible();
   });
 
+  test('JB-08 the last run through the queue and the last run here are both kept, a switch apart, after a reload too, and one runs at a time', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ worker: true });
+    withTasks(shop);
+    const view = await openJobs(app, shop);
+    const list = view.getByRole('navigation', { name: 'The jobs of the project' });
+    const job = view.getByRole('region', { name: 'Job', exact: true });
+    const run = job.getByRole('region', { name: 'The run' });
+    const runs = run.getByRole('group', { name: 'Runs of this job' });
+    const printed = run.getByLabel('What the job printed');
+    const receipt = () => list.getByRole('button', { name: /^shop\.tasks\.send_receipt/ });
+    await receipt().click();
+
+    // Each way has a line of the project's own: the one through the queue fails, the one here does not.
+    await job.getByRole('button', { name: 'How it is started' }).click();
+    const setup = job.getByRole('form', { name: 'How jobs of this kind are started' });
+    await setup.getByLabel('The command line of every celery task').fill('echo "through the queue: $AE_ARGS"; exit 3');
+    await setup.getByLabel('The command line that runs one here, past the queue').fill('echo "done here: $AE_ARGS"');
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await expect(setup).toHaveCount(0);
+    await job.getByLabel('Arguments, a JSON list').fill('[42]');
+
+    await job.getByRole('button', { name: 'Run through the queue' }).click();
+    await expect(run.locator('.tag')).toHaveText('Ended with code 3');
+    // One run: there is nothing to switch between yet.
+    await expect(runs).toHaveCount(0);
+
+    // Run here: it is on show, and the run through the queue is kept beside it, the newest first.
+    await job.getByRole('button', { name: 'Run here, past the queue' }).click();
+    await expect(run.locator('.tag')).toHaveText(['Ended well', 'run here, past the queue']);
+    await expect(printed).toHaveText('done here: [42]');
+    const here = runs.getByRole('button', { name: /^\d\d:\d\d here, ended well$/ });
+    const queue = runs.getByRole('button', { name: /^\d\d:\d\d queue, ended with code 3$/ });
+    await expect(runs.getByRole('button')).toHaveText([/^\d\d:\d\d here/, /^\d\d:\d\d queue/]);
+    await expect(here).toHaveAttribute('aria-pressed', 'true');
+    await expect(queue).toHaveAttribute('aria-pressed', 'false');
+    await expect(queue).toHaveAttribute('title', /^Run through the queue, started \S+: ended with code 3 in \d/);
+    // The row says how the newest went.
+    await expect(list.getByRole('listitem').filter({ hasText: /^shop\.tasks\.send_receipt/ })).toContainText(
+      /Ended well · \d/,
+    );
+
+    // The other is one press away, with its own line, what it printed and its code.
+    await queue.click();
+    await expect(queue).toHaveAttribute('aria-pressed', 'true');
+    await expect(run.locator('.tag')).toHaveText('Ended with code 3');
+    await expect(run).toContainText('$ echo "through the queue: $AE_ARGS"; exit 3');
+    await expect(printed).toHaveText('through the queue: [42]');
+    await expect(run).toContainText(/exit 3\s*\S+ to \S+/);
+    // And it goes to the agent as it is: through the queue, failed.
+    await run.getByRole('button', { name: 'Show it to the agent' }).click();
+    const card = app.conversation.getByRole('region', { name: 'From the preview: shop.tasks.send_receipt failed' });
+    await expect(card).toContainText('through the queue: [42]');
+    await expect(card).not.toContainText('Run here, past its queue');
+
+    // The window is loaded again: the core kept both.
+    await app.page.reload();
+    await view
+      .getByRole('group', { name: 'What to preview on' })
+      .getByRole('button', { name: 'Jobs', exact: true })
+      .click();
+    await receipt().click();
+    await expect(runs.getByRole('button')).toHaveCount(2);
+    await expect(here).toHaveAttribute('aria-pressed', 'true');
+    await expect(printed).toHaveText('done here: [42]');
+    await expect(run).toContainText('$ echo "done here: $AE_ARGS"');
+    await queue.click();
+    await expect(printed).toHaveText('through the queue: [42]');
+    await expect(run).toContainText(/exit 3\s*\S+ to \S+/);
+
+    // One run at a time: while one goes through the queue, there is no starting one here; Stop ends it.
+    await job.getByRole('button', { name: 'How it is started' }).click();
+    await setup.getByLabel('The command line of every celery task').fill('echo started; sleep 30');
+    await setup.getByRole('button', { name: 'Save' }).click();
+    await job.getByRole('button', { name: 'Run through the queue' }).click();
+    await expect(printed).toContainText('started', { timeout: 30_000 });
+    await expect(runs.getByRole('button', { name: /^\d\d:\d\d queue, running$/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(job.getByRole('button', { name: 'Run here, past the queue' })).toHaveCount(0);
+    await expect(job).toContainText('It is running.');
+    await job.getByRole('button', { name: 'Stop', exact: true }).click();
+    await expect(job.getByRole('button', { name: 'Run here, past the queue' })).toBeEnabled();
+    await expect(runs.getByRole('button')).toHaveText([/^\d\d:\d\d queue/, /^\d\d:\d\d here/]);
+    await expect(runs.getByRole('button', { name: /^\d\d:\d\d queue, stopped$/ })).toBeVisible();
+    await expect(here).toBeVisible();
+  });
+
   test('JB-04 a project without jobs says what was looked for', async ({ app, project }) => {
     await app.openHome();
     await app.createTask({ text: unique('Describe the limiter'), folder: (await project()).dir });
