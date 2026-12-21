@@ -909,8 +909,9 @@ async fn a_result_is_set_aside_and_brought_back_an_agent_picks_the_best_and_part
     let parts: Vec<&Value> =
         versus["pieces"].as_array().unwrap().iter().filter(|piece| piece["kind"] == "part").collect();
     assert_eq!(parts.len(), 1);
-    assert_eq!(parts[0]["b"]["lines"], json!(["// Login limits."]));
+    assert_eq!(parts[0]["versions"], json!([{ "by": [green], "at": [1], "lines": ["// Login limits."] }]));
     assert_eq!(parts[0]["a"]["lines"], json!([]));
+    assert_eq!(versus["others"][0]["agentName"], "Green agent");
     let fingerprint = versus["fingerprint"].as_str().unwrap().to_string();
     // Parts numbered on files that changed since are refused, and nothing is written.
     let stale = json!({ "raceId": race_id, "taskId": red, "taken": [{ "path": DEMO, "from": green, "parts": [0], "fingerprint": "0" }] });
@@ -947,6 +948,90 @@ async fn a_result_is_set_aside_and_brought_back_an_agent_picks_the_best_and_part
     assert!(said.iter().any(|event| event["text"].as_str().is_some_and(|text| text.contains("to finish it by hand"))));
     assert!(track.manager.task(green).is_err() && track.manager.task(blue).is_err());
     assert_eq!(track.copies().len(), 1);
+    track.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn parts_of_one_file_are_taken_from_two_results_and_of_two_that_differ_only_one() {
+    let track = Track::new("mix-three");
+    let started = track.start(&["red", "green", "blue"], ASK).await;
+    let race_id = started["race"]["id"].as_str().unwrap().to_string();
+    let tasks = ids(&started["race"]["tasks"]);
+    let (red, green, blue) = (&tasks[0], &tasks[1], &tasks[2]);
+    for id in &tasks {
+        track.until_state(id, TaskState::Idle).await;
+    }
+    let cwd = |id: &str| PathBuf::from(track.manager.task(id).unwrap().row.cwd);
+    const FILE: &str = "src/limits.ts";
+    let base = "export const limits = {\n  login: 5,\n  signup: 3,\n  reset: 2,\n};\n\nexport const windows = {\n  login: 60,\n  signup: 600,\n  reset: 3600,\n};\n";
+    // Each changes the file in its own place; blue also changes the line red changed, its own way.
+    let red_text = base.replace("login: 5,", "login: 10,");
+    let green_text = base.replace("login: 60,", "login: 30,");
+    let blue_text = base.replace("login: 5,", "login: 8,").replace("reset: 3600,", "reset: 900,");
+    std::fs::write(cwd(red).join(FILE), &red_text).unwrap();
+    std::fs::write(cwd(green).join(FILE), &green_text).unwrap();
+    std::fs::write(cwd(blue).join(FILE), &blue_text).unwrap();
+
+    // Red's file against both: the line red changed differs in each of them, the other two
+    // places in one of them only.
+    let ask = json!({ "raceId": race_id, "path": FILE, "a": red, "others": [green, blue] });
+    let versus = track.ask("race.versus", ask.clone()).await.unwrap();
+    assert_eq!(versus["binary"], false);
+    let names: Vec<&str> =
+        versus["others"].as_array().unwrap().iter().map(|one| one["agentName"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Green agent", "Blue agent"]);
+    let parts: Vec<&Value> =
+        versus["pieces"].as_array().unwrap().iter().filter(|piece| piece["kind"] == "part").collect();
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[0]["a"]["lines"], json!(["  login: 10,"]));
+    assert_eq!(
+        parts[0]["versions"],
+        json!([
+            { "by": [green], "at": [2], "lines": ["  login: 5,"] },
+            { "by": [blue], "at": [2], "lines": ["  login: 8,"] },
+        ])
+    );
+    assert_eq!(parts[1]["versions"], json!([{ "by": [green], "at": [8], "lines": ["  login: 30,"] }]));
+    assert_eq!(parts[2]["versions"], json!([{ "by": [blue], "at": [10], "lines": ["  reset: 900,"] }]));
+    let fingerprint = versus["fingerprint"].as_str().unwrap().to_string();
+    let take = |taken: Value| json!({ "raceId": race_id, "taskId": red, "taken": taken });
+    let from = |task_id: &str, parts: &[usize], fingerprint: &str| json!({ "path": FILE, "from": task_id, "parts": parts, "against": [green, blue], "fingerprint": fingerprint });
+
+    // Of two that differ in one place only one can be taken, and nothing is written.
+    let both = take(json!([from(green, &[0], &fingerprint), from(blue, &[0, 2], &fingerprint)]));
+    let refused = refusal(track.ask("race.take", both).await);
+    assert!(refused.contains("Part 1 of src/limits.ts is taken from two results"), "{refused}");
+    // A file that changed after its parts were shown is refused, and nothing is written.
+    std::fs::write(cwd(blue).join(FILE), blue_text.replace("signup: 600,", "signup: 300,")).unwrap();
+    let stale = take(json!([from(green, &[1], &fingerprint), from(blue, &[2], &fingerprint)]));
+    assert!(refusal(track.ask("race.take", stale).await).contains("changed since its parts were shown"));
+    // Parts picked in two comparisons are refused too.
+    let mixed_up = take(json!([
+        from(green, &[1], &fingerprint),
+        { "path": FILE, "from": blue, "parts": [2], "fingerprint": fingerprint },
+    ]));
+    assert!(refusal(track.ask("race.take", mixed_up).await).contains("were picked in two comparisons"));
+    assert_eq!(std::fs::read_to_string(cwd(red).join(FILE)).unwrap(), red_text);
+    assert!(track.get(&race_id).await["picked"].is_null(), "the race is still open");
+
+    // Shown again, green's change in one place and blue's in another go into red's file together.
+    std::fs::write(cwd(blue).join(FILE), &blue_text).unwrap();
+    let versus = track.ask("race.versus", ask).await.unwrap();
+    assert_eq!(versus["fingerprint"], json!(fingerprint), "the same files are the same parts");
+    let decided =
+        track.ask("race.take", take(json!([from(green, &[1], &fingerprint), from(blue, &[2], &fingerprint)]))).await;
+    assert_eq!(decided.unwrap()["picked"], json!(red));
+    assert_eq!(
+        std::fs::read_to_string(cwd(red).join(FILE)).unwrap(),
+        red_text.replace("login: 60,", "login: 30,").replace("reset: 3600,", "reset: 900,")
+    );
+    let said = track.manager.history(red).unwrap();
+    assert!(
+        said.iter().any(|event| event["text"].as_str()
+            == Some("Taken into this result from the others: src/limits.ts from Green agent, one part, and from Blue agent, one part.")),
+        "{said:#?}"
+    );
+    assert!(track.manager.task(green).is_err() && track.manager.task(blue).is_err());
     track.manager.stop_all().await;
 }
 

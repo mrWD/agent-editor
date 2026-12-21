@@ -30,6 +30,8 @@ type Options = {
   practiceCost: number;
   /** A core with a second practice agent. */
   twoAgents: boolean;
+  /** A core with a second and a third practice agent. */
+  threeAgents: boolean;
   /** A core where the practice language server stands in for the TypeScript one. */
   practiceLspForTs: boolean;
   /** A core where the practice language server stands in for the Python one. */
@@ -58,6 +60,7 @@ export const test = base.extend<Options & PerTest, PerWorker>({
   brokenAgent: [false, { option: true }],
   practiceCost: [0, { option: true }],
   twoAgents: [false, { option: true }],
+  threeAgents: [false, { option: true }],
   practiceLspForTs: [false, { option: true }],
   practiceLspForPy: [false, { option: true }],
   firstRun: [false, { option: true }],
@@ -80,6 +83,7 @@ export const test = base.extend<Options & PerTest, PerWorker>({
       brokenAgent,
       practiceCost,
       twoAgents,
+      threeAgents,
       practiceLspForTs,
       practiceLspForPy,
       firstRun,
@@ -95,13 +99,15 @@ export const test = base.extend<Options & PerTest, PerWorker>({
       practiceLspForPy ||
       mockDelayMs !== DEFAULT_DELAY ||
       practiceCost > 0 ||
-      twoAgents;
+      twoAgents ||
+      threeAgents;
     const core = own
       ? await Core.start({
           mockDelayMs,
           brokenAgent,
           practiceCost,
           twoAgents,
+          threeAgents,
           practiceLspForTs,
           practiceLspForPy,
           firstRun,

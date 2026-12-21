@@ -3,8 +3,9 @@
 //!
 //! - every result's version of one file laid along the lines of the base, so the same line of
 //!   each result stands on the same row;
-//! - two results' versions of one file cut into the parts where they differ, and a mix of the
-//!   two made from the parts the user took;
+//! - the kept result's version of one file set against one or more of the others, cut into the
+//!   parts where any of them differs, and a mix made from the parts the user took, from any of
+//!   them;
 //! - the answer of an agent that was asked to pick the best result, read back;
 //! - the dependencies a result adds, read from the files that declare them.
 //!
@@ -13,7 +14,7 @@
 use serde::Serialize;
 use serde_json::Value;
 use similar::{Algorithm, DiffOp};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -43,6 +44,12 @@ pub fn text_of(bytes: &[u8]) -> Option<&str> {
         return None;
     }
     std::str::from_utf8(bytes).ok()
+}
+
+/// The text of a file a result may not have: a file it does not have is no lines at all. `None`
+/// when its bytes are not text or too large to lay out.
+pub fn text_or_nothing(bytes: Option<&[u8]>) -> Option<&str> {
+    bytes.map_or(Some(""), text_of)
 }
 
 // ---------- every result laid along the base ----------
@@ -157,7 +164,7 @@ pub fn counted(rows: &[Row], results: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
-// ---------- two results against each other ----------
+// ---------- the kept result against the others ----------
 
 /// A stretch of lines, numbered from `from` in its own file.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -168,12 +175,35 @@ pub struct Stretch {
     pub lines: Vec<String>,
 }
 
-/// One piece of two versions of a file: lines both have, or a part where they differ.
+/// One way the other results have a part of the file, and which of them have it so.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Version {
+    /// The results that have these lines there, by the names they were given, in their order.
+    pub by: Vec<String>,
+    /// Where the lines start in each of them: the number of the first, or for no lines at all,
+    /// where they would be.
+    pub at: Vec<usize>,
+    pub lines: Vec<String>,
+}
+
+/// One piece of the kept version of a file set against the others: lines every one of them has
+/// as the kept one does, or a part where at least one of them differs.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum Piece {
-    Same { a: usize, b: usize, lines: Vec<String> },
-    Part { index: usize, a: Stretch, b: Stretch },
+    Same {
+        a: usize,
+        lines: Vec<String>,
+    },
+    /// `a` holds the kept version's lines there, and `versions` every other way the others have
+    /// them, in the order of the first result that has each. A result that has the kept lines
+    /// there is in none of them. Two versions or more are a choice: one of them, or the kept lines.
+    Part {
+        index: usize,
+        a: Stretch,
+        versions: Vec<Version>,
+    },
 }
 
 /// A stretch of two versions: whether they agree there, and where it is in `a` and in `b`, as
@@ -210,58 +240,142 @@ fn segments(a: &[&str], b: &[&str]) -> Vec<Segment> {
     found
 }
 
-/// Two versions of a file cut into pieces: the lines both have, and the parts where they differ,
-/// numbered from 0 in order.
-pub fn pieces(a: &str, b: &str) -> Vec<Piece> {
-    let (a_lines, b_lines) = (lines(a), lines(b));
-    let mut index = 0;
-    segments(&a_lines, &b_lines)
+/// A place where at least one of the others differs from the kept version: the kept lines
+/// `from..to`, and for each other, by its place among them, the lines `from..to` of its own that
+/// stand there, or `None` where it has the kept lines.
+struct Place {
+    from: usize,
+    to: usize,
+    theirs: Vec<Option<(usize, usize)>>,
+}
+
+/// A part where one of the others differs from the kept version: which of them, and where the
+/// part is in the kept version and in that other, as the lines `from..to` of each.
+type Differs = (usize, (usize, usize), (usize, usize));
+
+/// For each other in a place: where its first part there starts and its last ends, as
+/// `[first in a, first in its own, last in a, last in its own]`.
+type Edges = Vec<Option<[usize; 4]>>;
+
+/// Where the others differ from `a`, in order. The parts of two others that overlap or touch
+/// are one place, so what stands there is one choice and no line is taken twice or out of
+/// order. The parts of one other never touch: between any two of them is a line it has as `a`
+/// does.
+fn places(a: &[&str], others: &[Vec<&str>]) -> Vec<Place> {
+    let mut found: Vec<Differs> = Vec::new();
+    for (k, other) in others.iter().enumerate() {
+        found
+            .extend(segments(a, other).into_iter().filter(|(same, _, _)| !same).map(|(_, in_a, in_b)| (k, in_a, in_b)));
+    }
+    found.sort_by_key(|&(k, in_a, _)| (in_a.0, in_a.1, k));
+    let mut spans: Vec<(usize, usize, Edges)> = Vec::new();
+    for (k, (a_from, a_to), (b_from, b_to)) in found {
+        match spans.last_mut() {
+            Some((_, to, _)) if a_from <= *to => *to = (*to).max(a_to),
+            _ => spans.push((a_from, a_to, vec![None; others.len()])),
+        }
+        let (_, _, theirs) = spans.last_mut().expect("a place was just made or grown");
+        theirs[k] = Some(match theirs[k] {
+            Some([first_a, first_b, _, _]) => [first_a, first_b, a_to, b_to],
+            None => [a_from, b_from, a_to, b_to],
+        });
+    }
+    spans
         .into_iter()
-        .map(|(same, (a_from, a_to), (b_from, b_to))| {
-            let take = |all: &[&str], from: usize, to: usize| all[from..to].iter().map(|line| shown(line)).collect();
-            if same {
-                Piece::Same { a: a_from + 1, b: b_from + 1, lines: take(&a_lines, a_from, a_to) }
-            } else {
-                index += 1;
-                Piece::Part {
-                    index: index - 1,
-                    a: Stretch { from: a_from + 1, lines: take(&a_lines, a_from, a_to) },
-                    b: Stretch { from: b_from + 1, lines: take(&b_lines, b_from, b_to) },
-                }
-            }
+        .map(|(from, to, theirs)| Place {
+            from,
+            to,
+            // Between the edges of the place and its own parts, an other has the kept lines, one for one.
+            theirs: theirs
+                .into_iter()
+                .map(|span| {
+                    span.map(|[first_a, first_b, last_a, last_b]| (first_b - (first_a - from), last_b + (to - last_a)))
+                })
+                .collect(),
         })
         .collect()
 }
 
-/// Version `a` with the parts numbered in `take` as `b` has them. Every other line is `a`'s.
-/// A number that is no part of the two is refused.
-pub fn mix(a: &str, b: &str, take: &BTreeSet<usize>) -> Result<String, String> {
-    let (a_lines, b_lines) = (lines(a), lines(b));
-    let mut text = String::with_capacity(a.len().max(b.len()));
-    let mut index = 0;
-    for (same, (a_from, a_to), (b_from, b_to)) in segments(&a_lines, &b_lines) {
-        if !same && take.contains(&index) {
-            text.extend(b_lines[b_from..b_to].iter().copied());
-        } else {
-            text.extend(a_lines[a_from..a_to].iter().copied());
+/// The kept version of a file and the others' versions, each named, cut into pieces: the lines
+/// every one has as the kept one does, and the parts where at least one differs, numbered from 0
+/// in order. With one other these are the parts where the two differ.
+pub fn pieces(a: &str, others: &[(&str, &str)]) -> Vec<Piece> {
+    let a_lines = lines(a);
+    let theirs: Vec<Vec<&str>> = others.iter().map(|(_, text)| lines(text)).collect();
+    let show = |all: &[&str]| all.iter().map(|line| shown(line)).collect::<Vec<_>>();
+    let mut found = Vec::new();
+    let mut at = 0;
+    for (index, place) in places(&a_lines, &theirs).into_iter().enumerate() {
+        if place.from > at {
+            found.push(Piece::Same { a: at + 1, lines: show(&a_lines[at..place.from]) });
         }
-        if !same {
-            index += 1;
+        // Others with the same lines there have one version: taking it from any of them is the same.
+        let mut versions: Vec<(&[&str], Version)> = Vec::new();
+        for (k, span) in place.theirs.iter().enumerate() {
+            let Some((from, to)) = *span else { continue };
+            let raw = &theirs[k][from..to];
+            match versions.iter_mut().find(|(same, _)| *same == raw) {
+                Some((_, version)) => {
+                    version.by.push(others[k].0.to_string());
+                    version.at.push(from + 1);
+                }
+                None => versions
+                    .push((raw, Version { by: vec![others[k].0.to_string()], at: vec![from + 1], lines: show(raw) })),
+            }
         }
+        found.push(Piece::Part {
+            index,
+            a: Stretch { from: place.from + 1, lines: show(&a_lines[place.from..place.to]) },
+            versions: versions.into_iter().map(|(_, version)| version).collect(),
+        });
+        at = place.to;
     }
-    match take.iter().find(|&&part| part >= index) {
-        Some(part) => {
-            Err(format!("The two files have {index} parts that differ, and part {} is not one of them", part + 1))
-        }
-        None => Ok(text),
+    if at < a_lines.len() {
+        found.push(Piece::Same { a: at + 1, lines: show(&a_lines[at..]) });
     }
+    found
 }
 
-/// What says that two versions are still the ones the parts were numbered on.
-pub fn fingerprint(a: &str, b: &str) -> String {
+/// The kept version `a` with each part numbered in `take` as the other it names has it, by the
+/// other's place in `others`. Every other line is `a`'s. Each part is taken from one other at
+/// most, so of two that differ there only one can be. A number that is no part of these
+/// versions is refused.
+pub fn mix(a: &str, others: &[&str], take: &BTreeMap<usize, usize>) -> Result<String, String> {
+    let a_lines = lines(a);
+    let theirs: Vec<Vec<&str>> = others.iter().map(|text| lines(text)).collect();
+    let found = places(&a_lines, &theirs);
+    if let Some(part) = take.keys().find(|&&part| part >= found.len()) {
+        return Err(format!(
+            "The files have {} parts that differ, and part {} is not one of them",
+            found.len(),
+            part + 1
+        ));
+    }
+    if let Some(part) = take.iter().find_map(|(part, &other)| (other >= others.len()).then_some(part)) {
+        return Err(format!("Part {} is taken from a result it was not set against", part + 1));
+    }
+    let mut text = String::with_capacity(others.iter().map(|one| one.len()).max().unwrap_or(0).max(a.len()));
+    let mut at = 0;
+    for (index, place) in found.iter().enumerate() {
+        text.extend(a_lines[at..place.from].iter().copied());
+        // An other that has the kept lines there gives the kept lines.
+        match take.get(&index).and_then(|&other| place.theirs[other].map(|span| (other, span))) {
+            Some((other, (from, to))) => text.extend(theirs[other][from..to].iter().copied()),
+            None => text.extend(a_lines[place.from..place.to].iter().copied()),
+        }
+        at = place.to;
+    }
+    text.extend(a_lines[at..].iter().copied());
+    Ok(text)
+}
+
+/// What says that the kept version and the others are still those the parts were numbered on.
+pub fn fingerprint(a: &str, others: &[&str]) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     a.hash(&mut hasher);
-    b.hash(&mut hasher);
+    for other in others {
+        other.hash(&mut hasher);
+    }
     format!("{:016x}", hasher.finish())
 }
 
@@ -533,11 +647,16 @@ mod tests {
         assert_eq!(counted(&rows, 2), [(2, 0), (0, 0)]);
     }
 
+    /// Parts taken, each from the other at that place among those it was set against.
+    fn taking(parts: &[(usize, usize)]) -> BTreeMap<usize, usize> {
+        parts.iter().copied().collect()
+    }
+
     #[test]
     fn two_versions_are_cut_where_they_differ_and_mixed_from_the_parts_taken() {
         let a = "import a\n\nsetup a\n\ntest one\n";
         let b = "import b\n\nsetup b\n\ntest two\nextra\n";
-        let found = pieces(a, b);
+        let found = pieces(a, &[("b", b)]);
         let parts: Vec<&Piece> = found.iter().filter(|piece| matches!(piece, Piece::Part { .. })).collect();
         assert_eq!(parts.len(), 3);
         assert_eq!(
@@ -545,19 +664,97 @@ mod tests {
             Piece::Part {
                 index: 0,
                 a: Stretch { from: 1, lines: vec!["import a".into()] },
-                b: Stretch { from: 1, lines: vec!["import b".into()] },
+                versions: vec![Version { by: vec!["b".into()], at: vec![1], lines: vec!["import b".into()] }],
             }
         );
-        assert_eq!(found[1], Piece::Same { a: 2, b: 2, lines: vec![String::new()] });
+        assert_eq!(found[1], Piece::Same { a: 2, lines: vec![String::new()] });
         // Nothing taken is `a` as it is; everything taken is `b`.
-        assert_eq!(mix(a, b, &BTreeSet::new()).unwrap(), a);
-        assert_eq!(mix(a, b, &BTreeSet::from([0, 1, 2])).unwrap(), b);
-        assert_eq!(mix(a, b, &BTreeSet::from([2])).unwrap(), "import a\n\nsetup a\n\ntest two\nextra\n");
-        assert!(mix(a, b, &BTreeSet::from([3])).unwrap_err().contains("part 4 is not one of them"));
+        assert_eq!(mix(a, &[b], &BTreeMap::new()).unwrap(), a);
+        assert_eq!(mix(a, &[b], &taking(&[(0, 0), (1, 0), (2, 0)])).unwrap(), b);
+        assert_eq!(mix(a, &[b], &taking(&[(2, 0)])).unwrap(), "import a\n\nsetup a\n\ntest two\nextra\n");
+        assert!(mix(a, &[b], &taking(&[(3, 0)])).unwrap_err().contains("part 4 is not one of them"));
+        assert!(mix(a, &[b], &taking(&[(0, 1)])).unwrap_err().contains("not set against"));
         // A part only one side has: taken from the side without it, the lines go.
-        assert_eq!(mix("one\ntwo\n", "one\n", &BTreeSet::from([0])).unwrap(), "one\n");
-        assert_eq!(fingerprint(a, b), fingerprint(a, b));
-        assert_ne!(fingerprint(a, b), fingerprint(b, a));
+        assert_eq!(mix("one\ntwo\n", &["one\n"], &taking(&[(0, 0)])).unwrap(), "one\n");
+        assert_eq!(fingerprint(a, &[b]), fingerprint(a, &[b]));
+        assert_ne!(fingerprint(a, &[b]), fingerprint(b, &[a]));
+    }
+
+    #[test]
+    fn the_kept_version_is_cut_against_several_others_and_mixed_from_any_of_them() {
+        let a = "a1\na2\na3\na4\na5\na6\na7\na8\na9\n";
+        // Both put the same line at the top and change line 8, each its own way; x changes
+        // line 2 alone, y line 5 alone.
+        let x = "top\na1\nx2\na3\na4\na5\na6\na7\nx8\na9\n";
+        let y = "top\na1\na2\na3\na4\ny5\na6\na7\ny8\na9\n";
+        let found = pieces(a, &[("x", x), ("y", y)]);
+        let version = |by: &[&str], at: &[usize], lines: &[&str]| Version {
+            by: by.iter().map(|one| one.to_string()).collect(),
+            at: at.to_vec(),
+            lines: lines.iter().map(|one| one.to_string()).collect(),
+        };
+        let part = |index: usize, from: usize, kept: &[&str], versions: Vec<Version>| Piece::Part {
+            index,
+            a: Stretch { from, lines: kept.iter().map(|one| one.to_string()).collect() },
+            versions,
+        };
+        let same =
+            |a: usize, lines: &[&str]| Piece::Same { a, lines: lines.iter().map(|one| one.to_string()).collect() };
+        assert_eq!(
+            found,
+            [
+                part(0, 1, &[], vec![version(&["x", "y"], &[1, 1], &["top"])]),
+                same(1, &["a1"]),
+                part(1, 2, &["a2"], vec![version(&["x"], &[3], &["x2"])]),
+                same(3, &["a3", "a4"]),
+                part(2, 5, &["a5"], vec![version(&["y"], &[6], &["y5"])]),
+                same(6, &["a6", "a7"]),
+                part(3, 8, &["a8"], vec![version(&["x"], &[9], &["x8"]), version(&["y"], &[9], &["y8"])]),
+                same(9, &["a9"]),
+            ]
+        );
+        // One part from x and two from y, line 8 as y has it: the kept file with both their changes.
+        assert_eq!(
+            mix(a, &[x, y], &taking(&[(1, 0), (2, 1), (3, 1)])).unwrap(),
+            "a1\nx2\na3\na4\ny5\na6\na7\ny8\na9\n"
+        );
+        // The line both put in, taken from either of them, is there once.
+        assert_eq!(mix(a, &[x, y], &taking(&[(0, 1)])).unwrap(), format!("top\n{a}"));
+        assert_eq!(mix(a, &[x, y], &taking(&[(0, 0)])).unwrap(), format!("top\n{a}"));
+        // A part taken from one that has the kept lines there leaves them.
+        assert_eq!(mix(a, &[x, y], &taking(&[(1, 1)])).unwrap(), a);
+        assert!(mix(a, &[x, y], &taking(&[(4, 0)])).unwrap_err().contains("4 parts that differ, and part 5"));
+        assert_ne!(fingerprint(a, &[x, y]), fingerprint(a, &[y, x]));
+    }
+
+    #[test]
+    fn changes_of_two_others_that_overlap_or_touch_are_one_choice() {
+        let a = "a1\na2\na3\na4\na5\n";
+        // x changes line 2, y line 3 right under it, and z puts a line in before line 3.
+        let x = "a1\nx2\na3\na4\na5\n";
+        let y = "a1\na2\ny3\na4\na5\n";
+        let z = "a1\na2\nnew\na3\na4\na5\n";
+        let found = pieces(a, &[("x", x), ("y", y), ("z", z)]);
+        let parts: Vec<&Piece> = found.iter().filter(|piece| matches!(piece, Piece::Part { .. })).collect();
+        assert_eq!(parts.len(), 1, "{found:#?}");
+        let Piece::Part { a: kept, versions, .. } = parts[0] else { unreachable!() };
+        assert_eq!(kept.lines, ["a2", "a3"]);
+        // Each has the whole place its own way: its change and the kept lines around it.
+        assert_eq!(
+            versions.iter().map(|one| (one.by[0].as_str(), one.lines.join(" "))).collect::<Vec<_>>(),
+            [("x", "x2 a3".to_string()), ("y", "a2 y3".to_string()), ("z", "a2 new a3".to_string())]
+        );
+        assert_eq!(mix(a, &[x, y, z], &taking(&[(0, 2)])).unwrap(), z);
+        assert_eq!(mix(a, &[x, y, z], &taking(&[(0, 1)])).unwrap(), y);
+        // Apart by a line, they are parts of their own and can all be taken.
+        let far = "a1\na2\na3\na4\nfar5\n";
+        let found = pieces(a, &[("x", x), ("far", far)]);
+        assert_eq!(found.iter().filter(|piece| matches!(piece, Piece::Part { .. })).count(), 2);
+        assert_eq!(mix(a, &[x, far], &taking(&[(0, 0), (1, 1)])).unwrap(), "a1\nx2\na3\na4\nfar5\n");
+        // A file the kept result does not have, against two that differ.
+        let found = pieces("", &[("x", "one\n"), ("y", "two\n")]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(mix("", &["one\n", "two\n"], &taking(&[(0, 1)])).unwrap(), "two\n");
     }
 
     #[test]
