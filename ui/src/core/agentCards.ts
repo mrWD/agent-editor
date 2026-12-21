@@ -1,4 +1,5 @@
 import type { Stage } from './stages';
+import type { OnLimit, RuleDid } from './store';
 
 /**
  * What the Agents screen says, worked out from what the core and the tasks tell: the windows of a
@@ -151,9 +152,61 @@ export function continueWords(count: number, to: string): string {
   return `Continue all ${count} with ${to}`;
 }
 
-/** What the new agent is told with the task, so it picks the work up where it stopped. */
+/** What the new agent is told with the task, so it picks the work up where it stopped. The core says the same. */
 export const GO_ON =
   'Go on with this task where it stopped. The agent before you hit its usage limit before it finished.';
+
+/** The tasks that wait, by the agent's rule, for its limit to reset, in words: "… waits for the reset." "It goes on by itself at 18:41." */
+export function waitingWords(name: string, tasks: readonly { title: string; resetsAt: number }[], now: number): Said {
+  const said =
+    tasks.length === 1
+      ? `${name} hit its limit; “${tasks[0]!.title}” waits for the reset.`
+      : `${name} hit its limit; ${tasks.length} tasks wait for the reset.`;
+  const times = tasks.map((task) => task.resetsAt);
+  const first = Math.min(...times);
+  const when = resetWords(first, now);
+  if (tasks.length === 1) return { said, when: `It goes on by itself ${when}.` };
+  const together = times.every((at) => Math.floor(at / 60_000) === Math.floor(first / 60_000));
+  return { said, when: `They go on by themselves ${together ? when : `from ${when.replace(/^at /, '')}`}.` };
+}
+
+/** The value of the box that picks an agent's rule for its limit: "ask", "wait" or "switch:codex". */
+export function ruleValue(rule: OnLimit | undefined): string {
+  if (!rule || rule.then === 'ask') return 'ask';
+  return rule.then === 'wait' ? 'wait' : `switch:${rule.to ?? ''}`;
+}
+
+/** The rule a value of that box stands for. */
+export function ruleOf(value: string): OnLimit {
+  if (value.startsWith('switch:')) return { then: 'switch', to: value.slice('switch:'.length) };
+  return { then: value === 'wait' ? 'wait' : 'ask', to: null };
+}
+
+/** What an agent's rule for its limit does, in a line under the box. */
+export function ruleWords(rule: OnLimit | undefined, toName: string | null): string {
+  if (!rule || rule.then === 'ask') return 'You are asked on top of this screen.';
+  if (rule.then === 'wait') return 'Its task waits for the limit to reset, then goes on with it by itself.';
+  return `Its task goes to ${toName ?? rule.to} at once, and ${toName ?? rule.to} goes on with it.`;
+}
+
+/** One thing a rule did, in a line on its agent's card: "Handed “Rate limiter” to Codex". */
+export function didWords(did: RuleDid, now: number): string {
+  const task = `“${did.title}”`;
+  switch (did.act) {
+    case 'handed':
+      return `Handed ${task} to ${did.toName ?? did.to}`;
+    case 'waits':
+      return did.resetsAt === null
+        ? `Put ${task} off until the reset`
+        : `Put ${task} off until the reset ${resetWords(did.resetsAt, now)}`;
+    case 'went_on':
+      return `Went on with ${task} after the reset`;
+    case 'failed':
+      return did.to
+        ? `Could not hand ${task} to ${did.toName ?? did.to}: ${did.why ?? 'it failed'}`
+        : `Could not go on with ${task} by itself: ${did.why ?? 'it failed'}`;
+  }
+}
 
 /** How one task of an agent stands, in a word or three, with its mark and tone. */
 export type TaskStatus = {
@@ -164,12 +217,14 @@ export type TaskStatus = {
 
 /**
  * A task's status on its agent's card. A task its agent's limit stopped says so before anything
- * else; then the stage: a question, failed checks, the user's turn, at work, and so on.
+ * else, and whether it waits for the reset by the agent's rule; then the stage: a question, failed
+ * checks, the user's turn, at work, and so on.
  */
 export function taskStatus(
   stage: Stage,
-  facts: { asks: boolean; checksFailed: boolean; jobsWait: boolean; stopped: boolean },
+  facts: { asks: boolean; checksFailed: boolean; jobsWait: boolean; stopped: boolean; waiting?: boolean },
 ): TaskStatus {
+  if (facts.waiting) return { words: 'Waits for the reset', tone: 'accent', mark: 'stop' };
   if (facts.stopped) return { words: 'Stopped at its limit', tone: 'red', mark: 'stop' };
   switch (stage) {
     case 'needs':
@@ -197,6 +252,8 @@ function waitsFor(status: TaskStatus): string {
   switch (status.words) {
     case 'Stopped at its limit':
       return 'stopped at the limit';
+    case 'Waits for the reset':
+      return 'waits for the limit to reset';
     case 'Asks you':
       return 'waits for your answer';
     case 'Jobs wait for you':

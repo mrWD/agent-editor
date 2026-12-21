@@ -1429,6 +1429,12 @@ export type AgentUsage = AgentDef & {
    * the window has not started again. `resetsAt` is when the last window that refused it does, if it said.
    */
   stopped: StoppedTask[];
+  /** What the core does by itself when the agent hits its limit. */
+  onLimit: OnLimit;
+  /** What that rule did lately, the newest first. */
+  ruleDid: RuleDid[];
+  /** Its tasks that wait, by the rule, for its limit to reset, and go on by themselves then. */
+  waiting: WaitingTask[];
   /** The decided races it ran in, and how many of them it won. */
   racesRun: number;
   racesWon: number;
@@ -1436,6 +1442,24 @@ export type AgentUsage = AgentDef & {
 
 /** A task an agent's limit stopped. */
 export type StoppedTask = { taskId: string; title: string; projectId: string; at: number; resetsAt: number | null };
+
+/** When an agent hits its limit: ask the user, hand the task to `to` at once, or wait for the reset. */
+export type OnLimit = { then: 'ask' | 'switch' | 'wait'; to: string | null };
+
+/** One thing an agent's rule for its limit did to a task. */
+export type RuleDid = {
+  at: number;
+  taskId: string;
+  title: string;
+  act: 'handed' | 'waits' | 'went_on' | 'failed';
+  to: string | null;
+  toName: string | null;
+  resetsAt: number | null;
+  why: string | null;
+};
+
+/** A task that waits for its agent's limit to reset. */
+export type WaitingTask = { taskId: string; title: string; projectId: string; resetsAt: number };
 
 export type Budget = { daily: number | null; ask: boolean };
 
@@ -1470,6 +1494,11 @@ export function usageSummary() {
 
 export function setBudget(change: { daily?: number | null; ask?: boolean }) {
   return core.request<Budget>('usage.budget', change);
+}
+
+/** Sets what is done by itself when an agent hits its limit. */
+export function setOnLimit(agentId: string, rule: OnLimit) {
+  return core.request<OnLimit>('usage.onLimit', { agentId, then: rule.then, to: rule.to });
 }
 
 export function stopAgent(taskId: string) {

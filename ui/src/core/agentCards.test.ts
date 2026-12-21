@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   alsoSetUp,
   continueWords,
+  didWords,
   hasCard,
   idleWords,
   isNear,
@@ -11,13 +12,18 @@ import {
   refusedWords,
   resetShort,
   resetWords,
+  ruleOf,
+  ruleValue,
+  ruleWords,
   stoppedWords,
   taskStatus,
+  waitingWords,
   windowName,
   windowsOf,
   type Listed,
   type Window,
 } from './agentCards';
+import type { RuleDid } from './store';
 
 /** Thursday, 18 December 2026, 14:00 on this computer's clock. */
 const NOW = new Date(2026, 11, 18, 14, 0).getTime();
@@ -117,6 +123,74 @@ describe('the tasks an agent stopped at its limit', () => {
       'Continue both with Codex',
       'Continue all 3 with Codex',
     ]);
+  });
+});
+
+describe('the rule for when an agent hits its limit', () => {
+  it('is picked in one box, and read back from it', () => {
+    expect(ruleValue(undefined)).toBe('ask');
+    expect(ruleValue({ then: 'ask', to: null })).toBe('ask');
+    expect(ruleValue({ then: 'wait', to: null })).toBe('wait');
+    expect(ruleValue({ then: 'switch', to: 'codex' })).toBe('switch:codex');
+    expect(ruleOf('switch:codex')).toEqual({ then: 'switch', to: 'codex' });
+    expect(ruleOf('wait')).toEqual({ then: 'wait', to: null });
+    expect(ruleOf('ask')).toEqual({ then: 'ask', to: null });
+  });
+
+  it('says what it does, and what it did', () => {
+    expect(ruleWords(undefined, null)).toBe('You are asked on top of this screen.');
+    expect(ruleWords({ then: 'switch', to: 'codex' }, 'Codex')).toBe(
+      'Its task goes to Codex at once, and Codex goes on with it.',
+    );
+    expect(ruleWords({ then: 'wait', to: null }, null)).toBe(
+      'Its task waits for the limit to reset, then goes on with it by itself.',
+    );
+    const did = (part: Partial<RuleDid>): RuleDid => ({
+      at: NOW,
+      taskId: 't1',
+      title: 'Rate limiter',
+      act: 'handed',
+      to: null,
+      toName: null,
+      resetsAt: null,
+      why: null,
+      ...part,
+    });
+    expect(didWords(did({ to: 'codex', toName: 'Codex' }), NOW)).toBe('Handed “Rate limiter” to Codex');
+    expect(didWords(did({ act: 'waits', resetsAt: at(18, 18, 40) }), NOW)).toBe(
+      'Put “Rate limiter” off until the reset at 18:40',
+    );
+    expect(didWords(did({ act: 'went_on' }), NOW)).toBe('Went on with “Rate limiter” after the reset');
+    expect(didWords(did({ act: 'failed', to: 'codex', toName: 'Codex', why: 'Codex hit its limit too' }), NOW)).toBe(
+      'Could not hand “Rate limiter” to Codex: Codex hit its limit too',
+    );
+    expect(didWords(did({ act: 'failed', why: 'Claude did not say when its limit resets' }), NOW)).toBe(
+      'Could not go on with “Rate limiter” by itself: Claude did not say when its limit resets',
+    );
+  });
+
+  it('says on top which tasks wait for the reset, and when they go on', () => {
+    const one = [{ title: 'Rate limiter', resetsAt: at(18, 18, 40) }];
+    expect(waitingWords('Claude', one, NOW)).toEqual({
+      said: 'Claude hit its limit; “Rate limiter” waits for the reset.',
+      when: 'It goes on by itself at 18:40.',
+    });
+    const two = [...one, { title: 'Update Node', resetsAt: at(18, 18, 40) + 20_000 }];
+    expect(waitingWords('Claude', two, NOW).when).toBe('They go on by themselves at 18:40.');
+    const apart = [...one, { title: 'Update Node', resetsAt: at(19, 9) }];
+    expect(waitingWords('Claude', apart, NOW)).toEqual({
+      said: 'Claude hit its limit; 2 tasks wait for the reset.',
+      when: 'They go on by themselves from 18:40.',
+    });
+  });
+
+  it('marks a task that waits for the reset on its card', () => {
+    const facts = { asks: false, checksFailed: false, jobsWait: false, stopped: true, waiting: true };
+    expect(taskStatus('turn', facts)).toEqual({ words: 'Waits for the reset', tone: 'accent', mark: 'stop' });
+    expect(idleWords([{ title: 'One', status: taskStatus('turn', facts) }])).toEqual({
+      said: 'Nothing. Its limit stopped a task.',
+      when: 'One waits for the limit to reset.',
+    });
   });
 });
 
