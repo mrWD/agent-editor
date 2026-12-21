@@ -4,14 +4,19 @@ import {
   argsProblem,
   brokerOf,
   byKind,
+  choiceTitle,
+  choiceWords,
   HERE_WORDS,
   matchingJobs,
+  mergeRuns,
   needsArgs,
+  newestFirst,
   printedLines,
   queueTrouble,
   rowWords,
   runForAgent,
   runWords,
+  sameWay,
   takesWords,
   tookWords,
   useWords,
@@ -170,6 +175,51 @@ describe('the list of jobs', () => {
     expect(rowWords(run({ running: true, exit: null, startedAt: 1 }))).toEqual({ text: 'Running', tone: 'plain' });
     expect(rowWords(run({ stopped: true, exit: null, tookMs: 5 }))).toEqual({ text: 'Stopped', tone: 'plain' });
     expect(tookWords(125_000)).toBe('2 min 5 s');
+  });
+});
+
+describe('the runs of a job through the queue and here', () => {
+  const queue = run({ here: false, exit: 3, startedAt: 1_000, tookMs: 120, output: 'queue [1]' });
+  const here = run({ here: true, exit: 0, startedAt: 2_000, tookMs: 48_200, output: 'here [2]' });
+
+  it('are told apart by the way they went, and the newest comes first', () => {
+    expect(sameWay(queue, run())).toBe(true);
+    expect(sameWay(queue, here)).toBe(false);
+    expect(newestFirst([queue, here])).toEqual([here, queue]);
+    // One that runs is the newest, whatever its clock says.
+    const going = run({ here: false, running: true, exit: null, startedAt: 500 });
+    expect(newestFirst([here, going])).toEqual([going, here]);
+  });
+
+  it('keep, of a run stopped by hand, what it had printed, until the core knows a newer one of its way', () => {
+    const stopped = run({ here: true, exit: null, stopped: true, startedAt: 3_000, output: 'started' });
+    // The core keeps nothing of it: it stays, beside the run of the other way.
+    expect(mergeRuns([queue], [stopped, here])).toEqual([stopped, queue]);
+    // A newer run of its way takes its place; one of the other way does not.
+    const again = run({ here: true, running: true, exit: null, startedAt: 4_000 });
+    expect(mergeRuns([again, queue], [stopped])).toEqual([again, queue]);
+    // Runs that are not stopped are the core's to tell: one it no longer tells of is gone.
+    expect(mergeRuns([queue], [here])).toEqual([queue]);
+    // On a tie, the core's: it ended by itself in the same moment.
+    const ended = run({ here: true, exit: 0, startedAt: 3_000 });
+    expect(mergeRuns([ended], [stopped])).toEqual([ended]);
+  });
+
+  it('say in the switch when each started, which way, and how it ended', () => {
+    expect(choiceWords(here)).toEqual({ way: 'here', outcome: 'ended well', tone: 'good' });
+    expect(choiceWords(queue)).toEqual({ way: 'queue', outcome: 'ended with code 3', tone: 'bad' });
+    expect(choiceWords(run({ running: true, exit: null }))).toEqual({
+      way: 'queue',
+      outcome: 'running',
+      tone: 'plain',
+    });
+    expect(choiceWords(run({ here: true, stopped: true, exit: null }))).toMatchObject({ outcome: 'stopped' });
+    const clock = (at: number) => `t${at}`;
+    expect(choiceTitle(here, clock)).toBe('Run here, past the queue, started t2000: ended well in 48.2 s');
+    expect(choiceTitle(queue, clock)).toBe('Run through the queue, started t1000: ended with code 3 in 120 ms');
+    expect(choiceTitle(run({ running: true, exit: null, startedAt: 5 }), clock)).toBe(
+      'Run through the queue, started t5: running',
+    );
   });
 });
 

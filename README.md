@@ -590,7 +590,11 @@ Preview has three more things to look at, next to App.
   Active Job), so no worker and no broker are needed and what it prints is
   right there. What the queue would do for it, such as retries and delays,
   does not happen then, and the run says that it went past the queue. That
-  line too can be replaced by the project.
+  line too can be replaced by the project. The last run through the queue
+  and the last run here are kept apart, so the two can be compared: the
+  console switches between them ("14:05 here ✓", "14:02 queue ✕"), each with
+  its own command line, what it printed and how it ended, also after the
+  window is loaded again. A job runs once at a time, whichever way.
   The jobs are listed by kind, each with what it takes and how its last run
   went ("Ended well · 48.2 s"), and each has a **Run** of its own: it runs the
   job again the way it ran last, with the same arguments, through the queue or

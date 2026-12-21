@@ -9,6 +9,7 @@ import {
   type App,
   type Project,
 } from './support/fixtures';
+import { openStarted } from './support/issueTasks';
 
 const ISSUES = [
   { number: 12, title: 'Login allows unlimited attempts', body: 'Five a minute is enough.', labels: ['auth'] },
@@ -147,7 +148,7 @@ test.describe('An issue and a request in full', () => {
     await app.page.goto(`${app.core.url}/#/issues`);
     const rows = sectionOf(app, shop).locator('.issue-row');
     await rows.filter({ hasText: '#12' }).getByRole('button', { name: 'Start', exact: true }).click();
-    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await openStarted(app, rows.filter({ hasText: '#12' }));
     await app.turnEnds();
 
     // The key of the issue in the head of the task is a button, and nothing is open until it is pressed.
@@ -234,7 +235,9 @@ test.describe('An issue and a request in full', () => {
     const row = sectionOf(app, shop).locator('.issue-row').filter({ hasText: '#12' });
     await row.getByRole('button', { name: 'Login allows unlimited attempts' }).click();
     await panel(app).getByRole('button', { name: 'Start a task' }).click();
-    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    // The panel stays open and leads to the task at once (#121).
+    await expect(panel(app).getByRole('button', { name: 'Start a task' })).toHaveCount(0);
+    await openStarted(app, panel(app));
     await app.turnEnds();
     const taskId = app.taskId();
 
@@ -384,6 +387,7 @@ test.describe('An issue and a request in full', () => {
     // An issue nobody works on has no request to show.
     await expect(row.getByRole('button', { name: /^Open pull request/ })).toHaveCount(0);
     await row.getByRole('button', { name: 'Start', exact: true }).click();
+    await openStarted(app, row);
     await app.turnEnds();
     const task = await app.core.task(app.taskId());
     writeIn(task.cwd, DEMO_FILE, DEMO_TEXT.replace('limit: 5,', 'limit: 6,'));
