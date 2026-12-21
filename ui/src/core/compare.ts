@@ -1,12 +1,18 @@
 import { createStore, produce } from 'solid-js/store';
-import { checksWord, type AlignedRow, type Entrant, type Taken } from './race';
+import { checksWord, type AlignedRow, type Entrant, type Taken, type Versus } from './race';
 import type { GitFile } from './store';
 
 /** The four ways of looking at a race's results. */
 export type CompareTab = 'results' | 'files' | 'file' | 'agent';
 
-/** One file in a mix: taken whole from another result, or the parts of it that `race.versus` numbered. */
-export type MixEntry = { from: string; parts: number[] | null; fingerprint: string | null };
+/** A part of a file in a mix: its number, as `race.versus` gave it, and the result it is taken from. */
+export type MixPart = { index: number; from: string };
+
+/**
+ * One file in a mix: taken whole from another result, or in parts, each from any of the results
+ * the kept file was set `against` when `race.versus` numbered them.
+ */
+export type MixEntry = { whole: string } | { parts: MixPart[]; against: string[]; fingerprint: string };
 
 /** The result that is kept, and what is taken into it from the others, file by file. */
 export type Mix = { base: string; files: Record<string, MixEntry> };
@@ -22,7 +28,7 @@ export type CompareState = {
   hidden: string[];
   /** By file: every result against the base, or two against each other. */
   against: 'base' | 'other';
-  /** Against each other: the result set against the kept one. */
+  /** Against each other: the one result set against the kept one, or `null` for all the others. */
   other: string | null;
   /** Files: all of them, those every result changed, or those one changed alone. */
   filter: 'all' | 'shared' | 'alone';
@@ -71,23 +77,88 @@ export function mixFile(raceId: string, base: string, path: string, entry: MixEn
   );
 }
 
-/** What the mix sends to the core: every file, whole or in parts. */
+/** The results a file of the mix takes from, in the order of its parts. */
+export function sourcesOf(entry: MixEntry): string[] {
+  return 'whole' in entry ? [entry.whole] : [...new Set(entry.parts.map((part) => part.from))];
+}
+
+/** What the mix sends to the core: every file, whole or in parts, one entry for each result its parts come from. */
 export function takenOf(mix: Mix): Taken[] {
-  return Object.entries(mix.files).map(([path, entry]) =>
-    entry.parts === null
-      ? { path, from: entry.from }
-      : { path, from: entry.from, parts: [...entry.parts], fingerprint: entry.fingerprint ?? '' },
+  return Object.entries(mix.files).flatMap(([path, entry]): Taken[] =>
+    'whole' in entry
+      ? [{ path, from: entry.whole }]
+      : sourcesOf(entry).map((from) => ({
+          path,
+          from,
+          parts: entry.parts.filter((part) => part.from === from).map((part) => part.index),
+          against: [...entry.against],
+          fingerprint: entry.fingerprint,
+        })),
   );
+}
+
+/**
+ * The parts of one file the mix takes, by their numbers, as a comparison of the kept file against
+ * `against` numbers them: a file taken whole from one of those results has every part that
+ * result has its own way taken from it. `null` when the mix holds the file in a way this
+ * comparison cannot show: whole from a result not in it, or in parts numbered against other
+ * results or on files that have changed since.
+ */
+export function partsTaken(
+  entry: MixEntry | undefined,
+  versus: Pick<Versus, 'pieces' | 'fingerprint'>,
+  against: string[],
+): Map<number, string> | null {
+  const taken = new Map<number, string>();
+  if (!entry) return taken;
+  if ('whole' in entry) {
+    if (!against.includes(entry.whole)) return null;
+    for (const piece of versus.pieces) {
+      if (piece.kind === 'part' && piece.versions.some((version) => version.by.includes(entry.whole))) {
+        taken.set(piece.index, entry.whole);
+      }
+    }
+    return taken;
+  }
+  const same = entry.against.length === against.length && entry.against.every((id, at) => id === against[at]);
+  if (!same || entry.fingerprint !== versus.fingerprint) return null;
+  for (const part of entry.parts) taken.set(part.index, part.from);
+  return taken;
+}
+
+/**
+ * A file's entry in the mix with part `index` taken from `from`, or with it as the kept file has
+ * it (`from` null). A part is taken from one result at most: taking it from another one takes it
+ * from that one instead. What the comparison cannot show of the entry starts again. `null` when
+ * no part is left.
+ */
+export function choosePart(
+  entry: MixEntry | undefined,
+  versus: Pick<Versus, 'pieces' | 'fingerprint'>,
+  against: string[],
+  index: number,
+  from: string | null,
+): MixEntry | null {
+  if (!versus.fingerprint) return entry ?? null;
+  const taken = partsTaken(entry, versus, against) ?? new Map<number, string>();
+  if (from === null) taken.delete(index);
+  else taken.set(index, from);
+  if (taken.size === 0) return null;
+  const parts = [...taken.entries()].sort(([a], [b]) => a - b).map(([at, by]) => ({ index: at, from: by }));
+  return { parts, against: [...against], fingerprint: versus.fingerprint };
 }
 
 /** The mix in words: "Claude's result + 2 parts from Gemini + 1 file from Codex". */
 export function mixWords(mix: Mix, nameOf: (taskId: string) => string): string {
   const from = new Map<string, { files: number; parts: number }>();
+  const count = (taskId: string) => {
+    const counted = from.get(taskId) ?? { files: 0, parts: 0 };
+    from.set(taskId, counted);
+    return counted;
+  };
   for (const entry of Object.values(mix.files)) {
-    const counted = from.get(entry.from) ?? { files: 0, parts: 0 };
-    if (entry.parts === null) counted.files += 1;
-    else counted.parts += entry.parts.length;
-    from.set(entry.from, counted);
+    if ('whole' in entry) count(entry.whole).files += 1;
+    else for (const part of entry.parts) count(part.from).parts += 1;
   }
   const pieces = [...from.entries()].flatMap(([taskId, counted]) => {
     const said: string[] = [];

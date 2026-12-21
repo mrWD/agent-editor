@@ -250,8 +250,12 @@ export function pickResult(raceId: string, taskId: string) {
   return core.request<Race>('race.pick', { raceId, taskId });
 }
 
-/** One file taken from another result into the kept one: whole, or the parts numbered by `race.versus`. */
-export type Taken = { path: string; from: string; parts?: number[]; fingerprint?: string };
+/**
+ * One file taken from another result into the kept one: whole, or the parts numbered by
+ * `race.versus` on the kept file set `against` some of the others, `from` among them. Parts of
+ * one file may come from several results, one of these for each.
+ */
+export type Taken = { path: string; from: string; parts?: number[]; against?: string[]; fingerprint?: string };
 
 /**
  * Takes one entrant's result with the files and parts of the mix written into its copy first,
@@ -318,22 +322,25 @@ export function raceFile(raceId: string, path: string) {
 }
 
 export type VersusStretch = { from: number; lines: string[] };
+/** One way the others have a part: the results that have it so, where it starts in each, and its lines. */
+export type VersusVersion = { by: string[]; at: number[]; lines: string[] };
 export type VersusPiece =
-  | { kind: 'same'; a: number; b: number; lines: string[] }
-  | { kind: 'part'; index: number; a: VersusStretch; b: VersusStretch };
+  | { kind: 'same'; a: number; lines: string[] }
+  /** The kept file's lines there, and every other way the others have them; one that has the kept lines is in none. */
+  | { kind: 'part'; index: number; a: VersusStretch; versions: VersusVersion[] };
 export type VersusSide = { taskId: string; agentName: string; there: boolean };
-/** One file of two results, cut into the parts where they differ. */
+/** One file of the kept result set against one or more of the others, cut into the parts where any of them differs. */
 export type Versus = {
   path: string;
   binary: boolean;
   a: VersusSide;
-  b: VersusSide;
+  others: VersusSide[];
   pieces: VersusPiece[];
   fingerprint: string | null;
 };
 
-export function raceVersus(raceId: string, path: string, a: string, b: string) {
-  return core.request<Versus>('race.versus', { raceId, path, a, b });
+export function raceVersus(raceId: string, path: string, a: string, others: string[]) {
+  return core.request<Versus>('race.versus', { raceId, path, a, others });
 }
 
 /** Throws every result of a race away. */

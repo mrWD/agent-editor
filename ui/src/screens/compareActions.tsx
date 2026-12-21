@@ -1,6 +1,6 @@
 import { createContext, createSignal, useContext, type Accessor } from 'solid-js';
 import { go, RACE_VIEW, taskHref } from '../app/router';
-import { compareOf, setCompare, takenOf } from '../core/compare';
+import { compareOf, setCompare, sourcesOf, takenOf, type MixEntry } from '../core/compare';
 import {
   archiveResult,
   askJudge,
@@ -105,7 +105,10 @@ export function makeCompare(
       void act('remove', taskId, async () => {
         const left = await removeResult(raceId(), taskId);
         const mix = compareOf(raceId()).mix;
-        if (mix && (mix.base === taskId || Object.values(mix.files).some((entry) => entry.from === taskId))) {
+        // A mix that takes from it, or whose parts were numbered against it, cannot be taken any more.
+        const uses = (entry: MixEntry) =>
+          sourcesOf(entry).includes(taskId) || ('against' in entry && entry.against.includes(taskId));
+        if (mix && (mix.base === taskId || Object.values(mix.files).some(uses))) {
           setCompare(raceId(), { mix: null });
         }
         // The one on screen is gone: the comparison goes on from another one.

@@ -46,6 +46,8 @@ export type CoreOptions = {
   practiceCost?: number;
   /** Add a second practice agent, so a task can be handed from one agent to another. */
   twoAgents?: boolean;
+  /** Add a second and a third practice agent, for a race of three. */
+  threeAgents?: boolean;
   /** Let the practice language server stand in for the TypeScript one, which the tests never have. */
   practiceLspForTs?: boolean;
   /** Let the practice language server stand in for the Python one (Pyright or pylsp), which the tests never have. */
@@ -63,6 +65,8 @@ export type TaskInfo = {
   /** The branch the task's branch was started from: what its changes are compared with. */
   baseBranch?: string | null;
   state: string;
+  /** The issue it was started from, while it keeps it. */
+  issue?: { key: string; source: string } | null;
 };
 
 /**
@@ -152,6 +156,7 @@ export class Core {
     if (options.brokenAgent) this.env.AE_MOCK_AGENT = '/usr/bin/false';
     if (options.practiceCost) this.env.AE_MOCK_COST = String(options.practiceCost);
     if (options.twoAgents) this.env.AE_MOCK_TWIN = '1';
+    if (options.threeAgents) this.env.AE_MOCK_TWIN = '2';
     if (options.practiceLspForTs) this.env.AE_MOCK_LSP_TS = '1';
     if (options.practiceLspForPy) this.env.AE_MOCK_LSP_PY = '1';
   }
