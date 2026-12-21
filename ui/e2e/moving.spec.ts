@@ -1,4 +1,5 @@
 import { readIn, expect, test, writeIn } from './support/fixtures';
+import { issueTask } from './support/issueTasks';
 
 test.describe('A task moved to another folder', () => {
   test('MV-01 a task of one project moves to another: its folder, branch and screen change, and the agent is told', async ({
@@ -49,5 +50,71 @@ test.describe('A task moved to another folder', () => {
     );
     await ask.getByRole('button', { name: 'Cancel' }).click();
     await expect(ask).toHaveCount(0);
+  });
+
+  test('MV-02 the row of an issue with a task has the folder it works in; another picked there moves the task', async ({
+    app,
+    project,
+  }) => {
+    const back = await project({ remote: 'github', issues: [{ number: 12, title: 'The role list needs filters' }] });
+    const front = await project();
+    const backId = await app.addProject(back.dir);
+    const frontId = await app.addProject(front.dir);
+    const task = await issueTask(app, backId, '#12');
+    await app.page.goto(`${app.core.url}/#/issues`);
+
+    const row = app.page.locator('.issue-row', { hasText: 'The role list needs filters' });
+    const place = row.getByRole('combobox', { name: 'Folder of the task The role list needs filters' });
+    await expect(place).toHaveValue(backId);
+    await place.selectOption({ label: front.name });
+    // The dialog asks first, on the folder picked; until then the row says where the task works.
+    const ask = app.page.getByRole('dialog', { name: 'Move the task to another folder' });
+    await expect(ask.getByRole('combobox', { name: 'Folder' })).toHaveValue(frontId);
+    await expect(place).toHaveValue(backId);
+    await ask.getByRole('checkbox', { name: /Tell the agent now/ }).uncheck();
+    await ask.getByRole('button', { name: 'Move', exact: true }).click();
+    await expect(ask).toHaveCount(0);
+    await expect(place).toHaveValue(frontId);
+    expect((await app.core.task(task.id)).projectId).toBe(frontId);
+
+    // Cancelled, nothing moves.
+    await place.selectOption({ label: back.name });
+    await ask.getByRole('button', { name: 'Cancel' }).click();
+    await expect(place).toHaveValue(frontId);
+    expect((await app.core.task(task.id)).projectId).toBe(frontId);
+  });
+
+  test('MV-03 a task moves to a folder that is no project yet: it becomes one, and its own folder is refused', async ({
+    app,
+    project,
+  }) => {
+    const back = await project();
+    const elsewhere = await project();
+    const backId = await app.addProject(back.dir);
+    await app.page.goto(`${app.core.url}/#/`);
+    const taskId = await app.createTask({ text: 'The upload stops at 10 MB', project: back.name });
+
+    const subbar = app.page.locator('.subbar');
+    await subbar.getByRole('button', { name: 'Move…' }).click();
+    const ask = app.page.getByRole('dialog', { name: 'Move the task to another folder' });
+    await ask.getByRole('combobox', { name: 'Folder' }).selectOption({ label: 'Another folder…' });
+    const typed = ask.getByRole('textbox', { name: 'Folder to move the task to' });
+    await ask.getByRole('checkbox', { name: /Tell the agent now/ }).uncheck();
+    await ask.getByRole('button', { name: 'Move', exact: true }).click();
+    await expect(ask.getByRole('alert')).toHaveText(/Give the folder to move the task to/);
+
+    // Its own folder is where it works already.
+    await typed.fill(back.dir);
+    await ask.getByRole('button', { name: 'Move', exact: true }).click();
+    await expect(ask.getByRole('alert')).toHaveText(`The task works in ${back.name} already. Pick another folder.`);
+
+    await typed.fill(elsewhere.dir);
+    await ask.getByRole('button', { name: 'Move', exact: true }).click();
+    await expect(ask).toHaveCount(0);
+    await expect(subbar.locator('.project')).toHaveText(elsewhere.name);
+    const projects = await app.core.request<{ id: string; name: string }[]>('projects.list', {});
+    const added = projects.find((one) => one.name === elsewhere.name)!;
+    expect((await app.core.task(taskId)).projectId).toBe(added.id);
+    expect(added.id).not.toBe(backId);
   });
 });
