@@ -11,6 +11,8 @@ import {
   readStanding,
   robotName,
   seoBadge,
+  seoChoice,
+  seoChosen,
   seoFine,
   seoFixPrompt,
   seoForAgent,
@@ -19,6 +21,7 @@ import {
   seoHeadline,
   seoJump,
   seoNumbered,
+  seoPageMarks,
   seoReadLine,
   seoSnippet,
   shareLine,
@@ -151,6 +154,7 @@ describe('the SEO check of a page', () => {
         place: null,
         sought: null,
         against: null,
+        selector: null,
       },
     ]);
     expect(bare.base.state).toBe('none');
@@ -184,15 +188,17 @@ describe('the SEO check of a page', () => {
       id: 4,
       html: '<html></html>',
       path: '/pricing#plans',
-      places: [{ file: 'a.tsx', line: 3 }, null],
+      places: [{ file: 'a.tsx', line: 3 }, null, { file: '', selector: 'main > img:nth-of-type(2)' }],
     };
     expect(readStanding(said, 4)).toEqual({
       html: '<html></html>',
       path: '/pricing#plans',
-      // A place that was not said keeps its number in the list, with no file in it.
+      // A place that was not said keeps its number in the list, with no file in it; an element
+      // the script gave only a selector, to be found again on the page, keeps that.
       places: [
         { file: 'a.tsx', line: 3, column: null, nearby: false },
         { file: '', line: null, column: null, nearby: false },
+        { file: '', line: null, column: null, nearby: false, selector: 'main > img:nth-of-type(2)' },
       ],
     });
     expect(readStanding(said, 5)).toBeNull();
@@ -471,6 +477,45 @@ describe('the SEO check of a page', () => {
     expect(seoGravest(found)).toMatchObject({ number: 1, since: 'It came with this task.' });
     expect(seoGravest(found)!.finding.kind).toBe('h1.missing');
     expect(seoGravest(read((raw) => (raw.findings = [])))).toBeNull();
+  });
+
+  it('puts the numbers of the findings on the page by their elements, and keeps the one picked', () => {
+    const found = read((raw) => {
+      Object.assign(raw.findings[1]!, { selector: 'main > img' });
+      raw.findings.push({
+        kind: 'img.alt',
+        level: 'warning',
+        text: 'A picture has no description (`alt`): `/leaf.png`.',
+        subject: '/leaf.png',
+        element: '<img src="/leaf.png">',
+        place: null,
+        against: 'before',
+      });
+    });
+    // As numbered in the list; what is about the page as a whole has no element, and goes in a corner.
+    expect(seoPageMarks(found)).toEqual([
+      {
+        n: 1,
+        selector: null,
+        level: 'error',
+        label: 'The page has no main heading (<h1>): nothing says what the page is about.',
+      },
+      { n: 2, selector: 'main > img', level: 'warning', label: 'A picture has no description (alt): /leaf.png.' },
+      { n: 3, selector: null, level: 'warning', label: 'A picture has no description (alt): /leaf.png.' },
+    ]);
+    expect(seoPageMarks(null)).toEqual([]);
+
+    // Two findings of one kind about the same thing are told apart by which of them they are.
+    const numbered = seoNumbered(found);
+    expect(seoChoice(numbered, 2)).toBe('img.alt /leaf.png #1');
+    expect(seoChoice(numbered, 3)).toBe('img.alt /leaf.png #2');
+    expect(seoChoice(numbered, 9)).toBeNull();
+    expect(seoChosen(numbered, 'img.alt /leaf.png #2')).toBe(3);
+    // Checked again with the heading in place, the picked picture keeps its pick under its new number.
+    const later = seoNumbered(read((raw) => raw.findings.splice(0, 1)));
+    expect(seoChosen(later, 'img.alt /leaf.png #1')).toBe(1);
+    expect(seoChosen(later, 'h1.missing  #1')).toBeNull();
+    expect(seoChosen(later, null)).toBeNull();
   });
 
   it('says what was looked at and found fine', () => {

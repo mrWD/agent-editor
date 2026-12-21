@@ -956,12 +956,11 @@ export function PreviewView(props: { task: Task }): JSX.Element {
       path: state?.silent ? (parts()?.path ?? '/') : (state?.path ?? null),
     };
   };
-  const seo = createSeo({ taskId, origin, frame: seoFrame, host: frameHost });
-
-  // ----- how fast the page loads -----
-
-  /** The frames whose pages can be asked for the elements a measurement named: every width on show. */
-  const speedFrames = (): SpeedFrame[] =>
+  /**
+   * The frames whose pages are told what to point at on them: the elements a measurement named,
+   * the findings of the SEO check. Every width on show.
+   */
+  const pageFrames = (): SpeedFrame[] =>
     webOn() && pageUrl()
       ? shown().map((width) => ({
           width,
@@ -970,8 +969,12 @@ export function PreviewView(props: { task: Task }): JSX.Element {
           loads: frames[String(width)]?.loads ?? 0,
         }))
       : [];
+  const seo = createSeo({ taskId, origin, frame: seoFrame, frames: pageFrames, host: frameHost });
+
+  // ----- how fast the page loads -----
+
   /** The page that is measured: the one the frame the SEO check reads is on. */
-  const speed = createSpeed({ taskId, origin, path: () => seoFrame()?.path ?? null, frames: speedFrames });
+  const speed = createSpeed({ taskId, origin, path: () => seoFrame()?.path ?? null, frames: pageFrames });
 
   // ----- the mirror: what is done in one frame is done in the others -----
 

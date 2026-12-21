@@ -5,7 +5,8 @@
 // dark theme, lets the user pick an element, and lets the user draw on the page.
 // It also notes what the page asks its services for, to say so when asked,
 // writes the page out as it stands, for the checks a search robot would make,
-// finds the elements a measurement of the page's speed named, and, while the
+// finds the elements a measurement of the page's speed named, puts the numbers
+// of the SEO check's findings on the elements they are about, and, while the
 // Mirror is on, tells what is done in the frame that leads and does the same in
 // the frames that follow.
 // It talks to the interface in messages between windows and to nobody else.
@@ -27,6 +28,7 @@
   var RED = '#D1242F';
   var PURPLE = '#8250DF';
   var ORANGE = '#BC4C00';
+  var AMBER = '#9A6700';
 
   // ---------- talking to the interface ----------
 
@@ -110,6 +112,10 @@
       case 'speed':
         // What a measurement of the page's speed named: found here, and outlined when asked.
         setSpeed(message.id, message.marks || [], message.show === true);
+        break;
+      case 'seo':
+        // The findings of the SEO check, numbered as the list has them: put on their elements when asked.
+        setSeo(message.marks || [], message.show === true, message.chosen);
         break;
     }
   }
@@ -332,12 +338,26 @@
   }
 
   /** How many elements are marked with where they were written, and how many are asked for their style. */
-  var MOST_PLACES = 2000;
+  var MOST_PLACES = 3000;
   var MOST_STYLED = 20000;
+  /** How many places may be of paragraphs and items of lists: a page can have thousands of them. */
+  var MOST_TEXT_PLACES = 1500;
   /** A page longer than this as text is not handed over: it is said to be too long instead. */
   var MOST_STANDING = 3500000;
   /** The elements whose place is worth knowing wherever they stand: a finding may be about any of them. */
   var PLACED = /^(HTML|HEAD|BODY|TITLE|META|LINK|H[1-6])$/;
+  /**
+   * The elements of the body a finding may be about that can be pointed at on the page: each is
+   * also given a selector, for the finding's number to be put on it in every frame.
+   */
+  var POINTED = /^(IMG|H[1-6])$/;
+  var MOST_SELECTORS = 400;
+  /**
+   * Blocks of text whose place is worth knowing too: a paragraph too long to be quoted, one that
+   * exists only after JavaScript. In a development build one is often written over several lines,
+   * where its words cannot be found in the files as they read on the page.
+   */
+  var TEXT_PLACED = /^(P|LI)$/;
 
   /** The document as it stands, as text, with our marks on it and the places beside it. */
   function standing() {
@@ -345,13 +365,31 @@
     var copy = root.cloneNode(true);
     var places = [];
     var styled = 0;
+    var texts = 0;
+    var selectors = 0;
+    // What each element says of where it was written, read once: the elements around many share it.
+    var known = typeof Map === 'function' ? new Map() : null;
 
-    function place(el, twin) {
-      if (places.length >= MOST_PLACES) return;
-      var trace = traceOf(el);
-      if (!trace.file) return;
+    /** Marks an element with its number among the places. `text`: a block of text; `pointed`: one to point at. */
+    function place(el, twin, text, pointed) {
+      if (places.length >= MOST_PLACES || (text && texts >= MOST_TEXT_PLACES)) return;
+      var trace = traceOf(el, known);
+      var selector = pointed && selectors < MOST_SELECTORS ? selectorOf(el) : null;
+      // An element whose place is not known is listed only to be found again: its file stays empty.
+      if (!trace.file && !selector) return;
+      if (text) texts++;
       twin.setAttribute('data-ae-at', String(places.length));
-      places.push({ file: String(trace.file), line: trace.line, column: trace.column, nearby: trace.nearby });
+      var said = {
+        file: trace.file ? String(trace.file) : '',
+        line: trace.line,
+        column: trace.column,
+        nearby: trace.nearby,
+      };
+      if (selector) {
+        selectors++;
+        said.selector = selector;
+      }
+      places.push(said);
     }
 
     function walk(el, twin, inBody) {
@@ -375,7 +413,11 @@
         name === 'SCRIPT'
           ? /^application\/ld\+json$/i.test(String(el.getAttribute('type')).trim())
           : el.hasAttribute('itemscope');
-      if (PLACED.test(name) || bare || described || (name === 'IMG' && !el.hasAttribute('alt'))) place(el, twin);
+      var pointed = inBody && (POINTED.test(name) || el.hasAttribute('itemscope'));
+      // A paragraph that describes something in microdata counts as that, not as one more block of text.
+      var text = TEXT_PLACED.test(name) && !described && !bare;
+      if (text || PLACED.test(name) || bare || described || (name === 'IMG' && !el.hasAttribute('alt')))
+        place(el, twin, text, pointed);
 
       var kids = el.children;
       var twins = twin.children;
@@ -958,7 +1000,10 @@
   }
 
   function reactFiber(el) {
-    for (var key in el) {
+    // React keeps its note on the element itself: its own keys are enough, and far fewer than all of them.
+    var keys = Object.keys(el);
+    for (var index = 0; index < keys.length; index++) {
+      var key = keys[index];
       if (key.indexOf('__reactFiber$') === 0 || key.indexOf('__reactInternalInstance$') === 0) return el[key];
     }
     return null;
@@ -1045,24 +1090,40 @@
     };
   }
 
+  /** What one element says of where it was written: a framework's note and a build plugin's attribute. */
+  function ownTrace(node, known) {
+    var said = known ? known.get(node) : null;
+    if (said) return said;
+    var react = reactTrace(node);
+    said = {
+      framework: react || vueTrace(node) || svelteTrace(node),
+      written: attributeTrace(node),
+      from: react ? 'react' : node.__svelte_meta ? 'svelte' : 'vue',
+    };
+    if (known) known.set(node, said);
+    return said;
+  }
+
   /**
    * Where an element was written, as far as the page says. Nothing is made up: a framework
    * that leaves no trace gives no file, and a file found on an element further out is marked as such.
+   * `known`, when given, keeps what each element said, for many elements asked at once.
    */
-  function traceOf(el) {
+  function traceOf(el, known) {
     var trace = { components: [], file: null, line: null, column: null, from: null, nearby: false };
     var steps = 0;
     for (var node = el; node && node.nodeType === 1 && steps < 25; node = node.parentElement, steps++) {
       var own = node === el;
-      var framework = reactTrace(node) || vueTrace(node) || svelteTrace(node);
+      var said = ownTrace(node, known);
+      var framework = said.framework;
       if (framework && !trace.components.length) trace.components = framework.components || [];
-      var written = attributeTrace(node);
+      var written = said.written;
       var found = written || (framework && framework.file ? framework : null);
       if (found) {
         trace.file = found.file;
         trace.line = found.line || null;
         trace.column = found.column || null;
-        trace.from = written ? 'attribute' : reactFiber(node) ? 'react' : node.__svelte_meta ? 'svelte' : 'vue';
+        trace.from = written ? 'attribute' : said.from;
         // Vue names the file of the component an element belongs to, which is its place however deep the element is.
         trace.nearby = !own && trace.from !== 'vue';
         if (written && written.component && !trace.components.length) trace.components = [written.component];
@@ -1206,6 +1267,7 @@
       .appendChild(make('strokes', '', 'g'));
     overlay.appendChild(make('badges', 'position: fixed; left: 0; top: 0; pointer-events: none;'));
     overlay.appendChild(make('speed', 'position: fixed; left: 0; top: 0; pointer-events: none;'));
+    overlay.appendChild(make('seo', 'position: fixed; left: 0; top: 0; pointer-events: none;'));
     overlay.appendChild(make('mark', box));
     overlay.appendChild(make('mark-label', label + ' background: ' + BLUE + ';'));
     overlay.appendChild(make('hover', box + ' outline: 2px solid ' + BLUE + '; background: rgba(31, 111, 235, 0.10);'));
@@ -1224,7 +1286,8 @@
   /** A page that draws its whole document anew can drop our layer with the rest. It is put back. */
   function keepOverlay() {
     if (!overlayHost || overlayHost.isConnected || !document.documentElement) return;
-    if (tool === 'none' && !markSpec && !ink.length && !(speedShown && speedMarks.length)) return;
+    var marking = (speedShown && speedMarks.length) || (seoShown && seoMarks.length);
+    if (tool === 'none' && !markSpec && !ink.length && !marking) return;
     document.documentElement.appendChild(overlayHost);
   }
 
@@ -1452,12 +1515,166 @@
     });
   }
 
+  // ---------- the findings of the SEO check, on the page ----------
+  //
+  // The SEO check reads the page as it stands and numbers what it finds. A finding about an
+  // element of the page is shown on that element, in every frame, with the number it has in the
+  // list; the core names the element by a selector the page made as `selectorOf` makes one. What
+  // is about the page as a whole (no title, no language) stands in the frame's top right corner.
+  // A number pressed here picks the finding in the list, and one picked there is brought into sight.
+
+  /** The findings to show: `{ n, selector, level, label }`, `selector` null for what is about the whole page. */
+  var seoMarks = [];
+  var seoShown = false;
+  /** The number of the finding picked in the list, and the last one brought into sight here. */
+  var seoChosen = null;
+  var seoBrought = null;
+  var MOST_SEO = 60;
+
+  function setSeo(marks, show, chosen) {
+    seoMarks = marks
+      .filter(function (mark) {
+        return mark && typeof mark.n === 'number' && mark.n > 0;
+      })
+      .slice(0, MOST_SEO);
+    seoShown = show;
+    seoChosen = typeof chosen === 'number' ? chosen : null;
+    if (seoChosen === null) seoBrought = null;
+    if (seoShown && seoMarks.length) ensureOverlay();
+    buildSeo();
+    drawSeo();
+    bringSeo();
+  }
+
+  function seoElement(mark) {
+    if (typeof mark.selector !== 'string' || !mark.selector) return null;
+    try {
+      return document.querySelector(mark.selector);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  /** A number to press: picks its finding in the list. Out of the page's own order of focus: the list has the keys. */
+  function seoBadge(mark) {
+    var badge = document.createElement('button');
+    badge.type = 'button';
+    badge.tabIndex = -1;
+    badge.setAttribute('data-seo-n', String(mark.n));
+    badge.setAttribute('aria-label', 'SEO finding ' + mark.n);
+    badge.title = mark.n + ' · ' + String(mark.label || '').slice(0, 160);
+    badge.textContent = String(mark.n);
+    var colour = mark.level === 'error' ? RED : AMBER;
+    var chosen = mark.n === seoChosen;
+    badge.style.cssText =
+      'all: initial; box-sizing: border-box; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; ' +
+      'background: ' +
+      colour +
+      '; color: #fff; font: 700 11px/20px system-ui, -apple-system, sans-serif; text-align: center; ' +
+      'cursor: pointer; pointer-events: auto; box-shadow: ' +
+      (chosen ? '0 0 0 2px #fff, 0 0 0 4px ' + colour : '0 0 0 1.5px #fff') +
+      ';';
+    badge.addEventListener('click', function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      say('seo-picked', { n: mark.n });
+    });
+    return badge;
+  }
+
+  /** Makes the marks anew: a box and a number for each finding about an element, and the corner for the rest. */
+  function buildSeo() {
+    if (!overlayHost) return;
+    var layer = parts.seo;
+    layer.textContent = '';
+    if (!seoShown) return;
+    var corner = document.createElement('div');
+    corner.setAttribute('data-seo-corner', '');
+    corner.style.cssText =
+      'position: fixed; top: 8px; right: 8px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; ' +
+      'max-width: 60vw; pointer-events: none;';
+    seoMarks.forEach(function (mark) {
+      if (typeof mark.selector !== 'string' || !mark.selector) {
+        corner.appendChild(seoBadge(mark));
+        return;
+      }
+      var colour = mark.level === 'error' ? RED : AMBER;
+      var chosen = mark.n === seoChosen;
+      var box = document.createElement('div');
+      box.setAttribute('data-seo-box', String(mark.n));
+      if (chosen) box.setAttribute('data-chosen', '');
+      box.style.cssText =
+        'position: fixed; display: none; box-sizing: border-box; pointer-events: none; outline: ' +
+        (chosen ? '3px solid ' : '2px dashed ') +
+        colour +
+        '; outline-offset: 2px;';
+      var badge = seoBadge(mark);
+      badge.style.position = 'fixed';
+      badge.style.display = 'none';
+      layer.appendChild(box);
+      layer.appendChild(badge);
+    });
+    if (corner.childNodes.length) layer.appendChild(corner);
+  }
+
+  /** Puts each box over its element, and its number on the box's top right corner, as this frame has them. */
+  function drawSeo() {
+    if (!overlayHost || !seoShown) return;
+    var layer = parts.seo;
+    seoMarks.forEach(function (mark) {
+      if (typeof mark.selector !== 'string' || !mark.selector) return;
+      var box = layer.querySelector('[data-seo-box="' + mark.n + '"]');
+      var badge = layer.querySelector('[data-seo-n="' + mark.n + '"]');
+      if (!box || !badge) return;
+      var el = seoElement(mark);
+      var rect = el ? el.getBoundingClientRect() : null;
+      // An element this frame does not have, or does not show, has nothing to point at.
+      if (!rect || (rect.width === 0 && rect.height === 0)) {
+        box.style.display = 'none';
+        badge.style.display = 'none';
+        return;
+      }
+      box.style.display = 'block';
+      box.style.left = px(rect.left);
+      box.style.top = px(rect.top);
+      box.style.width = px(rect.width);
+      box.style.height = px(rect.height);
+      badge.style.display = 'block';
+      var width = badge.offsetWidth || 20;
+      badge.style.left = px(Math.max(2, Math.min(rect.right - width / 2, window.innerWidth - width - 2)));
+      badge.style.top = px(Math.max(2, Math.min(rect.top - 10, window.innerHeight - 22)));
+    });
+  }
+
+  /** Brings the element of the finding picked in the list into sight, once for each pick. */
+  function bringSeo() {
+    if (!seoShown || seoChosen === null || seoChosen === seoBrought) return;
+    var mark = null;
+    seoMarks.forEach(function (one) {
+      if (one.n === seoChosen) mark = one;
+    });
+    if (!mark) return;
+    if (typeof mark.selector !== 'string' || !mark.selector) {
+      seoBrought = seoChosen;
+      return;
+    }
+    var el = seoElement(mark);
+    if (!el) return;
+    seoBrought = seoChosen;
+    var rect = el.getBoundingClientRect();
+    var inSight =
+      rect.top >= 0 && rect.bottom <= window.innerHeight && rect.left >= 0 && rect.right <= window.innerWidth;
+    if (!inSight && el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    drawSeo();
+  }
+
   // The page scrolls, grows and changes under the marks; they follow.
   window.addEventListener(
     'scroll',
     function () {
       drawMark(false);
       drawSpeed();
+      drawSeo();
       placeInk();
       clearHover();
     },
@@ -1466,6 +1683,7 @@
   window.addEventListener('resize', function () {
     drawMark(false);
     drawSpeed();
+    drawSeo();
     placeInk();
   });
   setInterval(function () {
@@ -1473,6 +1691,8 @@
     drawMark(false);
     drawSpeed();
     tellSpeed(false);
+    drawSeo();
+    bringSeo();
   }, 400);
 
   window.addEventListener(

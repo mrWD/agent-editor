@@ -52,6 +52,7 @@ fn lack(level: Level, kind: &'static str, subject: &str, text: String) -> Findin
         sought: None,
         against: None,
         near: false,
+        selector: None,
     }
 }
 
@@ -291,7 +292,11 @@ pub fn compare(sent: &Facts, headers: &[Directives], shown: &Facts, site: &Site,
         .collect();
     for block in paragraphs.iter().take(MOST_ALIKE) {
         let text = format!("This text exists only after JavaScript: {}", quoted(&block.text));
-        lacks.push(lack(Level::Warning, "js.paragraph", &block.text, text));
+        // The element it stands in, as for a heading: where the page script says it was written.
+        let mut finding = lack(Level::Warning, "js.paragraph", &block.text, text);
+        finding.element = Some(block.at.written.clone());
+        finding.at = Some(block.at.clone());
+        lacks.push(finding);
     }
     and_more(&mut lacks, "js.paragraph", paragraphs.len(), "paragraphs");
 
@@ -456,6 +461,9 @@ mod tests {
         assert!(text("js.jsonld").starts_with("The JSON-LD that describes `Product` exists only after JavaScript."));
         assert!(text("js.click").starts_with("“Cart” works only through a script: it has no address (`href`)"));
         assert_eq!(without.lacks[4].element.as_deref(), Some("<h1>"));
+        // Text that exists only after JavaScript is about the element it stands in, as a heading is.
+        assert_eq!(without.lacks[5].element.as_deref(), Some("<p>"));
+        assert!(without.lacks[5].at.is_some());
     }
 
     #[test]

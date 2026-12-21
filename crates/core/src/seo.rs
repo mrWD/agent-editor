@@ -95,7 +95,15 @@ pub struct ShownPlace {
     pub column: Option<u32>,
     #[serde(default)]
     pub nearby: bool,
+    /// How the page script finds the element again, in its frame and in the others, made as "Pick
+    /// an element" makes one. Given for the elements of the body a finding may be about and that
+    /// can be pointed at on the page: pictures, headings, things described in microdata.
+    #[serde(default)]
+    pub selector: Option<String>,
 }
+
+/// A selector longer than this is not passed on: no page needs one so long to find an element.
+const MOST_SELECTOR: usize = 1000;
 
 impl Shown {
     /// Reads what the interface handed over. Nothing in it is trusted further than as a page to read.
@@ -107,6 +115,12 @@ impl Shown {
         }
         shown.places.truncate(MOST_PLACES);
         Ok(shown)
+    }
+
+    /// The selector the page script gave the element it marked with this number, when it gave one.
+    fn selector(&self, mark: usize) -> Option<String> {
+        let selector = self.places.get(mark)?.selector.as_deref()?.trim();
+        (!selector.is_empty() && selector.len() <= MOST_SELECTOR).then(|| selector.to_string())
     }
 
     fn places(&self) -> Vec<Place> {
@@ -230,6 +244,14 @@ pub fn check(asking: Asking) -> Result<Value> {
     let sources = Sources::new(judged_dom, &marks, served);
     for finding in found.iter_mut().chain(without.iter_mut().flat_map(|without| without.lacks.iter_mut())) {
         finding.place = sources.place(finding);
+    }
+    // Where each finding about an element of the page as it stands is on the page, for the
+    // interface to put its number there in every frame. What is about the page as a whole, or
+    // about something missing from it, has no element to point at.
+    if let Some(shown) = asking.shown.as_ref().filter(|_| read.shown.is_some()) {
+        for finding in found.iter_mut().filter(|finding| !finding.near) {
+            finding.selector = finding.at.as_ref().and_then(|at| at.mark).and_then(|mark| shown.selector(mark));
+        }
     }
     // What neither says, the text it is about may: looked for in the task's files.
     lookup::place_by_text(
