@@ -4920,6 +4920,12 @@ a.run-at:hover {
   border-radius: 8px;
   background: var(--ground);
 }
+.ask-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
 .ask-what {
   flex: 1 1 0;
   min-width: 0;
@@ -6270,6 +6276,13 @@ button.issue-chip[aria-expanded='true'] {
 .issues-row[data-group]::before {
   grid-column: 1 / -1;
   margin: 4px 0 6px;
+}
+.issue-priority[data-priority='1'] {
+  color: var(--red);
+  font-weight: 600;
+}
+.issue-priority[data-priority='2'] {
+  color: var(--accent);
 }
 .issues-table-head .issues-who {
   color: var(--text-3);
@@ -10311,7 +10324,8 @@ button.map-step:hover {
 /* ---------- Agents · A · Agent cards ----------
    What waits for a decision on top (tasks an agent's limit stopped, an agent near a limit), then a
    card per agent: what it does now, what it spent today and this week, its limits as it told them,
-   its tasks. Under the cards the daily budget, with cost by task and the rules opening below it. */
+   what is done by itself when it hits one, its tasks. Under the cards the daily budget, with cost by
+   task and the rules opening below it. */
 
 .page.agents {
   --agents-warn: var(--accent);
@@ -10583,6 +10597,31 @@ a.agents-now-what:hover {
 }
 .agents-window.tone-red .agents-bar > span {
   background: var(--red);
+}
+/* What is done by itself when the agent hits its limit: the box, what that means, and what it did. */
+.agents-rule {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.agents-rule .select-button {
+  width: 100%;
+  height: 30px;
+  font-size: 12.5px;
+}
+.agents-did {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 17px;
+}
+.agents-did li.failed > span:first-child {
+  color: var(--red);
 }
 .agents-tasks ul {
   margin: 6px 0 0;
@@ -18468,7 +18507,7 @@ button.picked-source:hover {
   flex-wrap: wrap;
   gap: 4px;
 }
-/* Two results against each other, in parts. */
+/* The kept result against one or more of the others, in parts: a column each, the kept one first. */
 .race-versus {
   display: flex;
   flex-direction: column;
@@ -18477,8 +18516,12 @@ button.picked-source:hover {
 .race-vhead,
 .race-vbody {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: repeat(var(--race-vcols, 2), minmax(0, 1fr));
   gap: 8px;
+}
+/* Heads that wrap to more lines than their neighbours still start on the same line. */
+.race-vhead {
+  align-items: start;
 }
 .race-vside {
   display: flex;
@@ -18509,6 +18552,14 @@ button.picked-source:hover {
 }
 .race-vlines + .race-vlines {
   border-left: 1px solid var(--line-soft);
+}
+/* A result that has the kept lines in a part says so instead of showing them again. */
+.race-vas {
+  margin: 0;
+  padding: 0 10px;
+  font-family: var(--sans);
+  font-size: 12px;
+  line-height: 20px;
 }
 .race-vline {
   display: flex;

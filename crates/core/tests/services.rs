@@ -119,6 +119,20 @@ async fn issues_are_listed_from_the_code_host_and_a_task_is_started_from_one() {
     let unknown =
         dispatch(&state, "issues.start", &json!({ "projectId": project.id, "key": "#99", "agentId": "mock" })).await;
     assert!(unknown.unwrap_err().to_string().contains("no open issue #99"));
+
+    // Let go of its issue, the task stays, and the issue is free to start anew (#123).
+    let unlinked = dispatch(&state, "issues.unlink", &json!({ "taskId": id })).await.unwrap();
+    assert_eq!((unlinked["id"].as_str(), &unlinked["issue"]), (Some(id.as_str()), &Value::Null));
+    let freed = dispatch(&state, "issues.list", &json!({})).await.unwrap();
+    assert_eq!(freed["projects"][0]["issues"][0]["taskId"], Value::Null);
+    let anew = dispatch(&state, "issues.start", &json!({ "projectId": project.id, "key": "#12", "agentId": "mock" }))
+        .await
+        .unwrap();
+    assert_ne!(anew["id"].as_str(), Some(id.as_str()));
+    assert_eq!(anew["issue"]["key"], "#12");
+    assert_eq!(dispatch(&state, "tasks.list", &json!({})).await.unwrap().as_array().unwrap().len(), 2);
+    let gone = dispatch(&state, "issues.unlink", &json!({ "taskId": "no-such-task" })).await;
+    assert!(gone.unwrap_err().to_string().contains("No such task"));
 }
 
 #[tokio::test]

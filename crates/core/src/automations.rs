@@ -334,7 +334,7 @@ impl Manager {
     }
 
     /// The user's clock, as minutes ahead of UTC; 0 until the interface has told it.
-    fn utc_offset(&self) -> i64 {
+    pub(crate) fn utc_offset(&self) -> i64 {
         self.store().setting(CLOCK_KEY).ok().flatten().and_then(|text| text.parse::<i64>().ok()).unwrap_or(0)
     }
 

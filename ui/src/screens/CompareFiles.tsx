@@ -3,19 +3,31 @@ import { go, taskHref } from '../app/router';
 import { Chip } from '../components/bits';
 import {
   changedAt,
+  choosePart,
   compareOf,
   filesOf,
   linesWord,
   mixFile,
   othersOn,
+  partsTaken,
   sectionsOf,
   setCompare,
+  sourcesOf,
   treeOf,
   whoWord,
   type FileLine,
   type Section,
 } from '../core/compare';
-import { checksWord, raceFile, raceVersus, type AlignedRow, type Entrant, type RaceFile } from '../core/race';
+import {
+  checksWord,
+  raceFile,
+  raceVersus,
+  type AlignedRow,
+  type Entrant,
+  type RaceFile,
+  type VersusPiece,
+  type VersusVersion,
+} from '../core/race';
 import type { GitFile } from '../core/store';
 import { openInEditor } from '../core/work';
 import { useCompare } from './compareActions';
@@ -407,6 +419,11 @@ function ColumnHead(props: { file: RaceFile; index: number; path: string }): JSX
   /** The result parts would be taken into: the base of the mix, else the one on screen. */
   const base = () => mix()?.base ?? compare.onScreen();
   const taken = () => mix()?.files[props.path];
+  /** The result the whole file is taken from, if it is taken whole. */
+  const whole = () => {
+    const now = taken();
+    return now && 'whole' in now ? now.whole : null;
+  };
   const word = () => (one()?.checks ? checksWord(one()!.checks!) : null);
   return (
     <span class="race-acol">
@@ -432,19 +449,17 @@ function ColumnHead(props: { file: RaceFile; index: number; path: string }): JSX
           <button
             type="button"
             class="btn tiny"
-            aria-pressed={taken()?.from === entrant().taskId && taken()?.parts === null}
+            aria-pressed={whole() === entrant().taskId}
             onClick={() =>
               mixFile(
                 compare.raceId(),
                 base(),
                 props.path,
-                taken()?.from === entrant().taskId && taken()?.parts === null
-                  ? null
-                  : { from: entrant().taskId, parts: null, fingerprint: null },
+                whole() === entrant().taskId ? null : { whole: entrant().taskId },
               )
             }
           >
-            {taken()?.from === entrant().taskId && taken()?.parts === null
+            {whole() === entrant().taskId
               ? `Taken from ${entrant().agentName}`
               : `Take this file from ${entrant().agentName}`}
           </button>
@@ -465,57 +480,187 @@ function ColumnHead(props: { file: RaceFile; index: number; path: string }): JSX
   );
 }
 
-/** Two results' versions of one file against each other, in parts; parts of the second can be taken into the first. */
-function AgainstOther(props: { path: string; key: string; a: Entrant; b: Entrant }): JSX.Element {
+/** "Claude", "Claude and Gemini", "Claude, Codex and Gemini". */
+function listWord(words: string[]): string {
+  if (words.length <= 1) return words[0] ?? '';
+  return `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`;
+}
+
+/** One side's lines of a part, numbered as in its own file. */
+function VersusLines(props: { from: number; lines: string[] }): JSX.Element {
+  return (
+    <div class="race-vlines">
+      <For each={props.lines}>
+        {(line, index) => (
+          <div class="race-vline">
+            <span class="no">{props.from + index()}</span>
+            <span class="text">{line}</span>
+          </div>
+        )}
+      </For>
+    </div>
+  );
+}
+
+/**
+ * One part of the kept file set against the others: each one's lines side by side, what the mix
+ * takes there now, and a button for every other way of having it. Where the others differ from
+ * each other, one of them is taken, never two.
+ */
+function VersusPart(props: {
+  piece: Extract<VersusPiece, { kind: 'part' }>;
+  count: number;
+  a: Entrant;
+  others: Entrant[];
+  /** The result the part is taken from now, or `null` when it is as the kept file has it. */
+  from: string | null;
+  choose: (from: string | null) => void;
+}): JSX.Element {
   const compare = useCompare();
+  const names = (version: VersusVersion) => listWord(version.by.map(compare.nameOf));
+  const theirs = (version: VersusVersion) => listWord(version.by.map((id) => `${compare.nameOf(id)}'s`));
+  const one = () => props.others.length === 1;
+  const chosen = () => props.piece.versions.find((version) => props.from !== null && version.by.includes(props.from));
+  /** Who has what here: lines only one result has, lines several have the same way, or lines they have each their own way. */
+  const tag = () => {
+    const versions = props.piece.versions;
+    const first = versions[0];
+    if (!first) return null;
+    if (one()) {
+      if (first.lines.length === 0) return `only in ${props.a.agentName}'s`;
+      return props.piece.a.lines.length === 0 ? `only in ${theirs(first)}` : null;
+    }
+    if (versions.length > 1)
+      return `${listWord(versions.flatMap((version) => version.by).map(compare.nameOf))} differ here`;
+    if (first.lines.length === 0) return `not in ${theirs(first)}`;
+    return first.by.length === 1 ? `only in ${theirs(first)}` : `the same in ${theirs(first)}`;
+  };
+  const label = (version: VersusVersion) => {
+    if (version.lines.length > 0) return `Take this part from ${names(version)}`;
+    return one() ? 'Leave it out' : `Leave it out, as in ${theirs(version)}`;
+  };
+  return (
+    <section
+      class="race-part"
+      classList={{ taken: chosen() !== undefined }}
+      aria-label={`Part ${props.piece.index + 1} of ${props.count}`}
+    >
+      <div class="race-section-head">
+        <span>
+          Part {props.piece.index + 1} of {props.count}
+        </span>
+        <Show when={tag()}>
+          <span class="race-shared">{tag()}</span>
+        </Show>
+        <span class="grow" />
+        <Show
+          when={chosen()}
+          fallback={
+            <span class="fine">Now: {props.piece.a.lines.length === 0 ? 'left out' : `${props.a.agentName}'s`}</span>
+          }
+        >
+          {(version) => (
+            <span class="race-taken">
+              {version().lines.length === 0 ? 'Left out' : `Taken from ${names(version())}`}
+            </span>
+          )}
+        </Show>
+        <For each={props.piece.versions}>
+          {(version) => (
+            <Show when={version !== chosen()}>
+              <button type="button" class="btn tiny" onClick={() => props.choose(version.by[0]!)}>
+                {label(version)}
+              </button>
+            </Show>
+          )}
+        </For>
+        <Show when={chosen()}>
+          <button type="button" class="btn tiny ghost" onClick={() => props.choose(null)}>
+            {props.piece.a.lines.length === 0 ? 'Leave it out' : `Keep ${props.a.agentName}'s`}
+          </button>
+        </Show>
+      </div>
+      <div class="race-vbody">
+        <VersusLines from={props.piece.a.from} lines={props.piece.a.lines} />
+        <For each={props.others}>
+          {(other) => {
+            const version = () => props.piece.versions.find((one) => one.by.includes(other.taskId));
+            return (
+              <Show
+                when={version()}
+                fallback={
+                  <div class="race-vlines">
+                    <p class="fine race-vas">As in {props.a.agentName}'s</p>
+                  </div>
+                }
+              >
+                {(known) => (
+                  <VersusLines from={known().at[known().by.indexOf(other.taskId)] ?? 1} lines={known().lines} />
+                )}
+              </Show>
+            );
+          }}
+        </For>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * The kept result's file set against one or more of the others, in parts: wherever any of them
+ * differs, each one's lines side by side. A part can be taken from any of them into the mix;
+ * where they differ from each other, from one of them.
+ */
+function AgainstOthers(props: { path: string; key: string; a: Entrant; others: Entrant[] }): JSX.Element {
+  const compare = useCompare();
+  const ids = () => props.others.map((one) => one.taskId);
   const loaded = useLoaded(
-    () => `${props.key}|${props.a.taskId}|${props.b.taskId}`,
-    () => raceVersus(compare.raceId(), props.path, props.a.taskId, props.b.taskId),
+    () => `${props.key}|${props.a.taskId}|${ids().join(',')}`,
+    () => raceVersus(compare.raceId(), props.path, props.a.taskId, ids()),
   );
   const versus = () => {
     const got = loaded.value();
-    return got && got.path === props.path && got.a.taskId === props.a.taskId && got.b.taskId === props.b.taskId
-      ? got
-      : null;
+    const same = got?.others.map((one) => one.taskId).join(',') === ids().join(',');
+    return got && same && got.path === props.path && got.a.taskId === props.a.taskId ? got : null;
   };
   const mix = () => compareOf(compare.raceId()).mix;
   const entry = () => (mix()?.base === props.a.taskId ? mix()!.files[props.path] : undefined);
   const parts = () => (versus()?.pieces ?? []).filter((piece) => piece.kind === 'part');
-  /** Whether a part is taken from the second result. A file taken whole has every part taken. */
-  const taken = (index: number) => {
-    const known = entry();
-    if (!known || known.from !== props.b.taskId) return false;
-    return known.parts === null || known.parts.includes(index);
-  };
-  const choose = (index: number, take: boolean) => {
+  /** The parts the mix takes, by their numbers; `null` when it holds this file in a way this comparison cannot show. */
+  const taken = createMemo(() => {
+    const known = versus();
+    return known ? partsTaken(entry(), known, ids()) : new Map<number, string>();
+  });
+  const choose = (index: number, from: string | null) => {
     const known = versus();
     if (!known?.fingerprint) return;
-    const all = parts().map((piece) => (piece.kind === 'part' ? piece.index : -1));
-    const now = new Set(all.filter((part) => taken(part)));
-    if (take) now.add(index);
-    else now.delete(index);
-    mixFile(
-      compare.raceId(),
-      props.a.taskId,
-      props.path,
-      now.size === 0
-        ? null
-        : { from: props.b.taskId, parts: [...now].sort((x, y) => x - y), fingerprint: known.fingerprint },
-    );
+    mixFile(compare.raceId(), props.a.taskId, props.path, choosePart(entry(), known, ids(), index, from));
   };
-  const other = () => (entry() && entry()!.from !== props.b.taskId ? compare.nameOf(entry()!.from) : null);
+  const whole = () => {
+    const now = entry();
+    return now && 'whole' in now ? now.whole : null;
+  };
+  /** What the mix holds of this file that this comparison cannot show. */
+  const elsewhere = () => {
+    const now = entry();
+    if (!now || !versus() || taken() !== null) return null;
+    if (!('whole' in now) && now.against.join(',') === ids().join(',')) {
+      return 'This file changed since its parts were taken into the mix. Taking a part here starts them again.';
+    }
+    const order = (compare.race()?.entrants ?? []).map((one) => one.taskId);
+    const from = sourcesOf(now).sort((x, y) => order.indexOf(x) - order.indexOf(y));
+    return `In the mix this file takes from ${listWord(from.map(compare.nameOf))}. Taking a part here starts it again.`;
+  };
 
   return (
-    <div class="race-versus">
+    <div class="race-versus" style={{ '--race-vcols': String(1 + props.others.length) }}>
       <Show when={loaded.problem()}>
         <p class="notice danger" role="alert">
           {loaded.problem()}
         </p>
       </Show>
-      <Show when={other()}>
-        <p class="fine race-note">
-          In the mix this file takes from {other()}. Taking a part from {props.b.agentName} takes from it instead.
-        </p>
+      <Show when={elsewhere()}>
+        <p class="fine race-note">{elsewhere()}</p>
       </Show>
       <div class="race-vhead">
         <span class="race-vside">
@@ -526,39 +671,39 @@ function AgainstOther(props: { path: string; key: string; a: Entrant; b: Entrant
             Open in the editor
           </button>
         </span>
-        <span class="race-vside">
-          <Chip agentId={props.b.agentId} short={props.b.short ?? '··'} />
-          <span class="who">{props.b.agentName}'s file</span>
-          <span class="grow" />
-          <button type="button" class="btn tiny ghost" onClick={() => openFile(props.b.taskId, props.path)}>
-            Open in the editor
-          </button>
-          <button
-            type="button"
-            class="btn tiny"
-            aria-pressed={entry()?.from === props.b.taskId && entry()?.parts === null}
-            onClick={() =>
-              mixFile(
-                compare.raceId(),
-                props.a.taskId,
-                props.path,
-                entry()?.from === props.b.taskId && entry()?.parts === null
-                  ? null
-                  : { from: props.b.taskId, parts: null, fingerprint: null },
-              )
-            }
-          >
-            {entry()?.from === props.b.taskId && entry()?.parts === null
-              ? `Taken from ${props.b.agentName}`
-              : `Take this file from ${props.b.agentName}`}
-          </button>
-        </span>
+        <For each={props.others}>
+          {(other) => (
+            <span class="race-vside">
+              <Chip agentId={other.agentId} short={other.short ?? '··'} />
+              <span class="who">{other.agentName}'s file</span>
+              <span class="grow" />
+              <button type="button" class="btn tiny ghost" onClick={() => openFile(other.taskId, props.path)}>
+                Open in the editor
+              </button>
+              <button
+                type="button"
+                class="btn tiny"
+                aria-pressed={whole() === other.taskId}
+                onClick={() =>
+                  mixFile(
+                    compare.raceId(),
+                    props.a.taskId,
+                    props.path,
+                    whole() === other.taskId ? null : { whole: other.taskId },
+                  )
+                }
+              >
+                {whole() === other.taskId ? `Taken from ${other.agentName}` : `Take this file from ${other.agentName}`}
+              </button>
+            </span>
+          )}
+        </For>
       </div>
       <Show
         when={versus()}
         fallback={
           <Show when={!loaded.problem()}>
-            <p class="fine">Reading both files</p>
+            <p class="fine">{props.others.length === 1 ? 'Reading both files' : 'Reading the files'}</p>
           </Show>
         }
       >
@@ -569,7 +714,14 @@ function AgainstOther(props: { path: string; key: string; a: Entrant; b: Entrant
               <p class="fine race-note">This file is not text in one of them, so it is taken whole or not at all.</p>
             }
           >
-            <Show when={parts().length > 0} fallback={<p class="fine race-note">The two files are the same.</p>}>
+            <Show
+              when={parts().length > 0}
+              fallback={
+                <p class="fine race-note">
+                  {props.others.length === 1 ? 'The two files are the same.' : 'The files are all the same.'}
+                </p>
+              }
+            >
               <For each={known().pieces}>
                 {(piece) =>
                   piece.kind === 'same' ? (
@@ -577,68 +729,14 @@ function AgainstOther(props: { path: string; key: string; a: Entrant; b: Entrant
                       {piece.lines.length === 1 ? '1 line the same' : `${piece.lines.length} lines the same`}
                     </div>
                   ) : (
-                    <section
-                      class="race-part"
-                      classList={{ taken: taken(piece.index) }}
-                      aria-label={`Part ${piece.index + 1} of ${parts().length}`}
-                    >
-                      <div class="race-section-head">
-                        <span>
-                          Part {piece.index + 1} of {parts().length}
-                        </span>
-                        <Show when={piece.b.lines.length === 0}>
-                          <span class="race-shared">only in {props.a.agentName}'s</span>
-                        </Show>
-                        <Show when={piece.a.lines.length === 0}>
-                          <span class="race-shared">only in {props.b.agentName}'s</span>
-                        </Show>
-                        <span class="grow" />
-                        <Show
-                          when={taken(piece.index)}
-                          fallback={
-                            <>
-                              <span class="fine">
-                                Now: {piece.a.lines.length === 0 ? 'left out' : `${props.a.agentName}'s`}
-                              </span>
-                              <button type="button" class="btn tiny" onClick={() => choose(piece.index, true)}>
-                                {piece.b.lines.length === 0
-                                  ? 'Leave it out'
-                                  : `Take this part from ${props.b.agentName}`}
-                              </button>
-                            </>
-                          }
-                        >
-                          <span class="race-taken">
-                            {piece.b.lines.length === 0 ? 'Left out' : `Taken from ${props.b.agentName}`}
-                          </span>
-                          <button type="button" class="btn tiny ghost" onClick={() => choose(piece.index, false)}>
-                            {piece.a.lines.length === 0 ? 'Leave it out' : `Keep ${props.a.agentName}'s`}
-                          </button>
-                        </Show>
-                      </div>
-                      <div class="race-vbody">
-                        <div class="race-vlines">
-                          <For each={piece.a.lines}>
-                            {(line, index) => (
-                              <div class="race-vline">
-                                <span class="no">{piece.a.from + index()}</span>
-                                <span class="text">{line}</span>
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                        <div class="race-vlines">
-                          <For each={piece.b.lines}>
-                            {(line, index) => (
-                              <div class="race-vline">
-                                <span class="no">{piece.b.from + index()}</span>
-                                <span class="text">{line}</span>
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      </div>
-                    </section>
+                    <VersusPart
+                      piece={piece}
+                      count={parts().length}
+                      a={props.a}
+                      others={props.others}
+                      from={taken()?.get(piece.index) ?? null}
+                      choose={(from) => choose(piece.index, from)}
+                    />
                   )
                 }
               </For>
@@ -650,7 +748,7 @@ function AgainstOther(props: { path: string; key: string; a: Entrant; b: Entrant
   );
 }
 
-/** By file: one file of every result side by side, against the base or two against each other. */
+/** By file: one file of every result side by side, against the base, or the kept one against the others. */
 export function ByFile(): JSX.Element {
   const compare = useCompare();
   const view = () => compareOf(compare.raceId());
@@ -670,15 +768,15 @@ export function ByFile(): JSX.Element {
     });
     return `${now}|${by.join(',')}`;
   };
-  /** Against each other: the kept one (the base of the mix, else the one on screen) and the one set against it. */
+  /** Against each other: the kept one (the base of the mix, else the one on screen) and those set against it. */
   const kept = () => {
     const base = view().mix?.base ?? compare.onScreen();
     return compare.shown().find((one) => one.taskId === base) ?? compare.shown()[0];
   };
-  const against = () => {
-    const others = compare.shown().filter((one) => one.taskId !== kept()?.taskId);
-    return others.find((one) => one.taskId === view().other) ?? others[0];
-  };
+  const others = () => compare.shown().filter((one) => one.taskId !== kept()?.taskId);
+  /** The one picked to set against the kept one, else all the others. */
+  const picked = () => others().find((one) => one.taskId === view().other);
+  const against = () => (picked() ? [picked()!] : others());
   const step = (by: number) => {
     const next = paths()[at() + by];
     if (next) setCompare(compare.raceId(), { file: next });
@@ -734,12 +832,11 @@ export function ByFile(): JSX.Element {
             <label class="race-file-pick">
               <span class="fine">Against</span>
               <select
-                value={against()?.taskId ?? ''}
-                onChange={(event) => setCompare(compare.raceId(), { other: event.currentTarget.value })}
+                value={picked()?.taskId ?? ''}
+                onChange={(event) => setCompare(compare.raceId(), { other: event.currentTarget.value || null })}
               >
-                <For each={compare.shown().filter((one) => one.taskId !== kept()?.taskId)}>
-                  {(one) => <option value={one.taskId}>{one.agentName}</option>}
-                </For>
+                <option value="">All the others</option>
+                <For each={others()}>{(one) => <option value={one.taskId}>{one.agentName}</option>}</For>
               </select>
             </label>
           </Show>
@@ -763,7 +860,7 @@ export function ByFile(): JSX.Element {
         </div>
         <Show when={path()}>
           <Show
-            when={view().against === 'other' && kept() && against()}
+            when={view().against === 'other' && kept() && against().length > 0}
             fallback={
               <Show
                 when={shown().length > 0}
@@ -773,7 +870,7 @@ export function ByFile(): JSX.Element {
               </Show>
             }
           >
-            <AgainstOther path={path()!} key={key()!} a={kept()!} b={against()!} />
+            <AgainstOthers path={path()!} key={key()!} a={kept()!} others={against()} />
           </Show>
         </Show>
       </Show>

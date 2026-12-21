@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import type { Locator } from '@playwright/test';
 import { expect, test, unique, type App } from './support/fixtures';
 
@@ -238,6 +239,143 @@ test.describe('Agents: limits, what waits for a decision, and races', () => {
     await expect(pane).toContainText(`The task was handed from Practice agent to ${SECOND}.`);
     await expect(pane).toContainText('Go on with this task where it stopped.');
     await expect(pane.getByText(`${SECOND} finished this turn.`)).toBeVisible();
+  });
+
+  test("W-26 when its rule says so, a task an agent's limit stopped goes to another agent with no question; the card says what it did", async ({
+    app,
+    core,
+    project,
+    browserName,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await open(app, 'Agents');
+    const practice = app.page.getByRole('region', { name: 'Practice agent', exact: true });
+    const rule = practice.getByRole('combobox', { name: 'When Practice agent hits its limit' });
+    // Asking is the rule until another is picked.
+    await expect(rule).toHaveValue('ask');
+    await expect(rule).toHaveAccessibleDescription('You are asked on top of this screen.');
+    await expect(rule.getByRole('option')).toHaveText([
+      'Ask me',
+      `Switch by itself to ${SECOND}`,
+      'Wait for the reset',
+    ]);
+    await rule.selectOption({ label: `Switch by itself to ${SECOND}` });
+    await expect(rule).toHaveAccessibleDescription(
+      new RegExp(`^Its task goes to ${SECOND} at once, and ${SECOND} goes on with it\\.`),
+    );
+    const told = async () =>
+      (await core.request<{ agents: { id: string; onLimit: unknown }[] }>('usage.summary')).agents.find(
+        (agent) => agent.id === 'mock',
+      )?.onLimit;
+    await expect.poll(told).toEqual({ then: 'switch', to: 'mock-2' });
+
+    // The limit refuses: the task is the second agent's at once, and nobody is asked.
+    await app.goHome();
+    const title = unique('Use up your limit');
+    const id = await app.createTask({ text: title, folder: shop.dir, until: 'started' });
+    await expect
+      .poll(
+        async () =>
+          (await core.request<{ id: string; agentId: string }[]>('tasks.list')).find((t) => t.id === id)?.agentId,
+      )
+      .toBe('mock-2');
+    const pane = app.page.getByRole('complementary', { name: `Conversation with ${SECOND}` });
+    await expect(pane).toContainText(
+      `Practice agent hit its limit. As its rule says, ${SECOND} goes on with the task.`,
+    );
+    await expect(pane).toContainText(`The task was handed from Practice agent to ${SECOND}.`);
+    await expect(pane).toContainText('Go on with this task where it stopped.');
+    await expect(pane.getByText(`${SECOND} finished this turn.`)).toBeVisible();
+
+    await open(app, 'Agents');
+    await expect(app.page.getByRole('region', { name: 'Practice agent hit its limit' })).toBeHidden();
+    await expect(
+      app.page.getByRole('status').filter({ hasText: 'Practice agent hit its 5-hour limit.' }),
+    ).toBeVisible();
+    const did = practice.getByRole('list', { name: 'What the rule for Practice agent did' });
+    await expect(did.getByRole('listitem')).toHaveText([new RegExp(`^Handed “${title}” to ${SECOND} · just now$`)]);
+    await expect(app.page.getByRole('region', { name: SECOND, exact: true })).toContainText('Tasks · 1');
+    await expect(rule).toHaveValue('switch:mock-2');
+
+    // The cards with their rules pass the rules people who use a screen reader depend on.
+    if (browserName === 'chromium') {
+      const found = await new AxeBuilder({ page: app.page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+        .analyze();
+      expect(found.violations.flatMap((one) => one.nodes.map((node) => `${one.id}: ${node.target.join(' ')}`))).toEqual(
+        [],
+      );
+    }
+
+    // Back to asking: a task stopped later is a question again.
+    await rule.selectOption({ label: 'Ask me' });
+    await expect.poll(told).toEqual({ then: 'ask', to: null });
+    await app.goHome();
+    const later = unique('Use up your limit');
+    await app.createTask({ text: later, project: shop.name });
+    await open(app, 'Agents');
+    await expect(app.page.getByRole('region', { name: 'Practice agent hit its limit' })).toContainText(
+      `Practice agent hit its limit and stopped “${later}”.`,
+    );
+  });
+
+  test('W-27 when its rule says to wait, a task goes on by itself once the limit resets, also after the core restarts', async ({
+    app,
+    core,
+    project,
+  }) => {
+    const shop = await project();
+    await app.openHome();
+    await open(app, 'Agents');
+    const practice = app.page.getByRole('region', { name: 'Practice agent', exact: true });
+    const rule = practice.getByRole('combobox', { name: 'When Practice agent hits its limit' });
+    await rule.selectOption({ label: 'Wait for the reset' });
+    await expect(rule).toHaveAccessibleDescription(
+      /^Its task waits for the limit to reset, then goes on with it by itself\./,
+    );
+
+    // The practice agent's limit refuses it for twelve seconds.
+    await app.goHome();
+    const title = unique('Use up your limit for 12 seconds');
+    const id = await app.createTask({ text: title, folder: shop.dir });
+    await expect(app.conversation).toContainText(
+      /Practice agent hit its limit\. As its rule says, the task waits for the reset at \d\d:\d\d and then goes on by itself\./,
+    );
+    await open(app, 'Agents');
+    // Nobody is asked: it is said on top what waits, and until when. It can still go to another agent at once.
+    await expect(app.page.getByRole('region', { name: 'Practice agent hit its limit' })).toBeHidden();
+    const waits = app.page.getByRole('region', { name: 'Practice agent waits for its limit to reset' });
+    await expect(waits).toContainText(`Practice agent hit its limit; “${title}” waits for the reset.`);
+    await expect(waits).toContainText(/It goes on by itself at \d\d:\d\d\./);
+    await expect(waits.getByRole('button', { name: `Continue it with ${SECOND} now` })).toBeVisible();
+    await expect(practice.getByRole('listitem').filter({ hasText: title }).getByRole('img')).toHaveAccessibleName(
+      'Waits for the reset',
+    );
+    const did = practice.getByRole('list', { name: 'What the rule for Practice agent did' });
+    await expect(did).toContainText(new RegExp(`Put “${title}” off until the reset at \\d\\d:\\d\\d`));
+
+    // The core stops and starts again before the reset: the task still waits for it.
+    await core.restart();
+    await app.page.reload();
+    const waiting = async () =>
+      (await core.request<{ agents: { id: string; waiting: { taskId: string }[] }[] }>('usage.summary')).agents
+        .find((agent) => agent.id === 'mock')
+        ?.waiting.map((task) => task.taskId);
+    expect(await waiting()).toEqual([id]);
+
+    // Once it resets, the same agent is asked to go on, and does.
+    await expect(did.getByRole('listitem').first()).toContainText(`Went on with “${title}” after the reset`, {
+      timeout: 25_000,
+    });
+    await expect(waits).toBeHidden();
+    expect(await waiting()).toEqual([]);
+    await app.openTask(id);
+    await expect(app.conversation).toContainText(
+      "Practice agent's limit has reset. The task goes on where it stopped.",
+    );
+    await expect(app.conversation).toContainText('Go on with this task where it stopped. Your usage limit has reset.');
+    await app.turnEnds();
   });
 
   test('W-25 a card says how many races its agent won', async ({ app, core, project }) => {

@@ -28,8 +28,12 @@
 //!   "PROVED BY: …", naming the test that shows the block works;
 //! - a prompt that starts with "Explain" is a question, even when it has the word "changed" in it;
 //! - if the prompt says "use up your limit": the answer says the limit is hit, and the note on the
-//!   context carries the note Claude's agent leaves about its limits, refused for the next hour;
+//!   context carries the note Claude's agent leaves about its limits, refused for the next hour
+//!   ("… for 5 seconds", "… for a minute": for that long instead);
 //!   "come close to your limit" gives the note of a window 84% used, with a warning;
+//! - if the prompt says "run into your limit": the turn ends at once with the error Claude's agent
+//!   ends a turn with that its limit refused before it did anything: -32003, "Quota exceeded", with
+//!   the window in its data, and no note on usage. The window resets as with "use up your limit";
 //! - `session/cancel` stops the turn with the stop reason `cancelled`;
 //! - every turn ends with a note on how much of the context is used. It costs nothing.
 //!
@@ -229,6 +233,14 @@ impl Agent {
             "jsonrpc": "2.0",
             "id": id,
             "error": { "code": code, "message": message }
+        }));
+    }
+
+    fn respond_error_with(&self, id: &Value, code: i64, message: &str, data: Value) {
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": code, "message": message, "data": data }
         }));
     }
 
@@ -584,6 +596,22 @@ fn prompt_text(params: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// How long a limit the prompt asks the agent to use up refuses it, in seconds: "for 5 seconds",
+/// "for a minute"; an hour when the prompt does not say.
+fn limit_seconds(asked: &str) -> u64 {
+    if asked.contains("for a minute") {
+        return 60;
+    }
+    let after = asked.split("for ").skip(1);
+    after
+        .filter_map(|rest| {
+            let (number, unit) = rest.split_once(' ')?;
+            unit.starts_with("second").then(|| number.parse::<u64>().ok()).flatten()
+        })
+        .next()
+        .unwrap_or(3600)
+}
+
 /// Only the last paragraph counts: a prompt may start with a recap of an
 /// earlier conversation, and the newest instruction is always at the end.
 fn last_paragraph(text: &str) -> &str {
@@ -691,6 +719,26 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
             false
         }
     };
+
+    // A limit that refuses the turn before anything is done, as Claude's agent tells it: an error with
+    // the window that refused, and nothing else. The moment it resets is in seconds.
+    let asked = last_paragraph(&text).to_lowercase();
+    if asked.contains("run into your limit") {
+        let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let window = json!({
+            "status": "rejected",
+            "rateLimitType": "five_hour",
+            "utilization": 1.0,
+            "resetsAt": seconds + limit_seconds(&asked)
+        });
+        agent.respond_error_with(
+            id,
+            -32003,
+            "Quota exceeded",
+            json!({ "errorKind": "rate_limit", "rateLimit": window }),
+        );
+        return;
+    }
 
     // A request for a commit message is answered with one, and changes no file.
     let wants_message = last_paragraph(&text).to_lowercase().contains("commit message");
@@ -870,7 +918,6 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
     }
 
     // A prompt that asks for one of the editor's tools gets it called, and the tool's answer said back.
-    let asked = last_paragraph(&text).to_lowercase();
     let tool = if asked.contains("leave a note") {
         Some(("leave_note", json!({ "text": "The limit lives in config/limits.ts. Do not put the number back." })))
     } else if asked.contains("report a problem") {
@@ -900,9 +947,12 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
     let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let used_up = asked.contains("use up your limit");
     let limit = if used_up {
-        Some(
-            json!({ "status": "rejected", "rateLimitType": "five_hour", "utilization": 1.0, "resetsAt": seconds + 3600 }),
-        )
+        Some(json!({
+            "status": "rejected",
+            "rateLimitType": "five_hour",
+            "utilization": 1.0,
+            "resetsAt": seconds + limit_seconds(&asked)
+        }))
     } else if asked.contains("come close to your limit") {
         Some(json!({
             "status": "allowed_warning",
@@ -1024,6 +1074,15 @@ fn run_turn(agent: &Agent, id: &Value, params: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_limit_used_up_for_a_while_refuses_for_that_long() {
+        assert_eq!(limit_seconds("use up your limit"), 3600);
+        assert_eq!(limit_seconds("use up your limit for 12 seconds 4021"), 12);
+        assert_eq!(limit_seconds("run into your limit for 1 second"), 1);
+        assert_eq!(limit_seconds("use up your limit for a minute"), 60);
+        assert_eq!(limit_seconds("use up your limit for ages"), 3600);
+    }
 
     #[test]
     fn the_address_of_a_file_is_read_back_as_its_path_on_every_system() {
