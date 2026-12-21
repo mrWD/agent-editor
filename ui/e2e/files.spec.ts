@@ -856,7 +856,10 @@ test.describe('Making a file or a folder where it was asked for', () => {
 
 test.describe('Moving files and folders in the tree', () => {
   /** The middle of a row of the tree, to press and to aim at. */
+  // A box is where the row stands, seen or not: a row below the bottom of the list is shown first,
+  // or the mouse would press whatever is there instead (where rows are taller, the list overflows).
   const middleOf = async (row: ReturnType<App['files']['getByRole']>) => {
+    await row.scrollIntoViewIfNeeded();
     const box = (await row.boundingBox())!;
     return { x: box.x + box.width / 3, y: box.y + box.height / 2 };
   };
