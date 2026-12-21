@@ -4926,6 +4926,14 @@ a.run-at:hover {
   gap: 8px;
   cursor: pointer;
 }
+.ask-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ask-field select {
+  flex: 1 1 auto;
+}
 .ask-what {
   flex: 1 1 0;
   min-width: 0;
@@ -11590,6 +11598,25 @@ a.agents-now-what:hover {
 .health-mark.ignored {
   border: 1.5px dashed var(--line-dashed);
 }
+/* A project whose files are being read: its ring turns, and what it says is quiet until it is read. */
+.health-mark.reading {
+  border: 1.5px dashed var(--accent);
+  animation: health-reading 1.6s linear infinite;
+}
+.health-mark.reading + .health-said,
+.health-mark.reading + span {
+  color: var(--text-3);
+}
+@keyframes health-reading {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .health-mark.reading {
+    animation: none;
+  }
+}
 /* Several things in one place: the findings of SonarQube over its key, the checks of a project. */
 .health-stack {
   display: flex;
@@ -13703,6 +13730,28 @@ button.api-change-op:hover {
 .seo-cards.fixed .seo-card-said {
   font-weight: 400;
   color: var(--text-2);
+}
+/* The findings on the page: the switch that puts their numbers on it, and the finding picked there or here. */
+.seo-marks {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.seo-marks input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.seo-card.chosen {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.seo-on-page[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 .seo-fine summary {
   color: var(--text-2);

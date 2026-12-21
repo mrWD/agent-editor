@@ -1,4 +1,4 @@
-import type { Finding, Health, HealthSeen, SiteSet } from './store';
+import type { Finding, Health, HealthRead, HealthSeen, SiteSet } from './store';
 
 /** One project of Health, as the core reads it. */
 export type HealthProject = Health['projects'][number];
@@ -12,10 +12,11 @@ export type Word = string | { code: string };
  * - `ok`: it is in place, by the name it has in the project's files.
  * - `missing`, `serious`: it is not, and there is a finding to fix; `serious` for one about security.
  * - `none`: there is nothing to say yet, or nothing that applies.
+ * - `reading`: the project's files are being read.
  * - `ignored`: it is missing, and the user ignores that; `again` is the finding to show again.
  */
 export type Place =
-  | { mark: 'ok' | 'none'; words: Word[]; note?: string }
+  | { mark: 'ok' | 'none' | 'reading'; words: Word[]; note?: string }
   | { mark: 'missing' | 'serious'; words: Word[]; note?: string; finding: Finding }
   | { mark: 'ignored'; words: Word[]; note?: string; again: string };
 
@@ -262,8 +263,18 @@ export function findingsOf(findings: Finding[], kinds: string[], projectId?: str
 /** Every kind of finding a section shows. */
 export const kindsOf = (section: Section): string[] => section.rows.flatMap((row) => row.kinds);
 
+/** What a place of a project says while its files are being read. */
+export const READING: Place = { mark: 'reading', words: ['Reading…'] };
+
+/**
+ * Nothing of the project is known yet: its files are being read for the first time. A project the screen showed
+ * before keeps what it said while it is read again.
+ */
+export const unknownYet = (project: HealthProject | undefined): boolean => Boolean(project?.reading && !project.seen);
+
 /** What a project's place in a row says. */
 export function placeOf(row: Row, project: HealthProject, findings: Finding[]): Place {
+  if (unknownYet(project)) return READING;
   const [finding] = findingsOf(findings, row.kinds, project.projectId);
   if (finding) {
     const said = row.missing?.(finding, project) ?? { words: [finding.title], note: finding.detail };
@@ -316,6 +327,79 @@ export function missingSummary(findings: Finding[], projects: { id: string; name
   if (counts.length > 3) return `${head}.`;
   const each = counts.map((one) => `${countWord(one.count, true)} in ${one.name}`);
   return `${head}, ${each.slice(0, -1).join(', ')} and ${each[each.length - 1]}.`;
+}
+
+/**
+ * What the line under the title says while the projects are read: how far it got, and what is missing so far.
+ * "Reading the projects, 12 of 70 read. Four things are missing so far."
+ */
+export function readingSummary(findings: Finding[], left: number, total: number): string {
+  const read = `Reading the projects, ${total - left} of ${total} read.`;
+  if (findings.length === 0) return read;
+  return `${read} ${countWord(findings.length)} ${findings.length === 1 ? 'thing is' : 'things are'} missing so far.`;
+}
+
+/** The findings of the projects, in the order of the columns; each project's own in the order they came. */
+const inColumns = (findings: Finding[], projects: HealthProject[]) => {
+  const column = new Map(projects.map((one, at) => [one.projectId, at]));
+  return findings.sort((a, b) => (column.get(a.projectId) ?? 0) - (column.get(b.projectId) ?? 0));
+};
+
+const ignoredIn = (projects: HealthProject[]) => projects.reduce((sum, one) => sum + (one.ignoredCount ?? 0), 0);
+
+/**
+ * Health as the core kept it, over what the screen showed `before`: a project to read again that the screen showed
+ * keeps its column and its findings until it is read, with the stamp of the files to read.
+ */
+export function withKept(before: Health | null, kept: Health): Health {
+  if (!before) return kept;
+  const shown = new Map(before.projects.filter((one) => one.seen).map((one) => [one.projectId, one]));
+  const carried = new Set<string>();
+  const projects = kept.projects.map((one) => {
+    const old = shown.get(one.projectId);
+    if (!one.reading || !old) return one;
+    carried.add(one.projectId);
+    return { ...old, reading: true, stamp: one.stamp };
+  });
+  if (carried.size === 0) return kept;
+  const findings = [...kept.findings, ...before.findings.filter((one) => carried.has(one.projectId))];
+  return { ...kept, projects, findings: inColumns(findings, projects), ignored: ignoredIn(projects) };
+}
+
+/**
+ * Health with one project as it was just read: its column in place of the one it had, and its findings in place
+ * of those it had, in the order of the columns.
+ */
+export function withRead(health: Health, read: HealthRead): Health {
+  const id = read.project.projectId;
+  if (!health.projects.some((one) => one.projectId === id)) return health;
+  const projects = health.projects.map((one) => (one.projectId === id ? read.project : one));
+  const findings = [...health.findings.filter((one) => one.projectId !== id), ...read.findings];
+  return { ...health, projects, findings: inColumns(findings, projects), ignored: ignoredIn(projects) };
+}
+
+/**
+ * The project to read next: of those still to read that are not `skipped` (being read, or that could not be),
+ * the first one on screen, else the first in the order of the columns. `null` when none is left.
+ */
+export function nextToRead(
+  projects: HealthProject[],
+  skipped: (projectId: string) => boolean,
+  onScreen: (projectId: string) => boolean,
+): string | null {
+  const waiting = projects.filter((one) => one.reading && !skipped(one.projectId)).map((one) => one.projectId);
+  return waiting.find(onScreen) ?? waiting[0] ?? null;
+}
+
+/**
+ * Whether what was just read of a project says how it stands now. `now` is the project as the screen has it:
+ * it must still be waiting to be read. The reading holds when it was asked for after the screen last learned that
+ * the files changed (`askedSince`), or when it saw the files in the very state the screen learned of: an older
+ * reading, of files that changed again since, is left out, and the project is read again.
+ */
+export function readHolds(now: HealthProject | undefined, read: HealthProject, askedSince: boolean): boolean {
+  if (!now?.reading) return false;
+  return askedSince || (read.stamp !== undefined && read.stamp === now.stamp);
 }
 
 /** "2 to fix", or "Nothing to fix". */

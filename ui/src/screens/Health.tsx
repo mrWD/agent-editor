@@ -11,11 +11,19 @@ import {
   findingsOf,
   kindsOf,
   missingSummary,
+  nextToRead,
   NOTICED,
   placeOf,
+  READING,
+  readHolds,
+  readingSummary,
   SECTIONS,
   siteSummary,
   toFixLabel,
+  unknownYet,
+  withKept,
+  withRead,
+  type HealthProject,
   type Place,
   type Row,
   type Section,
@@ -28,6 +36,7 @@ import {
   getHealth,
   ignoreFinding,
   projectName,
+  readHealthProject,
   showFindingAgain,
   state,
   turnProjectCheck,
@@ -39,9 +48,14 @@ import { showMenu } from '../menus/show';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** A place of a project whose files could not be read. */
+const NOT_READ: Place = { mark: 'none', words: ['Not read yet'] };
+
 /** The width of the column of what the editor looks for, and the least a project's column takes. */
 const WHAT_WIDTH = 330;
 const PROJECT_WIDTH = 300;
+/** How many projects are read side by side. */
+const READ_AT_ONCE = 6;
 
 /** Words and names from the project's files, one after the other. */
 function Words(props: { words: Word[] }): JSX.Element {
@@ -78,9 +92,70 @@ export function Health(): JSX.Element {
   const choices = createChoices(chosenAgent);
   const agentName = () => state.agents.find((agent) => agent.id === chosenAgent())?.name ?? 'an agent';
 
+  // What the core kept of each project comes at once; a project whose files changed since it was read is
+  // read by itself, the ones on screen first, a few side by side, and its column is filled in when it is.
+  /** The projects being read now, and the ones that could not be, until Health is read again. */
+  const busyReading = new Set<string>();
+  const unreadable = new Set<string>();
+  /** How many times what was kept came, and for each project to read, the time it last said so. */
+  let kepts = 0;
+  const toReadSince = new Map<string, number>();
+  let gone = false;
+  onCleanup(() => (gone = true));
+  /** The table's scroller and the heads of its columns: what is on screen is read first. */
+  let scroller: HTMLDivElement | undefined;
+  const heads = new Map<string, HTMLElement>();
+  const onScreen = (projectId: string) => {
+    const head = heads.get(projectId);
+    if (!scroller || !head) return false;
+    const [box, place] = [scroller.getBoundingClientRect(), head.getBoundingClientRect()];
+    return place.right > box.left && place.left < box.right;
+  };
+
+  const readNext = () => {
+    while (!gone && busyReading.size < READ_AT_ONCE) {
+      const skipped = (projectId: string) => busyReading.has(projectId) || unreadable.has(projectId);
+      const projectId = nextToRead(health()?.projects ?? [], skipped, onScreen);
+      if (!projectId) return;
+      busyReading.add(projectId);
+      const asked = kepts;
+      readHealthProject(projectId)
+        .then((read) => {
+          if (gone) return;
+          setHealth((before) => {
+            const now = before?.projects.find((one) => one.projectId === projectId);
+            const holds = readHolds(now, read.project, asked >= (toReadSince.get(projectId) ?? 0));
+            return before && holds ? withRead(before, read) : before;
+          });
+        })
+        .catch((error: unknown) => {
+          if (gone) return;
+          // Its column keeps what it said before, or says it was not read; why is said above the table.
+          unreadable.add(projectId);
+          setProblem(message(error));
+          const unread = (one: HealthProject) => (one.seen ? { ...one, reading: false } : { projectId });
+          setHealth((before) =>
+            before
+              ? { ...before, projects: before.projects.map((one) => (one.projectId === projectId ? unread(one) : one)) }
+              : before,
+          );
+        })
+        .finally(() => {
+          busyReading.delete(projectId);
+          readNext();
+        });
+    }
+  };
+
   const load = async () => {
     try {
-      setHealth(await getHealth());
+      const kept = await getHealth(true);
+      if (gone) return;
+      kepts += 1;
+      unreadable.clear();
+      for (const one of kept.projects) if (one.reading) toReadSince.set(one.projectId, kepts);
+      setHealth((before) => withKept(before, kept));
+      readNext();
     } catch (error) {
       setProblem(message(error));
     }
@@ -100,13 +175,18 @@ export function Health(): JSX.Element {
     equals: (before, now) => before.length === now.length && before.every((id, at) => id === now[at]),
   });
   const projectOf = (projectId: string) => health()?.projects.find((one) => one.projectId === projectId);
+  /** The project's files are being read for the first time: its column says so until they are. */
+  const reading = (projectId: string) => unknownYet(projectOf(projectId));
   const columns = () => projectIds().length;
   const noticed = () => findingsOf(findings(), ['noticed']);
+  const left = () => (health()?.projects ?? []).filter(unknownYet).length;
   const summary = () =>
-    missingSummary(
-      findings(),
-      projectIds().map((id) => ({ id, name: projectName(id) })),
-    );
+    left() > 0
+      ? readingSummary(findings(), left(), columns())
+      : missingSummary(
+          findings(),
+          projectIds().map((id) => ({ id, name: projectName(id) })),
+        );
 
   const act = async (name: string, work: () => Promise<unknown>) => {
     if (busy()) return;
@@ -243,51 +323,59 @@ export function Health(): JSX.Element {
           const checks = () => projectOf(projectId)?.checks ?? [];
           return (
             <td>
+              {/* While its files are read, and when they could not be, there are no checks to say. */}
               <Show
-                when={checks().length > 0}
-                fallback={
-                  <div class="health-cv">
-                    <Mark mark="none" />
-                    <span class="health-said">
-                      None found in its files
-                      <span class="fine"> a lint or test command in the project becomes one</span>
-                    </span>
-                  </div>
-                }
+                when={!reading(projectId) && projectOf(projectId)?.checks}
+                fallback={<PlaceView place={reading(projectId) ? READING : NOT_READ} />}
               >
-                <ul class="health-checks" aria-label={`The checks of ${projectName(projectId)}`}>
-                  <For each={checks()}>
-                    {(check) => (
-                      <li class="health-cv">
-                        <button
-                          type="button"
-                          role="switch"
-                          class="health-switch"
-                          aria-checked={check.on}
-                          aria-label={`${check.title} in ${projectName(projectId)}`}
-                          disabled={Boolean(busy())}
-                          onClick={() => act('turn', () => turnProjectCheck(projectId, check.id, !check.on).then(load))}
-                        >
-                          <span />
-                        </button>
-                        <span class="health-said">
-                          <span classList={{ 'health-strong': check.on, soft: !check.on }}>{check.title}</span>
-                          {/* A line of the site's set is long, and said in the row of the site. */}
-                          <Show
-                            when={check.from !== "the project's set"}
-                            fallback={<span class="fine"> from the set of the site</span>}
+                <Show
+                  when={checks().length > 0}
+                  fallback={
+                    <div class="health-cv">
+                      <Mark mark="none" />
+                      <span class="health-said">
+                        None found in its files
+                        <span class="fine"> a lint or test command in the project becomes one</span>
+                      </span>
+                    </div>
+                  }
+                >
+                  <ul class="health-checks" aria-label={`The checks of ${projectName(projectId)}`}>
+                    <For each={checks()}>
+                      {(check) => (
+                        <li class="health-cv">
+                          <button
+                            type="button"
+                            role="switch"
+                            class="health-switch"
+                            aria-checked={check.on}
+                            aria-label={`${check.title} in ${projectName(projectId)}`}
+                            disabled={Boolean(busy())}
+                            onClick={() =>
+                              act('turn', () => turnProjectCheck(projectId, check.id, !check.on).then(load))
+                            }
                           >
-                            {' '}
-                            <code class="mono fine">{check.command}</code>
-                          </Show>
-                          <Show when={check.from === 'you'}>
-                            <span class="fine"> added by you</span>
-                          </Show>
-                        </span>
-                      </li>
-                    )}
-                  </For>
-                </ul>
+                            <span />
+                          </button>
+                          <span class="health-said">
+                            <span classList={{ 'health-strong': check.on, soft: !check.on }}>{check.title}</span>
+                            {/* A line of the site's set is long, and said in the row of the site. */}
+                            <Show
+                              when={check.from !== "the project's set"}
+                              fallback={<span class="fine"> from the set of the site</span>}
+                            >
+                              {' '}
+                              <code class="mono fine">{check.command}</code>
+                            </Show>
+                            <Show when={check.from === 'you'}>
+                              <span class="fine"> added by you</span>
+                            </Show>
+                          </span>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
               </Show>
             </td>
           );
@@ -306,11 +394,17 @@ export function Health(): JSX.Element {
             const project = () => projectOf(projectId);
             const lines = () =>
               (project()?.checks ?? []).filter((check) => check.from === "the project's set").map((one) => one.command);
-            const said = () => (project()?.site ? siteSummary(project()!.site, lines().length) : null);
+            const said = () => {
+              const site = project()?.site;
+              return site ? siteSummary(site, lines().length) : null;
+            };
             return (
               <td>
+                <Show when={reading(projectId)}>
+                  <PlaceView place={READING} />
+                </Show>
                 {/* What was read before the editor knew of sets has none. */}
-                <Show when={project()?.site}>
+                <Show when={!reading(projectId) && project()?.site}>
                   <div class="health-cv">
                     <Mark mark={said() ? 'ok' : 'none'} />
                     <span class="health-said">
@@ -343,7 +437,7 @@ export function Health(): JSX.Element {
               <SiteSetCard
                 projectId={projectId}
                 name={projectName(projectId)}
-                set={projectOf(projectId)!.site}
+                set={projectOf(projectId)!.site!}
                 lines={(projectOf(projectId)?.checks ?? [])
                   .filter((check) => check.from === "the project's set")
                   .map((one) => one.command)}
@@ -441,7 +535,7 @@ export function Health(): JSX.Element {
         </Show>
 
         <Show when={projectIds().length > 0}>
-          <div class="health-scroll">
+          <div class="health-scroll" ref={scroller}>
             <table
               class="health-table"
               aria-label="What the editor looks for"
@@ -459,15 +553,16 @@ export function Health(): JSX.Element {
                   <For each={projectIds()}>
                     {(projectId) => {
                       const count = () => findings().filter((one) => one.projectId === projectId).length;
+                      onCleanup(() => heads.delete(projectId));
                       return (
-                        <th scope="col">
+                        <th scope="col" ref={(head) => heads.set(projectId, head)}>
                           <div class="health-cv">
                             <span class="health-project">{projectName(projectId)}</span>
                             <Show when={projectOf(projectId)?.seen?.host}>
                               {(host) => <span class="fine mono health-host">{host()}</span>}
                             </Show>
-                            <span class="health-count" classList={{ none: count() === 0 }}>
-                              {toFixLabel(count())}
+                            <span class="health-count" classList={{ none: count() === 0 || reading(projectId) }}>
+                              {reading(projectId) ? 'Reading…' : toFixLabel(count())}
                             </span>
                           </div>
                         </th>
@@ -515,6 +610,7 @@ export function Health(): JSX.Element {
                                 status={sonar()}
                                 projectIds={projectIds()}
                                 foundIn={(projectId) => findingsOf(findings(), sonarKinds, projectId).length}
+                                reading={reading}
                                 found={(projectId) => <SonarFound projectId={projectId} />}
                                 onChanged={() => void load()}
                               />

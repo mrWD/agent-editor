@@ -192,6 +192,7 @@ mod tests {
             sought: None,
             against: None,
             near,
+            selector: None,
         }
     }
 
@@ -200,12 +201,20 @@ mod tests {
         let marks = [
             Place { file: "app/layout.tsx".into(), line: Some(12), column: Some(5), nearby: false },
             Place { file: "app/page.tsx".into(), line: Some(3), column: None, nearby: true },
+            Place { file: "app/page.tsx".into(), line: Some(9), column: Some(7), nearby: false },
+            Place { file: "app/Steps.tsx".into(), line: Some(4), column: Some(9), nearby: false },
         ];
-        let html = r#"<head data-ae-at="0"><title data-ae-at="1">Tea</title></head><body><h1>Tea</h1></body>"#;
+        let html = r#"<head data-ae-at="0"><title data-ae-at="1">Tea</title></head><body><h1>Tea</h1>
+            <p data-ae-at="2">Loose leaf,
+            from Uji.</p><ul><li data-ae-at="3">Warm the pot.</li></ul></body>"#;
         let dom = Dom::parse(html, true);
         let facts = Facts::read(&dom, true);
         let sources = Sources::new(&dom, &marks, None);
         assert_eq!(sources.place(&finding(&facts.title().unwrap().at, false)), Some(marks[1].clone()));
+        // A paragraph and an item of a list, as a heading: where the page script says they begin.
+        let block = |text: &str| facts.blocks.iter().find(|block| block.text == text).unwrap().at.clone();
+        assert_eq!(sources.place(&finding(&block("Loose leaf, from Uji."), false)), Some(marks[2].clone()));
+        assert_eq!(sources.place(&finding(&block("Warm the pot."), false)), Some(marks[3].clone()));
         let missing = sources.place(&finding(facts.head.as_ref().unwrap(), true)).unwrap();
         assert_eq!((missing.file.as_str(), missing.line, missing.nearby), ("app/layout.tsx", Some(12), true));
         assert_eq!(

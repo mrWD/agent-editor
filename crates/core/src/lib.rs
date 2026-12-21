@@ -40,6 +40,7 @@ pub mod map;
 pub mod marks;
 pub mod mcp;
 pub mod metrics;
+pub mod moving;
 pub mod notify;
 pub mod onboarding;
 pub mod overlaps;

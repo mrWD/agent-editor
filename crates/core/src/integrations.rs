@@ -28,7 +28,7 @@ pub struct Remembered {
     /// Per project: the issues last listed, so starting one does not ask the tracker again.
     issues: Mutex<HashMap<String, Vec<Issue>>>,
     /// Per task: when its merge request was last read, and what it was.
-    requests: Mutex<HashMap<String, (Instant, Option<Request>)>>,
+    pub(crate) requests: Mutex<HashMap<String, (Instant, Option<Request>)>>,
 }
 
 /// Where a project's issues come from.

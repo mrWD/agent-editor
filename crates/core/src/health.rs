@@ -13,9 +13,13 @@ use crate::store::Project;
 use crate::tasks::{Manager, now_ms};
 use anyhow::Result;
 use serde_json::{Value, json};
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 const IGNORED_KEY: &str = "health.ignored";
 const AUDIT_KEY: &str = "health.audit";
@@ -200,8 +204,8 @@ struct Seen {
     auditable: bool,
 }
 
-fn see(root: &Path) -> Seen {
-    let found = checks::detect(root);
+/// What Health looks for in the files of the project in `root`, with the checks `found` in them.
+fn see(root: &Path, found: &[checks::CheckDef]) -> Seen {
     let first = |kind: &str| found.iter().find(|check| check.kind == kind).cloned();
     let pipeline = pipeline_files(root);
     let wants_lock = std::fs::read_to_string(root.join("package.json"))
@@ -338,6 +342,166 @@ impl Seen {
     }
 }
 
+/// What the editor read of a project's files: what Health looks for, and the checks the files bring.
+struct Read {
+    /// The state of the files it was read from (see `stamp_of`).
+    stamp: u64,
+    seen: Seen,
+    /// The checks found in the project's files (see `checks::detect`).
+    found: Vec<checks::CheckDef>,
+}
+
+/// What was read of each project's files, by the project's folder. It is given again for as long as the
+/// files are as they were, so Health opens at once on many projects and reads only those that changed.
+#[derive(Default)]
+pub struct Kept(Mutex<HashMap<PathBuf, Arc<Read>>>);
+
+impl Kept {
+    /// What was read of the project in `root`, while its files are as they were then.
+    fn get(&self, root: &Path, stamp: u64) -> Option<Arc<Read>> {
+        self.0.lock().unwrap().get(root).filter(|read| read.stamp == stamp).cloned()
+    }
+
+    fn keep(&self, root: &Path, read: Arc<Read>) {
+        self.0.lock().unwrap().insert(root.to_path_buf(), read);
+    }
+
+    /// Forgets the projects that are no longer there.
+    fn only(&self, roots: &[&Path]) {
+        self.0.lock().unwrap().retain(|root, _| roots.contains(&root.as_path()));
+    }
+}
+
+/// How long ago the newest of a project's files must have changed for what was read of them to be kept.
+/// A file changed a moment ago may change again within the same tick of the file system's clock (a
+/// second on some), and that second change would look like none.
+const SETTLED: Duration = Duration::from_secs(2);
+
+/// At most this many projects are read side by side: each asks git a few things.
+const MOST_AT_ONCE: usize = 8;
+
+/// The state of the files that what is read of a project depends on, as one number, and when the newest
+/// of them changed. Only names, times and sizes are looked at, never what is in the files, so this is
+/// quick even for many projects.
+///
+/// It covers: the names at the top of the project, the time and size of each file there (`package.json`,
+/// the lock files, `.gitignore`, the pipelines of GitLab and the others), what is added to or taken out of
+/// each of the project's own folders at the top (a folder of tests, `tests/conftest.py`), the workflows of
+/// GitHub, the configuration of CircleCI, and git's index and configuration (what is tracked, where the
+/// project lives). A file of tests added deeper down, and not yet given to git, is seen with the next
+/// change of any of these.
+fn stamp_of(root: &Path) -> (u64, SystemTime) {
+    let mut hasher = DefaultHasher::new();
+    let mut newest = SystemTime::UNIX_EPOCH;
+    let mut note = |path: &Path, hasher: &mut DefaultHasher| {
+        let meta = std::fs::metadata(path).ok();
+        let modified = meta.as_ref().and_then(|meta| meta.modified().ok());
+        (path, meta.map(|meta| (meta.is_dir(), meta.len())), modified).hash(hasher);
+        if let Some(modified) = modified {
+            newest = newest.max(modified);
+        }
+    };
+    let names = |dir: &Path| {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    for name in names(root) {
+        let path = root.join(&name);
+        name.hash(&mut hasher);
+        // A folder that starts with a dot, or holds what was installed or built, is there or not; what is in
+        // it is not read, but for the ones below.
+        let ours = !name.starts_with('.') && !crate::testrun::runners::NOT_OURS.contains(&name.as_str());
+        if !path.is_dir() || ours {
+            note(&path, &mut hasher);
+        }
+    }
+    let workflows = root.join(".github").join("workflows");
+    for name in names(&workflows) {
+        note(&workflows.join(name), &mut hasher);
+    }
+    note(&root.join(".circleci").join("config.yml"), &mut hasher);
+    if let Some(git) = git_dir(root) {
+        note(&git.join("index"), &mut hasher);
+        note(&git.join("config"), &mut hasher);
+        // A worktree of git keeps its configuration with the repository it is of.
+        if let Ok(common) = std::fs::read_to_string(git.join("commondir")) {
+            note(&git.join(common.trim()).join("config"), &mut hasher);
+        }
+    }
+    (hasher.finish(), newest)
+}
+
+/// The folder of git of the repository in `root`: `.git`, or where a `.git` file of a worktree points.
+fn git_dir(root: &Path) -> Option<PathBuf> {
+    let dot = root.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = std::fs::read_to_string(&dot).ok()?;
+    Some(root.join(text.trim().strip_prefix("gitdir:")?.trim()))
+}
+
+/// Reads the files of the project in `root`, or gives what was read of them before when they have not
+/// changed since. What is read is kept when its files are older than `SETTLED` at `now`.
+fn read_project(kept: &Kept, root: &Path, now: SystemTime) -> Arc<Read> {
+    let (stamp, newest) = stamp_of(root);
+    if let Some(read) = kept.get(root, stamp) {
+        return read;
+    }
+    let found = checks::detect(root);
+    let read = Arc::new(Read { stamp, seen: see(root, &found), found });
+    if now.duration_since(newest).is_ok_and(|age| age >= SETTLED) {
+        kept.keep(root, read.clone());
+    }
+    read
+}
+
+/// Does `work` for each of `items`, a few side by side, and gives the answers in the order of the items.
+fn side_by_side<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(MOST_AT_ONCE).min(items.len());
+    if threads <= 1 {
+        return items.iter().map(work).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(at) else { break mine };
+                        mine.push((at, work(item)));
+                    }
+                })
+            })
+            .collect();
+        workers.into_iter().flat_map(|worker| worker.join().expect("a project is read without a panic")).collect()
+    });
+    done.sort_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, answer)| answer).collect()
+}
+
+/// How a stamp of files is said to the interface.
+fn stamp_text(stamp: u64) -> String {
+    format!("{stamp:016x}")
+}
+
+/// What Health says of every project alike, read once for all of them.
+struct Asked {
+    ignored: HashSet<String>,
+    /// The package managers' audit, as it was kept.
+    audit: Value,
+    /// What agents noticed while they worked.
+    noticed: Vec<Value>,
+}
+
 /// What `npm audit --json` says: how many dependencies have known vulnerabilities, by how bad.
 pub fn read_npm_audit(json: &str) -> Option<(u64, u64, u64)> {
     let value: Value = serde_json::from_str(json).ok()?;
@@ -374,118 +538,179 @@ impl Manager {
     }
 
     /// Everything the projects are missing, the user's ignored findings left
-    /// out, and for each project its checks with whether each is on.
+    /// out, and for each project its checks with whether each is on. The projects are read side by side,
+    /// each from what was kept of it while its files have not changed.
     pub fn health(&self) -> Result<Value> {
-        let ignored = self.ignored_findings();
-        let audit: Value =
-            self.store().setting(AUDIT_KEY)?.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
+        self.health_with(false)
+    }
+
+    /// The same at once, from what was kept alone: a project whose files changed since they were read, or
+    /// that was never read, is given as `{ projectId, reading: true, stamp }`, and read with
+    /// `health_project`. The interface asks this first, and then the projects it shows first.
+    pub fn health_kept(&self) -> Result<Value> {
+        self.health_with(true)
+    }
+
+    /// One project's part of Health, its files read now or kept from before: `{ project, findings }`, the
+    /// same as its column and its findings in `health`.
+    pub fn health_project(&self, project_id: &str) -> Result<Value> {
+        let project = self.store().project(project_id)?;
+        let read = read_project(&self.health_kept, Path::new(&project.path), SystemTime::now());
+        let (entry, findings) = self.project_part(&project, &read, &self.asked()?);
+        Ok(json!({ "project": entry, "findings": findings }))
+    }
+
+    fn health_with(&self, kept_only: bool) -> Result<Value> {
+        let asked = self.asked()?;
+        let projects = self.store().projects()?;
+        let roots: Vec<&Path> = projects.iter().map(|project| Path::new(&project.path)).collect();
+        let kept = &self.health_kept;
+        kept.only(&roots);
+        let now = SystemTime::now();
+        // What was kept, or the stamp of the files that changed since.
+        let reads: Vec<Result<Arc<Read>, u64>> = side_by_side(&roots, |root| {
+            if kept_only {
+                let (stamp, _) = stamp_of(root);
+                kept.get(root, stamp).ok_or(stamp)
+            } else {
+                Ok(read_project(kept, root, now))
+            }
+        });
         let mut findings = Vec::new();
         let mut left_out = 0;
-        let mut projects = Vec::new();
-        for project in self.store().projects()? {
-            let root = Path::new(&project.path);
-            let seen = see(root);
-            let mut found = seen.missing();
-            // The package manager's audit, as far as it was asked since the project is here.
-            let asked = audit.get("at").and_then(Value::as_u64).is_some_and(|at| at >= project.created_at);
-            let counts = audit.pointer(&format!("/projects/{}", project.id)).filter(|_| asked).and_then(|counts| {
-                Some((counts["total"].as_u64()?, counts["high"].as_u64()?, counts["critical"].as_u64()?))
-            });
-            let audited = match counts {
-                Some((total, high, critical)) => {
-                    json!({ "state": "read", "total": total, "high": high, "critical": critical })
+        let mut entries = Vec::new();
+        for (project, read) in projects.iter().zip(reads) {
+            match read {
+                Ok(read) => {
+                    let (entry, found) = self.project_part(project, &read, &asked);
+                    left_out += entry["ignoredCount"].as_u64().unwrap_or(0);
+                    findings.extend(found);
+                    entries.push(entry);
                 }
-                // npm was asked and gave no answer: the project has no package-lock.json, or npm could not be run.
-                None if asked => json!({ "state": "noAnswer" }),
-                None => json!({ "state": "notAsked" }),
-            };
-            if let Some((total, high, critical)) = counts
-                && total > 0
-            {
-                let bad = match (critical, high) {
-                    (0, 0) => String::new(),
-                    (0, high) => format!(", {high} of them high"),
-                    (critical, 0) => format!(", {critical} of them critical"),
-                    (critical, high) => format!(", {critical} critical and {high} high"),
-                };
-                found.push(finding(
-                    "audit",
-                    "Security",
-                    &format!("{total} {} known vulnerabilities{bad}", if total == 1 { "dependency has" } else { "dependencies have" }),
-                    "Found by the package manager's own audit the last time it was asked.",
-                    "The package manager's audit reports dependencies with known vulnerabilities. Run the audit, update what can be updated without breaking the project, run the tests, and say what could not be updated and why.",
-                ));
-            }
-            // What SonarQube said of the project the last time it was asked.
-            found.extend(self.sonar_findings(&project.id));
-            // What matters most comes first.
-            found.sort_by_key(|one| {
-                ["Security", "Quality", "Tests", "Pipeline", "Housekeeping"].iter().position(|c| *c == one.category)
-            });
-            // The kinds of finding the user ignores in this project, so a place that is missing is not shown in place.
-            let mut ignored_here = Vec::new();
-            for one in found {
-                let id = format!("{}:{}", project.id, one.kind);
-                if ignored.contains(&id) {
-                    left_out += 1;
-                    ignored_here.push(one.kind);
-                    continue;
+                Err(stamp) => {
+                    entries.push(json!({ "projectId": project.id, "reading": true, "stamp": stamp_text(stamp) }))
                 }
-                findings.push(json!({
-                    "id": id,
-                    "kind": one.kind,
-                    "projectId": project.id,
-                    "category": one.category,
-                    "title": one.title,
-                    "detail": one.detail,
-                    "fix": one.fix,
-                }));
             }
-            // What agents noticed in passing and reported through the editor's tools.
-            for one in self.noticed().iter().filter(|one| one["projectId"] == project.id.as_str()) {
-                let id = format!("{}:noticed-{}", project.id, one["id"].as_str().unwrap_or(""));
-                if ignored.contains(&id) {
-                    left_out += 1;
-                    continue;
-                }
-                let (title, detail) = (one["title"].as_str().unwrap_or(""), one["detail"].as_str().unwrap_or(""));
-                let by = format!(
-                    "Noticed by {} while it worked on “{}”.",
-                    one["agent"].as_str().unwrap_or("an agent"),
-                    one["taskTitle"].as_str().unwrap_or("a task")
-                );
-                findings.push(json!({
-                    "id": id,
-                    "kind": "noticed",
-                    "projectId": project.id,
-                    "category": "Noticed",
-                    "title": title,
-                    "detail": if detail.is_empty() { by.clone() } else { format!("{detail} {by}") },
-                    "fix": format!("An agent noticed this while working on another task: {title}. {detail}\n\nLook into it and put it right. Say what you found."),
-                }));
-            }
-            projects.push(json!({
-                "projectId": project.id,
-                "checks": self.project_checks_list(&project)?,
-                // The set of checks of the project's site (see `sitechecks`).
-                "site": self.site_set(&project.id),
-                // What the editor looks for in the project's files, in place or not, by the names it has there.
-                "seen": seen.said(),
-                "audit": audited,
-                "ignored": ignored_here,
-            }));
         }
         Ok(json!({
             "findings": findings,
             "ignored": left_out,
-            "auditedAt": audit.get("at").cloned().unwrap_or(Value::Null),
-            "projects": projects,
+            "auditedAt": asked.audit.get("at").cloned().unwrap_or(Value::Null),
+            "projects": entries,
             // What a set of checks of a site may name and starts from: the crawlers that are
             // known, and the files a page is made of when a project does not say.
             "crawlers": crate::seo::aisearch::tokens(),
             "frontend": crate::sitechecks::FRONTEND.to_vec(),
             "sonar": self.sonar_status(),
         }))
+    }
+
+    /// What Health says of every project alike.
+    fn asked(&self) -> Result<Asked> {
+        let audit = self.store().setting(AUDIT_KEY)?.and_then(|text| serde_json::from_str(&text).ok());
+        Ok(Asked { ignored: self.ignored_findings(), audit: audit.unwrap_or(Value::Null), noticed: self.noticed() })
+    }
+
+    /// A project's column of Health and what it is missing, the user's ignored findings left out: from what
+    /// was read of its files, and what was asked of the package manager, SonarQube and the agents.
+    fn project_part(&self, project: &Project, read: &Read, asked: &Asked) -> (Value, Vec<Value>) {
+        let (seen, audit, ignored) = (&read.seen, &asked.audit, &asked.ignored);
+        let mut findings = Vec::new();
+        let mut left_out = 0;
+        let mut found = seen.missing();
+        // The package manager's audit, as far as it was asked since the project is here.
+        let audit_asked = audit.get("at").and_then(Value::as_u64).is_some_and(|at| at >= project.created_at);
+        let counts = audit.pointer(&format!("/projects/{}", project.id)).filter(|_| audit_asked).and_then(|counts| {
+            Some((counts["total"].as_u64()?, counts["high"].as_u64()?, counts["critical"].as_u64()?))
+        });
+        let audited = match counts {
+            Some((total, high, critical)) => {
+                json!({ "state": "read", "total": total, "high": high, "critical": critical })
+            }
+            // npm was asked and gave no answer: the project has no package-lock.json, or npm could not be run.
+            None if audit_asked => json!({ "state": "noAnswer" }),
+            None => json!({ "state": "notAsked" }),
+        };
+        if let Some((total, high, critical)) = counts
+            && total > 0
+        {
+            let bad = match (critical, high) {
+                (0, 0) => String::new(),
+                (0, high) => format!(", {high} of them high"),
+                (critical, 0) => format!(", {critical} of them critical"),
+                (critical, high) => format!(", {critical} critical and {high} high"),
+            };
+            found.push(finding(
+                "audit",
+                "Security",
+                &format!("{total} {} known vulnerabilities{bad}", if total == 1 { "dependency has" } else { "dependencies have" }),
+                "Found by the package manager's own audit the last time it was asked.",
+                "The package manager's audit reports dependencies with known vulnerabilities. Run the audit, update what can be updated without breaking the project, run the tests, and say what could not be updated and why.",
+            ));
+        }
+        // What SonarQube said of the project the last time it was asked.
+        found.extend(self.sonar_findings(&project.id));
+        // What matters most comes first.
+        found.sort_by_key(|one| {
+            ["Security", "Quality", "Tests", "Pipeline", "Housekeeping"].iter().position(|c| *c == one.category)
+        });
+        // The kinds of finding the user ignores in this project, so a place that is missing is not shown in place.
+        let mut ignored_here = Vec::new();
+        for one in found {
+            let id = format!("{}:{}", project.id, one.kind);
+            if ignored.contains(&id) {
+                left_out += 1;
+                ignored_here.push(one.kind);
+                continue;
+            }
+            findings.push(json!({
+                "id": id,
+                "kind": one.kind,
+                "projectId": project.id,
+                "category": one.category,
+                "title": one.title,
+                "detail": one.detail,
+                "fix": one.fix,
+            }));
+        }
+        // What agents noticed in passing and reported through the editor's tools.
+        for one in asked.noticed.iter().filter(|one| one["projectId"] == project.id.as_str()) {
+            let id = format!("{}:noticed-{}", project.id, one["id"].as_str().unwrap_or(""));
+            if ignored.contains(&id) {
+                left_out += 1;
+                continue;
+            }
+            let (title, detail) = (one["title"].as_str().unwrap_or(""), one["detail"].as_str().unwrap_or(""));
+            let by = format!(
+                "Noticed by {} while it worked on “{}”.",
+                one["agent"].as_str().unwrap_or("an agent"),
+                one["taskTitle"].as_str().unwrap_or("a task")
+            );
+            findings.push(json!({
+                "id": id,
+                "kind": "noticed",
+                "projectId": project.id,
+                "category": "Noticed",
+                "title": title,
+                "detail": if detail.is_empty() { by.clone() } else { format!("{detail} {by}") },
+                "fix": format!("An agent noticed this while working on another task: {title}. {detail}\n\nLook into it and put it right. Say what you found."),
+            }));
+        }
+        let entry = json!({
+            "projectId": project.id,
+            "checks": self.project_check_defs(&project.id, read.found.clone()),
+            // The set of checks of the project's site (see `sitechecks`).
+            "site": self.site_set(&project.id),
+            // What the editor looks for in the project's files, in place or not, by the names it has there.
+            "seen": seen.said(),
+            "audit": audited,
+            "ignored": ignored_here,
+            // How many of its findings the user ignores, what was noticed among them.
+            "ignoredCount": left_out,
+            // The state of the files it was read from.
+            "stamp": stamp_text(read.stamp),
+        });
+        (entry, findings)
     }
 
     /// Ignores a finding, or brings every ignored one back (`id` is `None`).
@@ -534,9 +759,118 @@ impl Manager {
         let audit = json!({ "at": now_ms(), "projects": projects });
         self.store().set_setting(AUDIT_KEY, Some(&audit.to_string()))
     }
+}
 
-    /// The checks of a project with whether each is on. See `checks`.
-    fn project_checks_list(&self, project: &Project) -> Result<Value> {
-        Ok(json!(self.project_check_defs(&project.id, Path::new(&project.path))))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ae-health-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(root: &Path, path: &str, text: &str) {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    fn git(root: &Path, args: &[&str]) {
+        let done = Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    }
+
+    /// A while after now: every file is settled by then, so what is read is kept.
+    fn later() -> SystemTime {
+        SystemTime::now() + Duration::from_secs(3600)
+    }
+
+    #[test]
+    fn a_project_is_read_again_only_when_its_files_changed() {
+        let root = folder("again");
+        write(&root, "package.json", r#"{ "scripts": { "test": "vitest run" } }"#);
+        write(&root, "src/app.ts", "export {};\n");
+        git(&root, &["init", "-q"]);
+        let kept = Kept::default();
+        let first = read_project(&kept, &root, later());
+        assert!(Arc::ptr_eq(&first, &read_project(&kept, &root, later())), "nothing changed: what was read is kept");
+
+        // What changes what is read: the file of a package, a new name at the top, a workflow, git's index.
+        let changes: [(&str, &dyn Fn()); 4] = [
+            ("package.json", &|| {
+                write(&root, "package.json", r#"{ "scripts": { "test": "vitest", "lint": "eslint ." } }"#)
+            }),
+            ("a new file", &|| write(&root, ".gitignore", "node_modules/\n")),
+            ("a workflow", &|| write(&root, ".github/workflows/ci.yml", "jobs: {}\n")),
+            ("git's index", &|| git(&root, &["add", "package.json"])),
+        ];
+        let mut before = first;
+        for (what, change) in changes {
+            change();
+            let now = read_project(&kept, &root, later());
+            assert!(!Arc::ptr_eq(&before, &now), "{what} changed: it is read again");
+            assert!(Arc::ptr_eq(&now, &read_project(&kept, &root, later())), "after {what}, it is kept again");
+            before = now;
+        }
+        assert_eq!(before.seen.lint.as_ref().map(|lint| lint.command.as_str()), Some("npm run lint"));
+        assert!(before.seen.gitignore);
+        assert_eq!(before.seen.pipeline.len(), 1);
+
+        // A file of tests added to a folder of the project's own, and more installed, which is not read.
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        let before = read_project(&kept, &root, later());
+        // A folder's time moves with the next tick of the file system's clock: on some systems a few milliseconds.
+        std::thread::sleep(Duration::from_millis(100));
+        write(&root, "tests/conftest.py", "");
+        let now = read_project(&kept, &root, later());
+        assert!(!Arc::ptr_eq(&before, &now), "a folder of the project's own changed");
+        write(&root, "node_modules/left-pad/index.js", "module.exports = 1;\n");
+        assert!(Arc::ptr_eq(&now, &read_project(&kept, &root, later())), "what is installed is not looked at");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_was_read_of_files_changed_a_moment_ago_is_not_kept() {
+        let root = folder("moment");
+        write(&root, "Cargo.toml", "[package]\nname = \"x\"\n");
+        let kept = Kept::default();
+        // Now: the file changed within the last two seconds, and might change again unseen in the same tick.
+        let first = read_project(&kept, &root, SystemTime::now());
+        assert!(!Arc::ptr_eq(&first, &read_project(&kept, &root, SystemTime::now())));
+        // Forgotten when the project is no longer there.
+        read_project(&kept, &root, later());
+        kept.only(&[]);
+        assert!(kept.0.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_worktree_of_git_is_stamped_by_its_own_index() {
+        let root = folder("worktree");
+        let main = root.join("main");
+        write(&main, "README.md", "# x\n");
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["add", "."]);
+        git(&main, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "Start"]);
+        let tree = root.join("tree");
+        git(&main, &["worktree", "add", "-q", "-b", "side", tree.to_str().unwrap()]);
+        let own = git_dir(&tree).unwrap();
+        assert!(own.join("index").is_file(), "the index of the worktree is found through its .git file");
+        let (stamp, _) = stamp_of(&tree);
+        write(&tree, "more.txt", "more\n");
+        git(&tree, &["add", "more.txt"]);
+        assert_ne!(stamp_of(&tree).0, stamp);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn work_side_by_side_is_given_in_the_order_of_the_items() {
+        let items: Vec<u64> = (0..50).collect();
+        assert_eq!(side_by_side(&items, |n| n * 2), items.iter().map(|n| n * 2).collect::<Vec<_>>());
+        assert!(side_by_side(&[] as &[u64], |n| *n).is_empty());
     }
 }

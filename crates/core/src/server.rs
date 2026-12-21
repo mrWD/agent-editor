@@ -711,6 +711,11 @@ fn lane_of(method: &str, params: &Value) -> String {
     {
         return format!("chats:{chat}");
     }
+    // Health reads its projects side by side: each in a lane of its own, so one that takes long keeps
+    // neither the others nor the rest of Health waiting.
+    if method == "health.project" {
+        return format!("{method}:{}", params.get("projectId").and_then(Value::as_str).unwrap_or_default());
+    }
     let task = params.get("taskId").and_then(Value::as_str).unwrap_or_default();
     // A look through the whole project may take a while on a large one. It has a lane of its
     // own, so the quick search of the same task is never kept waiting behind it.
@@ -973,6 +978,15 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         "tasks.stopAgent" => {
             manager.stop_agent(text_param(params, "taskId")?).await?;
             Ok(json!({}))
+        }
+        // A task that belongs in another project's folder: see `moving`.
+        "tasks.move" => {
+            let task_id = text_param(params, "taskId")?;
+            let tell = params.get("tell").and_then(Value::as_bool).unwrap_or(false);
+            let discard = params.get("discard").and_then(Value::as_bool).unwrap_or(false);
+            // Its terminals, services, previews and checks belong to the old folder.
+            state.stop_everything(task_id).await;
+            Ok(json!(manager.move_task(task_id, text_param(params, "projectId")?, tell, discard).await?))
         }
         "tasks.archive" => {
             let task_id = text_param(params, "taskId")?;
@@ -1565,8 +1579,15 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             Ok(json!({ "on": manager.rule_offers(project) }))
         }
         "health.get" => {
+            // With `kept`, at once: what changed since it was read is said to be read, one project at a
+            // time with `health.project`.
+            let kept = params.get("kept").and_then(Value::as_bool).unwrap_or(false);
             let manager = manager.clone();
-            tokio::task::spawn_blocking(move || manager.health()).await?
+            tokio::task::spawn_blocking(move || if kept { manager.health_kept() } else { manager.health() }).await?
+        }
+        "health.project" => {
+            let (manager, project_id) = (manager.clone(), text_param(params, "projectId")?.to_string());
+            tokio::task::spawn_blocking(move || manager.health_project(&project_id)).await?
         }
         "health.audit" => {
             // Asks the package managers, which ask the network: only on the user's word.

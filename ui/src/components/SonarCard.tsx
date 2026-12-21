@@ -23,6 +23,8 @@ export function SonarRow(props: {
   found: (projectId: string) => JSX.Element;
   /** Called when something here changed what Health shows. */
   onChanged: () => void;
+  /** The project's files are being read: what SonarQube found in it comes with them. */
+  reading?: (projectId: string) => boolean;
 }): JSX.Element {
   const [url, setUrl] = createSignal('');
   const [token, setToken] = createSignal('');
@@ -182,7 +184,11 @@ export function SonarRow(props: {
                           {(known) => (
                             <>
                               {/* Over the findings there is no mark of its own: they have theirs. */}
-                              <Show when={props.foundIn(projectId) === 0}>
+                              <Show when={props.foundIn(projectId) === 0 && props.reading?.(projectId)}>
+                                <Mark mark="reading" />
+                                <span>Reading…</span>
+                              </Show>
+                              <Show when={props.foundIn(projectId) === 0 && !props.reading?.(projectId)}>
                                 <Mark mark={props.status.checkedAt ? 'ok' : 'none'} />
                                 <span>{props.status.checkedAt ? 'Nothing open' : 'Not read yet'}</span>
                               </Show>

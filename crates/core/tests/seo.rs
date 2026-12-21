@@ -132,7 +132,7 @@ async fn a_page_the_server_sends_whole_is_judged_as_it_stands_with_the_places_th
         "html": standing,
         "places": [
             { "file": "app/layout.tsx", "line": 12, "column": 5, "nearby": false },
-            { "file": "/somewhere/else/Leaf.tsx", "line": 7, "column": null, "nearby": true },
+            { "file": "/somewhere/else/Leaf.tsx", "line": 7, "column": null, "nearby": true, "selector": "body > img" },
         ],
     });
     let result =
@@ -152,6 +152,9 @@ async fn a_page_the_server_sends_whole_is_judged_as_it_stands_with_the_places_th
     assert_eq!(picture["element"], "<img src=\"/leaf.png\">");
     assert_eq!(picture["place"]["file"], "/somewhere/else/Leaf.tsx", "the file is passed on as the page names it");
     assert_eq!(picture["against"], Value::Null, "there is no base to set it against");
+    // How the page script finds the picture again in the frames, to put the finding's number on it.
+    assert_eq!(picture["selector"], "body > img");
+    assert_eq!(description["selector"], Value::Null, "what is missing is about the page as a whole");
     assert_eq!(result["base"], json!({ "state": "none" }));
 
     // As the server sent it: found, a page, and every word of it in the HTML.
@@ -176,11 +179,19 @@ async fn a_page_built_in_the_browser_is_judged_as_it_stands_and_shown_to_be_empt
     .await;
     show(&state, &task_id, port).await;
 
-    // What the scripts made of the shell: the whole page, with a link that is no link.
-    let built = WHOLE.replace("<a href=\"/cups\">Cups</a>", "<a href=\"/cups\">Cups</a><a data-ae-click>Cart</a>");
-    let result = asked(&state, "seo.check", json!({ "taskId": task_id, "path": "/tea", "shown": { "html": built } }))
-        .await
-        .unwrap();
+    // What the scripts made of the shell: the whole page, with a link that is no link. The page
+    // script knows where the paragraph was written, as it knows for a heading.
+    let built = WHOLE
+        .replace("<a href=\"/cups\">Cups</a>", "<a href=\"/cups\">Cups</a><a data-ae-click>Cart</a>")
+        .replace("<p>Picked", "<p data-ae-at=\"0\">Picked");
+    let places = json!([{ "file": "src/pages/Tea.tsx", "line": 14, "column": 7, "nearby": false }]);
+    let result = asked(
+        &state,
+        "seo.check",
+        json!({ "taskId": task_id, "path": "/tea", "shown": { "html": built, "places": places } }),
+    )
+    .await
+    .unwrap();
     assert_eq!(kinds(&result["findings"]), ["description.missing", "img.alt"], "the page a reader sees is judged");
     assert_eq!(finding(&result, "img.alt")["place"], Value::Null, "the page gave no place, and none is made up");
 
@@ -189,6 +200,13 @@ async fn a_page_built_in_the_browser_is_judged_as_it_stands_and_shown_to_be_empt
     assert_eq!(
         kinds(&without["lacks"]),
         ["js.canonical", "js.title.changed", "js.heading", "js.paragraph", "js.link", "js.click"]
+    );
+    let paragraph = &without["lacks"][3];
+    assert_eq!(paragraph["element"], "<p>");
+    assert_eq!(
+        paragraph["place"],
+        json!({ "file": "src/pages/Tea.tsx", "line": 14, "column": 7, "nearby": false }),
+        "where the page script says the paragraph begins"
     );
     assert_eq!(
         without["lacks"][1]["text"],

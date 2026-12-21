@@ -8,6 +8,7 @@ import {
   FILE_PAGE,
   mended,
   openSeo,
+  PICTURES_PAGE,
   startSite,
   TEA_FILES,
   WHOLE_PAGE,
@@ -540,6 +541,81 @@ test.describe('The SEO of a page in the Preview', () => {
   });
 
   // Both themes are read: the same markup in other colours is another answer to "can this be read?".
+  test('SEO-21 the number of each finding stands on its element in every frame, and a number pressed there picks it', async ({
+    app,
+    project,
+  }) => {
+    const shop = await site((at) => (at === '/pictures' ? PICTURES_PAGE : null));
+    const { preview, seo } = await openSeo(app, (await project()).dir, `${shop.address}/pictures`, 'Picked in May');
+    await seo.button.click();
+    await expect(seo.headline).toHaveText('3 things to fix on /pictures: 3 warnings');
+    const findings = seo.list('Findings');
+    await expect(findings.nth(0)).toContainText('The title is 8 characters long');
+    await expect(findings.nth(1)).toContainText('A picture has no description (alt): /leaf.png.');
+    await expect(findings.nth(2)).toContainText('A picture has no description (alt): /tea.png.');
+
+    // Nothing is drawn on the page until asked for, and nothing is picked.
+    await expect(seo.marking).not.toBeChecked();
+    await expect(findings.getByRole('button', { name: 'Show on the page' })).toHaveCount(0);
+    await expect(seo.box('Phone 320', 2)).toHaveCount(0);
+
+    await seo.marking.check();
+    for (const frame of ['Phone 320', 'Tablet 768']) {
+      // Each picture has its number on it, in a box that lies on the picture itself.
+      for (const [n, src] of [
+        [2, '/leaf.png'],
+        [3, '/tea.png'],
+      ] as const) {
+        await expect(seo.box(frame, n)).toBeVisible();
+        await expect(seo.number(frame, n)).toHaveText(String(n));
+        const picture = (await preview.pageIn(frame).locator(`img[src="${src}"]`).boundingBox())!;
+        const box = (await seo.box(frame, n).boundingBox())!;
+        expect(Math.abs(box.x - picture.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(box.y - picture.y)).toBeLessThanOrEqual(1);
+        expect(Math.abs(box.width - picture.width)).toBeLessThanOrEqual(1);
+        // The number stands on the box's top right corner.
+        const number = (await seo.number(frame, n).boundingBox())!;
+        expect(Math.abs(number.x + number.width / 2 - (picture.x + picture.width))).toBeLessThanOrEqual(2);
+      }
+      // The title is about the page as a whole: its number stands in the corner of the frame.
+      await expect(seo.corner(frame).getByRole('button')).toHaveText(['1']);
+    }
+
+    // A number pressed on the page picks its finding in the list, and in every frame.
+    await seo.number('Phone 320', 3).click();
+    await expect(findings.nth(2)).toHaveAttribute('aria-current', 'true');
+    await expect(findings.nth(2).getByRole('button', { name: 'Show on the page' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(seo.box('Tablet 768', 3)).toHaveAttribute('data-chosen', '');
+    await expect(seo.box('Tablet 768', 2)).not.toHaveAttribute('data-chosen', '');
+    await seo.corner('Phone 320').getByRole('button', { name: 'SEO finding 1' }).click();
+    await expect(findings.nth(0)).toHaveAttribute('aria-current', 'true');
+    await expect(findings.nth(2)).not.toHaveAttribute('aria-current', 'true');
+
+    // And the other way: a finding picked in the list is the one picked on the page.
+    await findings.nth(1).getByRole('button', { name: 'Show on the page' }).click();
+    await expect(findings.nth(1)).toHaveAttribute('aria-current', 'true');
+    await expect(seo.box('Phone 320', 2)).toHaveAttribute('data-chosen', '');
+    await expect(seo.box('Phone 320', 3)).not.toHaveAttribute('data-chosen', '');
+    // Pressed again, nothing is picked.
+    await findings.nth(1).getByRole('button', { name: 'Show on the page' }).click();
+    await expect(findings.nth(1)).not.toHaveAttribute('aria-current', 'true');
+    await expect(seo.box('Phone 320', 2)).not.toHaveAttribute('data-chosen', '');
+
+    // A page loaded anew is told again; without JavaScript, and when switched off, the numbers go.
+    await preview.reloadButton.click();
+    await expect(seo.box('Phone 320', 2)).toBeVisible();
+    await seo.mode('Without JavaScript').click();
+    await expect(seo.box('Phone 320', 2)).toHaveCount(0);
+    await seo.mode('As rendered').click();
+    await expect(seo.box('Phone 320', 2)).toBeVisible();
+    await seo.marking.uncheck();
+    await expect(seo.box('Phone 320', 2)).toHaveCount(0);
+    await expect(seo.corner('Tablet 768')).toHaveCount(0);
+  });
+
   for (const theme of ['dark', 'light'] as const) {
     test(`SEO-13 the list, the comparison with the base and the view without JavaScript pass the accessibility rules, in the ${theme} theme`, async ({
       app,
@@ -567,6 +643,10 @@ test.describe('The SEO of a page in the Preview', () => {
       await seo.button.click();
       await expect(seo.against).toContainText(`Against the base at ${base.address}`);
       await seo.openKept();
+      // With the numbers on the page, each finding has its button to show it there, and one is picked.
+      await seo.marking.check();
+      await seo.panel.getByRole('button', { name: 'Show on the page' }).first().click();
+      await expect(seo.panel.getByRole('listitem').and(seo.panel.locator('[aria-current="true"]'))).toHaveCount(1);
       expect.soft(await problems(), 'The findings, set against the base, with what is kept open').toEqual([]);
 
       await seo.mode('Without JavaScript').click();

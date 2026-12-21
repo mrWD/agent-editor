@@ -718,6 +718,7 @@ fn about(at: At) -> Finding {
         sought: None,
         against: None,
         near: false,
+        selector: None,
     }
 }
 
@@ -1661,7 +1662,7 @@ mod tests {
                 file: "src/Faq.tsx".into(),
                 line: Some(22),
                 column: Some(5),
-                nearby: false,
+                ..Default::default()
             }],
         };
         let asking = Asking {
@@ -1716,8 +1717,9 @@ mod tests {
             "built",
             &[("src/Page.tsx", "export function Page() {\n  return (\n    <p>Updated 3 December 2026</p>\n  );\n}\n")],
         );
+        let sent = built.clone();
         let port = serve(move |request| match request.path.as_str() {
-            "/" => Answer::html(&built),
+            "/" => Answer::html(&sent),
             _ => Answer::status(404),
         });
         let asking = Asking {
@@ -1732,6 +1734,22 @@ mod tests {
         assert_eq!(at(&line(&looked.page, "quote.dates").place), Some(("src/Page.tsx", 3)));
         assert_eq!(line(&looked.page, "quote.paragraphs").place, None, "its words are written nowhere");
         assert!(looked.text.as_ref().unwrap().shown.is_none());
+
+        // The same page in a development build, its paragraph written over several lines of JSX:
+        // the page script says where the paragraph begins, and that is its place, as for a heading.
+        let standing = Shown {
+            html: built.replace(&format!("<p>{long}</p>"), &format!("<p data-ae-at=\"0\">{long}</p>")),
+            places: vec![crate::seo::ShownPlace {
+                file: "src/Guide.tsx".into(),
+                line: Some(14),
+                column: Some(7),
+                ..Default::default()
+            }],
+        };
+        let looked = look(&Asking { shown: Some(&standing), ..asking }).unwrap();
+        assert_eq!(at(&line(&looked.page, "quote.paragraphs").place), Some(("src/Guide.tsx", 14)));
+        let long_one = noted(&looked.text.as_ref().unwrap().sent, "quote.paragraphs")[0].place.clone();
+        assert_eq!(at(&long_one), Some(("src/Guide.tsx", 14)), "the passage has the place too");
         std::fs::remove_dir_all(root).unwrap();
     }
 

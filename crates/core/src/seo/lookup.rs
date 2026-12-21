@@ -322,6 +322,10 @@ pub fn needle(finding: &Finding, facts: &Facts, headers: &[Directives]) -> Optio
     if finding.at.is_none() && finding.subject == "more" {
         return None;
     }
+    // Text that exists only after JavaScript is looked for by its words, whatever element holds it.
+    if finding.kind == "js.paragraph" {
+        return Needle::text(&finding.subject, &[]);
+    }
     let Some(at) = finding.at.as_ref() else {
         return match finding.kind {
             "robots.nofollow" => headers
@@ -329,7 +333,6 @@ pub fn needle(finding: &Finding, facts: &Facts, headers: &[Directives]) -> Optio
                 .find(|said| said.who == "robots" && said.nofollow)
                 .and_then(|said| Needle::text(&said.said, &["x-robots-tag"]))
                 .map(|needle| Needle { or_anywhere: false, ..needle }),
-            "js.paragraph" => Needle::text(&finding.subject, &[]),
             _ => None,
         };
     };
