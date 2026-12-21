@@ -284,9 +284,14 @@ test.describe('The menus of the files and their tabs', () => {
     expect(existsSync(path.join(folder, 'src/middleware/extra.ts'))).toBe(true);
 
     // On the ground under the files the new one goes to the top of the project.
+    // The press is at the bottom of what is seen of it: where rows are taller, the list is longer than
+    // its panel, and a point past the panel's edge is on whatever stands there instead.
     const ground = app.files.locator('.tree');
-    const size = (await ground.boundingBox())!;
-    await rightClick(ground, { x: 40, y: size.height - 12 });
+    await ground.evaluate((tree) => tree.scrollIntoView({ block: 'end' }));
+    const tree = (await ground.boundingBox())!;
+    const seen = (await app.files.boundingBox())!;
+    const bottom = Math.min(tree.y + tree.height, seen.y + seen.height);
+    await app.page.mouse.click(tree.x + 40, bottom - 12, { button: 'right' });
     expect(await shape(app)).toBe('New file… New folder… | Copy the path of the folder | Fold every folder');
     await item(app, 'New folder…').click();
     await app.files.getByRole('textbox', { name: 'Name of the new folder' }).fill('docs');
