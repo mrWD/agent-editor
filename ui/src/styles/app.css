@@ -5947,6 +5947,12 @@ button.search-link:hover {
 .issues-agent .task-option {
   max-width: 180px;
 }
+/* The agent and what it is given: as many boxes as the agent offers, so the row goes on below
+   rather than past the edge of what holds it. */
+.issues-start {
+  flex-wrap: wrap;
+  min-width: 0;
+}
 .issues-agent select {
   height: 30px;
   padding: 0 8px;

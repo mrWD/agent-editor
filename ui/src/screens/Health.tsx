@@ -415,7 +415,7 @@ export function Health(): JSX.Element {
             </p>
           </div>
           <Show when={findings().length > 0 && agents().length > 0}>
-            <div class="issues-agent health-fix-with">
+            <div class="issues-agent issues-start health-fix-with">
               <label class="issues-agent">
                 Fix with
                 <select value={chosenAgent()} onChange={(event) => setAgentId(event.currentTarget.value)}>

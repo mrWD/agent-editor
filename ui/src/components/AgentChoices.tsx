@@ -48,6 +48,15 @@ export function kindOf(option: Pick<ConfigOption, 'id' | 'name' | 'category'>): 
   return 'other';
 }
 
+/**
+ * The words a value is shown with in its closed box. A model or a mode says what it is by itself;
+ * any other value ("Off", "Medium") says nothing without the setting's name, so it carries it.
+ */
+export function optionText(option: Pick<ConfigOption, 'id' | 'name' | 'category'>, value: { name: string }): string {
+  const bare = [option.category, option.id].some((said) => said === 'model' || said === 'mode');
+  return bare ? value.name : `${option.name}: ${value.name}`;
+}
+
 /** One box for each thing the agent offered to set, beside the box the agent itself is picked in. */
 export function ChoiceSelects(props: { of: ReturnType<typeof createChoices>; what: string }): JSX.Element {
   return (
@@ -63,7 +72,7 @@ export function ChoiceSelects(props: { of: ReturnType<typeof createChoices>; wha
           <For each={option.options}>
             {(one) => (
               <option value={one.value} title={one.description ?? undefined}>
-                {one.name}
+                {optionText(option, one)}
               </option>
             )}
           </For>
