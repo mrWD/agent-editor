@@ -58,6 +58,16 @@ export function App(): JSX.Element {
     undefined,
     { equals: (a, b) => a?.id === b?.id && a?.view === b?.view },
   );
+  // The task screen stays while the shown task changes (what was typed is kept per task as it
+  // goes). It is drawn anew only when the shown task itself moves to another folder.
+  let drawnFor: { id?: string; moves: number } = { moves: 0 };
+  const screenKey = createMemo((times: number) => {
+    const id = shownTask()?.id;
+    const moves = id ? timesMoved(id) : 0;
+    const moved = id !== undefined && id === drawnFor.id && moves !== drawnFor.moves;
+    drawnFor = { id, moves };
+    return moved ? times + 1 : times;
+  }, 0);
 
   return (
     <div class="app">
@@ -86,9 +96,7 @@ export function App(): JSX.Element {
             >
               <Suspense>
                 {/* A task moved to another folder is drawn anew: its files and changes are that folder's. */}
-                <For each={[`${shownTask()!.id}#${timesMoved(shownTask()!.id)}`]}>
-                  {() => <TaskScreen id={shownTask()!.id} view={shownTask()!.view} />}
-                </For>
+                <For each={[screenKey()]}>{() => <TaskScreen id={shownTask()!.id} view={shownTask()!.view} />}</For>
               </Suspense>
             </ErrorBoundary>
           </Match>
