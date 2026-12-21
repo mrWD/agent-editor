@@ -28,6 +28,7 @@ function noting() {
     stop: (id) => done.push(`stop ${id}`),
     archive: (id) => done.push(`archive ${id}`),
     cleanUp: (id) => done.push(`clean up ${id}`),
+    move: (id) => done.push(`move ${id}`),
     finish: (one) => done.push(`finish ${one.info.id}`),
   };
   return { done, does };

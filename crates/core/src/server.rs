@@ -970,6 +970,15 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             manager.stop_agent(text_param(params, "taskId")?).await?;
             Ok(json!({}))
         }
+        // A task that belongs in another project's folder: see `moving`.
+        "tasks.move" => {
+            let task_id = text_param(params, "taskId")?;
+            let tell = params.get("tell").and_then(Value::as_bool).unwrap_or(false);
+            let discard = params.get("discard").and_then(Value::as_bool).unwrap_or(false);
+            // Its terminals, services, previews and checks belong to the old folder.
+            state.stop_everything(task_id).await;
+            Ok(json!(manager.move_task(task_id, text_param(params, "projectId")?, tell, discard).await?))
+        }
         "tasks.archive" => {
             let task_id = text_param(params, "taskId")?;
             state.stop_everything(task_id).await;

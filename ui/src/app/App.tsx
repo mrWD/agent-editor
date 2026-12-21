@@ -2,6 +2,7 @@ import {
   createEffect,
   createMemo,
   ErrorBoundary,
+  For,
   lazy,
   Match,
   onCleanup,
@@ -12,6 +13,7 @@ import {
 } from 'solid-js';
 import { refuseStrayDrops } from '../components/Attached';
 import { ContextMenu } from '../components/ContextMenu';
+import { MoveTaskDialog } from '../components/MoveTask';
 import { Header } from '../components/Header';
 import { ProjectsRail } from '../components/ProjectsRail';
 import { SearchPalette } from '../components/SearchPalette';
@@ -24,7 +26,7 @@ import { Onboarding } from '../screens/Onboarding';
 import { Settings } from '../screens/Settings';
 import { placeToReopen, rememberedPlace } from '../core/reopen';
 import { shellMark } from '../core/shell';
-import { state } from '../core/store';
+import { state, timesMoved } from '../core/store';
 import { route, type View } from './router';
 
 // The editor is the heavy part of the interface. Home opens without it; it is fetched with the first task.
@@ -56,6 +58,16 @@ export function App(): JSX.Element {
     undefined,
     { equals: (a, b) => a?.id === b?.id && a?.view === b?.view },
   );
+  // The task screen stays while the shown task changes (what was typed is kept per task as it
+  // goes). It is drawn anew only when the shown task itself moves to another folder.
+  let drawnFor: { id?: string; moves: number } = { moves: 0 };
+  const screenKey = createMemo((times: number) => {
+    const id = shownTask()?.id;
+    const moves = id ? timesMoved(id) : 0;
+    const moved = id !== undefined && id === drawnFor.id && moves !== drawnFor.moves;
+    drawnFor = { id, moves };
+    return moved ? times + 1 : times;
+  }, 0);
 
   return (
     <div class="app">
@@ -83,7 +95,8 @@ export function App(): JSX.Element {
               )}
             >
               <Suspense>
-                <TaskScreen id={shownTask()!.id} view={shownTask()!.view} />
+                {/* A task moved to another folder is drawn anew: its files and changes are that folder's. */}
+                <For each={[screenKey()]}>{() => <TaskScreen id={shownTask()!.id} view={shownTask()!.view} />}</For>
               </Suspense>
             </ErrorBoundary>
           </Match>
@@ -108,6 +121,7 @@ export function App(): JSX.Element {
       <SearchPalette />
       <Onboarding />
       <ContextMenu />
+      <MoveTaskDialog />
     </div>
   );
 }

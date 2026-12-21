@@ -18,6 +18,7 @@ import { createStore, reconcile } from 'solid-js/store';
 import { go, RACE_VIEW, taskHref, VIEWS, type View } from '../app/router';
 import { AgentPane } from '../components/AgentPane';
 import { FileIcon } from '../components/FileIcon';
+import { askToMove, canMove } from '../core/moving';
 import { SnippetProblems } from '../components/SnippetProblems';
 import { createTabTip } from '../components/TabTip';
 import { foldersToName } from '../core/tabNames';
@@ -3740,6 +3741,16 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
       <>
         <div class="subbar">
           <span class="project">{projectName(current().info.projectId)}</span>
+          <Show when={canMove(props.id)}>
+            <button
+              type="button"
+              class="btn tiny ghost"
+              title="Move this task to another project's folder: the backend's task that turned out to be the frontend's"
+              onClick={() => askToMove(props.id)}
+            >
+              Move…
+            </button>
+          </Show>
           <h1 title={current().info.title}>{current().info.title}</h1>
           <nav class="switcher" aria-label="Views of this task">
             <For each={current().info.race ? [RACE_VIEW, ...VIEWS] : VIEWS}>

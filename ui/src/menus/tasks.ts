@@ -3,6 +3,7 @@ import { copyText } from '../core/clipboard';
 import type { MenuItem } from '../core/menu';
 import { stageOfTask } from '../core/requests';
 import type { Stage } from '../core/stages';
+import { askToMove, canMove } from '../core/moving';
 import { archiveTask, cancelTurn, cleanUpTask, setProjectFilter, state, type Project, type Task } from '../core/store';
 
 /**
@@ -18,11 +19,20 @@ export type TaskDoes = {
   stop: (taskId: string) => unknown;
   archive: (taskId: string) => unknown;
   cleanUp: (taskId: string) => unknown;
+  /** Opens the dialog that moves the task to another project's folder; `null` where there is none to move it to. */
+  move: ((taskId: string) => unknown) | null;
   /** "Merge and finish", where the list the task is in offers it. */
   finish?: (task: Task) => unknown;
 };
 
-const taskDoes: TaskDoes = { go, copy: copyText, stop: cancelTurn, archive: archiveTask, cleanUp: cleanUpTask };
+const taskDoes: TaskDoes = {
+  go,
+  copy: copyText,
+  stop: cancelTurn,
+  archive: archiveTask,
+  cleanUp: cleanUpTask,
+  move: askToMove,
+};
 
 /**
  * The items of one task. What ends a task follows what Home offers for its
@@ -43,6 +53,10 @@ export function taskItems(
   items.push({ group: 'open', label: 'Open its changes', run: () => act.go(taskHref(id, 'changes')) });
   if (now === 'running' || now === 'waiting_permission') {
     items.push({ group: 'edit', label: 'Stop this turn', run: () => act.stop(id) });
+  }
+  const move = act.move;
+  if (move && stage !== 'merged' && canMove(id)) {
+    items.push({ group: 'edit', label: 'Move to another folder…', run: () => move(id) });
   }
   items.push({ group: 'clipboard', label: 'Copy the title', run: () => act.copy(title) });
   if (branch) items.push({ group: 'clipboard', label: 'Copy the name of its branch', run: () => act.copy(branch) });

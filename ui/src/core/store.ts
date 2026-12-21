@@ -381,6 +381,18 @@ function applyOne(task: Task, event: any) {
         at,
       });
       return;
+    case 'task_moved':
+      feed.push({
+        kind: 'notice',
+        text: `The task moved from ${event.fromName} to ${event.toName}${event.branch ? `, on the branch ${event.branch}` : ''}. ${
+          event.discarded
+            ? `What was done in ${event.fromName} was thrown away.`
+            : `What was done in ${event.fromName} stays there.`
+        }${event.told ? '' : ' The agent is told what was said so far with your next message.'}`,
+        tone: 'muted',
+        at,
+      });
+      return;
     case 'user_message':
       feed.push({
         kind: 'user',
@@ -927,6 +939,11 @@ function onEvent(event: CoreEvent) {
       }
       return;
     }
+    case 'task.moved':
+      // What was kept of the task's screen (open files, folded folders) was of the old folder.
+      forget(`task:${event.data.taskId}:`);
+      setMovedTimes((was) => ({ ...was, [event.data.taskId]: (was[event.data.taskId] ?? 0) + 1 }));
+      return;
     case 'task.archived':
       forget(`task:${event.data.taskId}:`);
       waitingForHistory.delete(event.data.taskId);
@@ -1507,6 +1524,23 @@ export function stopAgent(taskId: string) {
 
 export function archiveTask(taskId: string) {
   return core.request('tasks.archive', { taskId });
+}
+
+/**
+ * How many times each task was moved to another folder in this window. The task screen is drawn
+ * anew when the number changes: its files, changes and terminals are of the new folder.
+ */
+const [movedTimes, setMovedTimes] = createSignal<Record<string, number>>({});
+export const timesMoved = (taskId: string) => movedTimes()[taskId] ?? 0;
+
+/**
+ * Moves a task to the folder of another project. `tell`: the agent is told at once and goes on
+ * there. `discard`: what was done in the old folder (its working copy and branch) is thrown away.
+ */
+export async function moveTask(taskId: string, projectId: string, tell: boolean, discard: boolean) {
+  const info = await core.request<TaskInfo>('tasks.move', { taskId, projectId, tell, discard });
+  if (state.tasks[info.id]) setState('tasks', info.id, 'info', info);
+  return info;
 }
 
 /** A task that was finished: archived after the editor merged its request. It is gone from the lists; Home still says it was done. */
