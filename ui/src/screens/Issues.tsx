@@ -13,7 +13,7 @@ import {
   type IssueHost,
   type Previews,
 } from '../components/Previews';
-import { askToMove, canMove } from '../core/moving';
+import { ANOTHER_FOLDER, askToMove, canMove } from '../core/moving';
 import { ShownAsSwitch } from '../components/ShownAs';
 import { createSentry, SentryConnect, SentryIssues } from '../components/SentryIssues';
 import type { Detail } from '../core/details';
@@ -788,6 +788,27 @@ export function Issues(): JSX.Element {
     </>
   );
 
+  /**
+   * The folder the task of an issue works in, as the rows without a task offer theirs. Another one
+   * picked asks to move the task there; the list shows where it works until it has moved.
+   */
+  const TaskPlace = (props: { task: Task }) => (
+    <select
+      class="issue-place task-place"
+      aria-label={`Folder of the task ${props.task.info.title}`}
+      title="The folder its task works in. Pick another to move the task there"
+      value={props.task.info.projectId}
+      onChange={(event) => {
+        const picked = event.currentTarget.value;
+        event.currentTarget.value = props.task.info.projectId;
+        if (picked !== props.task.info.projectId) askToMove(props.task.info.id, picked);
+      }}
+    >
+      <For each={state.projects}>{(project) => <option value={project.id}>{project.name}</option>}</For>
+      <option value={ANOTHER_FOLDER}>Another folder…</option>
+    </select>
+  );
+
   /** Where the task of an issue stands, in a word, with its agent. */
   const TaskWord = (props: { task: Task }) => (
     <span class="issue-task">
@@ -904,6 +925,7 @@ export function Issues(): JSX.Element {
                 >
                   Open task
                 </a>
+                <TaskPlace task={held()} />
               </span>
             </>
           )}
