@@ -1451,6 +1451,12 @@ export type AgentUsage = AgentDef & {
    * the window has not started again. `resetsAt` is when the last window that refused it does, if it said.
    */
   stopped: StoppedTask[];
+  /** What the core does by itself when the agent hits its limit. */
+  onLimit: OnLimit;
+  /** What that rule did lately, the newest first. */
+  ruleDid: RuleDid[];
+  /** Its tasks that wait, by the rule, for its limit to reset, and go on by themselves then. */
+  waiting: WaitingTask[];
   /** The decided races it ran in, and how many of them it won. */
   racesRun: number;
   racesWon: number;
@@ -1458,6 +1464,24 @@ export type AgentUsage = AgentDef & {
 
 /** A task an agent's limit stopped. */
 export type StoppedTask = { taskId: string; title: string; projectId: string; at: number; resetsAt: number | null };
+
+/** When an agent hits its limit: ask the user, hand the task to `to` at once, or wait for the reset. */
+export type OnLimit = { then: 'ask' | 'switch' | 'wait'; to: string | null };
+
+/** One thing an agent's rule for its limit did to a task. */
+export type RuleDid = {
+  at: number;
+  taskId: string;
+  title: string;
+  act: 'handed' | 'waits' | 'went_on' | 'failed';
+  to: string | null;
+  toName: string | null;
+  resetsAt: number | null;
+  why: string | null;
+};
+
+/** A task that waits for its agent's limit to reset. */
+export type WaitingTask = { taskId: string; title: string; projectId: string; resetsAt: number };
 
 export type Budget = { daily: number | null; ask: boolean };
 
@@ -1492,6 +1516,11 @@ export function usageSummary() {
 
 export function setBudget(change: { daily?: number | null; ask?: boolean }) {
   return core.request<Budget>('usage.budget', change);
+}
+
+/** Sets what is done by itself when an agent hits its limit. */
+export function setOnLimit(agentId: string, rule: OnLimit) {
+  return core.request<OnLimit>('usage.onLimit', { agentId, then: rule.then, to: rule.to });
 }
 
 export function stopAgent(taskId: string) {
@@ -1853,6 +1882,12 @@ export type Issue = {
   stateType?: string;
   /** The cycle it is planned for, where the tracker has cycles and it is in one. Times in milliseconds. */
   cycle?: IssueCycle | null;
+  /** The project it belongs to, where the tracker has projects (Linear's). */
+  project?: string | null;
+  /** How urgent it is, as Linear numbers it: 1 urgent, 2 high, 3 medium, 4 low, 0 none set. */
+  priority?: number;
+  /** The tracker's word for it: "Urgent", "High", "Medium", "Low", "No priority". */
+  priorityLabel?: string;
 };
 
 /** A cycle of Linear: a stretch of days a team plans its work for. */
@@ -1922,6 +1957,15 @@ export async function startIssue(
     await loadHistory(info.id, info.state);
   }
   return info.id;
+}
+
+/**
+ * Lets a task go of its issue (#123): the task, its conversation and its folder stay, and the issue
+ * can be started anew.
+ */
+export async function unlinkIssue(taskId: string): Promise<void> {
+  const info = await core.request<TaskInfo>('issues.unlink', { taskId });
+  if (state.tasks[info.id]) setState('tasks', info.id, 'info', info);
 }
 
 /** An open request an issue points at, with the branches it joins: work under way that a task can go on with. */

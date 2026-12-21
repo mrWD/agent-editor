@@ -6,6 +6,7 @@ import { core } from '../core/client';
 import {
   alsoSetUp,
   continueWords,
+  didWords,
   GO_ON,
   hasCard,
   idleWords,
@@ -16,8 +17,12 @@ import {
   racesWords,
   refusedWords,
   resetShort,
+  ruleOf,
+  ruleValue,
+  ruleWords,
   stoppedWords,
   taskStatus,
+  waitingWords,
   windowName,
   windowsOf,
   type TaskStatus,
@@ -36,11 +41,13 @@ import {
   removeRule,
   sendPrompt,
   setBudget,
+  setOnLimit,
   state,
   switchAgent,
   usageSummary,
   type AgentUsage,
   type Rule,
+  type StoppedTask,
   type Task,
   type UsageSummary,
 } from '../core/store';
@@ -74,6 +81,18 @@ function keepList(key: string, list: readonly string[]) {
 
 /** The windows an agent was refused in that have not started again. */
 const refusedOf = (agent: AgentUsage, now: number) => windowsOf(agent.limit).filter((one) => isRefused(one, now));
+
+/** The tasks that wait, by the agent's rule, for its limit to reset. A summary kept from before the rule was known has none. */
+const waitingOf = (agent: AgentUsage) => agent.waiting ?? [];
+
+/** The tasks an agent's limit stopped that are the user's to decide: the rule waits for none of them. */
+const askedOf = (agent: AgentUsage): StoppedTask[] => {
+  const waiting = new Set(waitingOf(agent).map((task) => task.taskId));
+  return agent.stopped.filter((task) => !waiting.has(task.taskId));
+};
+
+/** How many things a rule did a card lists. */
+const DID_LISTED = 3;
 
 /** The headline: who hit a limit, or who is working and how much was spent. */
 function headline(summary: UsageSummary, now: number): string {
@@ -124,6 +143,7 @@ const RANK: Record<string, number> = {
   Working: 0,
   'Asks you': 1,
   'Stopped at its limit': 2,
+  'Waits for the reset': 2,
   'Checks failed': 3,
   'Jobs wait for you': 3,
   'Needs you': 3,
@@ -295,6 +315,7 @@ export function Agents(): JSX.Element {
   /** The open tasks of an agent, each with how it stands, in the order a card lists them. */
   const tasksOf = (agent: AgentUsage) => {
     const stopped = new Set(agent.stopped.map((task) => task.taskId));
+    const waiting = new Set(waitingOf(agent).map((task) => task.taskId));
     return Object.values(state.tasks)
       .filter((task) => task.info.agentId === agent.id)
       .map((task) => {
@@ -304,6 +325,7 @@ export function Agents(): JSX.Element {
           checksFailed: checks === 'failed',
           jobsWait: checks === 'waiting',
           stopped: stopped.has(task.info.id),
+          waiting: waiting.has(task.info.id),
         });
         return { task, status };
       })
@@ -316,17 +338,31 @@ export function Agents(): JSX.Element {
       (other) => other.id !== agent.id && other.available && other.spendsTokens && refusedOf(other, now()).length === 0,
     );
 
-  /** The agents whose limit stopped tasks the user has not put off yet. */
+  /** Who an agent's rule can hand its tasks to: another agent that is installed and costs money, and the one it names now. */
+  const switchTo = (agent: AgentUsage) =>
+    (summary()?.agents ?? []).filter(
+      (other) =>
+        other.id !== agent.id &&
+        ((other.available && other.spendsTokens) ||
+          (agent.onLimit?.then === 'switch' && agent.onLimit.to === other.id)),
+    );
+
+  /** The agents whose limit stopped tasks the user has not put off yet, and that no rule waits for. */
   const decisions = createMemo(() =>
     (summary()?.agents ?? []).filter(
-      (agent) => agent.available && agent.stopped.some((task) => !waited().includes(task.taskId)),
+      (agent) => agent.available && askedOf(agent).some((task) => !waited().includes(task.taskId)),
     ),
+  );
+
+  /** The agents whose tasks wait, by their rule, for their limit to reset. */
+  const waits = createMemo(() =>
+    (summary()?.agents ?? []).filter((agent) => agent.available && waitingOf(agent).length > 0),
   );
 
   /** A word at the top about an agent near a limit, or one that hit a limit without stopping a task here. */
   const warnings = createMemo(() =>
     (summary()?.agents ?? [])
-      .filter((agent) => agent.available && !decisions().includes(agent))
+      .filter((agent) => agent.available && !decisions().includes(agent) && !waits().includes(agent))
       .flatMap((agent) => {
         const windows = windowsOf(agent.limit);
         const refused = windows.find((one) => isRefused(one, now()));
@@ -336,11 +372,11 @@ export function Agents(): JSX.Element {
       }),
   );
 
-  const goOn = async (agent: AgentUsage, to: AgentUsage) => {
+  const goOn = async (agent: AgentUsage, to: AgentUsage, tasks: readonly { taskId: string }[]) => {
     setBusy(agent.id);
     setProblem(null);
     try {
-      for (const stopped of agent.stopped) {
+      for (const stopped of tasks) {
         await switchAgent(stopped.taskId, to.id);
         await sendPrompt(stopped.taskId, GO_ON);
       }
@@ -353,9 +389,16 @@ export function Agents(): JSX.Element {
   };
 
   const wait = (agent: AgentUsage) => {
-    const next = [...new Set([...waited(), ...agent.stopped.map((task) => task.taskId)])];
+    const next = [...new Set([...waited(), ...askedOf(agent).map((task) => task.taskId)])];
     setWaited(next);
     keepList(WAITED_KEY, next);
+  };
+
+  const setRule = (agent: AgentUsage, value: string) => {
+    setProblem(null);
+    void setOnLimit(agent.id, ruleOf(value))
+      .catch((error) => setProblem(message(error)))
+      .finally(() => void load());
   };
 
   const startWith = async (agent: AgentUsage) => {
@@ -392,15 +435,16 @@ export function Agents(): JSX.Element {
         <Show when={summary()}>
           {(known) => (
             <>
-              <Show when={decisions().length > 0 || warnings().length > 0}>
+              <Show when={decisions().length > 0 || waits().length > 0 || warnings().length > 0}>
                 <div class="agents-asks">
                   <For each={decisions()}>
                     {(agent) => {
+                      const asked = () => askedOf(agent);
                       const resets = () => {
-                        const all = agent.stopped.map((task) => task.resetsAt);
+                        const all = asked().map((task) => task.resetsAt);
                         return all.includes(null) ? null : Math.max(...(all as number[]));
                       };
-                      const words = () => stoppedWords(agent.name, agent.stopped, resets(), now());
+                      const words = () => stoppedWords(agent.name, asked(), resets(), now());
                       return (
                         <section class="agents-ask decide" aria-label={`${agent.name} hit its limit`}>
                           <span class="agents-ask-sign" aria-hidden="true">
@@ -419,9 +463,9 @@ export function Agents(): JSX.Element {
                                   type="button"
                                   class="btn small"
                                   disabled={busy() !== null}
-                                  onClick={() => void goOn(agent, to)}
+                                  onClick={() => void goOn(agent, to, asked())}
                                 >
-                                  {continueWords(agent.stopped.length, to.name)}
+                                  {continueWords(asked().length, to.name)}
                                 </button>
                               )}
                             </For>
@@ -433,6 +477,35 @@ export function Agents(): JSX.Element {
                             >
                               Wait
                             </button>
+                          </div>
+                        </section>
+                      );
+                    }}
+                  </For>
+                  <For each={waits()}>
+                    {(agent) => {
+                      const words = () => waitingWords(agent.name, waitingOf(agent), now());
+                      return (
+                        <section class="agents-ask decide" aria-label={`${agent.name} waits for its limit to reset`}>
+                          <span class="agents-ask-sign" aria-hidden="true">
+                            !
+                          </span>
+                          <p class="agents-ask-words">
+                            <strong>{words().said}</strong> <span class="soft">{words().when}</span>
+                          </p>
+                          <div class="agents-ask-actions">
+                            <For each={takersFor(agent).slice(0, 2)}>
+                              {(to) => (
+                                <button
+                                  type="button"
+                                  class="btn small"
+                                  disabled={busy() !== null}
+                                  onClick={() => void goOn(agent, to, waitingOf(agent))}
+                                >
+                                  {continueWords(waitingOf(agent).length, to.name)} now
+                                </button>
+                              )}
+                            </For>
                           </div>
                         </section>
                       );
@@ -496,6 +569,9 @@ export function Agents(): JSX.Element {
                     const races = () => racesWords(agent.racesRun, agent.racesWon);
                     const idle = () =>
                       idleWords(tasks().map((one) => ({ title: one.task.info.title, status: one.status })));
+                    const rule = () => agent.onLimit ?? { then: 'ask' as const, to: null };
+                    const ruleTo = () =>
+                      rule().to ? (known().agents.find((one) => one.id === rule().to)?.name ?? rule().to) : null;
                     return (
                       <section class="card agents-card" aria-labelledby={`agents-${agent.id}`}>
                         <div class="agents-card-head">
@@ -582,6 +658,50 @@ export function Agents(): JSX.Element {
                             </p>
                           </Show>
                         </div>
+
+                        <Show when={counted()}>
+                          <div class="agents-part agents-rule">
+                            <h3 class="agents-kicker">When it hits its limit</h3>
+                            <select
+                              class="select-button"
+                              aria-label={`When ${agent.name} hits its limit`}
+                              aria-describedby={`agents-rule-says-${agent.id}`}
+                              disabled={busy() !== null}
+                              onChange={(event) => setRule(agent, event.currentTarget.value)}
+                            >
+                              <option value="ask" selected={ruleValue(rule()) === 'ask'}>
+                                Ask me
+                              </option>
+                              <For each={switchTo(agent)}>
+                                {(to) => (
+                                  <option value={`switch:${to.id}`} selected={ruleValue(rule()) === `switch:${to.id}`}>
+                                    Switch by itself to {to.name}
+                                  </option>
+                                )}
+                              </For>
+                              <option value="wait" selected={ruleValue(rule()) === 'wait'}>
+                                Wait for the reset
+                              </option>
+                            </select>
+                            <p class="agents-note" id={`agents-rule-says-${agent.id}`}>
+                              {ruleWords(rule(), ruleTo())}
+                              {rule().then !== 'ask' && windows().length === 0
+                                ? ` It acts once ${agent.name} tells it hit a limit; it has told none so far.`
+                                : ''}
+                            </p>
+                            <Show when={(agent.ruleDid ?? []).length > 0}>
+                              <ul class="agents-did" aria-label={`What the rule for ${agent.name} did`}>
+                                <For each={(agent.ruleDid ?? []).slice(0, DID_LISTED)}>
+                                  {(did) => (
+                                    <li class={did.act === 'failed' ? 'failed' : ''}>
+                                      <span>{didWords(did, now())}</span> <span class="soft">· {ago(did.at)}</span>
+                                    </li>
+                                  )}
+                                </For>
+                              </ul>
+                            </Show>
+                          </div>
+                        </Show>
 
                         <div class="agents-part agents-tasks">
                           <h3 class="agents-kicker">Tasks · {tasks().length}</h3>

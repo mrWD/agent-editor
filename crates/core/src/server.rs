@@ -61,6 +61,8 @@ impl AppState {
     /// by themselves. Does nothing outside a running core (in a plain unit test).
     pub fn watch_requests(&self) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        // Tasks that waited for an agent's limit to reset when the core stopped wait on.
+        self.manager.limit_waits_resume();
         let state = self.clone();
         runtime.spawn(async move {
             loop {
@@ -1427,6 +1429,8 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
                 params.get("number").and_then(Value::as_u64).ok_or_else(|| anyhow!("Missing parameter: number"))?;
             Ok(json!(manager.join_request(text_param(params, "taskId")?, number).await?))
         }
+        // A task let go of its issue: see `Manager::unlink_issue`.
+        "issues.unlink" => Ok(json!(manager.unlink_issue(text_param(params, "taskId")?)?)),
         "issues.start" => {
             let (project, key, agent) =
                 (text_param(params, "projectId")?, text_param(params, "key")?, text_param(params, "agentId")?);
@@ -1652,6 +1656,12 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             let daily = params.get("daily").map(Value::as_f64);
             manager.set_budget(daily, params.get("ask").and_then(Value::as_bool))?;
             Ok(manager.budget())
+        }
+        "usage.onLimit" => {
+            // What is done by itself when the agent hits its limit: "ask", "switch" (to `to`) or "wait".
+            let to = params.get("to").and_then(Value::as_str);
+            manager.set_on_limit(text_param(params, "agentId")?, text_param(params, "then")?, to)?;
+            Ok(json!(manager.on_limit(text_param(params, "agentId")?)))
         }
         "tasks.switchAgent" => {
             let task = manager.switch_agent(text_param(params, "taskId")?, text_param(params, "agentId")?).await?;
