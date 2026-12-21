@@ -11,6 +11,7 @@ import {
   type App,
   type Project,
 } from './support/fixtures';
+import { openStarted } from './support/issueTasks';
 
 const commitButton = (app: App) => app.git.getByRole('button', { name: /^Commit \d+ files?/ });
 const gate = (app: App, title: string) => app.request.locator('.gate', { hasText: title });
@@ -49,7 +50,7 @@ test.describe('The merge request of a task', () => {
     await app.page.goto(`${app.core.url}/#/issues`);
     const section = app.page.locator('section', { has: app.page.getByRole('heading', { level: 2, name: shop.name }) });
     await section.getByRole('button', { name: 'Start', exact: true }).click();
-    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await openStarted(app, section);
     await app.turnEnds();
     const task = await app.core.task(app.taskId());
     writeIn(task.cwd, DEMO_FILE, DEMO_TEXT.replace('limit: 5,', 'limit: 6,'));

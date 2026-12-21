@@ -1,7 +1,7 @@
 import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { expect, pullTemplate, readIn, test, writeIn, type App, type Project } from './support/fixtures';
-import { issueTask, withPull } from './support/issueTasks';
+import { issueTask, openStarted, withPull } from './support/issueTasks';
 
 const ISSUES = [
   { number: 12, title: 'Login allows unlimited attempts', body: 'Five a minute is enough.', labels: ['auth'] },
@@ -48,9 +48,9 @@ test.describe('Issues', () => {
     // It was the stand-in that was asked, with the project's own address.
     expect(app.core.calls('gh')).toContainEqual(expect.stringContaining(`issue list -R ${shop.slug} --state open`));
 
-    // Start a task for one issue, then come back.
+    // Start a task for one issue: the list stays on screen (#121), and the row leads to the task.
     await rows.nth(0).getByRole('button', { name: 'Start', exact: true }).click();
-    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await openStarted(app, rows.nth(0));
     await app.turnEnds();
     const taskId = app.taskId();
     await app.page.getByRole('link', { name: 'Issues', exact: true }).click();
@@ -81,7 +81,7 @@ test.describe('Issues', () => {
     await openIssues(app);
     const rows = sectionOf(app, shop).locator('.issue-row');
     await rows.filter({ hasText: '#12' }).getByRole('button', { name: 'Start', exact: true }).click();
-    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await openStarted(app, rows.filter({ hasText: '#12' }));
     await app.turnEnds();
     const taskId = app.taskId();
     const address = `https://github.com/${shop.slug}/issues/12`;
@@ -268,7 +268,7 @@ test.describe('Issues', () => {
     // Asked to go on, the task works on the branch of the request, with what was pushed there.
     await row.getByRole('button', { name: 'Start', exact: true }).click();
     await ask.getByRole('button', { name: 'Go on with PR #128' }).click();
-    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await openStarted(app, row);
     await app.turnEnds();
     const task = await app.core.task(app.taskId());
     expect(task.branch).toBe('feat/six-attempts');
@@ -321,7 +321,7 @@ test.describe('Issues', () => {
     // The task is started on a branch of its own, though the issue has a request.
     await row.getByRole('button', { name: 'Start', exact: true }).click();
     await app.page.getByRole('dialog').getByRole('button', { name: 'Start on a new branch' }).click();
-    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await openStarted(app, row);
     await app.turnEnds();
     const taskId = app.taskId();
     const before = await app.core.task(taskId);
@@ -373,7 +373,7 @@ test.describe('Issues', () => {
     await openIssues(app);
     const row = sectionOf(app, shop).locator('.issue-row').filter({ hasText: '#13' });
     await row.getByRole('button', { name: 'Start', exact: true }).click();
-    await expect(app.page).toHaveURL(/#\/task\/[^/]+\/code$/);
+    await openStarted(app, row);
     await app.turnEnds();
     const task = await app.core.task(app.taskId());
 

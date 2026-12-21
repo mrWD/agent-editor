@@ -21,7 +21,7 @@ import { refreshRequests, requests, requestsLoaded } from '../core/requests';
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack, type JSX } from 'solid-js';
 import { createKept, remember } from '../core/kept';
 import { setWork } from '../core/work';
-import { go, taskHref } from '../app/router';
+import { taskHref } from '../app/router';
 import { ago, Chip, StageGlyph } from '../components/bits';
 import { core } from '../core/client';
 import { stageOfTask } from '../core/requests';
@@ -430,14 +430,25 @@ export function Issues(): JSX.Element {
     requests: IssueRequest[];
   } | null>(null);
 
-  /** Starts the task, on the branch of a request when one is given, and opens it. */
+  /**
+   * Starts the task, on the branch of a request when one is given. The list stays on screen (#121):
+   * one issue after another can be handed out, and the row, and the panel, lead to the task.
+   */
   const startNow = (projectId: string, issue: Issue, source?: 'linear', request?: number) =>
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
     act(async () => {
       setUnderWay(null);
       setStarting(`${projectId}:${issue.key}`);
       try {
-        go(taskHref(await startIssue(projectId, issue.key, chosenAgent(), source, request, choices.choices())));
+        const taskId = await startIssue(projectId, issue.key, chosenAgent(), source, request, choices.choices());
+        // The row leads to the task at once, before the lists are read again.
+        const held = <T extends Issue>(issues: T[]): T[] =>
+          issues.map((one) => (one.key === issue.key && one.taskId === null ? { ...one, taskId } : one));
+        if (source === 'linear') setMine((was) => was && { ...was, issues: held(was.issues) });
+        setProjects(
+          (was) =>
+            was?.map((one) => (one.projectId === projectId ? { ...one, issues: held(one.issues) } : one)) ?? null,
+        );
       } finally {
         setStarting(null);
       }
@@ -990,7 +1001,7 @@ export function Issues(): JSX.Element {
   );
   const StartWith = () => (
     <Show when={agents().length > 0}>
-      <div class="issues-agent">
+      <div class="issues-agent issues-start">
         <label class="issues-agent">
           Start with
           <select value={chosenAgent()} onChange={(event) => setAgentId(event.currentTarget.value)}>

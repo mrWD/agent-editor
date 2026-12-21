@@ -1,4 +1,4 @@
-//! The background jobs of a project: what there is to run, and one run with its output.
+//! The background jobs of a project: what there is to run, and its last runs with their output.
 //!
 //! Much of what a service does happens away from any request: a task on a
 //! queue, a command run by a timer. Such work has no page and no address, so
@@ -28,6 +28,10 @@
 //! `Worker.new.perform`, `perform_now`), so no worker and no broker are needed
 //! and what it prints is right there. What the queue would have done for it
 //! (retries, delays, the order of jobs) does not happen then.
+//!
+//! The last run through the queue and the last run here are kept apart: running
+//! a job one way leaves the last run of the other way as it was, so the two can
+//! be compared. One run of a job goes on at a time, whichever way it was started.
 
 use crate::gitops;
 use crate::runner::{self, python_prefix, quote};
@@ -526,9 +530,21 @@ pub fn command_line(job: &Job, template: &str, args: &str, kwargs: &str) -> Resu
     Ok((line, env))
 }
 
-fn purpose(id: &str) -> String {
-    format!("job:{id}")
+/// What the runs of a job started the usual way are kept under: through its queue, or as the
+/// command it is.
+const USUAL: &str = "job:";
+/// And the runs of a job of a queue started here, past its queue. Not a start of [`USUAL`]: the
+/// runs of one way are never taken for the other's.
+const HERE: &str = "job-here:";
+
+/// What a run of a job is kept under, by the way it was started. The last run of each way is kept
+/// apart from the other's.
+fn purpose(id: &str, here: bool) -> String {
+    format!("{}{id}", if here { HERE } else { USUAL })
 }
+
+/// The ways a job can be started: the usual one, and here, past its queue.
+const WAYS: [bool; 2] = [false, true];
 
 const NOT_QUEUED: &str = "Only a job of a queue can be run past its queue: this one runs here already.";
 
@@ -567,6 +583,42 @@ pub(crate) fn run_state(terminals: &Terminals, task_id: &str, purpose: &str, sec
         "startedAt": started_at,
         "tookMs": last.filter(|_| running.is_none()).map(|last| last.took_ms),
     })
+}
+
+/// How the last run of a job started one way stands, as [`run_state`] says, with the command line
+/// it was started with (`command`) and the way (`here`).
+fn job_run(terminals: &Terminals, task_id: &str, id: &str, here: bool, secrets: &[String]) -> Value {
+    let purpose = purpose(id, here);
+    let mut state = run_state(terminals, task_id, &purpose, secrets);
+    // The command line it was started with, as the one that runs or the last that ended says.
+    let command = match terminals.find(task_id, &purpose) {
+        Some(info) => Some(info.title),
+        None => terminals.last_run(task_id, &purpose).map(|last| last.command),
+    };
+    state["command"] = json!(command.map(|line| runner::env::scrub(&line, secrets)));
+    state["here"] = json!(here);
+    state
+}
+
+/// The runs of a job there is something to tell of, one of each way at most, the newest first: the
+/// one that runs now, or ran and ended by itself.
+fn job_runs(terminals: &Terminals, task_id: &str, id: &str, secrets: &[String]) -> Vec<Value> {
+    let mut runs: Vec<Value> = WAYS
+        .into_iter()
+        .filter(|here| {
+            let purpose = purpose(id, *here);
+            terminals.find(task_id, &purpose).is_some() || terminals.last_run(task_id, &purpose).is_some()
+        })
+        .map(|here| job_run(terminals, task_id, id, here, secrets))
+        .collect();
+    // One runs at a time, so one that runs is the newest.
+    runs.sort_by_key(|run| std::cmp::Reverse((run["running"].as_bool(), run["startedAt"].as_u64())));
+    runs
+}
+
+/// The running terminal of a job, whichever way it was started.
+fn running(terminals: &Terminals, task_id: &str, id: &str) -> Option<crate::terminals::TermInfo> {
+    WAYS.into_iter().find_map(|here| terminals.find(task_id, &purpose(id, here)))
 }
 
 fn handle(
@@ -640,7 +692,8 @@ fn handle(
                 .into_iter()
                 .find(|job| job.id == id)
                 .ok_or_else(|| anyhow!("This project has no job {id}"))?;
-            if terminals.find(task_id, &purpose(id)).is_some() {
+            // One run of a job at a time: one through the queue and one here would be two.
+            if running(terminals, task_id, id).is_some() {
                 bail!("{} is running already. Stop it first, or wait for it to end.", job.name);
             }
             // Past the queue: the function itself is called here. Only a job of a queue has a queue to pass.
@@ -662,26 +715,44 @@ fn handle(
             let (line, mut env) = command_line(&job, &template, args, kwargs)?;
             env.extend(place.env.iter().cloned());
             let cwd: PathBuf = root.join(&job.folder);
-            let info = terminals.run(task_id, &cwd, &line, &purpose(id), &env)?;
+            // Started under the purpose of its way: the last run of the other way stays as it was.
+            let info = terminals.run(task_id, &cwd, &line, &purpose(id, here), &env)?;
             Ok(json!({ "termId": info.term_id, "command": line, "here": here }))
         }
-        "jobs.state" => Ok(run_state(terminals, task_id, &purpose(text(params, "id")?), &place.secrets)),
+        "jobs.state" => {
+            let id = text(params, "id")?;
+            Ok(match params.get("here").and_then(Value::as_bool) {
+                Some(here) => job_run(terminals, task_id, id, here, &place.secrets),
+                // Not said which way: the newest run, and one that never ran stands as a run the usual way.
+                None => job_runs(terminals, task_id, id, &place.secrets)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| job_run(terminals, task_id, id, false, &place.secrets)),
+            })
+        }
         "jobs.runs" => {
+            let ids: std::collections::BTreeSet<String> = match params.get("id").and_then(Value::as_str) {
+                Some(id) => [id.to_string()].into(),
+                None => WAYS
+                    .into_iter()
+                    .flat_map(|here| {
+                        let start = purpose("", here);
+                        let found = terminals.purposes(task_id, &start);
+                        found.into_iter().map(move |purpose| purpose[start.len()..].to_string())
+                    })
+                    .collect(),
+            };
             let mut runs = serde_json::Map::new();
-            for purpose in terminals.purposes(task_id, "job:") {
-                let mut state = run_state(terminals, task_id, &purpose, &place.secrets);
-                // The command line it was started with, as the one that runs or the last that ended says.
-                let command = match terminals.find(task_id, &purpose) {
-                    Some(info) => Some(info.title),
-                    None => terminals.last_run(task_id, &purpose).map(|last| last.command),
-                };
-                state["command"] = json!(command.map(|line| runner::env::scrub(&line, &place.secrets)));
-                runs.insert(purpose["job:".len()..].to_string(), state);
+            for id in ids {
+                let told = job_runs(terminals, task_id, &id, &place.secrets);
+                if !told.is_empty() {
+                    runs.insert(id, json!(told));
+                }
             }
             Ok(json!({ "runs": runs }))
         }
         "jobs.stop" => {
-            if let Some(info) = terminals.find(task_id, &purpose(text(params, "id")?)) {
+            if let Some(info) = running(terminals, task_id, text(params, "id")?) {
                 terminals.stop(info.term_id)?;
             }
             Ok(json!({}))
@@ -698,11 +769,15 @@ fn handle(
 ///   with `here`, the line that runs a job of that kind here, past its queue.
 /// - `jobs.run { taskId, id, args?, kwargs?, here? }` starts a job in a terminal of the task. With
 ///   `here`, a job of a queue is not put on its queue: the function itself is called in the terminal.
-/// - `jobs.state { taskId, id }` says whether it still runs, how it ended and what it printed.
-/// - `jobs.runs { taskId }` says the same of every job of the task that runs now or ran and ended
-///   by itself, by its id, each with the command line it was started with (`command`): how every
-///   job of the list stands, in one answer.
-/// - `jobs.stop { taskId, id }` stops it.
+///   A job runs once at a time, whichever way it was started: a second run is refused while one goes on.
+/// - `jobs.state { taskId, id, here? }` says whether its last run of that way still runs, how it
+///   ended, what it printed, the command line it was started with (`command`) and the way (`here`).
+///   Without `here`, of its newest run.
+/// - `jobs.runs { taskId, id? }` says the same of every job of the task that runs now or ran and
+///   ended by itself, by its id: a list of its runs, the newest first, the last one through the
+///   queue and the last one here each kept apart from the other. How every job of the list stands,
+///   in one answer; with `id`, of that job alone.
+/// - `jobs.stop { taskId, id }` stops the run that goes on, whichever way it was started.
 ///
 /// They read many files, so they run off the event loop.
 pub async fn command(state: &AppState, method: &str, params: &Value) -> Result<Value> {
@@ -944,6 +1019,10 @@ def not_a_task():
             (kind_key("celery", false), kind_key("celery", true)),
             ("celery".to_string(), "celery.here".to_string())
         );
+        // And so are their runs: the runs of one way are never listed among the other's.
+        let (usual, here) = (purpose("script:job:prices", false), purpose("script:job:prices", true));
+        assert_eq!((usual.as_str(), here.as_str()), ("job:script:job:prices", "job-here:script:job:prices"));
+        assert!(!here.starts_with(USUAL) && !usual.starts_with(HERE));
     }
 
     #[test]
