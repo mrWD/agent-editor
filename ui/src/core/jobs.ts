@@ -31,7 +31,7 @@ export type JobsState = {
   hereSettings?: Record<string, string>;
 };
 
-/** How the last run of a job stands. */
+/** How a run of a job stands: the last one started one way. */
 export type JobRun = {
   running: boolean;
   termId: number | null;
@@ -43,12 +43,19 @@ export type JobRun = {
   startedAt?: number | null;
   /** How long it ran, once it has ended by itself. */
   tookMs?: number | null;
+  /** The command line it was started with. */
+  command?: string | null;
+  /** Whether it was run here, past the queue, rather than through it (or as the command it is). */
+  here?: boolean;
   /** Set here, not by the core: the user stopped it, and this is what it had printed until then. */
   stopped?: boolean;
 };
 
-/** How every job of a task that runs or ran stands, by its id, each with the line it was started with. */
-export type JobRuns = { runs: Record<string, JobRun & { command?: string | null }> };
+/**
+ * The runs of every job of a task that runs or ran, by its id, the newest first: the last one
+ * through the queue and the last one here, past it, each kept apart from the other.
+ */
+export type JobRuns = { runs: Record<string, JobRun[]> };
 
 /** The arguments a job was last started with, and which way. */
 export type JobUse = { args: string; kwargs: string; here: boolean };
@@ -121,6 +128,51 @@ export function runWords(run: JobRun | null): { text: string; tone: 'good' | 'ba
   if (run.stopped) return { text: 'Stopped', tone: 'plain' };
   if (run.exit === null) return null;
   return run.exit === 0 ? { text: 'Ended well', tone: 'good' } : { text: `Ended with code ${run.exit}`, tone: 'bad' };
+}
+
+/** Whether two runs were started the same way: both through the queue, or both here, past it. */
+export function sameWay(one: Pick<JobRun, 'here'>, other: Pick<JobRun, 'here'>): boolean {
+  return (one.here ?? false) === (other.here ?? false);
+}
+
+/** Runs, the newest first: one that runs now is newer than any that ended, as one runs at a time. */
+export function newestFirst(runs: JobRun[]): JobRun[] {
+  return [...runs].sort((a, b) => Number(b.running) - Number(a.running) || (b.startedAt ?? 0) - (a.startedAt ?? 0));
+}
+
+/**
+ * The runs of a job as the core tells them, with the ones the user stopped that it no longer knows
+ * of: of a run stopped by hand the core keeps nothing. One of each way, the newest; on a tie, the
+ * core's.
+ */
+export function mergeRuns(told: JobRun[], before: JobRun[]): JobRun[] {
+  const all = newestFirst([...told, ...before.filter((one) => one.stopped)]);
+  return all.filter((one, at) => all.findIndex((other) => sameWay(other, one)) === at);
+}
+
+/**
+ * A run in the switch between the runs of a job: the way it went, "here" or "queue", how it stands
+ * in a few words for a screen reader, and the mark it shows.
+ */
+export function choiceWords(run: JobRun): { way: 'here' | 'queue'; outcome: string; tone: 'good' | 'bad' | 'plain' } {
+  const words = runWords(run);
+  return {
+    way: run.here ? 'here' : 'queue',
+    outcome: words ? words.text.toLowerCase() : 'not ended',
+    tone: run.running ? 'plain' : (words?.tone ?? 'plain'),
+  };
+}
+
+/**
+ * What a run in the switch says when the pointer rests on it: the way, when it was started, how it
+ * ended and how long it took. `clock` says a moment on the clock.
+ */
+export function choiceTitle(run: JobRun, clock: (at: number) => string): string {
+  const way = run.here ? 'Run here, past the queue' : 'Run through the queue';
+  const at = typeof run.startedAt === 'number' ? `, started ${clock(run.startedAt)}` : '';
+  const words = runWords(run);
+  const took = !run.running && !run.stopped && typeof run.tookMs === 'number' ? ` in ${tookWords(run.tookMs)}` : '';
+  return `${way}${at}${words ? `: ${words.text.toLowerCase()}${took}` : ''}`;
 }
 
 /** A service of the task that does the queued jobs, by what it is called or what it runs. */

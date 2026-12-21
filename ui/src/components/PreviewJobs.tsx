@@ -1,6 +1,6 @@
 import { sizeOf } from '../core/sizes';
 import { Grip } from './Grip';
-import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { go, taskHref } from '../app/router';
 import { copyText } from '../core/clipboard';
 import { core } from '../core/client';
@@ -9,17 +9,21 @@ import {
   argsProblem,
   brokerOf,
   byKind,
+  choiceTitle,
+  choiceWords,
   HERE_WORDS,
   isQueued,
   kindsWord,
   kindWord,
   matchingJobs,
+  mergeRuns,
   needsArgs,
   printedLines,
   queueTrouble,
   rowWords,
   runForAgent,
   runWords,
+  sameWay,
   takesNamed,
   takesWords,
   tookWords,
@@ -45,12 +49,17 @@ type Draft = { args: string; kwargs: string };
 /** "14:05:02": a moment of today, on the clock. */
 const clock = (at: number) =>
   new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+/** "14:05": the same, to the minute. */
+const minute = (at: number) =>
+  new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 
 /**
  * The Preview of the work a project does away from any request: its queued
  * tasks and its commands, in a list by kind, each with a button that runs it
  * again as it ran last. One on show is started with the arguments it takes,
  * through its queue or here, past it, and what it prints is shown as it comes.
+ * The last run through the queue and the last run here are both kept, and
+ * the console switches between them.
  * `services` is what the task runs, to say whether a worker and a broker are
  * there to take a queued job, and to start them.
  */
@@ -60,11 +69,13 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
   const [found, setFound] = createKept<JobsState | null>(`task:${taskId}:jobs.state`, null);
   const [picked, setPicked] = createKept<string>(`task:${taskId}:jobs.picked`, '');
   const [drafts, setDrafts] = createKept<Record<string, Draft>>(`task:${taskId}:jobs.drafts`, {});
-  /** The last run of each job, and the command it was started with. */
-  const [runs, setRuns] = createKept<Record<string, JobRun>>(`task:${taskId}:jobs.runs`, {});
-  const [commands, setCommands] = createKept<Record<string, string>>(`task:${taskId}:jobs.commands`, {});
-  /** The jobs whose last run was made here, past their queue. */
-  const [ranHere, setRanHere] = createKept<Record<string, boolean>>(`task:${taskId}:jobs.here`, {});
+  /**
+   * The runs of each job, the newest first: the last one through the queue and the last one here,
+   * each with the command it was started with. The core keeps them; a reload asks it again.
+   */
+  const [runs, setRuns] = createKept<Record<string, JobRun[]>>(`task:${taskId}:jobs.runs`, {});
+  /** Which way's run each job shows in its console, here or through the queue, when it has both. */
+  const [chosen, setChosen] = createKept<Record<string, boolean>>(`task:${taskId}:jobs.chosen`, {});
   /** The arguments each job was last started with, and which way: what the button of its row runs again. */
   const [used, setUsed] = createKept<Record<string, JobUse>>(`task:${taskId}:jobs.used`, {});
   /** The line of the kind on show for a run past the queue, as it is being typed. */
@@ -126,12 +137,21 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
     const whole = { ...draft(), ...next };
     setDrafts((before) => ({ ...before, [one.id]: whole }));
   };
-  const run = (): JobRun | null => (job() ? (runs()[job()!.id] ?? null) : null);
+  /** The newest run of a job: the one that runs, if one does. */
+  const latest = (id: string): JobRun | null => runs()[id]?.[0] ?? null;
+  /** The run of the job on show that its console shows: the way picked, else the newest. */
+  const run = (): JobRun | null => {
+    const one = job();
+    if (!one) return null;
+    const all = runs()[one.id] ?? [];
+    const way = chosen()[one.id];
+    return (way === undefined ? undefined : all.find((each) => sameWay(each, { here: way }))) ?? all[0] ?? null;
+  };
   const worker = () => workerOf(props.services);
   const broker = () => brokerOf(props.services);
   const hasQueue = () => jobs().some((one) => isQueued(one.kind));
 
-  /** Asks how a job stands, and keeps asking while it runs. One timer for each job. */
+  /** Asks how the runs of a job stand, and keeps asking while one runs. One timer for each job. */
   const watching = new Map<string, ReturnType<typeof setTimeout>>();
   /**
    * The runs the user stopped, each as it stood at that moment. Of a run that was stopped the core
@@ -141,21 +161,25 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
   const watch = async (id: string) => {
     clearTimeout(watching.get(id));
     try {
-      let now = await core.request<JobRun>('jobs.state', { taskId, id });
+      const all = await core.request<JobRuns>('jobs.runs', { taskId, id });
+      let told = all.runs[id] ?? [];
       const stopped = stopping.get(id);
-      if (stopped && now.running) stopping.set(id, now);
-      if (stopped && !now.running) {
-        stopping.delete(id);
-        // It may have ended by itself in the same moment: then how it ended is what there is to say.
-        if (now.exit === null) now = { ...stopped, running: false, termId: null, exit: null, stopped: true };
+      if (stopped) {
+        const still = told.find((one) => one.running && sameWay(one, stopped));
+        if (still) stopping.set(id, still);
+        else {
+          stopping.delete(id);
+          // It may have ended by itself in the same moment: then how it ended is what there is to say.
+          const ended = told.some((one) => sameWay(one, stopped) && one.startedAt === stopped.startedAt);
+          if (!ended) told = [...told, { ...stopped, running: false, termId: null, exit: null, stopped: true }];
+        }
       }
-      const whole = now;
-      // A job that never ran has nothing to keep; one that was stopped keeps what it had printed.
-      if (whole.running || whole.exit !== null || whole.stopped) setRuns((before) => ({ ...before, [id]: whole }));
-      if (now.running)
+      // One that was stopped keeps what it had printed.
+      setRuns((before) => ({ ...before, [id]: mergeRuns(told, before[id] ?? []) }));
+      if (told.some((one) => one.running))
         watching.set(
           id,
-          setTimeout(() => void watch(id), stopped ? 200 : 700),
+          setTimeout(() => void watch(id), stopping.has(id) ? 200 : 700),
         );
     } catch {
       // The task may be gone; the next look says so.
@@ -168,21 +192,14 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
       const all = await core.request<JobRuns>('jobs.runs', { taskId });
       setRuns((before) => {
         // A run the user stopped is known here alone; the rest is as the core says.
-        const kept = Object.fromEntries(Object.entries(before).filter(([, one]) => one.stopped));
-        const told = Object.fromEntries(
-          Object.entries(all.runs).map(([id, one]) => {
-            const { command: _, ...rest } = one;
-            return [id, rest as JobRun];
-          }),
-        );
-        return { ...kept, ...told };
-      });
-      setCommands((before) => {
-        const next = { ...before };
-        for (const [id, one] of Object.entries(all.runs)) if (one.command) next[id] = one.command;
+        const next: Record<string, JobRun[]> = {};
+        for (const id of new Set([...Object.keys(before), ...Object.keys(all.runs)])) {
+          const merged = mergeRuns(all.runs[id] ?? [], before[id] ?? []);
+          if (merged.length > 0) next[id] = merged;
+        }
         return next;
       });
-      for (const [id, one] of Object.entries(all.runs)) if (one.running) void watch(id);
+      for (const [id, told] of Object.entries(all.runs)) if (told.some((one) => one.running)) void watch(id);
     } catch {
       // The task may be gone; the next look says so.
     }
@@ -231,9 +248,9 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
     setWanting(null);
     stopping.delete(one.id);
     try {
-      const started = await core.request<{ command: string }>('jobs.run', { taskId, id: one.id, ...given, here });
-      setCommands((before) => ({ ...before, [one.id]: started.command }));
-      setRanHere((before) => ({ ...before, [one.id]: here }));
+      await core.request('jobs.run', { taskId, id: one.id, ...given, here });
+      // The new run is the one on show; the last run of the other way stays a press away.
+      setChosen((before) => ({ ...before, [one.id]: here }));
       setUsed((before) => ({ ...before, [one.id]: { ...given, here } }));
       await watch(one.id);
     } catch (error) {
@@ -263,8 +280,8 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
   };
 
   const stop = async (one: Job) => {
-    const before = runs()[one.id];
-    if (before) stopping.set(one.id, before);
+    const before = latest(one.id);
+    if (before?.running) stopping.set(one.id, before);
     try {
       await core.request('jobs.stop', { taskId, id: one.id });
       await watch(one.id);
@@ -320,7 +337,7 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
     return (
       <Show when={one()}>
         {(shown) => {
-          const ran = () => runs()[row.id] ?? null;
+          const ran = () => latest(row.id);
           const words = () => rowWords(ran());
           return (
             <li class="jobs-row" aria-current={job()?.id === row.id ? 'true' : undefined}>
@@ -451,8 +468,11 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
     );
   };
 
-  /** The console of the job on show: how its last run went, the line it was started with, what it printed. */
-  const Console = (shown: { job: Job; run: JobRun }) => {
+  /**
+   * The console of the job on show: how the run on show went, the line it was started with, what it
+   * printed; with a switch between its last run through the queue and its last run here.
+   */
+  const Console = (shown: { job: Job; run: JobRun; runs: JobRun[] }) => {
     const read = createMemo(() => printedLines(shown.run.output ?? ''));
     const lines = () => (shown.run.output ? read().lines.length : 0);
     const times = () => {
@@ -491,34 +511,71 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
               {read().errors} {read().errors === 1 ? 'error' : 'errors'}
             </span>
           </Show>
-          <Show when={ranHere()[shown.job.id]}>
+          <Show when={shown.run.here}>
             <span class="tag">run here, past the queue</span>
           </Show>
           <span class="grow" />
-          <Show when={handed()}>
-            <span class="fine">It goes along with your next message.</span>
-          </Show>
-          <button
-            type="button"
-            class="btn small primary"
-            onClick={() => {
-              const made = runForAgent(
-                shown.job,
-                commands()[shown.job.id] ?? shown.job.name,
-                shown.run,
-                ranHere()[shown.job.id] === true,
-              );
-              addShown(taskId, made.title, made.text);
-              setHanded(made.title);
-            }}
-          >
-            Show it to the agent
-          </button>
+          {/* Kept together: when the head is too narrow for one line, they go to the next, on the right. */}
+          <div class="jobs-run-acts">
+            <Show when={handed()}>
+              <span class="fine">It goes along with your next message.</span>
+            </Show>
+            <Show when={shown.runs.length > 1}>
+              <div class="jobs-runs" role="group" aria-label="Runs of this job">
+                <Index each={shown.runs}>
+                  {(one) => {
+                    const words = () => choiceWords(one());
+                    const at = () => (typeof one().startedAt === 'number' ? minute(one().startedAt!) : '');
+                    return (
+                      <button
+                        type="button"
+                        class="seg jobs-runs-one"
+                        aria-pressed={sameWay(one(), shown.run)}
+                        aria-label={`${at()} ${words().way}, ${words().outcome}`.trim()}
+                        title={choiceTitle(one(), clock)}
+                        onClick={() => {
+                          setChosen((before) => ({ ...before, [shown.job.id]: one().here ?? false }));
+                          setHanded(null);
+                          setCopied(false);
+                        }}
+                      >
+                        <span class="mono">{at()}</span> {words().way}
+                        <span
+                          class="jobs-runs-mark"
+                          data-tone={words().tone}
+                          data-running={one().running ? 'true' : undefined}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    );
+                  }}
+                </Index>
+              </div>
+            </Show>
+            <button
+              type="button"
+              class="btn small primary"
+              onClick={() => {
+                const made = runForAgent(
+                  shown.job,
+                  shown.run.command ?? shown.job.name,
+                  shown.run,
+                  shown.run.here === true,
+                );
+                addShown(taskId, made.title, made.text);
+                setHanded(made.title);
+              }}
+            >
+              Show it to the agent
+            </button>
+          </div>
         </div>
-        <Show when={commands()[shown.job.id]}>
-          <p class="mono api-url jobs-command" title={commands()[shown.job.id]}>
-            $ {commands()[shown.job.id]}
-          </p>
+        <Show when={shown.run.command}>
+          {(command) => (
+            <p class="mono api-url jobs-command" title={command()}>
+              $ {command()}
+            </p>
+          )}
         </Show>
         <Show
           when={shown.run.output}
@@ -762,13 +819,13 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
                   </Show>
 
                   <Show
-                    when={!run()?.running}
+                    when={!latest(one().id)?.running}
                     fallback={
                       <div class="api-send">
                         <button type="button" class="btn" onClick={() => void stop(one())}>
                           Stop
                         </button>
-                        <span class="fine">It is running{ranHere()[one().id] ? ' here, past the queue' : ''}.</span>
+                        <span class="fine">It is running{latest(one().id)?.here ? ' here, past the queue' : ''}.</span>
                       </div>
                     }
                   >
@@ -829,7 +886,7 @@ export function JobsView(props: { taskId: string; services: RunService[] }): JSX
                   </Show>
 
                   <Show when={run() && (run()!.running || run()!.exit !== null || run()!.stopped)}>
-                    <Console job={one()} run={run()!} />
+                    <Console job={one()} run={run()!} runs={runs()[one().id] ?? []} />
                   </Show>
                 </section>
               )}
