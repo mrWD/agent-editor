@@ -417,6 +417,20 @@ impl Store {
         Ok(())
     }
 
+    /// Takes the issue off an open task: the task stays as it is, and the issue is free for another.
+    pub fn unlink_task_issue(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE tasks SET issue_key = NULL, issue_id = NULL, issue_url = NULL, issue_title = NULL, issue_source = NULL
+             WHERE id = ?1 AND archived_at IS NULL",
+            params![id],
+        )?;
+        if changed == 0 {
+            bail!("No such task");
+        }
+        Ok(())
+    }
+
     pub fn archive_task(&self, id: &str, at: u64) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let changed = conn.execute(

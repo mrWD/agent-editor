@@ -247,6 +247,47 @@ test.describe('An issue and a request in full', () => {
     await expect(panel(app).getByRole('button', { name: 'Start a task' })).toHaveCount(0);
   });
 
+  test('ID-13 an issue in work is started over from its panel: the old task lets go of it, and a new one begins', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github', issues: ISSUES });
+    const projectId = await app.addProject(shop.dir);
+    const old = await app.core.request<{ id: string }>('issues.start', { projectId, key: '#12', agentId: 'mock' });
+    await app.page.goto(`${app.core.url}/#/issues`);
+    const row = sectionOf(app, shop).locator('.issue-row').filter({ hasText: '#12' });
+    await row.getByRole('button', { name: 'Login allows unlimited attempts' }).click();
+    await expect(panel(app).getByRole('link', { name: 'Open task' })).toHaveAttribute('href', `#/task/${old.id}/code`);
+
+    // "Only let go" keeps the old task (unticked: it is not archived), and the issue has no task.
+    await panel(app).getByRole('button', { name: 'Start over…' }).click();
+    const ask = app.page.getByRole('dialog', { name: 'Start #12 over' });
+    await expect(ask).toContainText('its conversation, its folder and its branch');
+    await ask.getByRole('checkbox', { name: /Archive the old task/ }).uncheck();
+    await ask.getByRole('button', { name: 'Only let go' }).click();
+    await expect(ask).toHaveCount(0);
+    await expect(row).toContainText('No task yet');
+    await expect(panel(app).getByRole('button', { name: 'Start a task' })).toBeVisible();
+    const kept = await app.core.task(old.id);
+    expect(kept.issue).toBeNull();
+
+    // Started anew, then over once more with a new task at once: the one before is archived.
+    await panel(app).getByRole('button', { name: 'Start a task' }).click();
+    const second = panel(app).getByRole('link', { name: 'Open task' });
+    await expect(second).not.toHaveAttribute('href', `#/task/${old.id}/code`);
+    const secondId = /#\/task\/([^/]+)/.exec((await second.getAttribute('href'))!)![1]!;
+    await panel(app).getByRole('button', { name: 'Start over…' }).click();
+    await expect(ask.getByRole('checkbox', { name: /Archive the old task/ })).toBeChecked();
+    await ask.getByRole('button', { name: 'Start a new task' }).click();
+    const third = panel(app).getByRole('link', { name: 'Open task' });
+    await expect(third).toBeVisible();
+    await expect(third).not.toHaveAttribute('href', `#/task/${secondId}/code`);
+    await expect(third).not.toHaveAttribute('href', `#/task/${old.id}/code`);
+    const ids = (await app.core.request<{ id: string }[]>('tasks.list', {})).map((task) => task.id);
+    expect(ids).toContain(old.id);
+    expect(ids).not.toContain(secondId);
+  });
+
   test('a panel that is open while a task is started on its issue leads to that task and offers no second one', async ({
     app,
     project,

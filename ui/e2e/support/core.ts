@@ -63,6 +63,8 @@ export type TaskInfo = {
   /** The branch the task's branch was started from: what its changes are compared with. */
   baseBranch?: string | null;
   state: string;
+  /** The issue it was started from, while it keeps it. */
+  issue?: { key: string; source: string } | null;
 };
 
 /**
