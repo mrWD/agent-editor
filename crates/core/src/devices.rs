@@ -21,6 +21,13 @@
 //! slot: two simulators and an emulator of one task are three sessions, each
 //! opened, pictured, touched and let go by itself.
 //!
+//! The app's address is opened on a device through a relay of its own (see
+//! [`DeviceRelay`]), so the page there carries the script the frames' pages
+//! carry and the Mirror reaches it: what is done on the device, also right in
+//! the Simulator's window, is told to the interface, and what is done in a frame
+//! is done there. An app of its own is mirrored element by element through the
+//! device's tools instead (see [`native`]).
+//!
 //! Nothing here runs between two questions of the interface: no loop of the
 //! core takes pictures. What a device tab did to a device is undone when the
 //! tab is left, the window goes away, the task is archived or the core stops:
@@ -31,8 +38,9 @@
 
 mod arrange;
 mod builds;
+mod native;
 
-use crate::preview::{Previews, Target, split_address};
+use crate::preview::{DeviceRelay, Previews, Target, split_address};
 use crate::tasks::{Manager, now_ms};
 use crate::tools::{self, Ran, Tools, words};
 use anyhow::{Context, Result, anyhow, bail};
@@ -46,6 +54,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::broadcast;
 
 /// How long listing devices, and any other quick question, may take.
 const QUICK: Duration = Duration::from_secs(20);
@@ -180,6 +189,10 @@ struct Session {
     scale: Option<f64>,
     /// How many pixels make one of Android's points (dp): asked once, `Some(None)` when it would not say.
     density: Option<Option<f64>>,
+    /// The relay the app's page is opened through on the device, while it shows an address.
+    page: Option<Arc<DeviceRelay>>,
+    /// The core made the emulator pass the port of that relay on to this computer.
+    page_reversed: bool,
 }
 
 /// Where a session is kept: the task, and the slot the interface named for the device.
@@ -203,6 +216,10 @@ pub struct Devices {
     /// Where `xcrun` is, once Xcode was found behind it: asked once, not for every picture.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     xcrun_found: Mutex<Option<PathBuf>>,
+    /// Where what the page on a device says is told: the events of the core, once it lent them.
+    events: Mutex<broadcast::Sender<Value>>,
+    /// The port each slot's relay had last: a page keeps what it stores under its address, port and all.
+    page_ports: Mutex<HashMap<SlotKey, u16>>,
 }
 
 /// One window of the interface, for as long as it is connected. When it goes away,
@@ -469,7 +486,34 @@ impl Devices {
             // 0 is "nobody said which window".
             next_window: AtomicU64::new(1),
             xcrun_found: Mutex::default(),
+            events: Mutex::new(broadcast::channel(16).0),
+            page_ports: Mutex::default(),
         }
+    }
+
+    /// Where what the pages on devices say is told from now on: the events every window of the interface hears.
+    pub fn tell_through(&self, events: broadcast::Sender<Value>) {
+        *self.events.lock().unwrap() = events;
+    }
+
+    /// The relay the app's page is opened through on the device of a slot: the one it had, pointed at
+    /// `target`, or a new one.
+    fn page_relay(
+        &self,
+        (task_id, slot): (&str, &str),
+        had: Option<Arc<DeviceRelay>>,
+        target: &Target,
+    ) -> Result<Arc<DeviceRelay>> {
+        if let Some(page) = had {
+            page.point_at(target.clone());
+            return Ok(page);
+        }
+        let key = slot_key(task_id, slot);
+        let prefer = self.page_ports.lock().unwrap().get(&key).copied();
+        let events = self.events.lock().unwrap().clone();
+        let page = DeviceRelay::start(target.clone(), prefer, (task_id, slot), events)?;
+        self.page_ports.lock().unwrap().insert(key, page.port());
+        Ok(Arc::new(page))
     }
 
     /// Notes a window of the interface that has just connected.
@@ -760,6 +804,10 @@ impl Devices {
                 // stays on, as it is; only the way to the old port is taken back.
                 self.sessions.lock().unwrap().remove(&slot_key(task_id, slot));
                 self.take_back_port(before).await;
+                // A build or the device's own screen needs no page of the app: its relay and the way to it go too.
+                if !matches!(show, Show::Address(..)) {
+                    self.take_back_page(before).await;
+                }
             }
         }
         // What this call starts is shut down again when the call fails: no tab shows it then.
@@ -822,7 +870,19 @@ impl Devices {
             size: same.and_then(|before| before.size),
             scale: same.and_then(|before| before.scale),
             density: same.and_then(|before| before.density),
+            page: None,
+            page_reversed: same.is_some_and(|before| before.page_reversed) && matches!(show, Show::Address(..)),
         };
+        // The app's page goes through a relay of the slot's own; a build or the device's own screen needs none.
+        let had = same.and_then(|before| before.page.clone());
+        match show {
+            Show::Address(target, _) => session.page = Some(self.page_relay((task_id, slot), had, target)?),
+            _ => {
+                if let Some(page) = had {
+                    page.stop().await;
+                }
+            }
+        }
 
         match kind {
             Kind::Ios if device.state != "running" => {
@@ -846,7 +906,7 @@ impl Devices {
         }
         let put = match (kind, show) {
             (Kind::Ios, Show::Address(target, path)) => {
-                self.address_on_simulator(id, target, path).await.map(|()| None)
+                self.address_on_simulator(&session, target, path).await.map(|()| None)
             }
             (Kind::Android, Show::Address(target, path)) => {
                 self.address_on_emulator(&mut session, target, path).await.map(|()| None)
@@ -883,40 +943,46 @@ impl Devices {
         Ok(opened)
     }
 
-    /// Opens the address of an app in a simulator. An error is what follows the name of the device:
-    /// "did not open …".
-    async fn address_on_simulator(&self, id: &str, target: &Target, path: &str) -> Result<()> {
-        // The simulator shares this computer's network: the app's own address works in it as it is.
-        let url = format!("{}{path}", target.origin());
-        let ran = self.ask_xcrun(words(["simctl", "openurl", id, &url]), OPEN_LIMIT).await;
+    /// Opens the address of an app in a simulator, through the relay of its slot. An error is what
+    /// follows the name of the device: "did not open …".
+    async fn address_on_simulator(&self, session: &Session, target: &Target, path: &str) -> Result<()> {
+        // The simulator shares this computer's network: the relay's address works in it as it is.
+        let port = session.page.as_ref().map(|page| page.port()).ok_or_else(|| anyhow!("has no way to the app"))?;
+        let url = format!("http://127.0.0.1:{port}{path}");
+        let ran = self.ask_xcrun(words(["simctl", "openurl", &session.id, &url]), OPEN_LIMIT).await;
         if let Some(said) = failure(&ran) {
             bail!("did not open {}. xcrun said: {said}", Show::Address(target.clone(), path.to_string()).shown());
         }
         Ok(())
     }
 
-    /// Gives an emulator a way to the port of an app on this computer and opens the address there.
-    /// A way the core made is noted in the session, also when the address then does not open.
+    /// Gives an emulator a way to the port of an app on this computer, and to the relay of its slot,
+    /// and opens the address there through the relay. A way the core made is noted in the session,
+    /// also when the address then does not open.
     async fn address_on_emulator(&self, session: &mut Session, target: &Target, path: &str) -> Result<()> {
         let id = session.id.clone();
         let id = id.as_str();
-        // "localhost" on the emulator is the emulator itself. The port is passed on to this computer,
-        // unless a rule for it is there already: one the core did not make is somebody else's and
-        // stays. It is looked for every time: an emulator that was started again has lost its rules.
-        let port = target.port.to_string();
-        let rule = format!("tcp:{port}");
+        let relay = session.page.as_ref().map(|page| page.port()).ok_or_else(|| anyhow!("has no way to the app"))?;
+        // "localhost" on the emulator is the emulator itself. The ports are passed on to this computer,
+        // unless a rule for one is there already: one the core did not make is somebody else's and
+        // stays. They are looked for every time: an emulator that was started again has lost its rules.
+        // The app's own port too: a page may ask for its address as it knows it.
         let listed = match self.ask_adb(id, ["reverse", "--list"], QUICK).await {
-            Ok(listed) => listed,
+            Ok(listed) => listed.text(),
             Err(error) => bail!("could not be asked about its ports: {error:#}"),
         };
-        if !passes_on(&listed.text(), target.port) {
+        for (port, made) in [(target.port, &mut session.reversed), (relay, &mut session.page_reversed)] {
+            if passes_on(&listed, port) {
+                continue;
+            }
+            let rule = format!("tcp:{port}");
             let ran = self.ask_adb(id, ["reverse", &rule, &rule], QUICK).await;
             if let Some(said) = failure(&ran) {
                 bail!("could not be given a way to port {port} of this computer. adb said: {said}");
             }
-            session.reversed = true;
+            *made = true;
         }
-        let url = device_word(&format!("http://localhost:{port}{path}"));
+        let url = device_word(&format!("http://localhost:{relay}{path}"));
         let view = ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", &url];
         let ran = self.ask_adb(id, view, OPEN_LIMIT).await;
         // `am` reports some failures in words only, with a code that says all is well.
@@ -1134,16 +1200,29 @@ impl Devices {
     }
 
     /// Passes a touch on to the device a task shows: a tap or a swipe on its picture, typed text, a button.
-    async fn input(&self, (task_id, slot): (&str, &str), touch: Touch) -> Result<()> {
+    /// With `describe`, a tap is told first what is under it, for the Mirror of an app (see [`native`]):
+    /// `{ element }` then, else `{}`.
+    async fn input(&self, (task_id, slot): (&str, &str), touch: Touch, describe: bool) -> Result<Value> {
         let session = self.session(task_id, slot)?;
-        let name = session.name.clone();
+        let element = match &touch {
+            Touch::Tap { x, y } if describe => self.element_at((task_id, slot), &session, *x, *y).await,
+            _ => None,
+        };
+        self.pass_on((task_id, slot), &session, touch).await?;
+        Ok(match element {
+            Some(element) => json!({ "element": element }),
+            None => json!({}),
+        })
+    }
+
+    async fn pass_on(&self, at: (&str, &str), session: &Session, touch: Touch) -> Result<()> {
         // What the core itself will not pass on is said as it is; what the device refused, in its words.
         let ran = match session.kind {
-            Kind::Android => self.touch_emulator(&session, &touch).await?,
-            Kind::Ios => self.touch_simulator((task_id, slot), &session, &touch).await?,
+            Kind::Android => self.touch_emulator(session, &touch).await?,
+            Kind::Ios => self.touch_simulator(at, session, &touch).await?,
         };
         if let Some(said) = failure(&Ok(ran)) {
-            bail!("{name} did not take that. It said: {said}");
+            bail!("{} did not take that. It said: {said}", session.name);
         }
         Ok(())
     }
@@ -1377,9 +1456,35 @@ impl Devices {
 
     /// Undoes what the tab of a device did to it. The session is already out of the list.
     async fn let_go(&self, session: Session) {
+        if let Some(page) = &session.page {
+            page.stop().await;
+        }
         // An emulator that is shut down takes every way to a port with it.
         if !self.shut_down_ours(session.kind, &session.id, &session.name).await {
             self.take_back_port(&session).await;
+            self.take_back_page(&session).await;
+        }
+    }
+
+    /// Stops the relay of the app's page a slot showed, and takes back the way to it the core made on an emulator.
+    async fn take_back_page(&self, session: &Session) {
+        let Some(page) = &session.page else { return };
+        page.stop().await;
+        if session.kind == Kind::Android && session.page_reversed {
+            let rule = format!("tcp:{}", page.port());
+            if let Some(said) = failure(&self.ask_adb(&session.id, ["reverse", "--remove", &rule], QUICK).await) {
+                tracing::debug!("Could not close port {} on {}: {said}", page.port(), session.name);
+            }
+        }
+    }
+
+    /// Hands a message of the interface's Mirror to the app's page on the device of a slot. Says
+    /// whether a page was there to take it: one that is still loading, or a build, has none.
+    fn to_page(&self, (task_id, slot): (&str, &str), message: &Value) -> Result<bool> {
+        let session = self.session(task_id, slot)?;
+        match &session.page {
+            Some(page) => page.send(message),
+            None => Ok(false),
         }
     }
 
@@ -1489,7 +1594,16 @@ fn arrangement_key(project_id: &str) -> String {
 ///   `touch` says whether its picture can be tapped from here, and `touchNeeds` what is missing when not.
 /// - `devices.input { taskId, slot, what, … }` passes a touch on: `tap { x, y }`, `swipe { x, y, x2, y2 }`
 ///   (places are parts of the screen from 0 to 1), `text { text }`, `key { key }` with "home", "back",
-///   "recent", "enter" or "delete".
+///   "recent", "enter" or "delete". A tap with `describe: true` gives `{ element: { id, label, kind } }`,
+///   what was under it, when the device says: for the Mirror in an app of its own.
+/// - `devices.mirror { taskId, slot, message }` hands a message of the Mirror (`mirror`, `repeat` or
+///   `hello`) to the app's page on the device and gives `{ sent }`, whether a page was there to take
+///   it. What the page says comes back as the event `devices.page { taskId, slot, message }`; when it
+///   goes away, `message` is `{ type: "gone" }`.
+/// - `devices.repeat { taskId, slot, action }` repeats on an app of its own what was done on the
+///   device that leads: `{ kind: "tap", target }` or `{ kind: "text", target?, text }`, `target` an
+///   element as `devices.input` described it. It waits a while for the element and gives `{ ok }`,
+///   or `{ ok: false, why }`: "no such button".
 /// - `devices.scheme { taskId, slot, scheme }` makes the device "light" or "dark".
 /// - `devices.rotate { taskId, slot }` turns the device a quarter: an emulator by its console, a
 ///   simulator by `idb`. `devices.fold { taskId, slot, angle? }` gives `{ angle }`, how far a simulator
@@ -1552,7 +1666,15 @@ pub async fn command(previews: &Previews, manager: &Manager, method: &str, param
             devices.open(task_id, slot, window, kind, text("id")?, Show::Build(build)).await
         }
         "devices.screen" => devices.screen(at, params.get("have").and_then(Value::as_str), manager.data_dir()).await,
-        "devices.input" => devices.input(at, Touch::read(params)?).await.map(|()| json!({})),
+        "devices.input" => {
+            let describe = params.get("describe").and_then(Value::as_bool) == Some(true);
+            devices.input(at, Touch::read(params)?, describe).await
+        }
+        "devices.mirror" => {
+            let message = params.get("message").ok_or_else(|| anyhow!("Missing parameter: message"))?;
+            Ok(json!({ "sent": devices.to_page(at, message)? }))
+        }
+        "devices.repeat" => devices.repeat(at, native::Action::read(params)?).await,
         "devices.scheme" => match text("scheme")? {
             "light" => devices.scheme(at, false).await.map(|()| json!({})),
             "dark" => devices.scheme(at, true).await.map(|()| json!({})),
@@ -1723,6 +1845,8 @@ mod tests {
             size: None,
             scale: None,
             density: None,
+            page: None,
+            page_reversed: false,
         }
     }
 
@@ -1789,6 +1913,31 @@ mod tests {
         // The slot shows another device by now: what was learnt of the first is not put on it.
         devices.keep("t1", "s", "emulator-5556", |kept| kept.size = Some((1, 1)));
         assert_eq!(devices.session("t1", "s").unwrap().size, Some((1080, 2400)));
+    }
+
+    #[tokio::test]
+    async fn the_relay_of_a_slots_page_stays_while_the_slot_shows_the_app_and_goes_with_it() {
+        let devices = without_tools();
+        let at = ("t1", "ios:AAAA");
+        let target = Target::parse("localhost:3000").unwrap();
+        let page = devices.page_relay(at, None, &target).unwrap();
+        let port = page.port();
+        let mut shown = session(Kind::Ios, "AAAA", 1);
+        shown.page = Some(page.clone());
+        devices.sessions.lock().unwrap().insert(slot_key("t1", "ios:AAAA"), shown);
+        // No page has connected: a message of the Mirror reaches nobody, and that is said. A slot with no device is no slot.
+        assert!(!devices.to_page(at, &json!({ "type": "hello" })).unwrap());
+        assert!(devices.to_page(("t1", "ios:BBBB"), &json!({ "type": "hello" })).is_err());
+        // Shown again, for another address of the app: the same relay, on the same port.
+        let again = devices.page_relay(at, Some(page.clone()), &Target::parse("localhost:4000").unwrap()).unwrap();
+        assert_eq!(again.port(), port);
+        // Let go, nothing listens there any more; the slot's next relay asks for the same port, so the
+        // page keeps what it stored under its address.
+        devices.close_slot("t1", "ios:AAAA").await;
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        let next = devices.page_relay(at, None, &target).unwrap();
+        assert_eq!(next.port(), port);
+        next.stop().await;
     }
 
     #[test]

@@ -21455,8 +21455,28 @@ a.settings-more {
 .mirror-follows input {
   accent-color: var(--text);
 }
-.preview-frame.leads .preview-device {
+.preview-frame.leads .preview-device,
+.device-frame.leads .device-face {
   border-color: var(--mirror);
+}
+/* A device that could not repeat a step: it follows no more until Follows is ticked again. */
+.mirror-out {
+  color: var(--red);
+  font-weight: 600;
+}
+/* The devices that do not follow, each with why: a frame is too narrow to say it whole. */
+.mirror-apart {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding: 0 0 0 18px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.mirror-apart strong {
+  color: var(--text);
+  font-weight: 600;
 }
 
 /* The stage and what opens beside it: the order on the right, the picker and the sets over the top. */

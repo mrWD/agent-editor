@@ -462,6 +462,9 @@ esac
 const IDB = String.raw`#!/bin/sh
 # A stand-in for idb, which taps and types on a simulator. It takes every touch and writes it down,
 # and keeps which way a simulator is turned and, for one the test made fold, how far it is open.
+# The elements of an app on a simulator are what a test wrote into <udid>.elements, one on each line
+# as "id|label|type|x|y|width|height" in points: describe-point tells the one under a point, and
+# wait, tap and set-value matched by id (AXUniqueId) or label (AXLabel) find one or say it is not there.
 here="$(cd "$(dirname "$0")" && pwd)"
 printf '%s
 ' "$(echo "$*" | tr '
@@ -475,7 +478,34 @@ case "$1" in
   describe)
     # The "screens" of the xcrun stand-in are 60 by 130 pixels: three pixels to a point.
     echo '{"udid":"x","screen_dimensions":{"width":60,"height":130,"density":3.0,"width_points":20,"height_points":43.3333}}' ;;
-  ui) exit 0 ;;
+  ui)
+    elements="$state/$udid.elements"
+    case "$2" in
+      describe-point)
+        # The point is the last two words.
+        x=""; y=""
+        for word in "$@"; do x="$y"; y="$word"; done
+        [ -f "$elements" ] || { echo '{"AXUniqueId":null,"AXLabel":null,"type":"Application"}'; exit 0; }
+        awk -F'|' -v x="$x" -v y="$y" '
+          !done && NF >= 7 && x >= $4 && x < $4 + $6 && y >= $5 && y < $5 + $7 {
+            printf "{\"AXUniqueId\":\"%s\",\"AXLabel\":\"%s\",\"type\":\"%s\",\"enabled\":true}\n", $1, $2, $3; done = 1
+          }
+          END { if (!done) print "{\"AXUniqueId\":null,\"AXLabel\":null,\"type\":\"Application\"}" }' "$elements" ;;
+      wait|tap|set-value)
+        key=""; previous=""
+        for word in "$@"; do [ "$previous" = "--match-key" ] && key="$word"; previous="$word"; done
+        # A tap at a point is matched by nothing: it is taken as it is.
+        [ -n "$key" ] || exit 0
+        # The element is the first word after "--"; set-value has its text after it.
+        seen=""; value=""
+        for word in "$@"; do
+          if [ -n "$seen" ] && [ -z "$value" ]; then value="$word"; fi
+          [ "$word" = "--" ] && seen=1
+        done
+        field=1; [ "$key" = AXLabel ] && field=2
+        awk -F'|' -v f="$field" -v v="$value" '$f == v { found = 1 } END { exit !found }' "$elements" 2>/dev/null           || { echo "No element matches $key=$value within 5s" >&2; exit 1; } ;;
+      *) exit 0 ;;
+    esac ;;
   rotation)
     if [ "$last" = "--json" ]; then
       printf '{"orientation": "%s"}\n' "$(cat "$state/$udid.rotation" 2>/dev/null || echo PORTRAIT)"
@@ -551,6 +581,10 @@ case "$1 $2" in
     echo "$last" > "$state/$serial.url"
     echo "Starting: Intent { act=android.intent.action.VIEW }" ;;
   "exec-out screencap") cat "$state/screen.png" ;;
+  "exec-out uiautomator")
+    # The layout of the app on the emulator, as a test wrote it; an empty screen without one.
+    cat "$state/$serial.layout.xml" 2>/dev/null       || printf '<?xml version="1.0" encoding="UTF-8"?><hierarchy rotation="0"></hierarchy>'
+    echo "UI hierchary dumped to: /dev/tty" ;;
   "install -r")
     for word in "$@"; do last="$word"; done
     echo "Performing Streamed Install"
@@ -695,6 +729,41 @@ export function setSimulators(dir: string, simulators: Simulator[]) {
 /** Whether a simulator of the `xcrun` stand-in "runs". */
 export function simulatorRuns(dir: string, udid: string): boolean {
   return readFileSync(path.join(dir, 'state', 'xcrun', `${udid}.state`), 'utf8').trim() === 'Booted';
+}
+
+/** An element of an app on a device, as a test puts it there: where it stands, in the device's points or pixels. */
+export type AppElement = {
+  /** The id the app gave it for tests: accessibilityIdentifier, or a resource id on Android. */
+  id: string;
+  label: string;
+  /** What idb calls its type ("Button", "TextField"), or the class of an Android view ("android.widget.Button"). */
+  type: string;
+  /** Left, top, width and height. */
+  box: [number, number, number, number];
+};
+
+/** Puts elements on the screen of an app on a simulator: the idb stand-in describes and finds them, in points. */
+export function setSimulatorApp(dir: string, udid: string, elements: AppElement[]) {
+  const lines = elements.map((one) => `${one.id}|${one.label}|${one.type}|${one.box.join('|')}\n`);
+  writeFileSync(path.join(dir, 'state', 'xcrun', `${udid}.elements`), lines.join(''));
+}
+
+/** Puts elements on the screen of an app on an emulator: the layout `uiautomator dump` writes, in pixels. */
+export function setEmulatorApp(dir: string, serial: string, elements: AppElement[]) {
+  const quote = (text: string) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  const nodes = elements.map((one, index) => {
+    const [left, top, width, height] = one.box;
+    return (
+      `<node index="${index}" text="" resource-id="${quote(one.id)}" class="${quote(one.type)}" ` +
+      `package="com.example.shop" content-desc="${quote(one.label)}" clickable="true" enabled="true" ` +
+      `bounds="[${left},${top}][${left + width},${top + height}]" />`
+    );
+  });
+  const layout =
+    `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">` +
+    `<node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.example.shop" ` +
+    `content-desc="" bounds="[0,0][54,120]">${nodes.join('')}</node></hierarchy>`;
+  writeFileSync(path.join(dir, 'state', 'adb', `${serial}.layout.xml`), layout);
 }
 
 /** An emulator as the tests set it up. Its serial is what adb calls it: `emulator-5554`. */

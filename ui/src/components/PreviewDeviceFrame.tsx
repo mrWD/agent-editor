@@ -16,6 +16,7 @@ import { createKept } from '../core/kept';
 import { BEZEL, buildLine, buildWords, deviceKeys, readBuilds, touchOn } from '../core/preview';
 import type { Device, DeviceBuild, DeviceShows, DeviceTouch, InstalledApp, Theme } from '../core/preview';
 import { frameWidth, type ShownDevice } from '../core/devices';
+import { mirrorWay, readNativeTarget, type MirrorWay, type NativeAction, type NativeTarget } from '../core/mirror';
 import { addPictures } from './Pictures';
 import { Handle, MoreMenu, type Gate } from './PreviewFrames';
 
@@ -54,6 +55,19 @@ type Shown = {
   rotate?: boolean;
 };
 
+/** How a device stands in the Mirror while it is on, as the Preview tells its frame. */
+export type DeviceMirror = {
+  role: 'lead' | 'follow' | 'off';
+  /** Follows is unticked: it is kept as it was. */
+  off: boolean;
+  /** Why it could not repeat the last thing it was asked, when it could not: it follows no more until ticked again. */
+  outOfStep: string | null;
+  /** Why it does not follow although it is ticked to, when that is not plain: another kind of thing leads. */
+  why: string | null;
+  /** The app's page on it talks to the core. */
+  page: boolean;
+};
+
 /** What the Preview hands a device's frame. */
 export type DeviceFrameProps = {
   taskId: string;
@@ -89,8 +103,14 @@ export type DeviceFrameProps = {
   /** Where it stands among the frames, for CSS: the frames are never moved in the page, or they would load anew. */
   order: number;
   hidden: boolean;
-  /** The Mirror is on: a device does not follow it yet, and its frame says so. */
-  mirrorOn: boolean;
+  /** How it stands in the Mirror, or `null` while the Mirror is off. */
+  mirror: DeviceMirror | null;
+  /** How it can take part in the Mirror, told whenever that changes. */
+  onWay: (way: MirrorWay) => void;
+  onLead: () => void;
+  onFollow: (yes: boolean) => void;
+  /** A tap or text in an app of its own on it, while it leads: the Preview has the others do the same. */
+  onApp: (action: NativeAction) => void;
   /** Why no picture can go with a message, when none can. */
   pictureRefusal: () => string | null;
   onSeeBig: () => void;
@@ -130,6 +150,8 @@ export function DeviceFrame(props: DeviceFrameProps): JSX.Element {
   const [fold, setFold] = createSignal<number | null>(null);
   const [said, setSaid] = createSignal<string | null>(null);
   let pressed: { x: number; y: number } | null = null;
+  /** What was under the last tap while it led in an app of its own: text typed next goes into that field. */
+  let lastTapped: NativeTarget | null = null;
   let asked = false;
   let gone = false;
   let mark: string | null = null;
@@ -349,17 +371,42 @@ export function DeviceFrame(props: DeviceFrameProps): JSX.Element {
     event.currentTarget.setPointerCapture?.(event.pointerId);
     event.preventDefault();
   };
+  /** How it takes part in the Mirror: through the app's page on it, through an app of its own, or not, and why. */
+  const way = (): MirrorWay =>
+    mirrorWay({
+      family: device.family,
+      browser: device.browser,
+      kind: device.kind,
+      shows: props.shows,
+      app: Boolean(shown()?.app),
+      touch: Boolean(shown()?.touch),
+    });
+  createEffect(() => props.onWay(way()));
+  /** It leads in an app of its own: what is tapped on its picture is described, so the others find the same element. */
+  const leadsApp = () => props.mirror?.role === 'lead' && way().by === 'app';
+  const tapAndTell = async (what: DeviceTouch) => {
+    try {
+      const answer = (await ask('devices.input', { ...what, describe: true })) as { element?: unknown };
+      soon();
+      lastTapped = readNativeTarget(answer.element);
+      props.onApp({ kind: 'tap', target: lastTapped });
+    } catch {
+      // Said under the frame already.
+    }
+  };
   const onRelease = (event: PointerEvent & { currentTarget: HTMLImageElement }) => {
     const began = pressed;
     pressed = null;
     if (!began) return;
     const what = touchOn(screenBox(event.currentTarget), began, { x: event.clientX, y: event.clientY });
-    if (what) void touch(what);
+    if (what) void (what.what === 'tap' && leadsApp() ? tapAndTell(what) : touch(what));
   };
   const type = async (event: SubmitEvent) => {
     event.preventDefault();
     const text = typed();
-    if (text && (await touch({ what: 'text', text }))) setTyped('');
+    if (!text || !(await touch({ what: 'text', text }))) return;
+    setTyped('');
+    if (leadsApp()) props.onApp({ kind: 'text', target: lastTapped?.kind === 'field' ? lastTapped : null, text });
   };
 
   onMount(() => {
@@ -425,11 +472,13 @@ export function DeviceFrame(props: DeviceFrameProps): JSX.Element {
     ),
   );
 
-  // The other of the two was picked: what is on the device was the first one's.
+  // The other of the two was picked: what is on the device was the first one's. What another device
+  // shows is kept beside this one's: a change there must not take this one's app off its screen.
   createEffect(
     on(
       () => props.shows,
-      (shows) => {
+      (shows, before) => {
+        if (shows === before) return;
         setProblem(null);
         if (shown()) void leave();
         if (shows === 'build') void lookForBuilds();
@@ -456,6 +505,21 @@ export function DeviceFrame(props: DeviceFrameProps): JSX.Element {
   };
 
   const stateLine = () => [device.system || null, stateWord()].filter(Boolean).join(' · ');
+  /** What the frame says of the Mirror beyond its role: why it is left out, or what it waits for. */
+  const mirrorNote = () => {
+    const now = props.mirror;
+    if (!now) return null;
+    const how = way();
+    if (how.by === 'none') return how.why;
+    if (now.why) return now.why;
+    if (now.outOfStep !== null) {
+      return `Out of step: ${now.outOfStep}. Bring it to the same screen by hand, then tick Follows.`;
+    }
+    if (how.by === 'page' && shown() && !now.page) return 'Waiting for the app’s page on it to talk to the preview.';
+    if (how.by === 'app' && now.role === 'lead')
+      return 'Taps and text on its picture here repeat; swipes and buttons do not.';
+    return null;
+  };
   const screenStyle = () => ({
     width: `${Math.floor((props.box.width + 2 * BEZEL) * props.scale)}px`,
     height: `${Math.floor((props.box.height + 2 * BEZEL) * props.scale)}px`,
@@ -465,6 +529,7 @@ export function DeviceFrame(props: DeviceFrameProps): JSX.Element {
     <section
       ref={props.ref}
       class="preview-frame device-frame"
+      classList={{ leads: props.mirror?.role === 'lead' }}
       aria-label={`${device.name}, ${words}`}
       data-key={slot}
       hidden={props.hidden}
@@ -653,12 +718,54 @@ export function DeviceFrame(props: DeviceFrameProps): JSX.Element {
             )}
           </MoreMenu>
         </div>
-        <p
-          class="fine preview-frame-sub"
-          title={props.mirrorOn ? 'The Mirror repeats in browser frames; a device follows later.' : undefined}
-        >
-          {stateLine()}
-        </p>
+        <Show when={props.mirror} fallback={<p class="fine preview-frame-sub">{stateLine()}</p>}>
+          {(now) => (
+            <div class="fine preview-frame-sub">
+              <Switch>
+                <Match when={way().by === 'none'}>
+                  <span>Not in the Mirror</span>
+                </Match>
+                <Match when={now().role === 'lead'}>
+                  <span class="mirror-leads">
+                    Leads · <span class="fine">what you do here repeats</span>
+                  </span>
+                </Match>
+                <Match when={true}>
+                  <label class="mirror-follows">
+                    <input
+                      type="checkbox"
+                      aria-label={`${device.name} follows`}
+                      checked={!now().off && now().outOfStep === null}
+                      onChange={(event) => props.onFollow(event.currentTarget.checked)}
+                    />
+                    Follows
+                  </label>
+                  <button
+                    type="button"
+                    class="btn tiny ghost"
+                    aria-label={`Lead from ${device.name}`}
+                    onClick={() => props.onLead()}
+                  >
+                    Lead
+                  </button>
+                  <Show when={now().outOfStep !== null}>
+                    <span class="mirror-out">Out of step</span>
+                  </Show>
+                  <Show when={now().off && now().outOfStep === null}>
+                    <span> · kept as it was</span>
+                  </Show>
+                </Match>
+              </Switch>
+            </div>
+          )}
+        </Show>
+        <Show when={mirrorNote()}>
+          {(note) => (
+            <p class="fine preview-frame-note" title={note()}>
+              {note()}
+            </p>
+          )}
+        </Show>
         <Show when={said() ?? (shown()?.app?.note || null)}>
           {(note) => <p class="fine preview-frame-note">{note()}</p>}
         </Show>

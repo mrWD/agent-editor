@@ -724,9 +724,13 @@ fn lane_of(method: &str, params: &Value) -> String {
     }
     // Each device a task shows has a lane of its own: a simulator that takes minutes to start, or
     // seconds for a picture, keeps neither the pictures of the others nor the list of devices waiting.
+    // What the Mirror has a device repeat goes beside that lane, so it never waits behind a picture.
     if kind == "devices"
         && let Some(slot) = params.get("slot").and_then(Value::as_str)
     {
+        if method == "devices.mirror" || method == "devices.repeat" {
+            return format!("devices.mirror:{task}:{slot}");
+        }
         return format!("devices:{task}:{slot}");
     }
     format!("{kind}:{task}")
@@ -1862,7 +1866,8 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         }
         "devices.list" | "devices.open" | "devices.start" | "devices.builds" | "devices.install" | "devices.screen"
         | "devices.input" | "devices.scheme" | "devices.rotate" | "devices.fold" | "devices.front"
-        | "devices.close" | "devices.layout" | "devices.arrange" | "devices.saveSet" | "devices.dropSet" => {
+        | "devices.close" | "devices.layout" | "devices.arrange" | "devices.saveSet" | "devices.dropSet"
+        | "devices.mirror" | "devices.repeat" => {
             crate::devices::command(&state.previews, manager, method, params).await
         }
         "perf.has" | "perf.get" | "perf.set" | "perf.run" | "perf.state" | "perf.stop" | "perf.output" => {
@@ -2036,6 +2041,9 @@ mod tests {
         assert_eq!(lane_of("devices.screen", &json!({ "taskId": "t1", "slot": "ios:AAAA" })), phone);
         // The list of devices and how the frames stand name no device: they share the task's lane.
         assert_eq!(lane_of("devices.list", &json!({ "taskId": "t1" })), "devices:t1");
+        // What the Mirror has a device repeat never waits behind a picture of the same device.
+        assert_ne!(lane_of("devices.repeat", &json!({ "taskId": "t1", "slot": "ios:AAAA" })), phone);
+        assert_ne!(lane_of("devices.mirror", &json!({ "taskId": "t1", "slot": "ios:AAAA" })), phone);
         assert_eq!(lane_of("devices.arrange", &json!({ "taskId": "t1" })), "devices:t1");
     }
 }

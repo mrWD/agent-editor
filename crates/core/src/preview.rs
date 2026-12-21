@@ -17,6 +17,12 @@
 //! A screenshot is taken through the relay too (see `shots`): for the moment
 //! of one screenshot the relay serves a page of its own that holds the app's
 //! page in a frame of exactly the asked width, the way the interface shows it.
+//!
+//! A simulator or an emulator that shows the app gets a relay of its own (see
+//! [`DeviceRelay`]). Its page is no frame of the interface, so the script talks
+//! back over a WebSocket the relay itself serves, and the relay passes what the
+//! page says on as an event of the core. That is how the Mirror reaches a page
+//! on a device.
 
 use crate::devices::Devices;
 use crate::tasks::Manager;
@@ -26,11 +32,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 /// Everything under this path is answered by the relay itself and never reaches the app.
@@ -60,6 +67,17 @@ const SETTLE: Duration = Duration::from_millis(1500);
 const TINY_GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x01D\x00;";
 /// A page of the app is at most this long as an address.
 const MAX_PATH: usize = 2048;
+/// Where the page on a device talks back to the core: a WebSocket of the relay's own.
+const DEVICE_TALK_PATH: &str = "/__ae_preview/device";
+/// The longest message a page on a device may send. What it says is short: an action, an answer.
+const MAX_DEVICE_SAID: usize = 64 * 1024;
+/// How long the page on a device looks for an element it is to repeat on before it says it is not there,
+/// in milliseconds. A device draws more slowly than a frame next door.
+const DEVICE_WAIT_MS: u64 = 3000;
+/// What a page on a device may be told by the interface: the Mirror's messages, and the question whether it is there.
+const TO_DEVICE_PAGE: [&str; 3] = ["mirror", "repeat", "hello"];
+/// What a page on a device may tell the interface.
+const FROM_DEVICE_PAGE: [&str; 5] = ["ready", "here", "info", "mirrored", "repeated"];
 
 /// The address of the app a relay passes requests to. Always on this computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,19 +241,150 @@ struct Relay {
     parents: Mutex<Vec<String>>,
     /// The pages being served for screenshots right now, by the word in their address.
     shots: Mutex<HashMap<String, ShotPage>>,
+    /// For the relay of a page on a device: which device it is, and the page that talks back.
+    device: Option<DeviceSide>,
     stop: watch::Sender<bool>,
     accepting: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Relay {
+    /// Starts a relay to `target` on a free port of 127.0.0.1, `prefer` when that one is free.
+    /// Must be called inside the core's runtime: the relay runs as a task of it.
+    fn start(target: Target, prefer: Option<u16>, device: Option<DeviceSide>) -> Result<Arc<Relay>> {
+        // A page keeps what it stores under its address, port and all: the same port as
+        // last time keeps the app signed in. Port 0 asks the system for any free port.
+        // Only this computer can connect.
+        let listener = match prefer.and_then(|port| std::net::TcpListener::bind(("127.0.0.1", port)).ok()) {
+            Some(listener) => listener,
+            None => std::net::TcpListener::bind(("127.0.0.1", 0))?,
+        };
+        listener.set_nonblocking(true)?;
+        let listener = TcpListener::from_std(listener)?;
+        let (stop, stopped) = watch::channel(false);
+        let relay = Arc::new(Relay {
+            port: listener.local_addr()?.port(),
+            target: Mutex::new(target),
+            parents: Mutex::new(Vec::new()),
+            shots: Mutex::default(),
+            device,
+            stop,
+            accepting: Mutex::new(None),
+        });
+        let accepting = tokio::spawn(accept(relay.clone(), listener, stopped));
+        *relay.accepting.lock().unwrap() = Some(accepting);
+        Ok(relay)
+    }
+
     fn opened(&self) -> Opened {
         Opened { port: self.port, target: self.target.lock().unwrap().authority() }
     }
 
-    /// The script as the relay serves it: our file, told which windows it may talk to.
+    /// The script as the relay serves it: our file, told which windows it may talk to, and on a
+    /// device that it is on one: it talks back to the relay then, not to a window around it.
     fn script(&self) -> String {
-        let config = json!({ "parents": *self.parents.lock().unwrap() });
+        let mut config = json!({ "parents": *self.parents.lock().unwrap() });
+        if self.device.is_some() {
+            config["device"] = json!({ "path": DEVICE_TALK_PATH, "wait": DEVICE_WAIT_MS });
+        }
         format!("(function () {{\nvar AE_PREVIEW_CONFIG = {config};\n{PAGE_SCRIPT}\n}})();\n")
+    }
+
+    /// The addresses the relay's own pages are at: a page from anywhere else is not the app's.
+    fn own_origins(&self) -> [String; 2] {
+        [format!("http://127.0.0.1:{}", self.port), format!("http://localhost:{}", self.port)]
+    }
+}
+
+/// The side of a relay that faces the page on a device: whose device it is, where what the page
+/// says is told, and the page that is connected now.
+struct DeviceSide {
+    task_id: String,
+    slot: String,
+    /// The events of the core: what the page says reaches the interface as `devices.page`.
+    events: broadcast::Sender<Value>,
+    /// The page that talks back now, by the number of its connection. A page that loads anew connects anew.
+    page: Mutex<Option<(u64, mpsc::UnboundedSender<String>)>>,
+    next: AtomicU64,
+}
+
+impl DeviceSide {
+    /// Tells the interface what the page on the device said.
+    fn tell(&self, message: Value) {
+        let data = json!({ "taskId": self.task_id, "slot": self.slot, "message": message });
+        // No window that listens is fine: nobody looks at the device then.
+        let _ = self.events.send(json!({ "event": "devices.page", "data": data }));
+    }
+
+    /// What the page sent, when it is one of the things a page says: anything else is dropped.
+    fn heard(&self, text: &str) {
+        let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(text) else { return };
+        let kind = message.get("type").and_then(Value::as_str).unwrap_or_default();
+        if FROM_DEVICE_PAGE.contains(&kind) {
+            message.remove("source");
+            self.tell(Value::Object(message));
+        }
+    }
+}
+
+/// The relay of the app's page on a simulator or an emulator.
+///
+/// A device opens the app through it, so the page there carries our script like a frame does. That
+/// script cannot reach the interface by a message between windows; it opens a WebSocket back to
+/// this relay instead (same address, so a port passed on to an emulator covers both). What it says
+/// becomes a `devices.page` event of the core; what the interface sends it goes down that socket.
+pub(crate) struct DeviceRelay {
+    relay: Arc<Relay>,
+}
+
+impl std::fmt::Debug for DeviceRelay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceRelay").field("port", &self.relay.port).finish()
+    }
+}
+
+impl DeviceRelay {
+    /// Starts the relay of the device in `slot` of a task's Preview. Must be called inside the core's runtime.
+    pub(crate) fn start(
+        target: Target,
+        prefer: Option<u16>,
+        (task_id, slot): (&str, &str),
+        events: broadcast::Sender<Value>,
+    ) -> Result<DeviceRelay> {
+        let device = DeviceSide {
+            task_id: task_id.to_string(),
+            slot: slot.to_string(),
+            events,
+            page: Mutex::default(),
+            next: AtomicU64::new(1),
+        };
+        Ok(DeviceRelay { relay: Relay::start(target, prefer, Some(device))? })
+    }
+
+    pub(crate) fn port(&self) -> u16 {
+        self.relay.port
+    }
+
+    /// Points the relay at another address of the app, on the same port.
+    pub(crate) fn point_at(&self, target: Target) {
+        *self.relay.target.lock().unwrap() = target;
+    }
+
+    /// Sends a message of the interface to the page on the device. Says whether a page was there to take it.
+    pub(crate) fn send(&self, message: &Value) -> Result<bool> {
+        let kind = message.get("type").and_then(Value::as_str).unwrap_or_default();
+        if !message.is_object() || !TO_DEVICE_PAGE.contains(&kind) {
+            bail!("A page on a device is told only what the Mirror says");
+        }
+        let mut message = message.clone();
+        message["source"] = json!("ae-preview");
+        let Some(device) = &self.relay.device else { return Ok(false) };
+        let page = device.page.lock().unwrap();
+        Ok(page.as_ref().is_some_and(|(_, to)| to.send(message.to_string()).is_ok()))
+    }
+
+    /// Stops the relay. When this returns, nothing listens on its port and the page's socket is closed.
+    pub(crate) async fn stop(&self) {
+        stop(self.relay.clone()).await;
     }
 }
 
@@ -292,26 +441,7 @@ impl Previews {
         let relay = match relays.get(task_id) {
             Some(relay) => relay.clone(),
             None => {
-                // A page keeps what it stores under its address, port and all: the same port as
-                // last time keeps the app signed in. Port 0 asks the system for any free port.
-                // Only this computer can connect.
-                let listener = match prefer.and_then(|port| std::net::TcpListener::bind(("127.0.0.1", port)).ok()) {
-                    Some(listener) => listener,
-                    None => std::net::TcpListener::bind(("127.0.0.1", 0))?,
-                };
-                listener.set_nonblocking(true)?;
-                let listener = TcpListener::from_std(listener)?;
-                let (stop, stopped) = watch::channel(false);
-                let relay = Arc::new(Relay {
-                    port: listener.local_addr()?.port(),
-                    target: Mutex::new(target.clone()),
-                    parents: Mutex::new(Vec::new()),
-                    shots: Mutex::default(),
-                    stop,
-                    accepting: Mutex::new(None),
-                });
-                let accepting = tokio::spawn(accept(relay.clone(), listener, stopped));
-                *relay.accepting.lock().unwrap() = Some(accepting);
+                let relay = Relay::start(target.clone(), prefer, None)?;
                 relays.insert(task_id.to_string(), relay.clone());
                 relay
             }
@@ -644,6 +774,11 @@ async fn serve(relay: &Relay, client: TcpStream) -> io::Result<()> {
     }
     if path.starts_with(OWN_PREFIX) {
         let (path_only, query) = path.split_once('?').unwrap_or((&path, ""));
+        if path_only == DEVICE_TALK_PATH
+            && let Some(device) = &relay.device
+        {
+            return talk_to_device_page(relay, device, &request, client_read, client_write).await;
+        }
         if path_only == SCRIPT_PATH {
             let script = relay.script();
             return answer(&mut client_write, "200 OK", "text/javascript; charset=utf-8", script.as_bytes()).await;
@@ -752,6 +887,78 @@ async fn serve(relay: &Relay, client: TcpStream) -> io::Result<()> {
         }
         return client_write.shutdown().await;
     }
+}
+
+/// Talks to the page on a device over a WebSocket until it goes away: what it says goes to the
+/// interface as an event, what the interface sends it comes down here. Only the app's page at the
+/// relay's own address is let in: a page of another site in the device's browser could otherwise
+/// hear what is typed in the frames, and act in them.
+async fn talk_to_device_page(
+    relay: &Relay,
+    device: &DeviceSide,
+    request: &Head,
+    client_read: BufReader<tokio::net::tcp::OwnedReadHalf>,
+    mut client_write: tokio::net::tcp::OwnedWriteHalf,
+) -> io::Result<()> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+
+    let own = relay.own_origins();
+    let from_the_page =
+        request.get("Origin").is_some_and(|origin| own.iter().any(|one| one.eq_ignore_ascii_case(origin)));
+    let socket = request.get("Upgrade").is_some_and(|upgrade| upgrade.eq_ignore_ascii_case("websocket"));
+    let key = request.get("Sec-WebSocket-Key").filter(|_| socket && from_the_page && client_read.buffer().is_empty());
+    let Some(key) = key else {
+        return answer(
+            &mut client_write,
+            "403 Forbidden",
+            "text/plain",
+            b"Only the app's page on the device talks here.",
+        )
+        .await;
+    };
+    let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
+    let head = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    );
+    client_write.write_all(head.as_bytes()).await?;
+    let stream = client_read.into_inner().reunite(client_write).map_err(io::Error::other)?;
+    let config =
+        WebSocketConfig::default().max_message_size(Some(MAX_DEVICE_SAID)).max_frame_size(Some(MAX_DEVICE_SAID));
+    let socket = tokio_tungstenite::WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
+    let (mut sink, mut said) = socket.split();
+    let (to_page, mut outgoing) = mpsc::unbounded_channel::<String>();
+    let number = device.next.fetch_add(1, Ordering::SeqCst);
+    // A page that loads anew takes the place of the one before: that one is gone.
+    *device.page.lock().unwrap() = Some((number, to_page));
+    loop {
+        tokio::select! {
+            incoming = said.next() => match incoming {
+                Some(Ok(Message::Text(text))) => device.heard(text.as_str()),
+                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
+            Some(text) = outgoing.recv() => {
+                if sink.send(Message::Text(text.into())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    let mine = {
+        let mut page = device.page.lock().unwrap();
+        let mine = page.as_ref().is_some_and(|(known, _)| *known == number);
+        if mine {
+            *page = None;
+        }
+        mine
+    };
+    // Gone without another in its place: the interface stops asking it.
+    if mine {
+        device.tell(json!({ "type": "gone" }));
+    }
+    Ok(())
 }
 
 /// Makes a browser's request to the relay into a request the app takes as its own.
@@ -1216,5 +1423,63 @@ mod tests {
         assert!(!is_origin("null"));
         assert!(!is_origin("http://a\"b"));
         assert!(!is_origin(""));
+    }
+
+    /// Connects to the socket a relay of a device serves, as a page whose address is `origin`.
+    async fn talk(
+        port: u16,
+        origin: &str,
+    ) -> Result<tokio_tungstenite::WebSocketStream<TcpStream>, tokio_tungstenite::tungstenite::Error> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = format!("ws://127.0.0.1:{port}{DEVICE_TALK_PATH}").into_client_request()?;
+        request.headers_mut().insert("Origin", origin.parse().unwrap());
+        let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        tokio_tungstenite::client_async(request, stream).await.map(|(socket, _)| socket)
+    }
+
+    #[tokio::test]
+    async fn the_page_on_a_device_talks_back_over_the_relays_own_socket_and_no_other_page_does() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let (events, mut heard) = broadcast::channel(16);
+        let page = DeviceRelay::start(Target::parse("localhost:1").unwrap(), None, ("t1", "ios:AAAA"), events).unwrap();
+        let port = page.port();
+        // The script it serves knows it is on a device; the one a frame's relay serves does not.
+        assert!(page.relay.script().contains(r#""device":{"path":"/__ae_preview/device","wait":3000}"#));
+        let framed = Relay::start(Target::parse("localhost:1").unwrap(), None, None).unwrap();
+        assert!(!framed.script().contains(r#""device":"#));
+        stop(framed).await;
+
+        // A page of another site in the device's browser is turned away: it would hear what is typed in the frames.
+        assert!(talk(port, "http://example.com").await.is_err());
+        assert!(talk(port, "http://127.0.0.1:1").await.is_err());
+        // Nobody is there to take a message yet.
+        assert!(!page.send(&json!({ "type": "hello" })).unwrap());
+
+        let mut socket = talk(port, &format!("http://localhost:{port}")).await.unwrap();
+        // What a page does not say is dropped; what it says is told to the windows, with whose device it is.
+        socket.send(Message::Text(r#"{"source":"ae-preview-page","type":"picked"}"#.into())).await.unwrap();
+        socket.send(Message::Text(r#"{"source":"ae-preview-page","type":"ready","path":"/a"}"#.into())).await.unwrap();
+        let said = heard.recv().await.unwrap();
+        assert_eq!(said["event"], "devices.page");
+        assert_eq!(
+            said["data"],
+            json!({ "taskId": "t1", "slot": "ios:AAAA", "message": { "type": "ready", "path": "/a" } })
+        );
+
+        // What the interface sends reaches it, marked as the interface's; what a page is never told is refused.
+        assert!(page.send(&json!({ "type": "mirror", "role": "follow" })).unwrap());
+        let Some(Ok(Message::Text(text))) = socket.next().await else { panic!("nothing came") };
+        let told: Value = serde_json::from_str(text.as_str()).unwrap();
+        assert_eq!(told, json!({ "type": "mirror", "role": "follow", "source": "ae-preview" }));
+        assert!(page.send(&json!({ "type": "reload" })).is_err());
+
+        // A page that goes away is said to have gone.
+        socket.close(None).await.unwrap();
+        let gone = heard.recv().await.unwrap();
+        assert_eq!(gone["data"]["message"], json!({ "type": "gone" }));
+        page.stop().await;
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "nothing listens once it is stopped");
     }
 }

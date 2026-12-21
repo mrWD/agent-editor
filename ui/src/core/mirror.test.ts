@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
 // The script the core adds to every page, as the text it is.
 import script from '../../../crates/core/src/preview_page.js?raw';
-import { actionWords, readAction, standingLine, stepLine, type MirrorStep } from './mirror';
+import {
+  actionWords,
+  APP_NEEDS_IDB,
+  mirrorWay,
+  nativeWords,
+  readAction,
+  readNativeTarget,
+  standingLine,
+  stepLine,
+  type MirrorStep,
+} from './mirror';
 
 /**
  * The part of the page's script that describes an element in one frame and finds it in another.
@@ -158,7 +168,7 @@ describe('what the frame that leads tells', () => {
 });
 
 describe('how the frames that follow did', () => {
-  const step = (answers: MirrorStep['answers'], late = false): MirrorStep => ({
+  const step = (answers: MirrorStep['answers'], late: string[] = []): MirrorStep => ({
     seq: 1,
     at: 0,
     words: 'Clicked Edit',
@@ -173,10 +183,16 @@ describe('how the frames that follow did', () => {
     const now = step({ 'w:320': { ok: true }, 'w:768': { ok: false, why: 'no such button' } });
     expect(stepLine(now, nameOf)).toEqual({ repeated: 'repeated on 1 of 3', problems: ['Tablet 768: no such button'] });
     // A frame that has not answered is waited for, and then said not to have.
-    expect(stepLine({ ...now, late: true }, nameOf).problems).toEqual([
+    expect(stepLine({ ...now, late: ['w:320', 'w:768', 'w:1600'] }, nameOf).problems).toEqual([
       'Tablet 768: no such button',
       'Wide 1600: did not answer',
     ]);
+    // A device has longer: while its time is not over, it is not said to be late.
+    const device = step({ 'w:320': { ok: true } });
+    expect(stepLine({ ...device, asked: ['w:320', 'ios:AAAA'], late: ['w:320'] }, nameOf).problems).toEqual([]);
+    expect(stepLine({ ...device, asked: ['w:320', 'ios:AAAA'], late: ['w:320', 'ios:AAAA'] }, nameOf).problems).toEqual(
+      ['ios:AAAA: did not answer'],
+    );
     expect(stepLine({ ...now, asked: [] }, nameOf).repeated).toBe('no frame follows');
   });
 
@@ -186,5 +202,52 @@ describe('how the frames that follow did', () => {
     );
     expect(standingLine('Phone 320', ['Tablet 768'], [])).toBe('Phone 320 leads · 1 follows');
     expect(standingLine(null, [], [])).toBe('Pick a frame to lead');
+  });
+});
+
+describe('a device in the Mirror', () => {
+  const device = {
+    family: 'iPhone',
+    browser: true,
+    kind: 'ios' as const,
+    shows: 'address' as const,
+    app: false,
+    touch: false,
+  };
+
+  it('takes part through the page on it, through an app of its own, or says why not', () => {
+    expect(mirrorWay(device)).toEqual({ by: 'page' });
+    // A page needs no idb: the script on it does the work.
+    expect(mirrorWay({ ...device, kind: 'android', family: 'Android' })).toEqual({ by: 'page' });
+    expect(mirrorWay({ ...device, shows: 'build', app: true, touch: true })).toEqual({ by: 'app' });
+    expect(mirrorWay({ ...device, shows: 'build', app: true, touch: false })).toEqual({
+      by: 'none',
+      why: APP_NEEDS_IDB,
+    });
+    expect(mirrorWay({ ...device, kind: 'android', shows: 'build', app: true, touch: true })).toEqual({ by: 'app' });
+    expect(mirrorWay({ ...device, shows: 'build', app: false, touch: true }).by).toBe('none');
+    // A watch is left out, with its reason.
+    const watch = mirrorWay({ ...device, family: 'Apple Watch', browser: false, shows: 'build', app: true });
+    expect(watch.by === 'none' && watch.why).toContain('A watch has no Safari');
+    expect(mirrorWay({ ...device, family: 'Apple TV', browser: false }).by).toBe('none');
+  });
+
+  it('reads what was under a tap and puts the action into words, without what was typed', () => {
+    expect(readNativeTarget({ id: 'pay', label: 'Pay now', kind: 'button' })).toEqual({
+      id: 'pay',
+      label: 'Pay now',
+      kind: 'button',
+    });
+    expect(readNativeTarget({ id: 'x', kind: 'nonsense' })?.kind).toBe('element');
+    expect(readNativeTarget({ id: '', label: '' })).toBeNull();
+    expect(readNativeTarget(null)).toBeNull();
+    const pay = { id: 'pay', label: 'Pay now', kind: 'button' } as const;
+    expect(nativeWords({ kind: 'tap', target: pay })).toBe('Tapped Pay now');
+    expect(nativeWords({ kind: 'tap', target: { ...pay, label: '' } })).toBe('Tapped pay');
+    expect(nativeWords({ kind: 'tap', target: null })).toBe('Tapped a place with nothing to find it by');
+    expect(nativeWords({ kind: 'text', target: { id: 'email', label: 'Email', kind: 'field' }, text: 'secret' })).toBe(
+      'Set text in Email',
+    );
+    expect(nativeWords({ kind: 'text', target: null, text: 'secret' })).toBe('Typed text');
   });
 });

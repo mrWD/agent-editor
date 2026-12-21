@@ -9,7 +9,9 @@
 // of the SEO check's findings on the elements they are about, and, while the
 // Mirror is on, tells what is done in the frame that leads and does the same in
 // the frames that follow.
-// It talks to the interface in messages between windows and to nobody else.
+// It talks to the interface in messages between windows and to nobody else. On a
+// simulator or an emulator the page is no frame: there it talks to the core over a
+// WebSocket of the relay it came through, and only about the Mirror.
 //
 // Plain JavaScript without anything newer than every current browser engine
 // knows, and without dependencies: it must not disturb the page it is a guest of.
@@ -18,7 +20,9 @@
 
   // Only a page shown straight in a frame has somebody to talk to. Opened in a tab
   // of its own, or as a frame inside the app, the page is left exactly as it is.
-  if (window.parent === window || window.parent !== window.top) return;
+  // A device opens the page through a relay of its own, which tells the script so.
+  var onDevice = Boolean(config.device) && window.parent === window;
+  if (!onDevice && (window.parent === window || window.parent !== window.top)) return;
   if (window.__aePreviewPage) return;
   window.__aePreviewPage = true;
 
@@ -36,10 +40,11 @@
   var parentOrigin = null;
 
   function say(type, data) {
-    if (!parentOrigin) return;
+    if (!parentOrigin && !onDevice) return;
     var message = { source: FROM_PAGE, type: type };
     for (var key in data || {}) message[key] = data[key];
-    window.parent.postMessage(message, parentOrigin);
+    if (onDevice) sayToTheCore(message);
+    else window.parent.postMessage(message, parentOrigin);
   }
 
   window.addEventListener('message', function (event) {
@@ -74,7 +79,8 @@
         break;
       case 'repeat':
         // Done in another frame of the same page: done here too, to the same element.
-        repeat(message.seq, message.action);
+        if (onDevice) repeatOnDevice(message.seq, message.action);
+        else repeat(message.seq, message.action);
         break;
       case 'theme':
         setTheme(message.theme);
@@ -2246,7 +2252,78 @@
     }
   }
 
+  // ---------- on a device: talking to the core ----------
+  //
+  // On a simulator or an emulator the page is opened through a relay of the core's own, which
+  // serves this script told so. There is no window around it to talk to: it talks over a WebSocket
+  // at the relay's own address, and the core hands it to the interface. Only the Mirror travels
+  // that way: the theme is the device's own setting, and picking and drawing are the frames'.
+
+  var coreSocket = null;
+  var toCore = [];
+  var FROM_CORE = { mirror: true, repeat: true, hello: true };
+
+  function sayToTheCore(message) {
+    if (coreSocket && coreSocket.readyState === 1) coreSocket.send(JSON.stringify(message));
+    else if (toCore.length < 20) toCore.push(message);
+  }
+
+  function talkToTheCore() {
+    var tries = 0;
+    function connect() {
+      var socket;
+      try {
+        socket = new WebSocket('ws://' + window.location.host + config.device.path);
+      } catch (error) {
+        return;
+      }
+      socket.onopen = function () {
+        tries = 0;
+        coreSocket = socket;
+        var path = window.location.pathname + window.location.search + window.location.hash;
+        socket.send(JSON.stringify({ source: FROM_PAGE, type: 'ready', path: path }));
+        var waiting = toCore;
+        toCore = [];
+        waiting.forEach(sayToTheCore);
+      };
+      socket.onmessage = function (event) {
+        var message;
+        try {
+          message = JSON.parse(event.data);
+        } catch (error) {
+          return;
+        }
+        if (!message || message.source !== FROM_INTERFACE || !FROM_CORE[message.type]) return;
+        try {
+          handle(message);
+        } catch (error) {
+          // Nothing to tell it to: the core hears only the Mirror.
+        }
+      };
+      socket.onclose = function () {
+        if (coreSocket === socket) coreSocket = null;
+        // The core went away for a moment: asked again a few times, each time after a longer while.
+        if (tries < 8) setTimeout(connect, Math.min(10000, 500 * Math.pow(2, tries++)));
+      };
+    }
+    connect();
+  }
+
+  /**
+   * A device draws more slowly than a frame next door: the element to repeat on is looked for a
+   * while before it is said not to be there.
+   */
+  function repeatOnDevice(seq, action) {
+    var until = Date.now() + (Number(config.device.wait) || 0);
+    (function look() {
+      var there = !action || action.kind === 'route' || mirrorKit.find(action.target, actable(), byId).el;
+      if (there || Date.now() >= until || mirrorRole !== 'follow') repeat(seq, action);
+      else setTimeout(look, 150);
+    })();
+  }
+
   // The first word: only that the script is here. Whoever frames the page learns nothing more
   // until it has shown itself to be the interface.
-  window.parent.postMessage({ source: FROM_PAGE, type: 'ready' }, '*');
+  if (onDevice) talkToTheCore();
+  else window.parent.postMessage({ source: FROM_PAGE, type: 'ready' }, '*');
 })(typeof AE_PREVIEW_CONFIG === 'object' && AE_PREVIEW_CONFIG ? AE_PREVIEW_CONFIG : { parents: [] });
