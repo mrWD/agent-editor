@@ -63,7 +63,7 @@ impl Registry {
     /// Looks for every known agent.
     pub fn detect() -> Self {
         let mut agents = vec![Self::mock()];
-        agents.extend(Self::mock_twin());
+        agents.extend(Self::mock_twins());
         agents.extend(Self::mock_in_terminal());
         let npx = which::which("npx").ok();
         agents.push(Self::via_npx(
@@ -152,14 +152,20 @@ impl Registry {
         })
     }
 
-    /// A second practice agent, there only when `AE_MOCK_TWIN=1`: handing a task
-    /// from one agent to another can then be tried without any account.
-    fn mock_twin() -> Option<AgentDef> {
-        if std::env::var("AE_MOCK_TWIN").ok().as_deref() != Some("1") {
-            return None;
-        }
-        let first = Self::mock();
-        Some(AgentDef { id: "mock-2".into(), name: "Second practice agent".into(), short: "P2".into(), ..first })
+    /// A second practice agent, there only when `AE_MOCK_TWIN=1`, and a third as well with
+    /// `AE_MOCK_TWIN=2`: handing a task from one agent to another, and a race of three, can then
+    /// be tried without any account.
+    fn mock_twins() -> Vec<AgentDef> {
+        let more = match std::env::var("AE_MOCK_TWIN").ok().as_deref() {
+            Some("1") => 1,
+            Some("2") => 2,
+            _ => 0,
+        };
+        [("mock-2", "Second practice agent", "P2"), ("mock-3", "Third practice agent", "P3")]
+            .into_iter()
+            .take(more)
+            .map(|(id, name, short)| AgentDef { id: id.into(), name: name.into(), short: short.into(), ..Self::mock() })
+            .collect()
     }
 
     fn via_npx(

@@ -1,19 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
   bestOf,
+  choosePart,
   filesOf,
   linesWord,
   longTime,
   mixWords,
   money,
   othersOn,
+  partsTaken,
   sectionsOf,
   takenOf,
   treeOf,
   whoWord,
   type Mix,
 } from './compare';
-import type { AlignedRow, Entrant } from './race';
+import type { AlignedRow, Entrant, Versus } from './race';
 import type { GitFile } from './store';
 
 const file = (path: string, added: number, removed: number, kind: GitFile['kind'] = 'modified'): GitFile => ({
@@ -138,22 +140,110 @@ describe('a mix of results', () => {
   const mix: Mix = {
     base: 'claude',
     files: {
-      'tests/test_limit.py': { from: 'gemini', parts: [2, 4], fingerprint: 'f1' },
-      'app/limiter.py': { from: 'gemini', parts: null, fingerprint: null },
-      'app/deps.py': { from: 'codex', parts: [0], fingerprint: 'f2' },
+      'tests/test_limit.py': {
+        parts: [
+          { index: 2, from: 'gemini' },
+          { index: 3, from: 'codex' },
+          { index: 4, from: 'gemini' },
+        ],
+        against: ['gemini', 'codex'],
+        fingerprint: 'f1',
+      },
+      'app/limiter.py': { whole: 'gemini' },
+      'app/deps.py': { parts: [{ index: 0, from: 'codex' }], against: ['codex'], fingerprint: 'f2' },
     },
   };
   const names: Record<string, string> = { claude: 'Claude', gemini: 'Gemini', codex: 'Codex' };
 
-  it('is said in words and sent as files, whole or in parts', () => {
+  it('is said in words and sent as files, whole or in parts, the parts of one file from several results', () => {
     expect(mixWords(mix, (id) => names[id]!)).toBe(
-      "Claude's result + 1 file and 2 parts from Gemini + 1 part from Codex",
+      "Claude's result + 1 file and 2 parts from Gemini + 2 parts from Codex",
     );
     expect(takenOf(mix)).toEqual([
-      { path: 'tests/test_limit.py', from: 'gemini', parts: [2, 4], fingerprint: 'f1' },
+      { path: 'tests/test_limit.py', from: 'gemini', parts: [2, 4], against: ['gemini', 'codex'], fingerprint: 'f1' },
+      { path: 'tests/test_limit.py', from: 'codex', parts: [3], against: ['gemini', 'codex'], fingerprint: 'f1' },
       { path: 'app/limiter.py', from: 'gemini' },
-      { path: 'app/deps.py', from: 'codex', parts: [0], fingerprint: 'f2' },
+      { path: 'app/deps.py', from: 'codex', parts: [0], against: ['codex'], fingerprint: 'f2' },
     ]);
+  });
+
+  // The kept file against Gemini's and Codex's: only Gemini differs in part 0, both the same way
+  // in part 1, and each its own way in part 2.
+  const versus: Pick<Versus, 'pieces' | 'fingerprint'> = {
+    fingerprint: 'now',
+    pieces: [
+      { kind: 'part', index: 0, a: { from: 1, lines: ['a'] }, versions: [{ by: ['gemini'], at: [1], lines: ['g'] }] },
+      { kind: 'same', a: 2, lines: ['b'] },
+      {
+        kind: 'part',
+        index: 1,
+        a: { from: 3, lines: [] },
+        versions: [{ by: ['gemini', 'codex'], at: [3, 3], lines: ['both'] }],
+      },
+      {
+        kind: 'part',
+        index: 2,
+        a: { from: 3, lines: ['c'] },
+        versions: [
+          { by: ['gemini'], at: [4], lines: ['g2'] },
+          { by: ['codex'], at: [4], lines: ['x2'] },
+        ],
+      },
+    ],
+  };
+  const against = ['gemini', 'codex'];
+
+  it('takes each part from one of the others, and of two that differ from one only', () => {
+    let entry = choosePart(undefined, versus, against, 0, 'gemini');
+    entry = choosePart(entry ?? undefined, versus, against, 2, 'codex');
+    expect(entry).toEqual({
+      parts: [
+        { index: 0, from: 'gemini' },
+        { index: 2, from: 'codex' },
+      ],
+      against,
+      fingerprint: 'now',
+    });
+    // Taking part 2 from Gemini takes it from Gemini instead.
+    entry = choosePart(entry ?? undefined, versus, against, 2, 'gemini');
+    expect(partsTaken(entry ?? undefined, versus, against)).toEqual(
+      new Map([
+        [0, 'gemini'],
+        [2, 'gemini'],
+      ]),
+    );
+    // Put back as the kept file has them, and nothing is left.
+    entry = choosePart(entry ?? undefined, versus, against, 0, null);
+    expect(choosePart(entry ?? undefined, versus, against, 2, null)).toBeNull();
+  });
+
+  it('reads a file taken whole as every part that result has its own way, and starts again what it cannot show', () => {
+    expect(partsTaken({ whole: 'codex' }, versus, against)).toEqual(
+      new Map([
+        [1, 'codex'],
+        [2, 'codex'],
+      ]),
+    );
+    // Whole from one result, then one part from the other: the rest stays as the first has it.
+    expect(choosePart({ whole: 'codex' }, versus, against, 0, 'gemini')).toEqual({
+      parts: [
+        { index: 0, from: 'gemini' },
+        { index: 1, from: 'codex' },
+        { index: 2, from: 'codex' },
+      ],
+      against,
+      fingerprint: 'now',
+    });
+    // Parts numbered against other results, or on files that changed since, are not shown here.
+    const picked = { parts: [{ index: 0, from: 'gemini' }], against: ['gemini'], fingerprint: 'now' };
+    expect(partsTaken(picked, versus, against)).toBeNull();
+    expect(partsTaken({ ...picked, against, fingerprint: 'before' }, versus, against)).toBeNull();
+    expect(partsTaken({ whole: 'claude' }, versus, against)).toBeNull();
+    expect(choosePart(picked, versus, against, 1, 'codex')).toEqual({
+      parts: [{ index: 1, from: 'codex' }],
+      against,
+      fingerprint: 'now',
+    });
   });
 });
 
