@@ -161,6 +161,16 @@ pub struct Issue {
     /// The cycle it is planned for, where the tracker has cycles and it is in one.
     #[serde(default)]
     pub cycle: Option<IssueCycle>,
+    /// The project it belongs to, where the tracker has projects (Linear's, such as "Appose Agent").
+    #[serde(default)]
+    pub project: Option<String>,
+    /// How urgent it is, as Linear numbers it: 1 urgent, 2 high, 3 medium, 4 low, 0 none set.
+    #[serde(default)]
+    pub priority: u8,
+    /// The tracker's word for the priority: "Urgent", "High", "Medium", "Low", "No priority".
+    /// Empty where the tracker has no priority.
+    #[serde(default)]
+    pub priority_label: String,
 }
 
 /// A cycle of Linear: a stretch of days a team plans its work for.
@@ -407,6 +417,9 @@ pub fn parse_github_issues(json: &str) -> Result<Vec<Issue>> {
                 links: vec![],
                 state_type: String::new(),
                 cycle: None,
+                project: None,
+                priority: 0,
+                priority_label: String::new(),
             }
         })
         .collect())
@@ -433,6 +446,9 @@ pub fn parse_gitlab_issues(json: &str) -> Result<Vec<Issue>> {
                 links: vec![],
                 state_type: String::new(),
                 cycle: None,
+                project: None,
+                priority: 0,
+                priority_label: String::new(),
             }
         })
         .collect())
@@ -744,6 +760,10 @@ pub fn parse_linear_issues(answer: &Value) -> Result<Vec<Issue>> {
                 starts_at: parse_time(&text_of(cycle, "startsAt")),
                 ends_at: parse_time(&text_of(cycle, "endsAt")),
             }),
+            project: item.pointer("/project/name").and_then(Value::as_str).map(str::to_string),
+            // Linear writes the priority as a number with a point, as it does a cycle's.
+            priority: item.get("priority").and_then(Value::as_f64).unwrap_or(0.0) as u8,
+            priority_label: text_of(item, "priorityLabel"),
         })
         .collect())
 }
@@ -1057,7 +1077,7 @@ impl Hosts {
         let query = "query($team: String!) { issues(first: 100, orderBy: updatedAt, filter: { \
                      team: { key: { eq: $team } }, state: { type: { nin: [\"completed\", \"canceled\"] } } }) { \
                      nodes { id identifier title url description updatedAt state { name type } \
-                     cycle { number name startsAt endsAt } assignee { name } labels { nodes { name } } } } }";
+                     cycle { number name startsAt endsAt } project { name } priority priorityLabel assignee { name } labels { nodes { name } } } } }";
         parse_linear_issues(&self.linear(key, query, json!({ "team": team }))?)
     }
 
@@ -1066,7 +1086,7 @@ impl Hosts {
         let query = "query { viewer { assignedIssues(first: 100, orderBy: updatedAt, filter: { \
                      state: { type: { nin: [\"completed\", \"canceled\"] } } }) { \
                      nodes { id identifier title url description updatedAt state { name type } \
-                     cycle { number name startsAt endsAt } assignee { name } labels { nodes { name } } } } } }";
+                     cycle { number name startsAt endsAt } project { name } priority priorityLabel assignee { name } labels { nodes { name } } } } } }";
         parse_linear_issues(&self.linear(key, query, json!({}))?)
     }
 
@@ -1075,7 +1095,7 @@ impl Hosts {
         // One issue is asked for with what is attached to it. The lists are not: a hundred
         // issues with their attachments is more than Linear answers in one question.
         let query = "query($id: String!) { issue(id: $id) { id identifier title url description updatedAt \
-                     state { name type } cycle { number name startsAt endsAt } assignee { name } \
+                     state { name type } cycle { number name startsAt endsAt } project { name } priority priorityLabel assignee { name } \
                      labels { nodes { name } } \
                      attachments(first: 10) { nodes { title url } } } }";
         parse_linear_issues(&self.linear(key, query, json!({ "id": identifier }))?)?
@@ -1716,7 +1736,8 @@ mod tests {
             "url": "https://linear.app/x/issue/APP-214", "description": "Limit it.", "updatedAt": "2026-11-12T19:05:30.000Z",
             "state": { "name": "In Progress", "type": "started" }, "assignee": { "name": "Ann" },
             "labels": { "nodes": [{ "name": "Auth" }] },
-            "cycle": { "number": 42.0, "name": null, "startsAt": "2026-11-09T00:00:00.000Z", "endsAt": "2026-11-23T00:00:00.000Z" }
+            "cycle": { "number": 42.0, "name": null, "startsAt": "2026-11-09T00:00:00.000Z", "endsAt": "2026-11-23T00:00:00.000Z" },
+            "project": { "name": "Appose Agent" }, "priority": 2.0, "priorityLabel": "High"
         }, {
             "id": "uuid-2", "identifier": "APP-215", "title": "Some day", "url": "", "description": "",
             "updatedAt": "", "state": { "name": "Backlog", "type": "backlog" }, "cycle": null
@@ -1734,6 +1755,10 @@ mod tests {
         assert_eq!((cycle.number, cycle.name.as_str()), (42, ""));
         assert_eq!(cycle.ends_at - cycle.starts_at, 14 * 24 * 60 * 60 * 1000);
         assert_eq!((issues[1].state_type.as_str(), issues[1].cycle.clone()), ("backlog", None));
+        // Its project and how urgent it is; an issue with neither has none.
+        assert_eq!(issues[0].project.as_deref(), Some("Appose Agent"));
+        assert_eq!((issues[0].priority, issues[0].priority_label.as_str()), (2, "High"));
+        assert_eq!((issues[1].project.clone(), issues[1].priority, issues[1].priority_label.as_str()), (None, 0, ""));
 
         let refused = json!({ "errors": [{ "message": "Authentication required" }] });
         assert!(parse_linear_issues(&refused).unwrap_err().to_string().contains("Authentication required"));
