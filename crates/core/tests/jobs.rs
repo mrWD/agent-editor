@@ -35,6 +35,12 @@ async fn state_until(state: &AppState, task_id: &str, id: &str, done: impl Fn(&V
     panic!("the job never got there; it stands as {last}");
 }
 
+/// The runs of one job of a task, the newest first, as the list of every job's runs tells them.
+async fn runs_of(state: &AppState, task_id: &str, id: &str) -> Vec<Value> {
+    let all = asked(state, "jobs.runs", json!({ "taskId": task_id })).await.unwrap();
+    all["runs"][id].as_array().cloned().unwrap_or_default()
+}
+
 const TASKS: &str =
     "from celery import shared_task\n\n@shared_task\ndef send_receipt(order_id, copy_to=None):\n    ...\n";
 
@@ -111,7 +117,10 @@ async fn a_job_is_started_with_its_arguments_and_what_it_printed_is_kept_after_i
     let never = asked(&state, "jobs.state", json!({ "taskId": task_id, "id": id })).await.unwrap();
     assert_eq!(
         never,
-        json!({ "running": false, "termId": null, "exit": null, "output": null, "startedAt": null, "tookMs": null })
+        json!({
+            "running": false, "termId": null, "exit": null, "output": null, "startedAt": null, "tookMs": null,
+            "command": null, "here": false
+        })
     );
 
     let started = asked(&state, "jobs.run", run("[42, \"tea\"]", "{\"copy_to\": \"a@b.c\"}")).await.unwrap();
@@ -187,14 +196,17 @@ async fn how_every_job_of_a_task_stands_is_told_in_one_answer_with_the_line_it_w
         all.keys().map(String::as_str).collect::<Vec<_>>(),
         ["celery:tasks.digest", "celery:tasks.send_receipt"]
     );
-    let ended = &all[receipt];
+    // Each ran one way, the usual one: a list of one run each.
+    assert_eq!((all[receipt].as_array().unwrap().len(), all["celery:tasks.digest"].as_array().unwrap().len()), (1, 1));
+    let ended = &all[receipt][0];
     assert_eq!((ended["running"].as_bool(), ended["exit"].as_u64()), (Some(false), Some(2)));
+    assert_eq!(ended["here"], false);
     assert!(ended["output"].as_str().unwrap().contains("tasks.send_receipt with [42]"));
     assert!(ended["tookMs"].is_u64() && ended["startedAt"].is_u64(), "{ended}");
     let command = ended["command"].as_str().unwrap();
     assert!(command.starts_with("echo \"tasks.send_receipt with $AE_ARGS"), "{command}");
     assert!(!ended["output"].as_str().unwrap().contains("sk-secret-value-123"), "a secret is never shown");
-    let going = &all["celery:tasks.digest"];
+    let going = &all["celery:tasks.digest"][0];
     assert_eq!((going["running"].as_bool(), going["tookMs"].is_null()), (Some(true), true));
     assert!(going["command"].as_str().unwrap().starts_with("echo \"tasks.digest with"), "{going}");
 
@@ -203,6 +215,11 @@ async fn how_every_job_of_a_task_stands_is_told_in_one_answer_with_the_line_it_w
     state_until(&state, &task_id, "celery:tasks.digest", |now| now["running"] == false).await;
     let all = runs().await.unwrap();
     assert_eq!(all["runs"].as_object().unwrap().keys().collect::<Vec<_>>(), [receipt]);
+    // Asked of one job, the answer is of that job alone.
+    let one = asked(&state, "jobs.runs", json!({ "taskId": task_id, "id": receipt })).await.unwrap();
+    assert_eq!(one["runs"].as_object().unwrap().keys().collect::<Vec<_>>(), [receipt]);
+    let none = asked(&state, "jobs.runs", json!({ "taskId": task_id, "id": "celery:tasks.digest" })).await.unwrap();
+    assert_eq!(none, json!({ "runs": {} }));
     state.terminals.close_all();
 }
 
@@ -271,5 +288,79 @@ async fn a_job_of_a_queue_is_run_here_past_its_queue_and_a_command_has_no_queue_
         refused.unwrap_err().to_string(),
         "Only a job of a queue can be run past its queue: this one runs here already."
     );
+    state.terminals.close_all();
+}
+
+#[tokio::test]
+async fn the_last_run_through_the_queue_and_the_last_run_here_are_kept_apart_and_one_runs_at_a_time() {
+    let sandbox = Sandbox::new("jobs-ways");
+    let project = sandbox.project();
+    std::fs::write(project.join("tasks.py"), TASKS).unwrap();
+    let state = AppState::new(sandbox.manager());
+    let added = state.manager.add_project(&project.to_string_lossy(), None).unwrap();
+    let task_id = idle_task(&state, &added.id).await;
+    let id = "celery:tasks.send_receipt";
+    let set =
+        |template: &str, here: bool| json!({ "taskId": task_id, "kind": "celery", "template": template, "here": here });
+    let run = |args: &str, here: bool| json!({ "taskId": task_id, "id": id, "args": args, "here": here });
+    // Each run as (here, exit, what it printed).
+    let told = |runs: &[Value]| -> Vec<(bool, Option<u64>, String)> {
+        runs.iter()
+            .map(|run| {
+                let printed = run["output"].as_str().unwrap_or_default().trim().to_string();
+                (run["here"].as_bool().unwrap(), run["exit"].as_u64(), printed)
+            })
+            .collect()
+    };
+    asked(&state, "jobs.set", set("echo \"queue $AE_ARGS\"; exit 3", false)).await.unwrap();
+    asked(&state, "jobs.set", set("echo \"here $AE_ARGS\"", true)).await.unwrap();
+
+    // Through the queue, then here: both are kept, each with what it printed and how it ended.
+    asked(&state, "jobs.run", run("[1]", false)).await.unwrap();
+    state_until(&state, &task_id, id, |now| now["exit"] == 3).await;
+    asked(&state, "jobs.run", run("[2]", true)).await.unwrap();
+    state_until(&state, &task_id, id, |now| now["here"] == true && now["exit"] == 0).await;
+    let both = runs_of(&state, &task_id, id).await;
+    assert_eq!(
+        told(&both),
+        [(true, Some(0), "here [2]".to_string()), (false, Some(3), "queue [1]".to_string())],
+        "the newest first"
+    );
+    assert!(both[0]["startedAt"].as_u64() >= both[1]["startedAt"].as_u64());
+    assert_eq!(both[0]["command"], "echo \"here $AE_ARGS\"");
+    assert_eq!(both[1]["command"], "echo \"queue $AE_ARGS\"; exit 3");
+    // Each way is asked about by itself too.
+    let queue = asked(&state, "jobs.state", json!({ "taskId": task_id, "id": id, "here": false })).await.unwrap();
+    assert_eq!((queue["exit"].as_u64(), queue["here"].as_bool()), (Some(3), Some(false)));
+
+    // A new run of one way takes the place of the last of that way alone.
+    asked(&state, "jobs.run", run("[3]", false)).await.unwrap();
+    state_until(&state, &task_id, id, |now| now["here"] == false && now["exit"] == 3).await;
+    assert_eq!(
+        told(&runs_of(&state, &task_id, id).await),
+        [(false, Some(3), "queue [3]".to_string()), (true, Some(0), "here [2]".to_string())]
+    );
+
+    // One run at a time: while one goes through the queue, none is started here, and the other way around.
+    asked(&state, "jobs.set", set("echo started; sleep 30", false)).await.unwrap();
+    asked(&state, "jobs.run", run("[4]", false)).await.unwrap();
+    state_until(&state, &task_id, id, |now| now["output"].as_str().is_some_and(|text| text.contains("started"))).await;
+    let refused = asked(&state, "jobs.run", run("[5]", true)).await.unwrap_err().to_string();
+    assert_eq!(refused, "tasks.send_receipt is running already. Stop it first, or wait for it to end.");
+    let now = runs_of(&state, &task_id, id).await;
+    assert_eq!((now[0]["running"].as_bool(), now[0]["here"].as_bool()), (Some(true), Some(false)));
+    assert_eq!(told(&now[1..]), [(true, Some(0), "here [2]".to_string())], "the run here is as it was");
+    // Stop stops it whichever way it went; stopped by hand, it is nothing to tell of, and the other stays.
+    asked(&state, "jobs.stop", json!({ "taskId": task_id, "id": id })).await.unwrap();
+    state_until(&state, &task_id, id, |now| now["running"] == false).await;
+    assert_eq!(told(&runs_of(&state, &task_id, id).await), [(true, Some(0), "here [2]".to_string())]);
+
+    asked(&state, "jobs.set", set("echo started; sleep 30", true)).await.unwrap();
+    asked(&state, "jobs.run", run("[6]", true)).await.unwrap();
+    state_until(&state, &task_id, id, |now| now["running"] == true).await;
+    let refused = asked(&state, "jobs.run", run("[7]", false)).await.unwrap_err().to_string();
+    assert_eq!(refused, "tasks.send_receipt is running already. Stop it first, or wait for it to end.");
+    asked(&state, "jobs.stop", json!({ "taskId": task_id, "id": id })).await.unwrap();
+    state_until(&state, &task_id, id, |now| now["running"] == false).await;
     state.terminals.close_all();
 }
