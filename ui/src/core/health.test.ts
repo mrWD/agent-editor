@@ -3,14 +3,19 @@ import {
   findingsOf,
   kindsOf,
   missingSummary,
+  nextToRead,
   placeOf,
+  readHolds,
+  readingSummary,
   SECTIONS,
   siteSummary,
   toFixLabel,
+  withKept,
+  withRead,
   type HealthProject,
   type Row,
 } from './health';
-import type { Finding, HealthSeen, SiteSet } from './store';
+import type { Finding, Health, HealthSeen, SiteSet } from './store';
 
 const SEEN: HealthSeen = {
   code: true,
@@ -189,5 +194,96 @@ describe('the set of checks of a site, in a few words', () => {
       note: '1 line, for every task',
     });
     expect(siteSummary(SET, 0)).toBeNull();
+  });
+});
+
+describe('Health read a project at a time', () => {
+  const reading = (projectId: string, stamp = 's1'): HealthProject => ({ projectId, reading: true, stamp });
+  const health = (projects: HealthProject[], findings: Finding[] = []): Health => ({
+    findings,
+    projects,
+    ignored: 0,
+    auditedAt: null,
+    crawlers: [],
+    frontend: [],
+    sonar: { connected: false, url: '', checkedAt: null, projects: [] },
+  });
+
+  it('says every place of a project is being read until it is', () => {
+    expect(placeOf(row('tests'), reading('p1'), [finding('no-tests')])).toEqual({
+      mark: 'reading',
+      words: ['Reading…'],
+    });
+  });
+
+  it('keeps a column the screen showed while it is read again, and says Reading only of one never read', () => {
+    const before = health(
+      [project({ projectId: 'p0', stamp: 'old' }), project({ projectId: 'p1', ignoredCount: 1 })],
+      [finding('no-lint', { id: 'p0:no-lint', projectId: 'p0' }), finding('no-tests')],
+    );
+    const kept = health([reading('p0', 'new'), project({ projectId: 'p1', ignoredCount: 2 }), reading('p2')], []);
+    kept.findings = [finding('no-pipeline')];
+    kept.ignored = 2;
+    const after = withKept(before, kept);
+    expect(after.projects[0]).toMatchObject({ projectId: 'p0', reading: true, stamp: 'new', seen: SEEN });
+    expect(after.projects.slice(1)).toEqual(kept.projects.slice(1));
+    // The findings of the one read again stay, in the order of the columns; the rest are the core's.
+    expect(after.findings.map((one) => one.id)).toEqual(['p0:no-lint', 'p1:no-pipeline']);
+    expect(after.ignored).toBe(2);
+    expect(placeOf(row('lint'), after.projects[0], after.findings).mark).toBe('missing');
+    expect(placeOf(row('lint'), after.projects[2], after.findings).mark).toBe('reading');
+    // The first time, there is nothing to keep.
+    expect(withKept(null, kept)).toBe(kept);
+  });
+
+  it('puts a project read in place of its column, with its findings in the order of the columns', () => {
+    const before = health(
+      [project({ projectId: 'p0' }), reading('p1'), project({ projectId: 'p2', ignoredCount: 1 })],
+      [finding('no-lint', { id: 'p2:no-lint', projectId: 'p2' }), finding('no-tests', { id: 'p0:x', projectId: 'p0' })],
+    );
+    const read = project({ ignoredCount: 2, stamp: 's1' });
+    const after = withRead(before, { project: read, findings: [finding('no-lint')] });
+    expect(after.projects.map((one) => one.projectId)).toEqual(['p0', 'p1', 'p2']);
+    expect(after.projects[1]).toBe(read);
+    expect(after.findings.map((one) => one.projectId)).toEqual(['p0', 'p1', 'p2']);
+    expect(after.ignored).toBe(3);
+    // Read again, its old findings go with the old reading.
+    expect(withRead(after, { project: read, findings: [] }).findings.map((one) => one.projectId)).toEqual(['p0', 'p2']);
+    // A project that is no longer there is not brought back.
+    expect(withRead(before, { project: project({ projectId: 'gone' }), findings: [] })).toBe(before);
+  });
+
+  it('reads the projects on screen first, then the rest in the order of the columns', () => {
+    const projects = [project({ projectId: 'p0' }), reading('p1'), reading('p2'), reading('p3'), reading('p4')];
+    const none = () => false;
+    expect(nextToRead(projects, none, (id) => id === 'p3' || id === 'p4')).toBe('p3');
+    expect(
+      nextToRead(
+        projects,
+        (id) => id === 'p3',
+        (id) => id === 'p3' || id === 'p4',
+      ),
+    ).toBe('p4');
+    expect(nextToRead(projects, none, none)).toBe('p1');
+    expect(nextToRead(projects, (id) => id !== 'p0', none)).toBeNull();
+  });
+
+  it('keeps a reading only while it says how the project stands now', () => {
+    const read = project({ stamp: 's1' });
+    // Asked for after the screen learned the files changed: it holds.
+    expect(readHolds(reading('p1', 's2'), read, true)).toBe(true);
+    // Asked for before, of the files as they are: it holds; of files that changed again since: read again.
+    expect(readHolds(reading('p1', 's1'), read, false)).toBe(true);
+    expect(readHolds(reading('p1', 's2'), read, false)).toBe(false);
+    // The project was read already, or is gone.
+    expect(readHolds(project(), read, true)).toBe(false);
+    expect(readHolds(undefined, read, true)).toBe(false);
+  });
+
+  it('says how far the reading got, and what is missing so far', () => {
+    expect(readingSummary([], 12, 70)).toBe('Reading the projects, 58 of 70 read.');
+    expect(readingSummary([finding('no-lint'), finding('no-tests')], 1, 3)).toBe(
+      'Reading the projects, 2 of 3 read. Two things are missing so far.',
+    );
   });
 });

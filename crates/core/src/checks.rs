@@ -943,10 +943,10 @@ impl Manager {
         Ok(())
     }
 
-    /// Every check of a project, as found in `root`, each with whether it is on:
-    /// the ones found in its files, then the ones the user added.
-    pub(crate) fn project_check_defs(&self, project_id: &str, root: &Path) -> Vec<Value> {
-        self.checks_in(project_id, root)
+    /// Every check of a project, each with whether it is on: the ones `found` in its files (see
+    /// `detect`), then the ones the user added.
+    pub(crate) fn project_check_defs(&self, project_id: &str, found: Vec<CheckDef>) -> Vec<Value> {
+        self.checks_of(project_id, found)
             .into_iter()
             .map(|(check, on)| {
                 let mut entry = json!(check);
@@ -957,8 +957,13 @@ impl Manager {
     }
 
     fn checks_in(&self, project_id: &str, root: &Path) -> Vec<(CheckDef, bool)> {
+        self.checks_of(project_id, detect(root))
+    }
+
+    /// The same, with the checks of the project's files given as they were found.
+    fn checks_of(&self, project_id: &str, found: Vec<CheckDef>) -> Vec<(CheckDef, bool)> {
         let config = self.project_checks(project_id);
-        let mut all: Vec<(CheckDef, bool)> = detect(root)
+        let mut all: Vec<(CheckDef, bool)> = found
             .into_iter()
             // End-to-end tests are slow: they are there, and off until the user turns them on.
             .map(|check| {

@@ -107,7 +107,7 @@ pub struct Outcome {
 }
 
 /// Folders that hold what was installed or built, never a project's own tests.
-const NOT_OURS: [&str; 9] =
+pub(crate) const NOT_OURS: [&str; 9] =
     ["node_modules", "target", "dist", "build", "vendor", "__pycache__", "site-packages", ".venv", "venv"];
 /// How much of a text about one test is kept.
 const DETAIL_BYTES: usize = 4000;

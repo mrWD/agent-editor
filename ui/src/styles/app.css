@@ -11598,6 +11598,25 @@ a.agents-now-what:hover {
 .health-mark.ignored {
   border: 1.5px dashed var(--line-dashed);
 }
+/* A project whose files are being read: its ring turns, and what it says is quiet until it is read. */
+.health-mark.reading {
+  border: 1.5px dashed var(--accent);
+  animation: health-reading 1.6s linear infinite;
+}
+.health-mark.reading + .health-said,
+.health-mark.reading + span {
+  color: var(--text-3);
+}
+@keyframes health-reading {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .health-mark.reading {
+    animation: none;
+  }
+}
 /* Several things in one place: the findings of SonarQube over its key, the checks of a project. */
 .health-stack {
   display: flex;

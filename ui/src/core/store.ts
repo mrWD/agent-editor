@@ -1264,11 +1264,19 @@ export type Health = {
   ignored: number;
   /** When the package managers were last asked for their audit. */
   auditedAt: number | null;
-  /** The checks of each project, with whether each is on, and the set of checks of its site. */
+  /**
+   * The checks of each project, with whether each is on, and the set of checks of its site. A project whose files
+   * changed since they were read, or were never read, is `reading` in what is kept (`getHealth(true)`), with nothing
+   * else but its stamp, until `readHealthProject` gives it.
+   */
   projects: {
     projectId: string;
-    checks: { id: string; title: string; command: string; from: string; on: boolean }[];
-    site: SiteSet;
+    /** Its files are being read: nothing of it is known yet. */
+    reading?: boolean;
+    /** The state of the files it was read from, or of the files to read. */
+    stamp?: string;
+    checks?: { id: string; title: string; command: string; from: string; on: boolean }[];
+    site?: SiteSet;
     /** What the editor looks for in the project's files, in place or not. Absent in what was read by an older core. */
     seen?: HealthSeen;
     /** The package manager's audit of the project, as far as it was asked since the project is here. */
@@ -1276,6 +1284,8 @@ export type Health = {
       { state: 'notAsked' } | { state: 'noAnswer' } | { state: 'read'; total: number; high: number; critical: number };
     /** The kinds of finding the user ignores in this project. */
     ignored?: string[];
+    /** How many of its findings the user ignores. */
+    ignoredCount?: number;
   }[];
   /** The crawlers of AI companies a set may name, by the names robots.txt knows them by. */
   crawlers: string[];
@@ -1336,8 +1346,20 @@ export function keepSiteSet(projectId: string, set: SiteSet) {
   return core.request<{ set: SiteSet; lines: string[] }>('health.siteSet', { projectId, set });
 }
 
-export function getHealth() {
-  return core.request<Health>('health.get');
+/**
+ * Health. `kept`: at once, from what the core kept of each project's files; a project whose files changed since,
+ * or were never read, is `reading`, to be read with `readHealthProject`.
+ */
+export function getHealth(kept = false) {
+  return core.request<Health>('health.get', kept ? { kept: true } : {});
+}
+
+/** One project of Health, as it is read now: its column and its findings. */
+export type HealthRead = { project: Health['projects'][number]; findings: Finding[] };
+
+/** Reads one project of Health: its files, or what was kept of them while they have not changed. */
+export function readHealthProject(projectId: string) {
+  return core.request<HealthRead>('health.project', { projectId });
 }
 
 /** Asks each project's package manager for its audit. This reaches the network. */

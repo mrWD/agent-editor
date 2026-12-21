@@ -308,6 +308,8 @@ pub struct Manager {
     pub(crate) sentry: crate::sentry::UnderWay,
     /// The windows asked to send the text they have not saved, before the app closes.
     pub(crate) flushes: crate::unsaved::Flushes,
+    /// What Health read of each project's files, given again while they have not changed.
+    pub(crate) health_kept: crate::health::Kept,
     events: broadcast::Sender<Value>,
 }
 
@@ -365,6 +367,7 @@ impl Manager {
             plans: Default::default(),
             team_runs: Default::default(),
             flushes: Default::default(),
+            health_kept: Default::default(),
             events,
         })
     }
