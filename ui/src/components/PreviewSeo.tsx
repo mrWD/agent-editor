@@ -1,8 +1,19 @@
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show, type Accessor, type JSX } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  type Accessor,
+  type JSX,
+} from 'solid-js';
 import { go, taskHref } from '../app/router';
 import { core } from '../core/client';
 import { createKept, remember } from '../core/kept';
-import { frameLabel, sourcePath } from '../core/preview';
+import { FROM_PAGE, frameLabel, sourcePath, TO_PAGE } from '../core/preview';
 import { addShown } from '../core/previewState';
 import {
   baseLine,
@@ -16,6 +27,8 @@ import {
   robotName,
   SEO_ROBOTS,
   seoBadge,
+  seoChoice,
+  seoChosen,
   seoFine,
   seoFixPrompt,
   seoForAgent,
@@ -24,6 +37,7 @@ import {
   seoHeadline,
   seoJump,
   seoNumbered,
+  seoPageMarks,
   seoReadLine,
   seoSnippet,
   shareLine,
@@ -66,6 +80,16 @@ export type SeoFrame = {
   path: string | null;
 };
 
+/** A frame on show, whose page is told which findings to put on its elements. */
+export type SeoMarkFrame = {
+  width: number;
+  window: Window | null;
+  /** The page's script has spoken. */
+  ready: boolean;
+  /** Goes up with each page that loads in the frame. */
+  loads: number;
+};
+
 export type Seo = ReturnType<typeof createSeo>;
 
 /**
@@ -84,6 +108,8 @@ export function createSeo(options: {
   /** The address the frames are served from: the relay of the task. `null` while there is none. */
   origin: Accessor<string | null>;
   frame: Accessor<SeoFrame | null>;
+  /** Every frame on show: the numbers of the findings are put on their elements in each. */
+  frames: Accessor<SeoMarkFrame[]>;
   /** The name this window knows this computer by, which the frames use too. */
   host: string;
 }) {
@@ -97,6 +123,10 @@ export function createSeo(options: {
   const [kept, setKept] = createKept<SeoKept | null>(`task:${taskId}:seo.kept`, null);
   /** When the result was read. */
   const [checkedAt, setCheckedAt] = createKept<number | null>(`task:${taskId}:seo.at`, null);
+  /** Whether each finding's number is put on the element it is about, in the frames. */
+  const [marking, setMarking] = createKept(`task:${taskId}:seo.marking`, false);
+  /** The finding picked, on the page or in the list, as `seoChoice` names it. */
+  const [choice, setChoice] = createSignal<string | null>(null);
   const [checking, setChecking] = createSignal(false);
   const [problem, setProblem] = createSignal<string | null>(null);
   /** Why the page was not read as it stands, when it could have been. */
@@ -217,6 +247,7 @@ export function createSeo(options: {
 
   onMount(() => {
     window.addEventListener('message', talk.onMessage);
+    window.addEventListener('message', onPicked);
     void loadKept();
     const stop = core.onEvent((event) => {
       if (event.event === 'link.open') {
@@ -232,6 +263,7 @@ export function createSeo(options: {
       stop();
       clearTimeout(soon);
       window.removeEventListener('message', talk.onMessage);
+      window.removeEventListener('message', onPicked);
       talk.forget();
     });
   });
@@ -240,6 +272,49 @@ export function createSeo(options: {
   const current = () => {
     const [found, frame] = [result(), options.frame()];
     return found && frame && found.path === frame.path ? found : null;
+  };
+
+  // ----- the findings on the page -----
+
+  const numbered = createMemo(() => {
+    const found = current();
+    return found ? seoNumbered(found) : [];
+  });
+  /** The number of the finding picked, in the list as it stands. `null` when none is, or it is gone. */
+  const chosen = createMemo(() => seoChosen(numbered(), choice()));
+  /** Picks a finding by its number, or none. */
+  const choose = (n: number | null) => setChoice(n === null ? null : seoChoice(numbered(), n));
+  /** Whether the numbers stand on the page: asked for, with the list open on the findings that are numbered. */
+  const marked = () => marking() && open() && mode() === 'shown' && current() !== null;
+  const pageMarks = createMemo(() => seoPageMarks(current()));
+  // Every page that loads in a frame is told anew which findings to show and which is picked.
+  createEffect(
+    on(
+      () => {
+        const frames = options.frames().filter((frame) => frame.ready);
+        return [
+          frames.map((frame) => `${frame.width}:${frame.loads}`).join(' '),
+          pageMarks(),
+          marked(),
+          chosen(),
+          options.origin(),
+        ];
+      },
+      () => {
+        const origin = options.origin();
+        if (!origin) return;
+        const message = { source: TO_PAGE, type: 'seo', marks: pageMarks(), show: marked(), chosen: chosen() };
+        for (const frame of options.frames().filter((one) => one.ready)) frame.window?.postMessage(message, origin);
+      },
+    ),
+  );
+  /** A number pressed on the page of a frame picks its finding in the list. */
+  const onPicked = (event: MessageEvent) => {
+    const data = event.data as { source?: string; type?: string; n?: unknown } | null;
+    if (!data || data.source !== FROM_PAGE || data.type !== 'seo-picked' || event.origin !== options.origin()) return;
+    if (!options.frames().some((frame) => frame.window === event.source)) return;
+    if (typeof data.n !== 'number' || !marked()) return;
+    choose(data.n);
   };
 
   /** Keeps a choice for the project's pages, and checks again with it. */
@@ -302,6 +377,10 @@ export function createSeo(options: {
     check: () => checkSoon(0),
     keep,
     forget,
+    marking,
+    setMarking,
+    chosen,
+    choose,
     BaseFrame,
   };
 }
@@ -391,6 +470,9 @@ type AskFix = {
 
 const keyOf = (finding: SeoFinding) => `${finding.kind} ${finding.subject}`;
 
+/** Putting the findings' numbers on the page: whether they are there, which one is picked, and the picking. */
+type OnPage = { shown: boolean; chosen: number | null; choose: (n: number | null) => void };
+
 /** One finding: its number in the list, what is wrong, on which tag, where it was written, and its buttons. */
 function FindingCard(props: {
   finding: SeoFinding;
@@ -399,10 +481,17 @@ function FindingCard(props: {
   taskId: string;
   cwd: string;
   ask: AskFix | null;
+  onPage: OnPage;
 }): JSX.Element {
   const error = () => props.finding.level === 'error';
+  const chosen = () => props.number !== null && props.onPage.chosen === props.number;
   return (
-    <li class="seo-card" classList={{ error: error() }}>
+    <li
+      class="seo-card"
+      classList={{ error: error(), chosen: chosen() }}
+      data-n={props.number ?? undefined}
+      aria-current={chosen() ? 'true' : undefined}
+    >
       <span class="seo-mark" aria-hidden="true">
         {props.number ?? ''}
       </span>
@@ -415,6 +504,21 @@ function FindingCard(props: {
       </Show>
       <div class="seo-card-foot">
         <Jump finding={props.finding} taskId={props.taskId} cwd={props.cwd} />
+        <Show when={props.onPage.shown && props.number !== null}>
+          <button
+            type="button"
+            class="btn tiny ghost seo-on-page"
+            aria-pressed={chosen()}
+            title={
+              props.finding.selector
+                ? 'Outlines the element this finding is about in every frame, and brings it into sight'
+                : 'Picks the number of this finding in the corner of every frame: there is no element on the page to outline for it'
+            }
+            onClick={() => props.onPage.choose(chosen() ? null : props.number)}
+          >
+            Show on the page
+          </button>
+        </Show>
         <Show when={props.ask}>
           {(ask) => (
             <button
@@ -444,6 +548,7 @@ function FindingCards(props: {
   taskId: string;
   cwd: string;
   ask: AskFix | null;
+  onPage: OnPage;
 }): JSX.Element {
   return (
     <ul class="seo-cards" aria-label={props.label}>
@@ -455,6 +560,7 @@ function FindingCards(props: {
             taskId={props.taskId}
             cwd={props.cwd}
             ask={props.ask}
+            onPage={props.onPage}
           />
         )}
       </For>
@@ -542,6 +648,26 @@ export function SeoPanel(props: {
   };
   /** Where a search result says the page is: the published site when it is known, else the app here. */
   const host = () => seo().kept()?.site || props.app || '';
+  const onPage = (): OnPage => ({
+    shown: seo().marking() && !without(),
+    chosen: seo().chosen(),
+    choose: (n) => seo().choose(n),
+  });
+  let body: HTMLDivElement | undefined;
+  // A finding picked on the page is brought into sight in the list, its fold opened when it is in one.
+  createEffect(
+    on(
+      () => seo().chosen(),
+      (n) => {
+        if (n === null || !body) return;
+        const card = body.querySelector<HTMLElement>(`.seo-card[data-n="${n}"]`);
+        if (!card) return;
+        if (card.closest('details:not([open])')) setBeforeOpen(true);
+        setTimeout(() => card.scrollIntoView({ block: 'nearest' }), 0);
+      },
+      { defer: true },
+    ),
+  );
 
   const show = (found: SeoResult) => {
     const made = without() ? withoutForAgent(found, props.cwd) : seoForAgent(found, props.cwd);
@@ -638,7 +764,7 @@ export function SeoPanel(props: {
           <span class="grow">{seo().problem()}</span>
         </p>
       </Show>
-      <div class="seo-body">
+      <div class="seo-body" ref={body}>
         <div class="seo-side">
           <Show
             when={seo().result()}
@@ -799,6 +925,19 @@ export function SeoPanel(props: {
                 when={without()}
                 fallback={
                   <>
+                    <Show when={found().findings.length > 0}>
+                      <label
+                        class="seo-marks"
+                        title="Puts the number of each finding on the element it is about, in every frame. What is about the page as a whole goes in the frame's top right corner."
+                      >
+                        <input
+                          type="checkbox"
+                          checked={seo().marking()}
+                          onChange={(event) => seo().setMarking(event.currentTarget.checked)}
+                        />
+                        Mark the findings on the page
+                      </label>
+                    </Show>
                     <For each={seoGroups(found()).filter((group) => !group.before)}>
                       {(group) => (
                         <section class="seo-group" aria-label={group.name}>
@@ -815,6 +954,7 @@ export function SeoPanel(props: {
                             taskId={props.taskId}
                             cwd={props.cwd}
                             ask={ask()}
+                            onPage={onPage()}
                           />
                         </section>
                       )}
@@ -863,6 +1003,7 @@ export function SeoPanel(props: {
                             taskId={props.taskId}
                             cwd={props.cwd}
                             ask={ask()}
+                            onPage={onPage()}
                           />
                         </details>
                       )}
@@ -916,6 +1057,7 @@ export function SeoPanel(props: {
                             taskId={props.taskId}
                             cwd={props.cwd}
                             ask={ask()}
+                            onPage={onPage()}
                           />
                         </section>
                       </Show>

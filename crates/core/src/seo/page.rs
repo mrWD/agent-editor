@@ -100,6 +100,8 @@ pub struct Block {
     pub heading: Option<u8>,
     /// The element it stands in: "p", "li", "div".
     pub tag: String,
+    /// That element, where it stands in the page.
+    pub at: At,
 }
 
 /// Everything the checks ask of one page.
@@ -326,7 +328,7 @@ impl Facts {
             let element = dom.element(id).expect("text is gathered under elements");
             let own = heading_level(&element.name);
             let heading = own.or_else(|| (1..=6).find(|level| dom.inside(id, &format!("h{level}"))));
-            self.blocks.push(Block { text, heading, tag: element.name.clone() });
+            self.blocks.push(Block { text, heading, tag: element.name.clone(), at: at(id) });
         }
     }
 

@@ -916,11 +916,27 @@ at and fine** lists, folded, the rules the page has no finding of and
 whether it answered 200 without a redirect. The time of the last check
 stands beside **Check again**.
 
+**Mark the findings on the page**, over the list of findings, puts the
+number of each finding on the page itself, in every frame on show: a
+picture, a heading or a thing described in microdata is outlined, its
+number on the outline's top right corner; what is about the page as a whole
+(no title, no description, no language) has its number in the frame's top
+right corner. The page script finds the element in each frame the way it
+finds a picked one, by a selector it made when it wrote the page out; a
+frame whose page does not have it shows nothing for it. A number pressed on
+the page picks its finding in the list (the card is outlined and brought
+into sight, its fold opened); **Show on the page** on a card picks it on
+the page, where its outline turns solid and its element is scrolled into
+sight. The numbers are there only under **As rendered**, while the panel is
+open.
+
 Where a thing was written is known in three ways, tried in order. The page
 says so, as it does for "Pick an element" (frameworks and build plugins
-leave it on elements in development). Or the server sent a file of the
-project byte for byte, as a static site does, and the line is the line of
-that file. Or, when neither says, what the finding is about is looked for,
+leave it on elements in development): for the tags of the head, headings,
+links, pictures without `alt`, paragraphs and items of lists, so a
+paragraph a development build wrote over several lines of JSX opens on the
+line it begins on. Or the server sent a file of the project byte for byte,
+as a static site does, and the line is the line of that file. Or, when neither says, what the finding is about is looked for,
 as written, in the task's files: the text of the title or of the
 description, the address of a picture (also behind the image services of
 Next.js and Nuxt), the words of a heading, the address a canonical or a
@@ -1093,10 +1109,12 @@ page** lists the findings by their numbers, each with **Show on the page**
 and, where the place is known exactly, **Open** with the file and line: the
 page script's word for an element, the line of a file the server sent as
 it is, or the one line of the task's files the text stands on (the ways SEO
-in the Preview places a finding). A finding about something missing has
-no line. Notes about nothing on the page are listed under **Worth
-knowing**; the rules the page passes are named under **As they should be**,
-and **All rules** opens every line with why it matters. **Who gets this
+in the Preview places a finding). The page script marks paragraphs and
+items of lists too, so a paragraph that a React development build wrote
+over several lines of JSX opens on the line it begins on. A finding about
+something missing has no line. Notes about nothing on the page are listed
+under **Worth knowing**; the rules the page passes are named under **As
+they should be**, and **All rules** opens every line with why it matters. **Who gets this
 page** names the crawlers turned away at the door and counts the others
 (read it, closed by robots.txt); **All 18** opens the table. **llms.txt**
 and **Better with this task** are folds; **Draft llms.txt** is beside the
