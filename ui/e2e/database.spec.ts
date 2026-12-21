@@ -348,6 +348,31 @@ test.describe('The database of a task', () => {
     ).toContainText('Make migrations/0003_faster.sql safe to run on a database that is in use');
   });
 
+  test('DB-17 the code of a long step wraps in its box: none of it is hidden under a scroll bar', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    withMigrations(shop);
+    const columns = Array.from({ length: 30 }, (_, at) => `note_${at} varchar(200) not null default ''`).join(', ');
+    const { view } = await openDatabase(app, shop, {
+      'migrations/0003_wide.sql': `create table order_notes (id integer primary key, ${columns});\n`,
+    });
+    await schemaOf(view)
+      .getByRole('region', { name: 'Migrations' })
+      .getByRole('button', { name: /^0003_wide/ })
+      .click();
+    const code = view.getByRole('region', { name: 'Migration 0003_wide' }).locator('.db-step-code');
+    await expect(code).toContainText('note_8 varchar(200)');
+    const box = await code.evaluate((pre) => ({
+      sideways: pre.scrollWidth - pre.clientWidth,
+      lines: Math.round(pre.clientHeight / 18),
+    }));
+    // Nothing runs off to the side, and the line is wrapped over several, not cut to one.
+    expect(box.sideways).toBeLessThanOrEqual(0);
+    expect(box.lines).toBeGreaterThan(2);
+  });
+
   test('DB-12 a snapshot is kept outside the project, taken from the database of a task and put back with two presses', async ({
     app,
     project,

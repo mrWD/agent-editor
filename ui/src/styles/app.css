@@ -15983,6 +15983,10 @@ li[data-level='warning'] > .ai-dot {
   font-weight: 500;
 }
 .db-step-code {
+  /* A step's code is one line however long it is: it wraps, and a long one scrolls down. A box that
+     scrolled sideways lost its only line under the scroll bar in the app's window (WebKit, a flex item). */
+  flex: none;
+  max-height: 126px;
   margin: 0;
   padding: 6px 10px;
   border-radius: 6px;
@@ -15990,8 +15994,9 @@ li[data-level='warning'] > .ai-dot {
   color: var(--text);
   font-size: 12px;
   line-height: 18px;
-  white-space: pre;
-  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
 }
 .db-step[data-tone='plain'] .db-step-code {
   color: var(--text-2);
