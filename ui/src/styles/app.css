@@ -4931,8 +4931,10 @@ a.run-at:hover {
   align-items: center;
   gap: 10px;
 }
-.ask-field select {
+.ask-field select,
+.ask-field input.field {
   flex: 1 1 auto;
+  min-width: 0;
 }
 .ask-what {
   flex: 1 1 0;
@@ -20213,6 +20215,13 @@ button.picked-source:hover {
 .issues-linear-how strong {
   color: var(--text);
   font-weight: 600;
+}
+.issue-place.task-place {
+  /* Under the buttons, at the right: the folder its task works in. */
+  order: 1;
+  flex-basis: auto;
+  margin-left: calc(100% - 140px);
+  max-width: 140px;
 }
 .issue-place {
   height: 28px;
