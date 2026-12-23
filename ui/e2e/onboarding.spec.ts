@@ -472,6 +472,7 @@ test.describe('The first run', () => {
       await expect(hint(app)).toContainText('Start a task here');
       await expect(hint(app)).toContainText('You can type in the box now; the hint waits.');
 
+      await expect(hint(app).getByRole('button', { name: 'Next' })).toBeFocused();
       // The box can be used while the hint waits; the arrows typed there move the cursor, not the tour.
       const box = app.page.getByRole('textbox', { name: 'New task' });
       await box.click();

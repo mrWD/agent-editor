@@ -194,6 +194,9 @@ export function Tour(props: {
         measure();
         requestAnimationFrame(() => {
           measure();
+          // Someone already typing in what the hint lets them use keeps the keyboard there.
+          const focused = document.activeElement;
+          if (free() && focused && (target?.contains(focused) || around?.contains(focused))) return;
           card?.querySelector<HTMLElement>('[data-tour-next]')?.focus();
         });
       };
