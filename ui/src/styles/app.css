@@ -22630,9 +22630,9 @@ a.settings-more {
   font-weight: 600;
   white-space: nowrap;
 }
-/* With no room after the ring, the word stands before it. */
-.tour-badge.before {
-  transform: translate(-100%, -50%);
+/* With no room after the ring, the word stands under it. */
+.tour-badge.under {
+  transform: translateX(-50%);
 }
 .tour-card {
   position: fixed;

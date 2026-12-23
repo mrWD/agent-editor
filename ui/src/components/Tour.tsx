@@ -294,17 +294,24 @@ export function Tour(props: {
                 }}
               />
               <Show when={step().badge}>
-                <span
-                  class="tour-badge"
-                  classList={{ before: ring().left + ring().width + 96 > window.innerWidth }}
-                  aria-hidden="true"
-                  style={{
-                    top: `${ring().top + ring().height / 2}px`,
-                    left: `${ring().left + ring().width + 96 > window.innerWidth ? ring().left - 8 : ring().left + ring().width + 8}px`,
-                  }}
-                >
-                  {step().badge}
-                </span>
+                {(badge) => {
+                  // Beside the ring while the window has room there; under it at the window's edge.
+                  const under = () => ring().left + ring().width + 96 > window.innerWidth;
+                  return (
+                    <span
+                      class="tour-badge"
+                      classList={{ under: under() }}
+                      aria-hidden="true"
+                      style={
+                        under()
+                          ? { top: `${ring().top + ring().height + 6}px`, left: `${ring().left + ring().width / 2}px` }
+                          : { top: `${ring().top + ring().height / 2}px`, left: `${ring().left + ring().width + 8}px` }
+                      }
+                    >
+                      {badge()}
+                    </span>
+                  );
+                }}
               </Show>
             </>
           );
