@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Sh
 import { go, route, taskHref, VIEWS } from '../app/router';
 import { showCommit } from '../core/commits';
 import { recall } from '../core/kept';
-import { onboardingOpen } from '../core/onboarding';
+import { onboardingCovers } from '../core/onboarding';
 import { everyPlace, foundWords, issueMarks, issuesOf, nextScope, type FoundIssue } from '../core/searchLook';
 import {
   agentOf,
@@ -775,7 +775,7 @@ export function SearchPalette(): JSX.Element {
       // The editor takes the key first when code is selected; then it is not ours.
       if (event.defaultPrevented) return;
       // The first run covers the page: a search opened under it would take the keyboard unseen.
-      if (onboardingOpen()) return;
+      if (onboardingCovers()) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setOpen(!open());

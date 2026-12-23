@@ -206,6 +206,8 @@ export type Task = {
   usage: Usage | null;
   /** What the task cost in agent sessions that have ended. The running one is in `usage`. */
   spentBefore: number;
+  /** How many turns of its agent have ended, well or with an error. Absent before the history is read. */
+  turnsOver?: number;
 };
 
 /** A chat beside a task's own conversation, as the core describes it: a conversation of its own, with its own agent. */
@@ -601,11 +603,14 @@ function applyOne(task: Task, event: any) {
       });
       return;
     case 'turn_end': {
+      task.turnsOver = (task.turnsOver ?? 0) + 1;
       const text = stopReasonText(String(event.stopReason));
       if (text) feed.push({ kind: 'notice', text, tone: 'muted', at });
       return;
     }
     case 'error':
+      // A turn that failed is over too: the agent waits for the user as after any other.
+      task.turnsOver = (task.turnsOver ?? 0) + 1;
       feed.push({ kind: 'notice', text: String(event.message ?? 'The agent failed'), tone: 'danger', at });
       return;
     default:
@@ -678,6 +683,7 @@ async function loadHistory(taskId: string, current: TaskState) {
       task.lastSeq = -1;
       task.usage = null;
       task.spentBefore = 0;
+      task.turnsOver = 0;
       // The state event of a past sleep must not hide what the running agent offers now.
       const config = task.info.config;
       task.info.state = current;

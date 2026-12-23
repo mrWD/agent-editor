@@ -2,15 +2,23 @@ import { describe, expect, it } from 'vitest';
 import {
   agentFrom,
   agentsHave,
+  firstTurnOver,
+  issuesHints,
+  lastHint,
   offersFor,
+  partOf,
   PRESETS,
   PROGRAMS_WANTED,
   projectHave,
+  reviewHints,
   servicesHave,
+  setupCount,
+  tasksHints,
+  tookWords,
   type Found,
   type Glance,
 } from './onboarding';
-import type { AgentDef, Integrations } from './store';
+import type { AgentDef, Integrations, TaskInfo } from './store';
 
 /** A computer with nothing on it: none of the programs a ready-made agent may need. */
 const nothing: Found = Object.fromEntries(PROGRAMS_WANTED.map((name) => [name, null]));
@@ -284,5 +292,184 @@ describe('what you have now', () => {
     });
     expect(plain).toHaveLength(1);
     expect(plain[0]).toContain('plain folder');
+  });
+});
+
+const shop: Glance = {
+  name: 'shop',
+  path: '/code/shop',
+  git: true,
+  host: 'GitLab',
+  server: 'gitlab.com',
+  repository: 'mrx/shop',
+  scripts: ['dev'],
+  compose: false,
+  checks: ['Lint is clean', 'Unit tests pass'],
+};
+const titles = (steps: { title: string }[]) => steps.map((step) => step.title);
+
+describe('the order of the first run', () => {
+  it('counts the dialogs of the setup: agents, then code, then the tracker', () => {
+    expect(['agents', 'code', 'tracker'].map((stage) => setupCount(stage as 'agents'))).toEqual([
+      'Set up · 1 of 3',
+      'Set up · 2 of 3',
+      'Set up · 3 of 3',
+    ]);
+  });
+
+  it('puts every stage in a part of the tour: agents and code open Tasks, the tracker opens Issues', () => {
+    expect((['agents', 'code', 'tasks', 'review', 'tracker', 'issues'] as const).map(partOf)).toEqual([
+      'Tasks',
+      'Tasks',
+      'Tasks',
+      'Review',
+      'Issues',
+      'Issues',
+    ]);
+  });
+
+  it('takes the first turn to be over when the agent ended a turn or asks the user, not while it works', () => {
+    const info = (more: Partial<TaskInfo>): TaskInfo => ({
+      id: 't1',
+      projectId: 'p1',
+      title: 'A task',
+      agentId: 'claude',
+      cwd: '/tmp',
+      branch: null,
+      createdAt: 0,
+      seenSeq: -1,
+      state: 'running',
+      ...more,
+    });
+    expect(firstTurnOver({ info: info({}) })).toBe(false);
+    // Just started: idle before its first turn begins, with no turn over yet.
+    expect(firstTurnOver({ info: info({ state: 'idle' }), turnsOver: 0 })).toBe(false);
+    expect(firstTurnOver({ info: info({ state: 'idle' }), turnsOver: 1 })).toBe(true);
+    expect(firstTurnOver({ info: info({ state: 'waiting_permission' }) })).toBe(true);
+    // Once over it stays over, whatever the agent does next.
+    expect(firstTurnOver({ info: info({ state: 'running' }), turnsOver: 1 })).toBe(true);
+    // A task done by hand has no agent to wait for.
+    expect(firstTurnOver({ info: info({ agentId: 'hand', state: 'idle' }) })).toBe(true);
+  });
+
+  it('says how long a turn took in seconds, then in minutes', () => {
+    expect(tookWords(800)).toBe('1 second');
+    expect(tookWords(40_000)).toBe('40 seconds');
+    expect(tookWords(65_000)).toBe('1 minute');
+    expect(tookWords(6 * 60_000 + 10_000)).toBe('6 minutes');
+  });
+});
+
+describe('the hints on Home', () => {
+  const two = [agent('claude'), agent('codex'), agent('gemini', { available: false })];
+
+  it('ends with Start, which may be pressed, once there is an agent and a project', () => {
+    const steps = tasksHints({ agents: two, projects: 1, glance: shop, budget: '$20.00' });
+    expect(titles(steps)).toEqual([
+      'Start a task here',
+      'A task starts in a project',
+      'Every task goes to one agent',
+      'Or to several at once',
+      'Who is doing what',
+      'Start it',
+    ]);
+    expect(steps.every((step) => step.part === 'Tasks')).toBe(true);
+    const start = steps[5]!;
+    expect(start).toMatchObject({ target: '.new-task button[type="submit"]', use: true, badge: 'Press it' });
+    // The box stays usable around Start, so a task can still be described there.
+    expect(start.hole).toBe('.new-task');
+    expect(steps[0]!.use).toBe(true);
+    expect(steps[3]!.note).toBe('This hint is here because two agents are ready.');
+    expect(steps[4]!.note).toBe('The budget is $20.00 a day now; it is changed there.');
+    expect(steps[1]!.lines?.[0]).toContain('shop is a git repository');
+  });
+
+  it('leaves out what is not there: no race with one agent, no Start without a project, nothing with neither', () => {
+    const one = tasksHints({ agents: [agent('claude')], projects: 0, glance: null, budget: null });
+    expect(titles(one)).toEqual(['Start a task here', 'Every task goes to one agent', 'Who is doing what']);
+    expect(one[2]!.note).toBe('There is no budget for a day yet; it is set there.');
+    const noAgent = tasksHints({ agents: [agent('claude', { available: false })], projects: 2, glance: shop });
+    expect(titles(noAgent)).toEqual(['Start a task here', 'A task starts in a project']);
+    expect(tasksHints({ agents: [], projects: 0, glance: null })).toEqual([]);
+  });
+});
+
+describe('the hints in the first task', () => {
+  const about = {
+    taskId: 't1',
+    agent: 'Claude',
+    project: 'shop',
+    glance: shop,
+    changed: 3,
+    took: 6 * 60_000,
+    waits: true,
+  };
+
+  it('go through the conversation, the changes, the checks, a merge and the Projects bar, in the task', () => {
+    const steps = reviewHints(about);
+    expect(titles(steps)).toEqual([
+      'What the agent did, and asks',
+      'Read what it changed',
+      'Checks before a merge',
+      'From a commit to a merge',
+      'Every project and its tasks',
+    ]);
+    expect(steps.map((step) => step.route)).toEqual([
+      '#/task/t1/changes',
+      '#/task/t1/changes',
+      '#/task/t1/checks',
+      '#/task/t1/changes',
+      undefined,
+    ]);
+    expect(steps[0]!.note).toBe('This part waited for Claude’s first turn to end, 6 minutes after Start.');
+    expect(steps[2]!.text).toContain('shop’s own checks run on the task’s copy: Lint is clean, Unit tests pass.');
+    expect(steps[3]!.text).toContain('“Push and open a merge request” sends the branch to GitLab.');
+    expect(steps[4]!.note).toBe('The task in shop waits for you: its mark says so.');
+  });
+
+  it('say what is not there yet: no changes, no checks of its own, no host, no git', () => {
+    const bare = reviewHints({
+      ...about,
+      changed: 0,
+      took: null,
+      waits: false,
+      glance: { ...shop, host: null, checks: [] },
+    });
+    expect(bare[0]!.note).toBeUndefined();
+    expect(reviewHints({ ...about, took: 40_000, asked: true })[0]!.note).toBe(
+      'This part waited until Claude asked you something, 40 seconds after Start.',
+    );
+    expect(bare[1]!.text).toContain('Nothing is changed yet.');
+    expect(bare[2]!.text).toContain('shop has no lint, type or test command of its own yet');
+    expect(bare[3]!.text).toContain('With the project on GitHub or GitLab');
+    expect(bare[4]!.note).toBeUndefined();
+    const plain = reviewHints({ ...about, glance: { ...shop, git: false } });
+    expect(plain[3]!.text).toContain('plain folder, so there is nothing to commit');
+    // A task done by hand has no conversation with an agent to point at.
+    expect(titles(reviewHints({ ...about, agent: null }))[0]).toBe('Read what it changed');
+  });
+});
+
+describe('the hints on Issues and the last hint', () => {
+  it('name where the issues come from: Linear, the code hosts, or both', () => {
+    const both = issuesHints({ linear: true, hosts: ['GitHub'] });
+    expect(titles(both)).toEqual([
+      'Your issues are in Issues',
+      'The issues assigned to you',
+      'A task from an issue lives on Home',
+    ]);
+    expect(both[0]!.text).toBe(
+      'The ones assigned to you in Linear, and the open issues of your projects on GitHub. Press Issues here, or Next, to look at them.',
+    );
+    expect(both[0]!.press).toBe(true);
+    const hosts = issuesHints({ linear: false, hosts: ['GitHub', 'GitLab'] });
+    expect(hosts[1]!.title).toBe('The issues of your projects');
+    expect(hosts[2]!.text).not.toContain('Linear');
+    expect(issuesHints({ linear: false, hosts: [] })).toEqual([]);
+  });
+
+  it('ends on Settings › About, in no part, where the setup and its hints are opened again', () => {
+    expect(lastHint()).toMatchObject({ route: '#/settings/about', target: '.about-first-run' });
+    expect(lastHint().part).toBeUndefined();
   });
 });

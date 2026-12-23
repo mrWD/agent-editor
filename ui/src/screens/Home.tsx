@@ -159,6 +159,8 @@ function NewTask(): JSX.Element {
   };
   createEffect(on(projectId, forgetPicked, { defer: true }));
 
+  /** True once "Another folder" was picked by hand, not only offered because there was no project. */
+  let folderPicked = false;
   // Fill in the defaults once the core has told us what it has.
   createEffect(() => {
     if (!agentId()) {
@@ -167,7 +169,9 @@ function NewTask(): JSX.Element {
     }
     if (!state.ready) return;
     const known = state.projects.some((project) => project.id === projectId());
-    if (!known && projectId() !== NEW_FOLDER) {
+    // A project added elsewhere (the first run adds one) takes the place of "Another folder" that stood alone.
+    const stoodAlone = projectId() === NEW_FOLDER && !folderPicked && state.projects.length > 0;
+    if ((!known && projectId() !== NEW_FOLDER) || stoodAlone) {
       setProjectId(projectFilter() ?? state.projects[0]?.id ?? NEW_FOLDER);
     }
   });
@@ -413,7 +417,10 @@ function NewTask(): JSX.Element {
         class="select-button icon-folder"
         aria-label="Project"
         value={projectId()}
-        onChange={(event) => setProjectId(event.currentTarget.value)}
+        onChange={(event) => {
+          folderPicked = event.currentTarget.value === NEW_FOLDER;
+          setProjectId(event.currentTarget.value);
+        }}
       >
         <For each={state.projects}>{(project) => <option value={project.id}>{project.name}</option>}</For>
         <option value={NEW_FOLDER}>Another folder</option>

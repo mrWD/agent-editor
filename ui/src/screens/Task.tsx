@@ -38,7 +38,7 @@ import { SideGrip } from '../components/SideGrip';
 import { foldSide, setSideOpen, sideOfKey, sideOpen, sideToggleId, sideWidth } from '../core/layout';
 import { IndentStatus } from '../components/IndentStatus';
 import { middleClick } from '../core/middleClick';
-import { onboardingOpen } from '../core/onboarding';
+import { onboardingCovers } from '../core/onboarding';
 import { LspBadge, LspStatus } from '../components/LspStatus';
 import { ProblemsTab } from '../components/ProblemsTab';
 import { TestSign, TestsTab } from '../components/TestsTab';
@@ -3675,7 +3675,7 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
   onMount(() => {
     const onKey = (event: KeyboardEvent) => {
       // The first run covers the page: nothing behind it is to move unseen.
-      if (!task() || onboardingOpen()) return;
+      if (!task() || onboardingCovers()) return;
       // Find in the whole project, from anywhere in the task: the code, a terminal, the box of the conversation.
       if (isFindKey(event, onMac)) {
         event.preventDefault();

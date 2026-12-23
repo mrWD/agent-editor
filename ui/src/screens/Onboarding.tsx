@@ -1,46 +1,50 @@
 import { createEffect, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from 'solid-js';
 import { go } from '../app/router';
-import { Chip } from '../components/bits';
-import { Tour } from '../components/Tour';
+import { Chip, money } from '../components/bits';
+import { Tour, TourArrow, TourKeys, TourParts, TourWaiting } from '../components/Tour';
 import { core } from '../core/client';
 import {
   agentFrom,
-  agentsHave,
   finishOnboarding,
+  firstTurnOver,
   getFirstRun,
   glanceAt,
+  issuesHints,
+  lastHint,
   offersFor,
   onboardingOpen,
-  projectHave,
+  partOf,
+  reviewHints,
   setOnboardingOpen,
+  setOnboardingWaits,
+  setupCount,
+  tasksHints,
+  waitingWords,
   type Found,
   type Glance,
   type Offer,
+  type SetupStage,
+  type Stage,
 } from '../core/onboarding';
 import { saveAgent, tryAgent, type Tried } from '../core/settings';
 import { chooseFolder, shellMark } from '../core/shell';
 import {
   addProject,
   integrationsStatus,
+  isByHand,
   linearAccount,
   reloadAgents,
   setLinearKey,
   state,
+  usageSummary,
   type AgentDef,
   type Integrations,
   type ToolState,
 } from '../core/store';
-import type { TourStep } from '../core/tour';
+import { PARTS } from '../core/tour';
 
-/**
- * The chapters of the first run, in the order they are gone through. Each is
- * a dialog that connects something, then a tour of hints on the interface
- * itself that shows where the connected thing now is.
- */
-const CHAPTERS = ['Trackers', 'Agents', 'Code'] as const;
-const TRACKERS = 0;
-const AGENTS = 1;
-const CODE = 2;
+/** The dialogs of the first run; the other stages are parts of the tour. */
+const isSetup = (stage: Stage): stage is SetupStage => stage === 'agents' || stage === 'code' || stage === 'tracker';
 
 const GROUPS: { id: Offer['preset']['group']; title: string; about?: string }[] = [
   {
@@ -62,21 +66,26 @@ const GROUPS: { id: Offer['preset']['group']; title: string; about?: string }[] 
   },
   { id: 'local', title: 'A model of your own' },
 ];
+/** The groups further down the agents' dialog that its foot points to, so they are not missed. */
+const ALSO: Offer['preset']['group'][] = ['key', 'models', 'local'];
 /** How many agents of a group are listed before "Show all". */
 const SHOWN_AT_FIRST = 4;
 
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
- * The first run. Three chapters (trackers, agents, code), each a dialog
- * followed by hints on the interface. A chapter with nothing connected has
- * nothing to show and goes straight on to the next. Closing the dialog puts
- * the whole first run aside for good; Settings brings it back.
+ * The first run. Agents and code are connected first, in two dialogs back to
+ * back; then hints on Home show where a task starts, and pressing Start moves
+ * them on. Once the first task's agent has had its first turn, hints in that
+ * task show how it is reviewed. Then the tracker is connected, hints on Issues
+ * show where the issues are, and the last hint shows where all of it is played
+ * again. Hints about something that was not connected are left out. Closing a
+ * dialog puts the whole first run aside for good; Settings brings it back.
  */
 export function Onboarding(): JSX.Element {
-  const [chapter, setChapter] = createSignal(0);
-  /** Whether the chapter is at its dialog or at its hints. */
-  const [touring, setTouring] = createSignal(false);
+  const [stage, setStage] = createSignal<Stage>('agents');
+  /** Set by "Skip the tour": no more hints in this run, only the dialog of the setup that is left. */
+  const [hintsOff, setHintsOff] = createSignal(false);
   const [problem, setProblem] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   let dialog: HTMLElement | undefined;
@@ -232,139 +241,136 @@ export function Onboarding(): JSX.Element {
       if (path) setFolder(path);
     });
 
-  // ----- what each chapter has to show -----
+  // ----- what each part of the tour has to show -----
 
-  /** Whether the chapter connected anything: without that there is nothing on the interface to point at. */
-  const hasSomething = () => {
-    if (chapter() === TRACKERS) return services()?.linear.hasKey === true;
-    if (chapter() === AGENTS) return agents().some((agent) => agent.available);
-    return state.projects.length > 0;
+  const ready = () => agents().filter((agent) => agent.available);
+  /** Something on Home to point at: an agent that is ready, or a project. */
+  const hasTasks = () => ready().length > 0 || state.projects.length > 0;
+  /** Something on Issues to point at: Linear, or a code host whose issues are listed there. */
+  const hasIssues = () => services()?.linear.hasKey === true || hosts().length > 0;
+
+  /** The day's budget in words, read as the hints on Home begin: `null` with none set, `undefined` until known. */
+  const [budget, setBudget] = createSignal<string | null | undefined>(undefined);
+  const tasksSteps = () =>
+    tasksHints({ agents: agents(), projects: state.projects.length, glance: glance(), budget: budget() });
+
+  /** The task the hints on Home started: the review is played in it. */
+  const [firstTask, setFirstTask] = createSignal<string | null>(null);
+  /** True once that task's first turn is over: from then on the review is under way, whatever the agent does next. */
+  const [reviewing, setReviewing] = createSignal(false);
+  /** How long the first turn took from Start, and whether it stopped to ask rather than ended. */
+  const [took, setTook] = createSignal<number | null>(null);
+  const [asked, setAsked] = createSignal(false);
+  /** What the folder of the task's project holds. */
+  const [reviewGlance, setReviewGlance] = createSignal<Glance | null>(null);
+  /** The tasks there were when the hints on Home began: a new one is the one Start started. */
+  let before = new Set<string>();
+
+  const reviewed = () => {
+    const id = firstTask();
+    return id ? state.tasks[id] : undefined;
+  };
+  const agentName = (agentId: string) => agents().find((agent) => agent.id === agentId)?.name ?? agentId;
+  const reviewSteps = () => {
+    const task = reviewed();
+    if (!task) return [];
+    return reviewHints({
+      taskId: task.info.id,
+      agent: isByHand(task) ? null : agentName(task.info.agentId),
+      project: state.projects.find((project) => project.id === task.info.projectId)?.name ?? 'The project',
+      glance: reviewGlance(),
+      changed: task.changed.length,
+      took: took(),
+      asked: asked(),
+      waits: task.info.state === 'idle' || task.info.state === 'waiting_permission',
+    });
   };
 
-  /** The hints of the chapter on screen, written for what was connected. */
-  const steps = (): TourStep[] => {
-    if (chapter() === TRACKERS) {
-      return [
-        {
-          target: '.header-nav a[href="#/issues"]',
-          route: '#/',
-          title: 'Your Linear issues are in Issues',
-          text: 'Press Issues here, or Next, to look at them.',
-          press: true,
-        },
-        {
-          // Linear among the sources of the list, or in the line over the board.
-          target: '.issues-connect-line.host-linear, .issues-strip-one.host-linear',
-          route: '#/issues',
-          title: 'The issues assigned to you',
-          text: 'Linear is one of the sources here: they are read from it each time you open this page. “Start” turns one into a task: its title names the task, and its text is the first message to the agent.',
-        },
-        {
-          target: '.header-nav a[href="#/"]',
-          route: '#/issues',
-          title: 'A task from an issue lives on Home',
-          text: 'Starting one moves the issue on in Linear. When the task’s request is merged, the issue is closed by itself.',
-        },
-      ];
-    }
-    if (chapter() === AGENTS) {
-      const several = agents().filter((agent) => agent.available).length > 1;
-      return [
-        {
-          target: '.new-task select[aria-label="Agent"]',
-          route: '#/',
-          title: 'Every task goes to one agent',
-          text: 'Pick it here when you start a task. A task can be handed to another agent later, in the head of its conversation.',
-          lines: agentsHave(agents()),
-        },
-        ...(several
-          ? [
-              {
-                target: '.new-task .race-toggle',
-                route: '#/',
-                title: 'Or to several at once',
-                text: 'Race sends the same task to two or more agents, each in its own copy of the code. You compare the results and keep one.',
-              },
-            ]
-          : []),
-        {
-          target: '.header-nav a[href="#/agents"]',
-          route: '#/',
-          title: 'Who is doing what',
-          text: 'Agents shows what each agent is working on, what each task cost, and the budget for a day.',
-        },
-        {
-          target: 'a[href="#/settings"]',
-          route: '#/',
-          title: 'Commands, keys and more agents',
-          text: 'Settings changes how an agent is started and adds agents of your own. This setup can be opened again from there.',
-        },
-      ];
-    }
-    const from = hosts();
-    return [
-      {
-        target: '.new-task select[aria-label="Project"]',
-        route: '#/',
-        title: 'A task starts in a project',
-        text: 'Pick the project here. “Another folder” adds one more.',
-        lines: glance() ? projectHave(glance()!) : undefined,
-      },
-      {
-        target: '#task-what',
-        route: '#/',
-        title: 'Say what to do',
-        text: 'Describe the task and press Start. The agent works in the task’s own copy; you read what it changed, line by line, and commit from the Changes view.',
-      },
-      {
-        target: 'section.rail',
-        route: '#/',
-        title: 'Every project and its tasks',
-        text: 'Each task has a mark here that says what it waits for: the agent, your answer, checks, or a merge.',
-      },
-      ...(from.length > 0
-        ? [
-            {
-              target: '.header-nav a[href="#/issues"]',
-              route: '#/',
-              title: `Issues from ${from.join(' and ')}`,
-              text: 'The open issues of your projects are listed in Issues. A task pushes its branch and opens its request from Changes, and “Merge now” merges, cleans up and closes the issue.',
-            },
-          ]
-        : []),
-    ];
-  };
+  /** Whether the hints on Issues come before the last hint, or are left out. */
+  const [issueHints, setIssueHints] = createSignal(true);
+  const issuesSteps = () => [
+    ...(issueHints() ? issuesHints({ linear: services()?.linear.hasKey === true, hosts: hosts() }) : []),
+    lastHint(),
+  ];
 
-  // ----- moving through the chapters -----
+  // ----- moving through the first run -----
 
   const close = () => void finishOnboarding().catch((error) => setProblem(said(error)));
+  /** The end of the first run: the editor is there to work in. */
+  const finish = () => {
+    go('#/');
+    close();
+  };
 
-  /** The chapter after this one, or the end of the first run. */
-  const onward = () => {
-    setTouring(false);
-    if (chapter() === CHAPTERS.length - 1) {
-      go('#/');
-      close();
+  /** From the code's dialog to the hints on Home, when there is something to point at. */
+  const toTasks = () => {
+    if (hintsOff() || tasksSteps().length === 0) return setStage('tracker');
+    before = new Set(Object.keys(state.tasks).filter((id) => state.tasks[id]));
+    setBudget(undefined);
+    void usageSummary().then(
+      (usage) => setBudget(usage.budget.daily === null ? null : money(usage.budget.daily, usage.currency)),
+      () => setBudget(undefined),
+    );
+    setStage('tasks');
+  };
+  /** From the tracker's dialog to the hints on Issues (or only the last hint), or out when the hints are off. */
+  const toIssues = (withHints: boolean) => {
+    if (hintsOff()) return finish();
+    setIssueHints(withHints && hasIssues());
+    setStage('issues');
+  };
+  /** "Skip the tour": no more hints. The tracker's dialog still comes if it is ahead; else the first run is over. */
+  const skipTour = () => {
+    setHintsOff(true);
+    if (stage() === 'issues') finish();
+    else setStage('tracker');
+  };
+
+  // Pressing Start on Home starts a task: the tour goes on to the review of it, whichever hint was up.
+  createEffect(() => {
+    if (!onboardingOpen() || stage() !== 'tasks') return;
+    const fresh = Object.keys(state.tasks).find((id) => state.tasks[id] && !before.has(id));
+    if (!fresh) return;
+    setFirstTask(fresh);
+    setReviewing(false);
+    setTook(null);
+    setStage('review');
+  });
+  // While the review waits for the first turn, the task behind it is the user's, keys and all.
+  createEffect(() => setOnboardingWaits(onboardingOpen() && stage() === 'review' && !reviewing()));
+  onCleanup(() => setOnboardingWaits(false));
+  // With nothing left on Home to point at, the hints there have nothing to say.
+  createEffect(() => {
+    if (onboardingOpen() && stage() === 'tasks' && tasksSteps().length === 0) setStage('tracker');
+  });
+  // The review waits for the task's first turn to end; a task that is gone has nothing to review.
+  createEffect(() => {
+    if (!onboardingOpen() || stage() !== 'review' || reviewing()) return;
+    const task = reviewed();
+    if (!task) {
+      setStage('tracker');
       return;
     }
-    setChapter(chapter() + 1);
-  };
-  /** From a dialog: on to its hints when it has something to show, else to the next chapter. */
-  const next = () => (hasSomething() ? setTouring(true) : onward());
+    if (!firstTurnOver(task)) return;
+    setTook(Date.now() - task.info.createdAt);
+    setAsked((task.turnsOver ?? 0) === 0 && task.info.state === 'waiting_permission');
+    setReviewing(true);
+    void glanceAt(task.info.projectId).then(setReviewGlance, () => setReviewGlance(null));
+  });
 
   // What a dialog shows is read as it opens, and again when the first run is opened anew.
   createEffect(
-    on([onboardingOpen, chapter, touring], ([open, at, hints]) => {
-      if (!open || hints) return;
+    on([onboardingOpen, stage], ([open, at]) => {
+      if (!open || !isSetup(at)) return;
       setProblem(null);
-      if (at === TRACKERS || at === CODE) void lookAtServices();
-      if (at === AGENTS) {
+      if (at === 'tracker' || at === 'code') void lookAtServices();
+      if (at === 'agents') {
         void getFirstRun().then(
           (first) => setFound(first.programs),
           (error) => setProblem(said(error)),
         );
       }
-      if (at === CODE && glance() === null && state.projects[0]) void lookAtProject(state.projects[0].id);
+      if (at === 'code' && glance() === null && state.projects[0]) void lookAtProject(state.projects[0].id);
       // Each dialog starts at its heading, for the eye and for a screen reader alike.
       queueMicrotask(() => dialog?.querySelector<HTMLElement>('[data-step-title]')?.focus());
     }),
@@ -372,8 +378,11 @@ export function Onboarding(): JSX.Element {
   createEffect(
     on(onboardingOpen, (open) => {
       if (!open) return;
-      setChapter(0);
-      setTouring(false);
+      setStage('agents');
+      setHintsOff(false);
+      setFirstTask(null);
+      setReviewing(false);
+      setIssueHints(true);
     }),
   );
 
@@ -406,11 +415,18 @@ export function Onboarding(): JSX.Element {
     // A key the hints or the dialog itself already took is not taken twice: Escape that ended the hints
     // has just brought the dialog back, and must not put it aside in the same breath.
     if (event.defaultPrevented) return;
-    if (!onboardingOpen() || touring() || !dialog || dialog.contains(event.target as Node)) return;
+    if (!onboardingOpen() || !isSetup(stage()) || !dialog || dialog.contains(event.target as Node)) return;
     onKeyDown(event);
   };
   document.addEventListener('keydown', outside);
   onCleanup(() => document.removeEventListener('keydown', outside));
+
+  /** Brings a group of agents further down the dialog into view, and the keyboard with it. */
+  const jumpTo = (group: string) => {
+    const heading = dialog?.querySelector<HTMLElement>(`#first-group-${group}`);
+    heading?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    heading?.focus({ preventScroll: true });
+  };
 
   const service = (name: string, tool: ToolState, gives: string) => (
     <div class="first-row" role="group" aria-label={name}>
@@ -426,370 +442,437 @@ export function Onboarding(): JSX.Element {
     </div>
   );
 
+  const waiting = () => waitingWords(reviewed() ? agentName(reviewed()!.info.agentId) : 'The agent');
+
   return (
     <Show when={onboardingOpen()}>
-      <Show
-        when={!touring()}
-        fallback={
-          <Tour
-            name={CHAPTERS[chapter()]!}
-            steps={steps()}
-            lastLabel={chapter() === CHAPTERS.length - 1 ? 'Start using the editor' : 'Got it'}
-            onDone={onward}
+      <Switch>
+        <Match when={stage() === 'tasks' && tasksSteps().length > 0}>
+          <Tour steps={tasksSteps()} lastLabel="Next" onDone={() => setStage('tracker')} onSkip={skipTour} />
+        </Match>
+        <Match when={stage() === 'review' && !reviewing()}>
+          <TourWaiting
+            part="Review"
+            behind={['Tasks']}
+            title={waiting().title}
+            text={waiting().text}
+            skipPart="Skip the review"
+            onSkipPart={() => setStage('tracker')}
+            onSkip={skipTour}
           />
-        }
-      >
-        <div class="scrim first-scrim" />
-        <section
-          class="first-run"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="first-run-title"
-          ref={dialog}
-          onKeyDown={onKeyDown}
-        >
-          <header class="first-head">
-            <ol class="first-steps" aria-label="Steps of the setup">
-              <For each={CHAPTERS}>
-                {(name, index) => (
-                  <li
-                    classList={{ on: index() === chapter(), done: index() < chapter() }}
-                    aria-current={index() === chapter() ? 'step' : undefined}
-                  >
-                    <span class="first-dot">{index() + 1}</span>
-                    {name}
-                  </li>
-                )}
-              </For>
-            </ol>
-            <button type="button" class="btn small ghost" onClick={close}>
-              Skip the setup
-            </button>
-          </header>
+        </Match>
+        <Match when={stage() === 'review' && reviewSteps().length > 0}>
+          <Tour steps={reviewSteps()} lastLabel="Next" onDone={() => setStage('tracker')} onSkip={skipTour} />
+        </Match>
+        <Match when={stage() === 'issues'}>
+          <Tour steps={issuesSteps()} lastLabel="Start using the editor" onDone={finish} onSkip={finish} />
+        </Match>
+        <Match when={isSetup(stage())}>
+          <div class="scrim first-scrim" />
+          <section
+            class="first-run"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="first-run-title"
+            ref={dialog}
+            onKeyDown={onKeyDown}
+          >
+            <header class="first-head">
+              <TourParts current={partOf(stage())} behind={PARTS.slice(0, PARTS.indexOf(partOf(stage())))} />
+              <span class="grow" />
+              <span class="fine first-count">{setupCount(stage() as SetupStage)}</span>
+              <button type="button" class="btn small ghost" onClick={close}>
+                Skip the setup
+              </button>
+            </header>
 
-          <div class="first-body">
-            <Show when={problem()}>
-              <p class="banner danger flush" role="alert">
-                <span class="grow">{problem()}</span>
-                <button type="button" class="btn tiny" onClick={() => setProblem(null)}>
-                  Dismiss
-                </button>
-              </p>
-            </Show>
-
-            <Switch>
-              <Match when={chapter() === TRACKERS}>
-                <h2 id="first-run-title" class="first-title" tabindex="-1" data-step-title>
-                  Connect your tracker
-                </h2>
-                <p class="soft">
-                  A task can start from an issue: its title names the task and its text is what the agent is told.
-                  Linear is connected here. Issues on GitHub and GitLab come with your code, two steps on.
+            <div class="first-body">
+              <Show when={problem()}>
+                <p class="banner danger flush" role="alert">
+                  <span class="grow">{problem()}</span>
+                  <button type="button" class="btn tiny" onClick={() => setProblem(null)}>
+                    Dismiss
+                  </button>
                 </p>
-                <Show when={services()} fallback={<p class="soft">Looking at what is connected</p>}>
-                  {(known) => (
-                    <div class="first-list">
-                      <div class="first-row" role="group" aria-label="Linear">
-                        <div class="first-what">
-                          <span class="first-name">
-                            <span class="name">Linear</span>
-                            <span class="tag" classList={{ good: known().linear.hasKey }}>
-                              {known().linear.hasKey ? 'Connected' : 'Not connected'}
-                            </span>
-                          </span>
-                          <span class="fine">
-                            <Show
-                              when={known().linear.hasKey}
-                              fallback="Paste an API key of your own: Linear, Settings, Security and access, Personal API keys."
-                            >
-                              {linearName() ? `Signed in as ${linearName()}.` : 'A key is kept.'} Issues assigned to you
-                              start tasks.
-                              <Show when={known().linear.readOnly}>
-                                {' '}
-                                The key may only read, so issues are not moved when a task starts or merges.
-                              </Show>
-                            </Show>
-                          </span>
-                        </div>
-                        <Show when={!known().linear.hasKey}>
-                          <form
-                            class="first-form"
-                            aria-label="Linear"
-                            onSubmit={(event) => {
-                              event.preventDefault();
-                              void connectLinear();
-                            }}
-                          >
-                            <label for="first-linear-key">Linear API key</label>
-                            <input
-                              id="first-linear-key"
-                              class="field mono"
-                              type="password"
-                              autocomplete="off"
-                              spellcheck={false}
-                              placeholder="lin_api_…"
-                              value={linearKey()}
-                              onInput={(event) => setLinearKeyText(event.currentTarget.value)}
-                            />
-                            <span class="fine">
-                              The key is kept by the core on this computer, in its own database, as it was typed.
-                            </span>
-                            <div class="actions">
-                              <button type="submit" class="btn primary" disabled={busy()}>
-                                Connect Linear
-                              </button>
-                            </div>
-                          </form>
-                        </Show>
-                      </div>
-                    </div>
-                  )}
-                </Show>
-              </Match>
+              </Show>
 
-              <Match when={chapter() === AGENTS}>
-                <h2 id="first-run-title" class="first-title" tabindex="-1" data-step-title>
-                  Connect your agents
-                </h2>
-                <p class="soft">
-                  The editor writes no code itself: agents do, and it gives each task to one of them. An agent is a
-                  program on this computer. It signs in, or takes a key, in its own way; the editor only starts it.
-                </p>
-                <div class="first-list" role="group" aria-label="Agents the editor knows">
-                  <For each={agents()}>
-                    {(agent) => (
-                      <div class="first-row" role="group" aria-label={agent.name}>
-                        <div class="first-what">
-                          <span class="first-name">
-                            <Chip agentId={agent.id} short={agent.short} flat />
-                            <span class="name">{agent.name}</span>
-                            <span class="tag" classList={{ good: agent.available }}>
-                              {agentTag(agent)}
-                            </span>
-                          </span>
-                          <Show when={agent.note}>
-                            <span class="fine">{agent.note}</span>
-                          </Show>
-                          <Show when={tried()[agent.id]}>
-                            {(result) => (
-                              <span
-                                class="fine"
-                                role="status"
-                                classList={{ 'text-bad': result() !== 'trying' && !(result() as Tried).ok }}
-                              >
-                                {result() === 'trying'
-                                  ? `Starting ${agent.name}. An agent that is downloaded first takes a while.`
-                                  : (result() as Tried).ok
-                                    ? (result() as Extract<Tried, { ok: true }>).says
-                                    : (result() as Extract<Tried, { ok: false }>).problem}
-                              </span>
-                            )}
-                          </Show>
-                        </div>
-                        <Show when={agent.available && agent.spendsTokens}>
-                          <button
-                            type="button"
-                            class="btn small"
-                            disabled={tried()[agent.id] === 'trying'}
-                            onClick={() => void tryIt(agent)}
-                          >
-                            Try it
-                          </button>
-                        </Show>
-                      </div>
-                    )}
-                  </For>
-                </div>
-
-                <For each={GROUPS}>
-                  {(group) => (
-                    <Show when={inGroup(group.id).length > 0}>
-                      <h3 class="first-group">{group.title}</h3>
-                      <Show when={group.about}>
-                        <p class="fine first-about">{group.about}</p>
-                      </Show>
-                      <div class="first-list" role="group" aria-label={group.title}>
-                        <For each={listed(group.id)}>
-                          {(offer) => (
-                            <div class="first-row" role="group" aria-label={offer.preset.title}>
-                              <div class="first-what">
-                                <span class="first-name">
-                                  <span class="name">{offer.preset.title}</span>
-                                  <Show when={added()[offer.preset.id]}>
-                                    <span class="tag good">Added</span>
-                                  </Show>
-                                </span>
-                                <span class="fine">{offer.missing ?? offer.preset.about}</span>
-                              </div>
-                              <Show when={!added()[offer.preset.id]}>
-                                <button
-                                  type="button"
-                                  class="btn small"
-                                  disabled={!offer.ready || busy()}
-                                  aria-expanded={
-                                    offer.preset.asks.length > 0 ? adding() === offer.preset.id : undefined
-                                  }
-                                  onClick={() => (offer.preset.asks.length === 0 ? void add(offer) : openForm(offer))}
-                                >
-                                  {offer.preset.asks.length === 0 ? 'Add' : 'Set up'}
-                                </button>
-                              </Show>
-                              <Show when={adding() === offer.preset.id}>
-                                <form
-                                  class="first-form"
-                                  aria-label={offer.preset.title}
-                                  onSubmit={(event) => {
-                                    event.preventDefault();
-                                    void add(offer);
-                                  }}
-                                >
-                                  <For each={offer.preset.asks}>
-                                    {(ask) => (
-                                      <>
-                                        <label for={`first-${offer.preset.id}-${ask.id}`}>{ask.label}</label>
-                                        <input
-                                          id={`first-${offer.preset.id}-${ask.id}`}
-                                          class="field mono"
-                                          type={ask.secret ? 'password' : 'text'}
-                                          autocomplete="off"
-                                          spellcheck={false}
-                                          placeholder={ask.placeholder}
-                                          value={typed()[ask.id] ?? ''}
-                                          onInput={(event) =>
-                                            setTyped((now) => ({ ...now, [ask.id]: event.currentTarget.value }))
-                                          }
-                                        />
-                                      </>
-                                    )}
-                                  </For>
-                                  <Show when={offer.preset.asks.some((ask) => ask.secret)}>
-                                    <span class="fine">
-                                      The key is kept by the core on this computer, in its own database, as it was
-                                      typed. It is given to this agent and to nothing else.
-                                    </span>
-                                  </Show>
-                                  <div class="actions">
-                                    <button type="submit" class="btn primary" disabled={busy()}>
-                                      Add the agent
-                                    </button>
-                                    <button type="button" class="btn ghost" onClick={() => setAdding(null)}>
-                                      Cancel
-                                    </button>
-                                  </div>
-                                </form>
-                              </Show>
-                            </div>
-                          )}
-                        </For>
-                        <Show when={inGroup(group.id).length > listed(group.id).length}>
-                          <div class="first-row">
-                            <button
-                              type="button"
-                              class="btn small ghost"
-                              onClick={() => setUnfolded((now) => [...now, group.id])}
-                            >
-                              Show all {inGroup(group.id).length}
-                            </button>
-                          </div>
-                        </Show>
-                      </div>
-                    </Show>
-                  )}
-                </For>
-              </Match>
-
-              <Match when={chapter() === CODE}>
-                <h2 id="first-run-title" class="first-title" tabindex="-1" data-step-title>
-                  Connect your code
-                </h2>
-                <p class="soft">
-                  The editor reaches GitHub and GitLab through their own programs, so it keeps no password of yours: you
-                  sign in once, in a terminal, and it uses that. Then add a project: a folder with your code.
-                </p>
-                <Show when={services()} fallback={<p class="soft">Looking at what is connected</p>}>
-                  {(known) => (
-                    <>
+              <Switch>
+                <Match when={stage() === 'tracker'}>
+                  <h2 id="first-run-title" class="first-title" tabindex="-1" data-step-title>
+                    Connect your tracker
+                  </h2>
+                  <p class="soft">
+                    A task can start from an issue: its title names the task and its text is what the agent is told.
+                    Linear is connected here.{' '}
+                    {hosts().length > 0
+                      ? `The issues of your projects on ${hosts().join(' and ')} are in already.`
+                      : 'Issues on GitHub and GitLab come with your code, once you are signed in to them.'}
+                  </p>
+                  <Show when={services()} fallback={<p class="soft">Looking at what is connected</p>}>
+                    {(known) => (
                       <div class="first-list">
-                        {service('GitHub', known().github, 'Issues, pull requests and their checks.')}
-                        {service('GitLab', known().gitlab, 'Issues, merge requests and their pipelines.')}
-                        {service('Docker', known().docker, 'Services of a compose file, started for each task.')}
-                      </div>
-                      <p>
-                        <button type="button" class="btn small" disabled={busy()} onClick={() => void lookAtServices()}>
-                          Check again
-                        </button>{' '}
-                        <span class="fine">After you signed in or started Docker in another window.</span>
-                      </p>
-                    </>
-                  )}
-                </Show>
-                <form
-                  class="first-form plain"
-                  aria-label="A new project"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void addFolder();
-                  }}
-                >
-                  <label for="first-folder">Folder of a project</label>
-                  <div class="first-inline">
-                    <input
-                      id="first-folder"
-                      class="field mono grow"
-                      spellcheck={false}
-                      placeholder={state.app?.cwd ?? '/path/to/your/project'}
-                      value={folder()}
-                      onInput={(event) => setFolder(event.currentTarget.value)}
-                    />
-                    <Show when={inApp()}>
-                      <button type="button" class="btn" disabled={busy()} onClick={() => void pick()}>
-                        Choose a folder
-                      </button>
-                    </Show>
-                    <button type="submit" class="btn" disabled={busy()}>
-                      Add the project
-                    </button>
-                  </div>
-                </form>
-                <Show when={state.projects.length > 0}>
-                  <div class="first-list" role="group" aria-label="Your projects">
-                    <For each={state.projects}>
-                      {(project) => (
-                        <div class="first-row" role="group" aria-label={project.name}>
+                        <div class="first-row" role="group" aria-label="Linear">
                           <div class="first-what">
                             <span class="first-name">
-                              <span class="name">{project.name}</span>
-                              <span class="tag good">Added</span>
+                              <span class="name">Linear</span>
+                              <span class="tag" classList={{ good: known().linear.hasKey }}>
+                                {known().linear.hasKey ? 'Connected' : 'Not connected'}
+                              </span>
                             </span>
-                            <span class="fine mono">{project.path}</span>
+                            <span class="fine">
+                              <Show
+                                when={known().linear.hasKey}
+                                fallback="Paste an API key of your own: Linear, Settings, Security and access, Personal API keys."
+                              >
+                                {linearName() ? `Signed in as ${linearName()}.` : 'A key is kept.'} Issues assigned to
+                                you start tasks.
+                                <Show when={known().linear.readOnly}>
+                                  {' '}
+                                  The key may only read, so issues are not moved when a task starts or merges.
+                                </Show>
+                              </Show>
+                            </span>
                           </div>
+                          <Show when={!known().linear.hasKey}>
+                            <form
+                              class="first-form"
+                              aria-label="Linear"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                void connectLinear();
+                              }}
+                            >
+                              <label for="first-linear-key">Linear API key</label>
+                              <input
+                                id="first-linear-key"
+                                class="field mono"
+                                type="password"
+                                autocomplete="off"
+                                spellcheck={false}
+                                placeholder="lin_api_…"
+                                value={linearKey()}
+                                onInput={(event) => setLinearKeyText(event.currentTarget.value)}
+                              />
+                              <span class="fine">
+                                The key is kept by the core on this computer, in its own database, as it was typed.
+                              </span>
+                              <div class="actions">
+                                <button type="submit" class="btn primary" disabled={busy()}>
+                                  Connect Linear
+                                </button>
+                              </div>
+                            </form>
+                          </Show>
+                        </div>
+                      </div>
+                    )}
+                  </Show>
+                </Match>
+
+                <Match when={stage() === 'agents'}>
+                  <h2 id="first-run-title" class="first-title" tabindex="-1" data-step-title>
+                    Connect your agents
+                  </h2>
+                  <p class="soft">
+                    The editor writes no code itself: agents do, and it gives each task to one of them. An agent is a
+                    program on this computer. It signs in, or takes a key, in its own way; the editor only starts it.
+                  </p>
+                  <h3 class="first-group">Agents the editor knows</h3>
+                  <div class="first-list" role="group" aria-label="Agents the editor knows">
+                    <For each={agents()}>
+                      {(agent) => (
+                        <div class="first-row" role="group" aria-label={agent.name}>
+                          <div class="first-what">
+                            <span class="first-name">
+                              <Chip agentId={agent.id} short={agent.short} flat />
+                              <span class="name">{agent.name}</span>
+                              <span class="tag" classList={{ good: agent.available }}>
+                                {agentTag(agent)}
+                              </span>
+                            </span>
+                            <Show when={agent.note}>
+                              <span class="fine">{agent.note}</span>
+                            </Show>
+                            <Show when={tried()[agent.id]}>
+                              {(result) => (
+                                <span
+                                  class="fine"
+                                  role="status"
+                                  classList={{ 'text-bad': result() !== 'trying' && !(result() as Tried).ok }}
+                                >
+                                  {result() === 'trying'
+                                    ? `Starting ${agent.name}. An agent that is downloaded first takes a while.`
+                                    : (result() as Tried).ok
+                                      ? (result() as Extract<Tried, { ok: true }>).says
+                                      : (result() as Extract<Tried, { ok: false }>).problem}
+                                </span>
+                              )}
+                            </Show>
+                          </div>
+                          <Show when={agent.available && agent.spendsTokens}>
+                            <button
+                              type="button"
+                              class="btn small"
+                              disabled={tried()[agent.id] === 'trying'}
+                              onClick={() => void tryIt(agent)}
+                            >
+                              Try it
+                            </button>
+                          </Show>
                         </div>
                       )}
                     </For>
                   </div>
-                </Show>
-              </Match>
-            </Switch>
-          </div>
 
-          <footer class="first-foot">
-            <Show when={chapter() > 0}>
-              <button type="button" class="btn ghost" onClick={() => setChapter(chapter() - 1)}>
-                Back
-              </button>
-            </Show>
-            <span class="grow" />
-            <Show when={hasSomething()}>
-              <button type="button" class="btn ghost" onClick={onward}>
-                Skip the hints
-              </button>
-            </Show>
-            <button type="button" class="btn primary" onClick={next}>
-              {hasSomething() ? 'Show me where it is' : chapter() === CHAPTERS.length - 1 ? 'Finish' : 'Not now'}
-            </button>
-          </footer>
-        </section>
-      </Show>
+                  <For each={GROUPS}>
+                    {(group) => (
+                      <Show when={inGroup(group.id).length > 0}>
+                        <h3 class="first-group" id={`first-group-${group.id}`} tabindex="-1">
+                          {group.title}
+                        </h3>
+                        <Show when={group.about}>
+                          <p class="fine first-about">{group.about}</p>
+                        </Show>
+                        <div class="first-list" role="group" aria-label={group.title}>
+                          <For each={listed(group.id)}>
+                            {(offer) => (
+                              <div class="first-row" role="group" aria-label={offer.preset.title}>
+                                <div class="first-what">
+                                  <span class="first-name">
+                                    <span class="name">{offer.preset.title}</span>
+                                    <Show when={added()[offer.preset.id]}>
+                                      <span class="tag good">Added</span>
+                                    </Show>
+                                  </span>
+                                  <span class="fine">{offer.missing ?? offer.preset.about}</span>
+                                </div>
+                                <Show when={!added()[offer.preset.id]}>
+                                  <button
+                                    type="button"
+                                    class="btn small"
+                                    disabled={!offer.ready || busy()}
+                                    aria-expanded={
+                                      offer.preset.asks.length > 0 ? adding() === offer.preset.id : undefined
+                                    }
+                                    onClick={() => (offer.preset.asks.length === 0 ? void add(offer) : openForm(offer))}
+                                  >
+                                    {offer.preset.asks.length === 0 ? 'Add' : 'Set up'}
+                                  </button>
+                                </Show>
+                                <Show when={adding() === offer.preset.id}>
+                                  <form
+                                    class="first-form"
+                                    aria-label={offer.preset.title}
+                                    onSubmit={(event) => {
+                                      event.preventDefault();
+                                      void add(offer);
+                                    }}
+                                  >
+                                    <For each={offer.preset.asks}>
+                                      {(ask) => (
+                                        <>
+                                          <label for={`first-${offer.preset.id}-${ask.id}`}>{ask.label}</label>
+                                          <input
+                                            id={`first-${offer.preset.id}-${ask.id}`}
+                                            class="field mono"
+                                            type={ask.secret ? 'password' : 'text'}
+                                            autocomplete="off"
+                                            spellcheck={false}
+                                            placeholder={ask.placeholder}
+                                            value={typed()[ask.id] ?? ''}
+                                            onInput={(event) =>
+                                              setTyped((now) => ({ ...now, [ask.id]: event.currentTarget.value }))
+                                            }
+                                          />
+                                        </>
+                                      )}
+                                    </For>
+                                    <Show when={offer.preset.asks.some((ask) => ask.secret)}>
+                                      <span class="fine">
+                                        The key is kept by the core on this computer, in its own database, as it was
+                                        typed. It is given to this agent and to nothing else.
+                                      </span>
+                                    </Show>
+                                    <div class="actions">
+                                      <button type="submit" class="btn primary" disabled={busy()}>
+                                        Add the agent
+                                      </button>
+                                      <button type="button" class="btn ghost" onClick={() => setAdding(null)}>
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </form>
+                                </Show>
+                              </div>
+                            )}
+                          </For>
+                          <Show when={inGroup(group.id).length > listed(group.id).length}>
+                            <div class="first-row">
+                              <button
+                                type="button"
+                                class="btn small ghost"
+                                onClick={() => setUnfolded((now) => [...now, group.id])}
+                              >
+                                Show all {inGroup(group.id).length}
+                              </button>
+                            </div>
+                          </Show>
+                        </div>
+                      </Show>
+                    )}
+                  </For>
+                </Match>
+
+                <Match when={stage() === 'code'}>
+                  <h2 id="first-run-title" class="first-title" tabindex="-1" data-step-title>
+                    Connect your code
+                  </h2>
+                  <p class="soft">
+                    The editor reaches GitHub and GitLab through their own programs, so it keeps no password of yours:
+                    you sign in once, in a terminal, and it uses that. Then add a project: a folder with your code.
+                  </p>
+                  <Show when={services()} fallback={<p class="soft">Looking at what is connected</p>}>
+                    {(known) => (
+                      <>
+                        <div class="first-list">
+                          {service('GitHub', known().github, 'Issues, pull requests and their checks.')}
+                          {service('GitLab', known().gitlab, 'Issues, merge requests and their pipelines.')}
+                          {service('Docker', known().docker, 'Services of a compose file, started for each task.')}
+                        </div>
+                        <p>
+                          <button
+                            type="button"
+                            class="btn small"
+                            disabled={busy()}
+                            onClick={() => void lookAtServices()}
+                          >
+                            Check again
+                          </button>{' '}
+                          <span class="fine">After you signed in or started Docker in another window.</span>
+                        </p>
+                      </>
+                    )}
+                  </Show>
+                  <form
+                    class="first-form plain"
+                    aria-label="A new project"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void addFolder();
+                    }}
+                  >
+                    <label for="first-folder">Folder of a project</label>
+                    <div class="first-inline">
+                      <input
+                        id="first-folder"
+                        class="field mono grow"
+                        spellcheck={false}
+                        placeholder={state.app?.cwd ?? '/path/to/your/project'}
+                        value={folder()}
+                        onInput={(event) => setFolder(event.currentTarget.value)}
+                      />
+                      <Show when={inApp()}>
+                        <button type="button" class="btn" disabled={busy()} onClick={() => void pick()}>
+                          Choose a folder
+                        </button>
+                      </Show>
+                      <button type="submit" class="btn" disabled={busy()}>
+                        Add the project
+                      </button>
+                    </div>
+                  </form>
+                  <Show when={state.projects.length > 0}>
+                    <div class="first-list" role="group" aria-label="Your projects">
+                      <For each={state.projects}>
+                        {(project) => (
+                          <div class="first-row" role="group" aria-label={project.name}>
+                            <div class="first-what">
+                              <span class="first-name">
+                                <span class="name">{project.name}</span>
+                                <span class="tag good">Added</span>
+                              </span>
+                              <span class="fine mono">{project.path}</span>
+                            </div>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </Match>
+              </Switch>
+            </div>
+
+            <footer class="first-foot">
+              <Switch>
+                <Match when={stage() === 'agents'}>
+                  <Show when={ALSO.some((group) => inGroup(group).length > 0)}>
+                    <span class="fine">Also:</span>
+                    <For each={GROUPS.filter((group) => ALSO.includes(group.id) && inGroup(group.id).length > 0)}>
+                      {(group) => (
+                        <button type="button" class="btn small ghost" onClick={() => jumpTo(group.id)}>
+                          {group.title}
+                          {inGroup(group.id).length > 1 ? ` · ${inGroup(group.id).length}` : ''}
+                        </button>
+                      )}
+                    </For>
+                  </Show>
+                  <span class="grow" />
+                  <button type="button" class="btn primary" onClick={() => setStage('code')}>
+                    Next: your code
+                    <TourArrow />
+                  </button>
+                </Match>
+                <Match when={stage() === 'code'}>
+                  <button type="button" class="btn ghost" onClick={() => setStage('agents')}>
+                    Back
+                  </button>
+                  <span class="grow" />
+                  <Show when={hasTasks()}>
+                    <button type="button" class="btn ghost" onClick={() => setStage('tracker')}>
+                      Skip the hints
+                    </button>
+                  </Show>
+                  <button type="button" class="btn primary" onClick={toTasks}>
+                    {hasTasks() ? 'Show me where it is' : 'Not now'}
+                    <Show when={hasTasks()}>
+                      <TourArrow />
+                    </Show>
+                  </button>
+                </Match>
+                <Match when={stage() === 'tracker'}>
+                  <Show when={hosts().length > 0 && services()?.linear.hasKey === false}>
+                    <span class="fine first-foot-note">
+                      Linear can wait: your {hosts().join(' and ')} issues are there either way.
+                    </span>
+                  </Show>
+                  <span class="grow" />
+                  <Show when={hasIssues() && !hintsOff()}>
+                    <button type="button" class="btn ghost" onClick={() => toIssues(false)}>
+                      Skip the hints
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    class="btn"
+                    classList={{ primary: !hasIssues() || hintsOff() || services()?.linear.hasKey === true }}
+                    onClick={() => toIssues(true)}
+                  >
+                    {hintsOff() ? 'Finish' : hasIssues() ? 'Show me Issues' : 'Not now'}
+                    <Show when={hasIssues() && !hintsOff()}>
+                      <TourArrow />
+                    </Show>
+                  </button>
+                </Match>
+              </Switch>
+            </footer>
+          </section>
+          <TourKeys
+            what="First run of Agent Editor"
+            keys={[['Esc', 'puts it aside']]}
+            again="Settings opens it again"
+          />
+        </Match>
+      </Switch>
     </Show>
   );
 }
