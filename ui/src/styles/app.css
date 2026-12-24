@@ -6334,6 +6334,9 @@ button.issue-chip[aria-expanded='true'] {
 .issues-key {
   min-width: 0;
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
 }
 .issues-what,
 .issues-task {
@@ -6426,45 +6429,23 @@ button.issue-chip[aria-expanded='true'] {
 .issue-start svg {
   flex: none;
 }
-/* Beside the previews: the key, the issue with its task under it, and what to do. Who has it is left out. */
+/* Beside the story: the key with the request under it, the issue, its task, and what to do, each
+   two lines at most. Who has it is left out. */
 @container (max-width: 820px) {
   .issues-row {
-    grid-template-columns: 92px minmax(0, 1fr) 132px;
-    grid-template-areas:
-      'key what do'
-      'key task do';
-    column-gap: 10px;
-    row-gap: 4px;
-  }
-  .issues-row[data-group] {
-    grid-template-areas:
-      'group group group'
-      'key what do'
-      'key task do';
-  }
-  .issues-row[data-group]::before {
-    grid-area: group;
-  }
-  .issues-row > .issues-key {
-    grid-area: key;
-  }
-  .issues-row > .issues-what {
-    grid-area: what;
-  }
-  .issues-row > .issues-task {
-    grid-area: task;
-    flex-direction: row;
-    align-items: baseline;
-    gap: 8px;
+    grid-template-columns: 92px minmax(0, 1.4fr) minmax(0, 1fr) auto;
+    column-gap: 12px;
   }
   .issues-row > .issues-do {
-    grid-area: do;
+    flex-wrap: nowrap;
   }
-  .issues-row > .issues-task > .issue-task {
-    flex: none;
+  .issues-row > .issues-do > .issue-place.task-place {
+    order: 0;
+    margin-left: 0;
+    max-width: 120px;
   }
   .issues-row > .issues-who,
-  .issues-table-head > .issues-task,
+  .issues-table-head > .issues-who,
   .issues-row .issues-name-line .tag,
   .issues-row .issue-task-agent {
     display: none;
@@ -23547,6 +23528,388 @@ p.detail-flat {
 .detail-checks .pipeline {
   margin: 0;
 }
+/* ---------- The story of an issue at the right of Home and Issues ---------- */
+/* As "B · One story": one panel of about 520 px instead of two, so the list beside it keeps its
+   room. In its head the issue and its request with an arrow between them; then what waits now with
+   the one next press; then three numbered steps, a line joining them: asked, done so far, where it
+   stands. What the two panels showed in tabs is folded under the step it belongs to. */
+.detail.story {
+  --story-line: var(--line);
+}
+.story-head {
+  gap: 6px 8px;
+}
+.story-token {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.story-token .mono {
+  font-size: 12px;
+}
+.story-token .host-mark {
+  color: var(--text-3);
+}
+.story-token-word {
+  color: var(--text-2);
+}
+button.story-token:hover {
+  border-color: var(--text-3);
+}
+button.story-token[aria-current='true'] {
+  border-color: var(--text-2);
+  background: var(--pressed);
+}
+.story-arrow {
+  flex: none;
+  color: var(--line-dashed);
+}
+.story-none {
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.btn.story-close {
+  gap: 6px;
+  padding: 0 6px 0 7px;
+}
+.story-kbd {
+  padding: 0 4px;
+  border: 1px solid var(--line-dashed);
+  border-radius: 4px;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 15px;
+}
+.story-scroll {
+  padding-bottom: 28px;
+}
+
+/* What waits now: the box of the panel's head, with the word "Now" in its colour. */
+.detail-status.story-now {
+  margin-top: 12px;
+  padding-bottom: 8px;
+}
+.story-now-word {
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.story-now.bad .story-now-word {
+  color: var(--accent);
+}
+.story-now.ready .story-now-word {
+  color: var(--green);
+}
+.story-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.story-acts .btn svg {
+  margin-right: 2px;
+}
+.story-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.story-pick select {
+  height: 28px;
+  max-width: 180px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text);
+}
+.story-place {
+  color: var(--text-2);
+}
+.story-merge-how {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 4px;
+}
+.story-merge-how label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.story-merge-how input {
+  accent-color: var(--accent);
+}
+
+/* The steps: a number in a ring, a line down to the next, the step beside it. */
+.story-steps {
+  margin: 16px var(--detail-pad) 0;
+  padding: 0;
+  list-style: none;
+}
+.story-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  column-gap: 12px;
+  padding-bottom: 20px;
+}
+.story-step::before {
+  content: '';
+  position: absolute;
+  top: 26px;
+  bottom: 4px;
+  left: 10px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--story-line);
+}
+.story-step:last-child::before {
+  display: none;
+}
+.story-num {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--pressed);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 700;
+}
+.story-num.ok {
+  background: color-mix(in srgb, var(--green) 15%, transparent);
+  color: var(--green);
+}
+.story-num.now {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.story-num.no {
+  border: 1.5px dashed var(--line-dashed);
+  background: transparent;
+}
+.story-part {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.story-part-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 22px;
+}
+.story-caps {
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.story-stage {
+  color: var(--text-2);
+  font-weight: 600;
+}
+.story-stage.stage-needs,
+.story-stage.stage-turn {
+  color: var(--accent);
+}
+.story-stage.stage-ready {
+  color: var(--green);
+}
+.story-chips {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.story-state {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--codex) 14%, transparent);
+  color: var(--codex);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 18px;
+  text-transform: uppercase;
+}
+.story-branch {
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The description, folded to a few lines until "Read it all". */
+.story-text {
+  color: var(--text);
+  line-height: 20px;
+}
+.story-text.folded {
+  max-height: 84px;
+  overflow: hidden;
+}
+.story-text.cut {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
+}
+.story-done-when {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.story-boxes {
+  display: inline-flex;
+  gap: 3px;
+}
+.story-box {
+  width: 13px;
+  height: 13px;
+  border: 1.5px solid var(--line-dashed);
+  border-radius: 4px;
+}
+.story-box.on {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.story-links {
+  font-size: 12.5px;
+}
+.story-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.story-more {
+  margin-top: 2px;
+}
+.story-sum {
+  line-height: 20px;
+}
+.story-file-count .plus {
+  color: var(--green);
+}
+.story-file-count .minus {
+  color: var(--red);
+}
+/* A file of the branch: its folder gives way first, its name is read whole. */
+.story-files {
+  display: flex;
+  flex-direction: column;
+}
+.story-file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 30px;
+  font-size: 12px;
+}
+.story-file-path {
+  min-width: 0;
+  display: flex;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+}
+.story-file-path:hover .story-file-name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.story-file-folder {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.story-file-name {
+  flex: none;
+  white-space: nowrap;
+}
+.story-file-diff {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 4px 0 8px;
+}
+.story-file-diff .diff {
+  max-height: 50vh;
+}
+.btn.story-all {
+  align-self: flex-start;
+  padding-left: 0;
+}
+.story-empty {
+  padding: 10px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  color: var(--text-2);
+  line-height: 19px;
+}
+.story-said {
+  line-height: 18px;
+}
+.story-request-title {
+  font-weight: 500;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.story-gates .gate-title {
+  flex-basis: 84px;
+}
+.story-gates .gate-said {
+  margin-left: 112px;
+}
+.banner.story-flat {
+  margin: 0;
+}
+/* What a press unfolds under a step: the request's description, what was written under it, its jobs. */
+.story-fold {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.story-fold .detail-text {
+  padding-top: 0;
+  border-top: 0;
+}
+.story-fold .git-message {
+  width: 100%;
+}
+
 /* The title of an issue in a list opens it at the side. */
 button.issue-open {
   padding: 0;
