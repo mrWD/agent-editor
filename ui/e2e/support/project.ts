@@ -91,7 +91,7 @@ export type ProjectOptions = {
    * Where pushes go: nowhere, a bare repository on disk, or a bare repository
    * on disk behind an address that reads as GitHub.
    */
-  remote?: 'none' | 'bare' | 'github';
+  remote?: 'none' | 'bare' | 'github' | 'bitbucket';
   /** Leave out the file the practice agent edits by default, so it writes NOTES.md. */
   withoutDemoFile?: boolean;
   /** The `dev` script of package.json. */
@@ -351,8 +351,8 @@ export async function makeProject(core: Core, options: ProjectOptions = {}): Pro
       if (remote === 'bare') {
         project.git(['remote', 'add', 'origin', bare]);
       } else {
-        // The address reads as GitHub; git itself is told to use the folder instead.
-        const address = `git@github.com:e2e/${name}.git`;
+        // The address reads as the host's; git itself is told to use the folder instead.
+        const address = `git@${remote === 'github' ? 'github.com' : 'bitbucket.org'}:e2e/${name}.git`;
         project.slug = `e2e/${name}`;
         project.git(['remote', 'add', 'origin', address]);
         project.git(['config', `url.${bare}.insteadOf`, address]);
