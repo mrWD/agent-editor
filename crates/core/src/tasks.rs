@@ -584,15 +584,15 @@ impl Manager {
 
     /// Stores an event and sends it to every connected interface.
     pub(crate) fn emit(&self, task_id: &str, mut event: Value) {
-        let seq = {
-            let mut seqs = self.seqs.lock().unwrap();
-            let next = match seqs.get(task_id) {
-                Some(n) => *n,
-                None => self.store.next_seq(task_id).unwrap_or(0),
-            };
-            seqs.insert(task_id.to_string(), next + 1);
-            next
+        // Events are sent in the order of their numbers: an interface takes one that comes after a
+        // later one for an event it has already, and leaves it out. So the number is held until
+        // the event is on its way. Nothing done until then may write another event.
+        let mut seqs = self.seqs.lock().unwrap();
+        let seq = match seqs.get(task_id) {
+            Some(n) => *n,
+            None => self.store.next_seq(task_id).unwrap_or(0),
         };
+        seqs.insert(task_id.to_string(), seq + 1);
         let at = now_ms();
         event["taskId"] = json!(task_id);
         event["seq"] = json!(seq);
@@ -1762,6 +1762,31 @@ mod tests {
             vec![json!({ "type": "state", "state": "running" }), json!({ "type": "state", "state": "asleep" })];
         assert_eq!(left_open(&asleep), (vec![], false));
         assert_eq!(left_open(&[]), (vec![], false), "a conversation with nothing in it was never awake");
+    }
+
+    /// The agent and the editor write in one conversation at the same time, each from its own thread.
+    #[test]
+    fn events_are_sent_in_the_order_of_their_numbers_whoever_writes_them() {
+        const EACH: u64 = 200;
+        let registry = Registry::with(vec![]);
+        let folder = std::env::temp_dir();
+        let manager = Manager::with_hosts(registry, Store::in_memory().unwrap(), folder, Hosts::detect());
+        let mut sent = manager.subscribe();
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let manager = &manager;
+                scope.spawn(move || {
+                    for n in 0..EACH {
+                        manager.emit("task", json!({ "type": "tracker", "text": format!("{writer}: {n}") }));
+                    }
+                });
+            }
+        });
+        let mut numbers = Vec::new();
+        while let Ok(message) = sent.try_recv() {
+            numbers.push(message["data"]["seq"].as_u64().unwrap());
+        }
+        assert_eq!(numbers, (0..4 * EACH).collect::<Vec<_>>());
     }
 
     #[test]

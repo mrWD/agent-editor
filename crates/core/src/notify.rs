@@ -264,6 +264,7 @@ impl Manager {
 
     /// Looks at an event of a task as it is written down: some are worth
     /// telling, and a change of state says whether an agent is at work.
+    /// It is called while the numbers of events are held, so it writes none itself.
     pub(crate) fn after_event(&self, task_id: &str, event: &Value) {
         let text = |name: &str| event.get(name).and_then(Value::as_str).unwrap_or_default();
         let id = || format!("{task_id}:{}", event.get("seq").and_then(Value::as_u64).unwrap_or(0));
