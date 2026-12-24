@@ -136,25 +136,40 @@ scripts/sonar-local.sh
 - **Linear** needs a personal API key, pasted in its card on the Issues screen
   ("Connect" beside Linear among the sources at the left, or in the line over
   the board), and a team key per project.
-- **An issue or a request in full.** On Home and on Issues every card and row
-  that has an issue has a button with the tracker's mark and its key ("#12",
-  "APP-6226"), and one whose task has a request a button with its name ("PR
-  #128", "MR !48"). Each opens it in a panel at the right; pressed again, it
-  closes it, and it shows as pressed while its panel is open. Both panels can
-  be open at once, beside the list: the issue first, its request after it,
-  whichever was opened first. Another issue takes the place of the open one,
-  and so does another request; × or Escape closes one and leaves the other.
-  When the window is too narrow for both, only the newest stays. On Issues
-  the title of an issue opens it at the right as well, "Open task" goes to its
-  task (the agent, the code, the changes and the preview), and an issue
-  nobody works on has "Start" in its place. Each panel has in its head a button that opens it in
-  the browser. The panel of an issue shows the description, who wrote it and
-  who has it, the labels, what is attached, and what was written under it,
-  oldest first. The panel of a request has a tab for each part: what it
-  says, the comments (with the ones on lines that are not settled), what it
-  changes file by file, and what stands before its merge with the pipeline
-  of its branch. "Details" on the card of a request in Changes opens the
-  same panel. The line of its checks counts the jobs of the pipeline that
+- **An issue and its request as one story.** On Home and on Issues every card
+  and row that has an issue has a button with the tracker's mark and its key
+  ("#12", "APP-6226"), and one whose task has a request a button with its name
+  ("PR #128", "MR !48"). Both open one panel at the right, about 520 px wide so
+  the list keeps its room: the story of the issue and its request. The issue's
+  button opens it on the issue, the request's on the request; both show as
+  pressed while it is open, and either, pressed again, closes it, as do
+  "Close" and Escape. Another issue takes the place of the open one. Its head
+  has the issue and the request with an arrow between them (each goes to its
+  step) and "Read again". Under the title, who asked and who works on it
+  where. Then "Now": what waits and who for, in a line, with the one next
+  press (mark as ready, start the jobs that wait, ask the agent to fix a
+  failed pipeline or what reviewers asked for, merge) and a second one; for
+  an issue nobody works on, "Start a task" with the project and the agent it
+  starts with; for a request that can merge, the choices "Merge and finish"
+  has on Home (squash, delete the branch, archive the task), "Merge into
+  main" and "Back to draft". Then three steps: "Asked" (who asked and when,
+  the issue's state and labels, its description folded to a few lines with
+  "Read it all", how many lines of its "Done when" the task confirmed, what
+  was written under it, "Edit in"); "Done so far" (the agent and its stage,
+  "Open task", the files the branch changes with their lines, each opening in
+  the task's editor, the task's own checks in words, "Move…" and "Start
+  over…"); "Where it stands" (the request, its branch, a row each for the
+  draft, the pipeline, the review and conflicts with the press that clears
+  it, and folded under them its description, its comments with a reply to
+  each comment on a line, and its jobs). A draft is not offered for approval.
+  A request no task here is on says only what its tracker said of it. On
+  Issues the title of an issue opens its story as well, "Open task" goes to
+  its task (the agent, the code, the changes and the preview), and an issue
+  nobody works on has "Start" in its place. In a task, the key of its issue
+  opens the issue's panel, and "Details" on the card of a request in Changes
+  opens the request's: a status header, then tabs for what it says, the
+  comments, what it changes file by file, and its pipeline. In both, the
+  line of its checks counts the jobs of the pipeline that
   wait for a person: manual jobs on GitLab, started together with "Start all
   6"; on GitHub, jobs that wait for the reviewers of an environment, with
   "Approve and deploy" when GitHub says you are one of them, and otherwise
@@ -164,8 +179,8 @@ scripts/sonar-local.sh
   description is kept by the tracker for signed-in people only, so the core
   fetches it with your own sign-in (`gh`, `glab`, the Linear key) and hands
   it on. It does that only for the tracker's own places for uploads, and only
-  when what comes back is a picture. Nothing is written: no comment is added
-  from here.
+  when what comes back is a picture. The one comment written from here is a
+  reply to a comment on a line, by its own "Reply" button.
 - **Docker** is used by the Run tab when a project has a compose file.
 - **Sentry** is connected from its card on the Issues screen ("Connect" beside
   Sentry among the sources, or in the line over the board), which says the steps: a personal token made in Sentry with Read for Project, Issue
@@ -1774,8 +1789,9 @@ last synced. Each issue is a row: its key (a button that opens it at the
 right), its name and labels, who has it, its task and that task's request,
 and "Start" or "Open task". The board has three columns: no task yet (with
 the agent a task starts with), in work, and has a request, each issue a card
-with the buttons of its issue and request. While a preview is open the
-sources fold into a rail, and on the board the first column does.
+with the buttons of its issue and request. While a story is open at the
+right the sources fold into a rail, every row is two lines at most, and on
+the board the first column folds.
 
 ## Health
 
