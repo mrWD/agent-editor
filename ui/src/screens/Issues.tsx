@@ -1,8 +1,10 @@
 import { ChoiceSelects, createChoices } from '../components/AgentChoices';
+import type { Opened } from '../components/DetailPanel';
 import {
   createPreviews,
   HostMark,
   IssueButton,
+  PreviewDock,
   RequestButton,
   requestOpenedId,
   requestWords,
@@ -10,11 +12,8 @@ import {
   wantedIssue,
   type IssueHost,
   type Previews,
-  type Story,
-  type StoryRequest,
 } from '../components/Previews';
-import { PreviewDock } from '../components/Story';
-import { ANOTHER_FOLDER, askToMove } from '../core/moving';
+import { ANOTHER_FOLDER, askToMove, canMove } from '../core/moving';
 import { ShownAsSwitch } from '../components/ShownAs';
 import { createSentry, SentryConnect, SentryIssues } from '../components/SentryIssues';
 import type { Detail } from '../core/details';
@@ -94,6 +93,64 @@ const AT_FIRST = 12;
 function steady<T>(before: T[], now: T[]): T[] {
   const kept = new Map(before.map((item) => [JSON.stringify(item), item]));
   return now.map((item) => kept.get(JSON.stringify(item)) ?? item);
+}
+
+/**
+ * What can be done with the issue that is open at the side: start a task on it, or go to the one it
+ * has, or start over without that one.
+ */
+function IssueFoot(props: {
+  taskId: string | null;
+  busy: boolean;
+  onStart: () => void;
+  onStartOver: () => void;
+}): JSX.Element {
+  return (
+    <Show
+      when={props.taskId}
+      fallback={
+        <button
+          type="button"
+          class="btn"
+          title="Start a task on it and open it in the editor: the agent, the code, the changes and the preview"
+          disabled={props.busy}
+          onClick={() => props.onStart()}
+        >
+          Start a task
+        </button>
+      }
+    >
+      {(taskId) => (
+        <>
+          <a
+            class="btn"
+            href={taskHref(taskId())}
+            title="Open its task in the editor: the agent, the code, the changes and the preview"
+          >
+            Open task
+          </a>
+          <Show when={canMove(taskId())}>
+            <button
+              type="button"
+              class="btn ghost"
+              title="Move its task to another project's folder: the backend's task that turned out to be the frontend's"
+              onClick={() => askToMove(taskId())}
+            >
+              Move…
+            </button>
+          </Show>
+          <button
+            type="button"
+            class="btn ghost"
+            title="Let the task go of this issue, to start the issue from scratch"
+            onClick={() => props.onStartOver()}
+          >
+            Start over…
+          </button>
+        </>
+      )}
+    </Show>
+  );
 }
 
 /** One issue as a list or a board has it: the issue, the project its task is (or would be) in, and where it lives. */
@@ -180,8 +237,19 @@ export function Issues(): JSX.Element {
   /** The column "No task yet" shows all of its issues, not the first few. */
   const [allFree, setAllFree] = createSignal(false);
 
-  /** The story of an issue at the right: the issue, what its task did, and where its request stands. */
+  /** The issue that is open at the right, whole, and the request of the task that works on it beside it. */
   const previews: Previews = createPreviews();
+  const issueOpened = (entry: Entry, foot: () => JSX.Element): Opened => {
+    const { issue, source } = entry;
+    const projectId = entry.projectId();
+    return {
+      id: `issue:${source ?? projectId}:${issue.key}`,
+      title: issue.title,
+      projectId,
+      ask: () => core.request<Detail>('issues.detail', { projectId, key: issue.key, source }),
+      foot,
+    };
+  };
 
   /**
    * The task that works on an issue, as the lists say now. A panel is opened from a row, and it stays
@@ -231,7 +299,7 @@ export function Issues(): JSX.Element {
    * another branch, to read at the right; else, for a task with a branch, the way to open one, in
    * the task's Changes.
    */
-  const RequestOf = (props: { task: Task; entry: Entry }): JSX.Element => {
+  const RequestOf = (props: { task: Task }): JSX.Element => {
     const own = () => requestOf(props.task.info.id);
     const other = () => (others()[props.task.info.id] ?? [])[0];
     return (
@@ -260,7 +328,16 @@ export function Issues(): JSX.Element {
                   previews={previews}
                   id={`request:${props.task.info.projectId}:${found().number}`}
                   request={found()}
-                  story={() => storyOf(props.entry)}
+                  open={() => ({
+                    id: `request:${props.task.info.projectId}:${found().number}`,
+                    title: found().title,
+                    projectId: props.task.info.projectId,
+                    ask: () =>
+                      core.request<Detail>('mr.detailOf', {
+                        projectId: props.task.info.projectId,
+                        number: found().number,
+                      }),
+                  })}
                 />
               )}
             </Show>
@@ -272,42 +349,17 @@ export function Issues(): JSX.Element {
             previews={previews}
             id={requestOpenedId(props.task.info.id)}
             request={known()}
-            story={() => storyOf(props.entry)}
+            open={() => ({
+              id: requestOpenedId(props.task.info.id),
+              title: known().title,
+              projectId: props.task.info.projectId,
+              taskId: props.task.info.id,
+              ask: () => core.request<Detail>('mr.detail', { taskId: props.task.info.id }),
+            })}
           />
         )}
       </Show>
     );
-  };
-
-  /**
-   * The request in the story of an issue: the one of the task that works on it, or else the one its
-   * issue has on another branch, which no task here is on.
-   */
-  const storyRequest = (taskId: string | null, projectId: string): StoryRequest | null => {
-    if (!taskId) return null;
-    const own = requestOf(taskId);
-    const place = state.tasks[taskId]?.info.projectId ?? projectId;
-    if (own) {
-      return {
-        id: requestOpenedId(taskId),
-        title: own.title,
-        projectId: place,
-        taskId,
-        number: own.number,
-        url: own.url,
-        ask: () => core.request<Detail>('mr.detail', { taskId }),
-      };
-    }
-    const other = state.tasks[taskId]?.info.branch ? (others()[taskId] ?? [])[0] : undefined;
-    if (!other) return null;
-    return {
-      id: `request:${place}:${other.number}`,
-      title: other.title,
-      projectId: place,
-      number: other.number,
-      url: other.url,
-      ask: () => core.request<Detail>('mr.detailOf', { projectId: place, number: other.number }),
-    };
   };
 
   // Once the lists and the tasks' own requests are known, the issues' other requests are looked for.
@@ -660,76 +712,19 @@ export function Issues(): JSX.Element {
       }).length,
   );
 
-  /**
-   * The story of an issue, as its row, its card and its key open it: the issue, the task that works
-   * on it and its request, read anew as the lists are; for an issue nobody works on, the press that
-   * starts a task with the project and the agent picked as the row picks them.
-   */
-  const storyOf = (entry: Entry): Story => {
-    const { issue, source } = entry;
-    const projectId = entry.projectId();
-    const blocked = () => starting() !== null || chosenAgent() === '' || entry.projectId() === '';
-    return {
-      issue: {
-        id: `issue:${source ?? projectId}:${issue.key}`,
-        title: issue.title,
-        projectId,
-        key: issue.key,
-        host: entry.host,
-        ask: () => core.request<Detail>('issues.detail', { projectId, key: issue.key, source }),
-      },
-      taskId: () => taskOf(entry) ?? null,
-      request: () => storyRequest(taskOf(entry) ?? null, entry.projectId()),
-      from: entry.from,
-      start: {
-        press: () => void start(entry.projectId(), entry.issue, entry.source),
-        disabled: blocked,
-        starting: () => starting() === `${entry.projectId()}:${entry.issue.key}`,
-        pickers: () => <StartPickers entry={entry} />,
-        moves: entry.host === 'linear' && !services()?.linear.readOnly,
-      },
-      startOver: () => {
+  /** The press that opens an issue at the right: its title in a row, its key button, the head of a card. */
+  const openFoot = (entry: Entry) => () => (
+    <IssueFoot
+      taskId={taskOf(entry)}
+      busy={starting() !== null || chosenAgent() === '' || entry.projectId() === ''}
+      onStart={() => void start(entry.projectId(), entry.issue, entry.source)}
+      onStartOver={() => {
         const taskId = taskOf(entry);
         if (taskId) setOver({ entry, taskId, archive: true });
-      },
-      requestShort: () => requestShort(entry.projectId()),
-    };
-  };
-
-  /** Beside "Start a task" in the story: the project the task starts in, and the agent it starts with. */
-  const StartPickers = (props: { entry: Entry }) => (
-    <>
-      <Show
-        when={props.entry.source === 'linear' && (projects() ?? []).length > 1}
-        fallback={<span class="fine story-place">in {projectName(props.entry.projectId())}</span>}
-      >
-        <label class="story-pick">
-          in
-          <select
-            aria-label="Project the task starts in"
-            value={placeFor(props.entry.issue)}
-            onChange={(event) => setPlaceOf({ ...placeOf(), [props.entry.issue.key]: event.currentTarget.value })}
-          >
-            <For each={projects() ?? []}>
-              {(project) => <option value={project.projectId}>{projectName(project.projectId)}</option>}
-            </For>
-          </select>
-        </label>
-      </Show>
-      <Show when={agents().length > 0}>
-        <label class="story-pick">
-          with
-          <select
-            aria-label="Agent the task starts with"
-            value={chosenAgent()}
-            onChange={(event) => setAgentId(event.currentTarget.value)}
-          >
-            <For each={agents()}>{(agent) => <option value={agent.id}>{agent.name}</option>}</For>
-          </select>
-        </label>
-      </Show>
-    </>
+      }}
+    />
   );
+  const opened = (entry: Entry) => issueOpened(entry, openFoot(entry));
 
   // An issue picked in the search over everything opens at the right once a list holds it. A list
   // read after it was picked that does not hold it (closed in the meantime) lets the wish go.
@@ -745,7 +740,7 @@ export function Issues(): JSX.Element {
             .find((one) => one.issue.key === wish.key);
     if (entry) {
       setWantedIssue(null);
-      untrack(() => previews.open(storyOf(entry), 'issue'));
+      untrack(() => previews.showIssue(opened(entry)));
     } else if (!syncing() && (syncedAt() ?? 0) >= wish.at) setWantedIssue(null);
   });
   onCleanup(() => setWantedIssue(null));
@@ -755,7 +750,7 @@ export function Issues(): JSX.Element {
     <IssueButton
       previews={previews}
       id={`issue:${props.entry.source ?? props.entry.projectId()}:${props.entry.issue.key}`}
-      story={() => storyOf(props.entry)}
+      open={() => opened(props.entry)}
       issueKey={props.entry.issue.key}
       host={props.entry.host}
       long={props.long}
@@ -852,10 +847,8 @@ export function Issues(): JSX.Element {
         data-key={props.entry.issue.key}
         data-url={props.entry.issue.url}
       >
-        {/* The key and, under it, the request of its task: the presses that open the story at the right. */}
         <span class="issues-key">
           <KeyButton entry={props.entry} />
-          <Show when={task()}>{(held) => <RequestOf task={held()} entry={props.entry} />}</Show>
         </span>
         <div class="issues-what">
           <div class="issues-name-line">
@@ -863,7 +856,7 @@ export function Issues(): JSX.Element {
               type="button"
               class="name issue-open"
               title={`${props.entry.issue.title}\nRead it here: the description, the comments and the pictures`}
-              onClick={() => previews.open(storyOf(props.entry), 'issue')}
+              onClick={() => previews.showIssue(opened(props.entry))}
             >
               {props.entry.issue.title}
             </button>
@@ -923,6 +916,7 @@ export function Issues(): JSX.Element {
                 <span class="issues-sub">{taskLine(held())}</span>
               </div>
               <span class="issues-do">
+                <RequestOf task={held()} />
                 <a
                   class="btn small"
                   classList={{ primary: ['needs', 'turn'].includes(stageOfTask(held())) }}
@@ -1586,7 +1580,7 @@ export function Issues(): JSX.Element {
             type="button"
             class="name issue-open"
             title={`${props.entry.issue.title}\nRead it here: the description, the comments and the pictures`}
-            onClick={() => previews.open(storyOf(props.entry), 'issue')}
+            onClick={() => previews.showIssue(opened(props.entry))}
           >
             {props.entry.issue.title}
           </button>
@@ -1649,7 +1643,7 @@ export function Issues(): JSX.Element {
           type="button"
           class="issues-card-name issue-open"
           title={`${props.entry.issue.title}\nRead it here: the description, the comments and the pictures`}
-          onClick={() => previews.open(storyOf(props.entry), 'issue')}
+          onClick={() => previews.showIssue(opened(props.entry))}
         >
           {props.entry.issue.title}
         </button>
@@ -1660,7 +1654,7 @@ export function Issues(): JSX.Element {
         </div>
         <div class="home-links">
           <KeyButton entry={props.entry} long />
-          <RequestOf task={task()} entry={props.entry} />
+          <RequestOf task={task()} />
         </div>
         <Show when={known()}>
           {(request) => (

@@ -1,72 +1,34 @@
-import { createEffect, createSignal, Show, untrack, type Accessor, type JSX } from 'solid-js';
+import { createSignal, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { taskHref } from '../app/router';
 import { core } from '../core/client';
 import type { Detail } from '../core/details';
 import { requests } from '../core/requests';
+import { sizeOf } from '../core/sizes';
 import type { Task, TaskIssue } from '../core/store';
-import { createDetails, type Details, type Opened } from './DetailPanel';
-
-/** An issue in a story: what is read of it, its key and where it lives. */
-export type StoryIssue = Opened & { key: string; host: IssueHost };
-/** A request in a story: what is read of it, and its number and address, which say what it is called. */
-export type StoryRequest = Opened & { number: number; url: string };
-
-/** What starts a task on an issue nobody works on, from the box at the head of its story. */
-export type StoryStart = {
-  press: () => void;
-  disabled: () => boolean;
-  /** True while the task is being started. */
-  starting: () => boolean;
-  /** Beside the button: the project the task starts in and the agent it starts with, as the row picks them. */
-  pickers: () => JSX.Element;
-  /** Starting a task moves the issue on in its tracker: Linear's to In progress. */
-  moves?: boolean;
-};
+import { createDetails, DetailDock, IssuePanel, RequestPanel, type Details, type Opened } from './DetailPanel';
 
 /**
- * One issue and its request, as one story told at the right of Home and Issues: what was asked,
- * what was done so far, and where its request stands. Read anew where it changes: a task started
- * from the panel, or a request opened since, is in the story at once.
- */
-export type Story = {
-  issue: StoryIssue | null;
-  /** The task that works on it now. */
-  taskId: () => string | null;
-  /** Its request now: the task's own, or else one its issue has on another branch. */
-  request: () => StoryRequest | null;
-  /** Where the issue is from, for the line under its title: "Linear · APP", "shop". */
-  from?: string;
-  /** For an issue nobody works on: what starts a task on it. */
-  start?: StoryStart;
-  /** Lets the task go of the issue, to start the issue from scratch. */
-  startOver?: () => void;
-  /** What a request is called in the issue's project: "PR", "MR". */
-  requestShort?: () => string;
-  /** For a task that is finished: what came of it, said where its work and its request would be. */
-  ended?: string;
-};
-
-/** Which of the two a story was opened on, and when: the panel goes to it each time it is asked. */
-export type Part = { part: 'issue' | 'request'; at: number };
-
-/**
- * The story at the right of Home and of Issues: one panel, opened from the button of an issue or of
- * a request on every card and row that has one. The issue's button opens the story on the issue,
- * the request's on the request; either, pressed while its own is in the story, closes it. Opening
- * another takes the place of the open one. Escape or "Close" closes it.
+ * The issue of a task and its merge request, read at the right of Home and of Issues: the
+ * Details panel twice, side by side, the issue first and the request after it. Each opens and
+ * closes by a button of its own on every card and row that has one; opening another issue takes
+ * the place of the open one, and the same for a request. Escape or × closes one, and the other
+ * stays.
  */
 export type Previews = {
-  story: Accessor<Story | null>;
-  on: Accessor<Part>;
-  /** The issue of the story, as the tracker says it. */
   issue: Details;
-  /** Its request, as the host says it. */
   request: Details;
-  open: (story: Story, part: 'issue' | 'request') => void;
-  close: () => void;
-  /** True while the story is open. */
+  /** Opens it, or closes it when it is the one open already. */
+  toggleIssue: (what: Opened) => void;
+  toggleRequest: (what: Opened) => void;
+  /** Opens it, and leaves it open when it is open already. */
+  showIssue: (what: Opened) => void;
+  showRequest: (what: Opened) => void;
+  /** True while either is open. */
   any: () => boolean;
 };
+
+/** The least room left to the screen beside the previews. Where both do not leave it, only the newest stays open. */
+export const LEAST_BESIDE_PREVIEWS = 400;
 
 /** An issue picked in the search over everything, for the Issues screen to open at the right. `at`: when it was picked. */
 export type WantedIssue = { projectId: string | null; key: string; source?: 'linear'; at: number };
@@ -76,35 +38,33 @@ export { wanted as wantedIssue, setWanted as setWantedIssue };
 export function createPreviews(): Previews {
   const issue = createDetails();
   const request = createDetails();
-  const [story, setStory] = createSignal<Story | null>(null);
-  const [on, setOn] = createSignal<Part>({ part: 'issue', at: 0 });
-  // The request of the story is read again whenever it is another one: a task's request opened since, or none.
-  createEffect(() => {
-    const now = story();
-    const want = now ? now.request() : null;
-    untrack(() => {
-      if (!want) {
-        if (request.opened()) request.close();
-      } else if (request.opened()?.id !== want.id) request.open(want);
-    });
+  let newest: 'issue' | 'request' = 'issue';
+  const bothFit = () => window.innerWidth - sizeOf('issue') - sizeOf('request') >= LEAST_BESIDE_PREVIEWS;
+  /** In a window too narrow for both, the one opened before the newest is closed. */
+  const fit = () => {
+    if (issue.opened() && request.opened() && !bothFit()) (newest === 'issue' ? request : issue).close();
+  };
+  const show = (mine: Details, name: 'issue' | 'request') => (what: Opened) => {
+    mine.open(what);
+    newest = name;
+    fit();
+  };
+  const toggle = (mine: Details, name: 'issue' | 'request') => (what: Opened) => {
+    if (mine.opened()?.id === what.id) mine.close();
+    else show(mine, name)(what);
+  };
+  onMount(() => {
+    window.addEventListener('resize', fit);
+    onCleanup(() => window.removeEventListener('resize', fit));
   });
   return {
-    story,
-    on,
     issue,
     request,
-    open: (what, part) => {
-      if (what.issue) issue.open(what.issue);
-      else issue.close();
-      setOn({ part, at: Date.now() });
-      setStory(what);
-    },
-    close: () => {
-      setStory(null);
-      issue.close();
-      request.close();
-    },
-    any: () => story() !== null,
+    toggleIssue: toggle(issue, 'issue'),
+    toggleRequest: toggle(request, 'request'),
+    showIssue: show(issue, 'issue'),
+    showRequest: show(request, 'request'),
+    any: () => issue.opened() !== null || request.opened() !== null,
   };
 }
 
@@ -157,15 +117,14 @@ export function RequestMark(): JSX.Element {
 }
 
 /**
- * A button that opens the story of an issue at the right, on the issue, and closes it again while
- * that issue is in it. It shows where the issue lives and its key; `long` says "Issue" before the
- * key where there is room.
+ * A button that opens an issue at the right, and closes it again while it is open. It shows where
+ * the issue lives and its key; `long` says "Issue" before the key where there is room.
  */
 export function IssueButton(props: {
   previews: Previews;
-  /** The name the issue is opened under: the button is pressed while that one is in the story. */
+  /** The name the issue is opened under: the button is pressed while that one is open. */
   id: string;
-  story: () => Story;
+  open: () => Opened;
   issueKey: string;
   host: IssueHost;
   long?: boolean;
@@ -179,7 +138,7 @@ export function IssueButton(props: {
       aria-pressed={pressed()}
       aria-label={`Open issue ${props.issueKey} at the right`}
       title={pressed() ? `Close issue ${props.issueKey}` : `Read issue ${props.issueKey} at the right of the screen`}
-      onClick={() => (pressed() ? props.previews.close() : props.previews.open(props.story(), 'issue'))}
+      onClick={() => props.previews.toggleIssue(props.open())}
     >
       <HostMark host={props.host} />
       <Show when={props.long}>
@@ -199,11 +158,11 @@ export function requestWords(request: { number: number; url: string }): { short:
     : { short: `PR ${number}`, long: `pull request ${number}` };
 }
 
-/** A button that opens the story of a merge request at the right, on the request, and closes it again while that request is in it. */
+/** A button that opens a merge request at the right, and closes it again while it is open. */
 export function RequestButton(props: {
   previews: Previews;
   id: string;
-  story: () => Story;
+  open: () => Opened;
   request: { number: number; url: string };
   class?: string;
 }): JSX.Element {
@@ -216,7 +175,7 @@ export function RequestButton(props: {
       aria-pressed={pressed()}
       aria-label={`Open ${words().long} at the right`}
       title={pressed() ? `Close ${words().long}` : `Read ${words().long} at the right of the screen`}
-      onClick={() => (pressed() ? props.previews.close() : props.previews.open(props.story(), 'request'))}
+      onClick={() => props.previews.toggleRequest(props.open())}
     >
       <RequestMark />
       <span class="open-chip-key">{words().short}</span>
@@ -229,15 +188,13 @@ export function issueOpenedId(projectId: string, issue: Pick<TaskIssue, 'key' | 
   return `issue:${issue.source === 'linear' ? 'linear' : projectId}:${issue.key}`;
 }
 
-/** An issue of a project, to read in a story. With `taskId`, its foot leads to the task that works on it. */
-export function projectIssue(projectId: string, issue: TaskIssue, taskId?: string): StoryIssue {
+/** An issue of a project, to open at the right. With `taskId`, its foot leads to the task that works on it. */
+export function projectIssue(projectId: string, issue: TaskIssue, taskId?: string): Opened {
   const source = issue.source === 'linear' ? 'linear' : undefined;
   return {
     id: issueOpenedId(projectId, issue),
     title: issue.title,
     projectId,
-    key: issue.key,
-    host: issue.source,
     ask: () => core.request<Detail>('issues.detail', { projectId, key: issue.key, source }),
     foot: taskId
       ? () => (
@@ -249,42 +206,27 @@ export function projectIssue(projectId: string, issue: TaskIssue, taskId?: strin
   };
 }
 
-/** The issue a task works on, to read in a story. */
-export function taskIssue(task: Task, issue: TaskIssue): StoryIssue {
+/** The issue a task works on, to open at the right. Its foot leads to the task. */
+export function taskIssue(task: Task, issue: TaskIssue): Opened {
   return projectIssue(task.info.projectId, issue, task.info.id);
 }
 
 /** The name a task's request is opened under. */
 export const requestOpenedId = (taskId: string) => `request:${taskId}`;
 
-/** The merge request of a task, to read in a story: what stands before its merge, its comments, changes and checks. */
-export function taskRequest(task: Task, request: { number: number; url: string; title?: string }): StoryRequest {
+/** The merge request of a task, to open at the right: what stands before its merge, its comments, changes and checks. */
+export function taskRequest(task: Task): Opened {
   const taskId = task.info.id;
   return {
     id: requestOpenedId(taskId),
-    title: request.title ?? task.info.title,
+    title: requests[taskId]?.request.title ?? task.info.title,
     projectId: task.info.projectId,
     taskId,
-    number: request.number,
-    url: request.url,
     ask: () => core.request<Detail>('mr.detail', { taskId }),
   };
 }
 
-/** The story of a task: its issue, when it has one, and its request, when it has one. */
-export function taskStory(task: Task): Story {
-  const taskId = task.info.id;
-  return {
-    issue: task.info.issue ? taskIssue(task, task.info.issue) : null,
-    taskId: () => taskId,
-    request: () => {
-      const known = requests[taskId]?.request;
-      return known ? taskRequest(task, known) : null;
-    },
-  };
-}
-
-/** The buttons of a task's issue and request, side by side, for each of them that it has. Both open the task's story. */
+/** The buttons of a task's issue and request, side by side, for each of them that it has. */
 export function TaskPreviewButtons(props: { previews: Previews; task: Task; long?: boolean }): JSX.Element {
   const request = () => requests[props.task.info.id]?.request;
   return (
@@ -294,7 +236,7 @@ export function TaskPreviewButtons(props: { previews: Previews; task: Task; long
           <IssueButton
             previews={props.previews}
             id={issueOpenedId(props.task.info.projectId, issue())}
-            story={() => taskStory(props.task)}
+            open={() => taskIssue(props.task, issue())}
             issueKey={issue().key}
             host={issue().source}
             long={props.long}
@@ -306,11 +248,21 @@ export function TaskPreviewButtons(props: { previews: Previews; task: Task; long
           <RequestButton
             previews={props.previews}
             id={requestOpenedId(props.task.info.id)}
-            story={() => taskStory(props.task)}
+            open={() => taskRequest(props.task)}
             request={known()}
           />
         )}
       </Show>
     </>
+  );
+}
+
+/** Where the previews stand: at the right of the screen, beside it, the issue first. */
+export function PreviewDock(props: { previews: Previews }): JSX.Element {
+  return (
+    <DetailDock beside>
+      <IssuePanel details={props.previews.issue} />
+      <RequestPanel details={props.previews.request} />
+    </DetailDock>
   );
 }

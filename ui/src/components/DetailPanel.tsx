@@ -14,10 +14,9 @@ import {
 } from 'solid-js';
 import { taskHref } from '../app/router';
 import { checksOf, loadChecks } from '../core/checks';
-import { getPipeline, startWaiting, type CiInfo } from '../core/ci';
+import { getPipeline, startWaiting, summary, type CiInfo } from '../core/ci';
 import { core } from '../core/client';
 import {
-  checksLine,
   fixPrompt,
   gateOf,
   listed,
@@ -33,7 +32,6 @@ import {
   waitingOf,
   type Detail,
   type Gate as GateFacts,
-  type Line,
   type Standing,
 } from '../core/details';
 import { recall, remember } from '../core/kept';
@@ -345,8 +343,11 @@ function Status(props: { standing: Standing; children?: JSX.Element }): JSX.Elem
   );
 }
 
+/** A line of what stands before the merge. `you`: it waits for the user, who can clear it from here. */
+type Line = Omit<GateFacts, 'state'> & { state: GateFacts['state'] | 'you' };
+
 /** One line of what stands before the merge: a mark, what it is about, how it stands, and what clears it. */
-export function Gate(props: Line & { children?: JSX.Element }): JSX.Element {
+function Gate(props: Line & { children?: JSX.Element }): JSX.Element {
   return (
     <div class={`gate ${props.state}`}>
       <span class={`gate-mark ${props.state}`} aria-hidden="true">
@@ -417,13 +418,7 @@ function Tabs(props: { label: string; tabs: TabOf[]; chosen: Tab; onChoose: (tab
 }
 
 /** What it says and who is on it: the people, the branch, the issue, the labels, the description and what is attached. */
-export function Overview(props: {
-  detail: Detail;
-  projectId: string;
-  taskId?: string;
-  /** What its description is called for whoever cannot see it, where another description stands beside it. */
-  textLabel?: string;
-}): JSX.Element {
+function Overview(props: { detail: Detail; projectId: string; taskId?: string }): JSX.Element {
   const issue = () => (props.taskId ? state.tasks[props.taskId]?.info.issue : null);
   return (
     <>
@@ -464,7 +459,7 @@ export function Overview(props: {
           <dd class="soft">{ago(props.detail.updatedAt)}</dd>
         </Show>
       </dl>
-      <section class="detail-text" aria-label={props.textLabel ?? 'Description'}>
+      <section class="detail-text" aria-label="Description">
         <div class="detail-text-head">
           <h3 class="detail-caps">Description</h3>
           <a class="btn tiny ghost" href={props.detail.url} target="_blank" rel="noreferrer">
@@ -492,10 +487,10 @@ export function Overview(props: {
   );
 }
 
-/** What was written under it, oldest first. `label`: what the part is called for whoever cannot see it. */
-export function Notes(props: { detail: Detail; projectId: string; label?: string }): JSX.Element {
+/** What was written under it, oldest first. */
+function Notes(props: { detail: Detail; projectId: string }): JSX.Element {
   return (
-    <section class="detail-notes" aria-label={props.label ?? 'Comments'}>
+    <section class="detail-notes" aria-label="Comments">
       <h3 class="detail-sub">{notesWords(props.detail.notes)}</h3>
       <For each={props.detail.notes}>
         {(note) => (
@@ -596,17 +591,27 @@ export function IssuePanel(props: { details: Details }): JSX.Element {
   );
 }
 
-/** What changed in one file of a task's branch, line by line. It is read from the core when it is first shown. */
-export function FileDiffOf(props: { taskId: string; path: string }): JSX.Element {
+/** One file a request changes. Pressed, it shows what changed in it. */
+function ChangedFile(props: { taskId: string; file: SpanFile }): JSX.Element {
   const [diff, setDiff] = createSignal<FileDiff | null>(null);
   const [problem, setProblem] = createSignal<string | null>(null);
-  onMount(() => {
-    gitDiffOver(props.taskId, props.path, 'branch')
+  const read = (event: Event) => {
+    if (!(event.currentTarget as HTMLDetailsElement).open || diff()) return;
+    gitDiffOver(props.taskId, props.file.path, 'branch')
       .then(setDiff)
       .catch((error) => setProblem(message(error)));
-  });
+  };
   return (
-    <>
+    <details class="detail-file" onToggle={read}>
+      <summary>
+        <span class="mono grow">{props.file.path}</span>
+        <Show when={props.file.kind !== 'modified'}>
+          <span class="tag">{props.file.kind === 'added' ? 'new' : 'removed'}</span>
+        </Show>
+        <span class="fine mono">
+          +{props.file.added} −{props.file.removed}
+        </span>
+      </summary>
       <Show when={problem()}>
         <p class="soft">{problem()}</p>
       </Show>
@@ -623,7 +628,7 @@ export function FileDiffOf(props: { taskId: string; path: string }): JSX.Element
             when={!known().binary}
             fallback={<p class="soft">It is not text, so its change is not shown line by line.</p>}
           >
-            <div class="diff" role="group" aria-label={`Change to ${props.path}`}>
+            <div class="diff" role="group" aria-label={`Change to ${props.file.path}`}>
               <For each={known().hunks}>
                 {(hunk) => (
                   <>
@@ -647,28 +652,6 @@ export function FileDiffOf(props: { taskId: string; path: string }): JSX.Element
             </div>
           </Show>
         )}
-      </Show>
-    </>
-  );
-}
-
-/** One file a request changes. Pressed, it shows what changed in it. */
-function ChangedFile(props: { taskId: string; file: SpanFile }): JSX.Element {
-  // Read once, when it is first opened; closed and opened again, it shows what was read.
-  const [shown, setShown] = createSignal(false);
-  return (
-    <details class="detail-file" onToggle={(event) => event.currentTarget.open && setShown(true)}>
-      <summary>
-        <span class="mono grow">{props.file.path}</span>
-        <Show when={props.file.kind !== 'modified'}>
-          <span class="tag">{props.file.kind === 'added' ? 'new' : 'removed'}</span>
-        </Show>
-        <span class="fine mono">
-          +{props.file.added} −{props.file.removed}
-        </span>
-      </summary>
-      <Show when={shown()}>
-        <FileDiffOf taskId={props.taskId} path={props.file.path} />
       </Show>
     </details>
   );
@@ -705,7 +688,7 @@ function Changes(props: { taskId: string; files: SpanFile[] | null; problem: str
 }
 
 /** The pipeline of the request's branch, job by job. What stands before its merge is said at the head of the panel. */
-export function Checks(props: { taskId: string }): JSX.Element {
+function Checks(props: { taskId: string }): JSX.Element {
   const task = () => state.tasks[props.taskId];
   return (
     <section class="detail-checks" aria-label="Checks">
@@ -744,7 +727,7 @@ function LineComments(props: { comments: ReviewComment[] }): JSX.Element {
 }
 
 /** A button that was pressed once waits this long for its second press, then forgets the first. */
-export const ARMED_FOR = 4_000;
+const ARMED_FOR = 4_000;
 /** The host shows what was started a moment after: the pipeline is read once more then. */
 const LOOK_AGAIN_AFTER = 2_500;
 
@@ -754,7 +737,7 @@ const LOOK_AGAIN_AFTER = 2_500;
  * its branch changes, and which jobs of its pipeline wait for a person. Read when the panel opens
  * and again when the core says the request changed.
  */
-export function createRequestFacts(taskId: string, onChanged: () => void, options: { files?: boolean } = {}) {
+function createRequestFacts(taskId: string, onChanged: () => void) {
   const kept = `task:${taskId}:request`;
   const [info, setInfo] = createSignal<RequestInfo | null>(recall<RequestInfo>(kept));
   const [approval, setApproval] = createSignal<Approval | null>(null);
@@ -816,12 +799,9 @@ export function createRequestFacts(taskId: string, onChanged: () => void, option
 
   onMount(() => {
     void load();
-    // The story at the right of Home and Issues reads the files of the task's branch itself.
-    if (options.files !== false) {
-      gitFiles(taskId, 'branch')
-        .then((found) => setFiles(found.files))
-        .catch((error) => setFilesProblem(message(error)));
-    }
+    gitFiles(taskId, 'branch')
+      .then((found) => setFiles(found.files))
+      .catch((error) => setFilesProblem(message(error)));
     // The checks of this computer stand in the way as much as the host's: read once if nothing read them yet.
     if (!checksOf(taskId)) loadChecks(taskId).catch(() => {});
     const stop = core.onEvent((event) => {
@@ -871,7 +851,7 @@ export function createRequestFacts(taskId: string, onChanged: () => void, option
   };
 }
 
-export type RequestFacts = ReturnType<typeof createRequestFacts>;
+type RequestFacts = ReturnType<typeof createRequestFacts>;
 
 /**
  * How the request of a task stands, at the head of its panel: what it waits for in words, and a
@@ -916,7 +896,29 @@ function RequestStatus(props: {
     (local()?.failed ?? 0) > 0 ? 'bad' : (local()?.running ?? 0) > 0 ? 'wait' : 'good';
   const waiting = () => waitingOf(facts.pipeline());
   /** The line of the host's checks, with the jobs that wait for a person. What came of starting them is said under it. */
-  const checksGate = (checks: GateFacts): Line => checksLine(checks, waiting(), facts.started(), facts.pipeline());
+  const checksGate = (checks: GateFacts): Line => {
+    const waits = waiting();
+    const started = facts.started();
+    if (!waits && !started) return checks;
+    const known = facts.pipeline();
+    const jobs = known?.pipeline?.runs.flatMap((run) => run.jobs) ?? [];
+    // How the other jobs stand, as the pipeline has them; without it, what the host said of the checks.
+    const rest = waits ? waits.rest : jobs.length > 0 ? summary(jobs, known!.host) : checks.note;
+    const note = [waits?.words, rest].filter(Boolean).join(' · ');
+    // What was started is on its way: the line waits with it, as the pipeline says.
+    const going = jobs.some((job) => job.state === 'running' || job.state === 'pending');
+    const state: Line['state'] =
+      started?.tone === 'bad' || checks.state === 'bad'
+        ? 'bad'
+        : waits?.holds
+          ? waits.act
+            ? 'you'
+            : 'wait'
+          : started && going
+            ? 'wait'
+            : checks.state;
+    return { ...checks, state, note };
+  };
   /** The button that was pressed once and waits for its second press. */
   const [armed, setArmed] = createSignal(false);
   let disarm: ReturnType<typeof setTimeout> | undefined;

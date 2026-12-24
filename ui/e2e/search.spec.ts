@@ -758,7 +758,7 @@ test.describe('The search over everything: grouped, with the picked result besid
     await app.page.keyboard.press('Enter');
     await expect(app.palette).toBeHidden();
     await expect(app.page).toHaveURL(/#\/issues$/);
-    const side = app.page.getByRole('complementary', { name: /^Issue / });
+    const side = app.page.getByRole('complementary', { name: /^Details of issue / });
     await expect(side.getByRole('heading', { level: 2 })).toHaveText('Login allows unlimited attempts');
 
     // An issue with a task says so, and Cmd/Ctrl+Enter goes to the task.

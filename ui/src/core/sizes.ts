@@ -7,10 +7,9 @@ import { createSignal } from 'solid-js';
  * The two panes at the sides of a task and the panels at the bottom keep
  * their sizes in files of their own (`layout`, `work`, the projects rail);
  * these are the rest: the box a message is typed in, the column of Changes,
- * the lists of the Preview, the panels of an issue and a request, and the
- * story of an issue at the right of Home and Issues.
+ * the lists of the Preview, and the panels of an issue and a request.
  */
-export type SizeName = 'composer' | 'changes' | 'list' | 'issue' | 'request' | 'story';
+export type SizeName = 'composer' | 'changes' | 'list' | 'issue' | 'request';
 
 export type Limits = { min: number; max: number; initial: number };
 
@@ -24,8 +23,6 @@ export const SIZES: Record<SizeName, Limits> = {
   /** The width of the panel of an issue, and of a request: two side by side leave a list its room on a laptop. */
   issue: { min: 320, max: 900, initial: 420 },
   request: { min: 320, max: 900, initial: 420 },
-  /** The width of the story of an issue and its request at the right of Home and Issues: one panel, the list keeps its room. */
-  story: { min: 380, max: 900, initial: 520 },
 };
 
 /**

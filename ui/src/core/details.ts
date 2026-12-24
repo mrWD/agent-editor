@@ -137,39 +137,6 @@ export function gateOf(
   ];
 }
 
-/** A line of what stands before the merge. `you`: it waits for the user, who can clear it from here. */
-export type Line = Omit<Gate, 'state'> & { state: Gate['state'] | 'you' };
-
-/**
- * The line of the host's checks, with the jobs of its pipeline that wait for a person, and what
- * came of starting them (`started`, said under the line). Without either it is the host's line.
- */
-export function checksLine(
-  checks: Gate,
-  waits: Waiting | null,
-  started: { tone: 'good' | 'bad' } | null,
-  pipeline: CiInfo | null,
-): Line {
-  if (!waits && !started) return checks;
-  const jobs = pipeline?.pipeline?.runs.flatMap((run) => run.jobs) ?? [];
-  // How the other jobs stand, as the pipeline has them; without it, what the host said of the checks.
-  const rest = waits ? waits.rest : jobs.length > 0 ? summary(jobs, pipeline!.host) : checks.note;
-  const note = [waits?.words, rest].filter(Boolean).join(' · ');
-  // What was started is on its way: the line waits with it, as the pipeline says.
-  const going = jobs.some((job) => job.state === 'running' || job.state === 'pending');
-  const state: Line['state'] =
-    started?.tone === 'bad' || checks.state === 'bad'
-      ? 'bad'
-      : waits?.holds
-        ? waits.act
-          ? 'you'
-          : 'wait'
-        : started && going
-          ? 'wait'
-          : checks.state;
-  return { ...checks, state, note };
-}
-
 /** How a request is called where it lives, by its address: "MR !48" on GitLab, "PR #128" on GitHub. */
 export function requestName(request: { number: number; url: string }): string {
   return request.url.includes('/merge_requests/') ? `MR !${request.number}` : `PR #${request.number}`;

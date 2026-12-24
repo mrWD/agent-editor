@@ -19,15 +19,15 @@ import {
   createPreviews,
   IssueButton,
   issueOpenedId,
+  PreviewDock,
   projectIssue,
   RequestButton,
   requestOpenedId,
+  taskIssue,
   TaskPreviewButtons,
-  taskStory,
+  taskRequest,
   type Previews,
-  type Story,
 } from '../components/Previews';
-import { PreviewDock } from '../components/Story';
 import { ShownAsSwitch } from '../components/ShownAs';
 import { go, RACE_VIEW, taskHref } from '../app/router';
 import { ago, Chip, clock, money, whenLabel } from '../components/bits';
@@ -42,7 +42,8 @@ import {
   type Column,
 } from '../core/board';
 import { core } from '../core/client';
-import { askToFixChecks } from '../core/fixing';
+import { getPipeline } from '../core/ci';
+import { fixChecksPrompt } from '../core/details';
 import { failedNote, setRaceNotice } from '../core/race';
 import { byFolder } from '../core/rail';
 import { refreshRequests, requests, stageOfTask } from '../core/requests';
@@ -67,6 +68,7 @@ import {
   mergeRequest,
   projectFilter,
   projectName,
+  sendPrompt,
   setProjectFilter,
   startRace,
   state,
@@ -773,14 +775,6 @@ const requestShortOf = (request: string) => {
 const mergedWhen = (done: Finished) =>
   done.mergedAt >= startOfDay(Date.now()) ? `Merged at ${clock(done.mergedAt)}` : `Merged ${whenLabel(done.mergedAt)}`;
 
-/** The story of the issue of a finished task: what was asked, and what came of it. */
-const finishedStory = (done: Finished, issue: NonNullable<Finished['issue']>): Story => ({
-  issue: projectIssue(done.projectId, issue),
-  taskId: () => null,
-  request: () => null,
-  ended: mergedWords(done),
-});
-
 /** A task that is finished, on the board: when it was merged, its name, where it was, its issue. It opens no more. */
 function FinishedCard(props: { done: Finished; previews: Previews }): JSX.Element {
   return (
@@ -800,7 +794,7 @@ function FinishedCard(props: { done: Finished; previews: Previews }): JSX.Elemen
             <IssueButton
               previews={props.previews}
               id={issueOpenedId(props.done.projectId, issue())}
-              story={() => finishedStory(props.done, issue())}
+              open={() => projectIssue(props.done.projectId, issue())}
               issueKey={issue().key}
               host={issue().source}
             />
@@ -841,7 +835,7 @@ function FinishedRow(props: { done: Finished; previews: Previews }): JSX.Element
             <IssueButton
               previews={props.previews}
               id={issueOpenedId(props.done.projectId, issue())}
-              story={() => finishedStory(props.done, issue())}
+              open={() => projectIssue(props.done.projectId, issue())}
               issueKey={issue().key}
               host={issue().source}
             />
@@ -1288,7 +1282,7 @@ function TaskRow(props: { task: Task; previews: Previews; does: Doings }): JSX.E
             <IssueButton
               previews={props.previews}
               id={issueOpenedId(props.task.info.projectId, issue())}
-              story={() => taskStory(props.task)}
+              open={() => taskIssue(props.task, issue())}
               issueKey={issue().key}
               host={issue().source}
             />
@@ -1299,7 +1293,7 @@ function TaskRow(props: { task: Task; previews: Previews; does: Doings }): JSX.E
             <RequestButton
               previews={props.previews}
               id={requestOpenedId(props.task.info.id)}
-              story={() => taskStory(props.task)}
+              open={() => taskRequest(props.task)}
               request={known()}
             />
           )}
@@ -1624,7 +1618,23 @@ export function Home(): JSX.Element {
   };
   const finish = (task: Task) => mergeRequest(task.info.id, { squash: true, deleteBranch: true, archive: true });
   /** Tells the agent which jobs of its request's pipeline failed, read from the host, and asks it to fix them. */
-  const fix = (task: Task) => askToFixChecks(task.info.id);
+  const fix = async (task: Task) => {
+    const gitlab = requests[task.info.id]?.request.url.includes('/merge_requests/') ?? false;
+    const word = gitlab ? 'merge request' : 'pull request';
+    let host = gitlab ? 'GitLab' : 'GitHub';
+    let failed: { name: string; stage: string; url: string }[] = [];
+    try {
+      const ci = await getPipeline(task.info.id);
+      host = ci.host || host;
+      failed = (ci.pipeline?.runs ?? [])
+        .flatMap((run) => run.jobs)
+        .filter((job) => job.state === 'failed' && !job.allowedToFail)
+        .map((job) => ({ name: job.name, stage: job.stage, url: job.url }));
+    } catch {
+      // Without the pipeline the agent is told that the checks failed, and finds out which itself.
+    }
+    await sendPrompt(task.info.id, fixChecksPrompt(failed, word, host));
+  };
   const does: Doings = {
     finish: (task) => void forAll(`finish:${task.info.id}`, [task], finish),
     cleanUp: (task) => void forAll(`clean:${task.info.id}`, [task], (one) => cleanUpTask(one.info.id)),

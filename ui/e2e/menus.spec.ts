@@ -840,7 +840,7 @@ test.describe('The menus of Changes, the Plan and the lists of tasks', () => {
     expect(await copied(app)).toBe(`https://github.com/${shop.slug}/issues/12`);
     await rightClick(issue.locator('.issue-state'));
     await item(app, 'Read it here').click();
-    await expect(app.page.getByRole('complementary', { name: /^Issue / })).toContainText(
+    await expect(app.page.getByRole('complementary', { name: /^Details of/ })).toContainText(
       'Login allows unlimited attempts',
     );
 
