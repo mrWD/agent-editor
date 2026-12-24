@@ -257,8 +257,8 @@ export function Automations(): JSX.Element {
           </Show>
         </Show>
         <p class="fine auto-side-foot">
-          The core looks at what is due about once a minute, and asks GitHub, GitLab and Linear for new issues every
-          five minutes. An automation never does what you could not do by hand.
+          The core looks at what is due about once a minute, and asks GitHub, GitLab, Linear and Jira for new issues
+          every five minutes. An automation never does what you could not do by hand.
         </p>
       </aside>
 
@@ -433,7 +433,7 @@ function Steps(props: { form: Draft; set: (fields: Partial<Draft>) => void; togg
                 value={props.form.label}
                 onInput={(event) => props.set({ label: event.currentTarget.value })}
               />
-              <span class="fine">on a new issue from GitHub, GitLab or Linear</span>
+              <span class="fine">on a new issue from GitHub, GitLab, Linear or Jira</span>
             </div>
           </Show>
           <Show when={trigger() === 'requestOpened'}>

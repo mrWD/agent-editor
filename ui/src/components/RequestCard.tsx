@@ -28,6 +28,7 @@ import {
 } from '../core/store';
 import { openInEditor } from '../core/work';
 import { fixPrompt, gateOf, type Detail } from '../core/details';
+import { ownTracker, trackerName } from '../core/trackers';
 import { mergeWords, verdictOf } from '../core/mergeVerdict';
 import { ToolProblem } from './ToolProblem';
 
@@ -734,8 +735,8 @@ export function RequestCard(props: {
               <Show when={props.task.info.issue}>
                 {(issue) => (
                   <span class="fine">
-                    {issue().source === 'linear'
-                      ? `${issue().key} is set to Done in Linear.`
+                    {ownTracker(issue().source)
+                      ? `${issue().key} is moved to Done in ${trackerName[issue().source]}.`
                       : `${issue().key} closes by itself if the description says “Closes ${issue().key}”.`}
                   </span>
                 )}

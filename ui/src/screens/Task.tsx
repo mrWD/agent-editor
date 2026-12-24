@@ -52,6 +52,7 @@ import { stageWord } from '../core/stages';
 import { core } from '../core/client';
 import { createDetails, DetailDock, IssuePanel } from '../components/DetailPanel';
 import type { Detail } from '../core/details';
+import { ownTracker } from '../core/trackers';
 import { checksOf, watchChecks } from '../core/checks';
 import { commitShown } from '../core/commits';
 import { planOf, watchPlan } from '../core/plan';
@@ -3704,7 +3705,7 @@ export function TaskScreen(props: { id: string; view: View }): JSX.Element {
   // under it and its pictures are read here, without leaving for the tracker in a browser.
   const issueDetails = createDetails();
   const readIssue = (issue: TaskIssue, projectId: string) => {
-    const source = issue.source === 'linear' ? 'linear' : undefined;
+    const source = ownTracker(issue.source);
     if (issueDetails.opened()) {
       issueDetails.close();
       return;

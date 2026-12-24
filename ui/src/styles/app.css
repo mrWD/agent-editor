@@ -20235,6 +20235,19 @@ button.picked-source:hover {
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
+/* Jira is connected with three things: each field stands under its own name. */
+.jira-form {
+  display: grid;
+  gap: 5px;
+  max-width: 460px;
+}
+.jira-form .field {
+  margin-bottom: 5px;
+}
+.jira-where {
+  margin: 0 0 5px;
+  line-height: 1.5;
+}
 .connect-more summary {
   width: fit-content;
   color: var(--text-2);

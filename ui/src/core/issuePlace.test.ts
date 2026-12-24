@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { placeOfIssue, type Place } from './issuePlace';
 
 const places: Place[] = [
-  { projectId: 'b', name: 'backend', linearTeam: 'APP' },
-  { projectId: 'f', name: 'frontend', linearTeam: 'APP' },
-  { projectId: 'o', name: 'ops-tools', linearTeam: 'OPS' },
+  { projectId: 'b', name: 'backend', team: 'APP' },
+  { projectId: 'f', name: 'frontend', team: 'APP' },
+  { projectId: 'o', name: 'ops-tools', team: 'OPS' },
 ];
 
 describe('placeOfIssue', () => {
@@ -21,8 +21,8 @@ describe('placeOfIssue', () => {
 
   it('knows a folder by a word of its name', () => {
     const named = [
-      { projectId: 'b', name: 'appose-backend', linearTeam: 'APP' },
-      { projectId: 'f', name: 'appose_web', linearTeam: 'APP' },
+      { projectId: 'b', name: 'appose-backend', team: 'APP' },
+      { projectId: 'f', name: 'appose_web', team: 'APP' },
     ];
     expect(placeOfIssue('APP-6', ['Frontend'], named)).toBe('f');
     expect(placeOfIssue('APP-7', ['backend'], named)).toBe('b');
@@ -36,7 +36,7 @@ describe('placeOfIssue', () => {
   });
 
   it('prefers the projects of the issue’s team, and looks among all when none of them fits', () => {
-    const shared = [...places, { projectId: 'f2', name: 'frontend', linearTeam: 'WEB' }];
+    const shared = [...places, { projectId: 'f2', name: 'frontend', team: 'WEB' }];
     expect(placeOfIssue('APP-10', ['Frontend'], shared)).toBe('f');
     expect(placeOfIssue('OPS-2', ['Frontend'], shared)).toBe('f');
   });

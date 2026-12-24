@@ -28,12 +28,12 @@ import {
   standingOf,
   standingOfDetail,
   startedWords,
-  trackerName,
   waitingOf,
   type Detail,
   type Gate as GateFacts,
   type Standing,
 } from '../core/details';
+import { trackerName } from '../core/trackers';
 import { recall, remember } from '../core/kept';
 import {
   agentOf,

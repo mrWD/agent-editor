@@ -15,6 +15,7 @@ import {
 } from '../components/Previews';
 import { ANOTHER_FOLDER, askToMove, canMove } from '../core/moving';
 import { ShownAsSwitch } from '../components/ShownAs';
+import { JiraCard } from '../components/JiraConnect';
 import { createSentry, SentryConnect, SentryIssues } from '../components/SentryIssues';
 import type { Detail } from '../core/details';
 import { placeOfIssue } from '../core/issuePlace';
@@ -54,9 +55,11 @@ import {
   defaultAgentId,
   integrationsStatus,
   issueRequests,
+  jiraAccount,
   linearAccount,
   listIssues,
   projectName,
+  setJiraProject,
   setLinearKey,
   setLinearTeam,
   startIssue,
@@ -67,8 +70,9 @@ import {
   type Integrations,
   type Issue,
   type IssueRequest,
+  type JiraAccount,
   type LinearAccount,
-  type LinearMine,
+  type MineIssues,
   type ProjectIssues,
   type Task,
 } from '../core/store';
@@ -77,6 +81,7 @@ import { showMenu } from '../menus/show';
 import { taskAt } from '../menus/tasks';
 import { ToolProblem } from '../components/ToolProblem';
 import { missingTool } from '../core/tools';
+import { OWN_TRACKERS, ownTracker, trackerName, type OwnTracker } from '../core/trackers';
 
 /** Where Linear makes personal API keys. It opens in the system's browser. */
 const LINEAR_KEYS = 'https://linear.app/settings/account/security';
@@ -85,6 +90,12 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 /** Which issues are shown: every open one, the ones nobody works on, the ones whose task has a request. */
 type Filter = 'open' | 'free' | 'requested';
+
+/** The list of the user's own issues in a tracker, by the name it is picked under among the sources. */
+const MINE_LIST: Record<OwnTracker, string> = { linear: 'mine', jira: 'mine-jira' };
+
+/** For how long who the Jira token belongs to, and the projects they see, is taken as known: a company has many. */
+const JIRA_KNOWN_MS = 10 * 60_000;
 
 /** How many issues the column "No task yet" of the board shows before "Show all". */
 const AT_FIRST = 12;
@@ -158,8 +169,8 @@ type Entry = {
   issue: Issue;
   /** The project a task on it starts in, or is in. */
   projectId: () => string;
-  /** `linear` for an issue of the user's own in Linear, which may start in any project. */
-  source?: 'linear';
+  /** The tracker of an issue of the user's own in Linear or Jira, which may start in any project. */
+  source?: OwnTracker;
   host: IssueHost;
   /** "Linear · APP", "shop": where it is from, for a line under its name. */
   from: string;
@@ -198,25 +209,32 @@ function SourceMark(props: { kind: 'all' | IssueHost | 'none' | 'mine' }): JSX.E
 
 /**
  * Issues of every project, from wherever each project keeps them: GitHub or
- * GitLab by the project's remote, or a Linear team. An issue becomes a task
- * with one press. Shown as a list, with the sources at the left, or as a
+ * GitLab by the project's remote, a Linear team or a project of Jira. An issue
+ * becomes a task with one press. Shown as a list, with the sources at the left, or as a
  * board: no task yet, in work, has a request. The issue and the request of a
  * task open at the right, side by side.
  */
 export function Issues(): JSX.Element {
   // What was read last time is shown at once; it is read again behind that.
   const [projects, setProjects] = createKept<ProjectIssues[] | null>('issues.projects', null);
-  const [mine, setMine] = createKept<LinearMine>('issues.mine', null);
+  const [mineLinear, setMineLinear] = createKept<MineIssues>('issues.mine', null);
+  const [mineJira, setMineJira] = createKept<MineIssues>('issues.mineJira', null);
+  /** The issues assigned to the user in each tracker of their own; `null` where it is not connected. */
+  const mine: Record<OwnTracker, () => MineIssues> = { linear: mineLinear, jira: mineJira };
+  const setMine = { linear: setMineLinear, jira: setMineJira };
+  const everyMine = () => OWN_TRACKERS.flatMap((tracker) => mine[tracker]()?.issues ?? []);
   const [account, setAccount] = createKept<LinearAccount | null>('issues.account', null);
   const [accountProblem, setAccountProblem] = createSignal<string | null>(null);
-  /** For each of the user's Linear issues, the project its task would start in. */
+  const [jira, setJira] = createKept<JiraAccount | null>('issues.jira', null);
+  const [jiraProblem, setJiraProblem] = createSignal<string | null>(null);
+  /** For each of the user's own issues in Linear and Jira, the project its task would start in. */
   const [placeOf, setPlaceOf] = createKept<Record<string, string>>('issues.placeOf', {});
   const [services, setServices] = createKept<Integrations | null>('issues.services', null);
   const [syncedAt, setSyncedAt] = createKept<number | null>('issues.syncedAt', null);
   const [syncing, setSyncing] = createSignal(false);
   const [problem, setProblem] = createSignal<string | null>(null);
   const [filter, setFilter] = createSignal<Filter>('open');
-  /** Which of the lists is on show: "all" of them, the user's own in Linear ("mine"), or one project's, by its id. */
+  /** Which of the lists is on show: "all" of them, the user's own in a tracker (`MINE_LIST`), or one project's, by its id. */
   const [section, setSection] = createKept<string>('issues.section', 'all');
   /** The one state whose issues are on show. Empty for every state. */
   const [stateFilter, setStateFilter] = createKept<string>('issues.state', '');
@@ -228,10 +246,11 @@ export function Issues(): JSX.Element {
   const [agentId, setAgentId] = createSignal('');
   const [starting, setStarting] = createSignal<string | null>(null);
   const [key, setKey] = createSignal('');
-  const [teamOf, setTeamOf] = createSignal<string | null>(null);
+  /** The project whose tracker is being picked, and which tracker: a team of Linear or a project of Jira. */
+  const [teamOf, setTeamOf] = createSignal<{ projectId: string; tracker: OwnTracker } | null>(null);
   const [team, setTeam] = createSignal('');
-  /** The card that connects a service, opened from the sources: Linear's or Sentry's. */
-  const [connecting, setConnecting] = createSignal<'linear' | 'sentry' | null>(null);
+  /** The card that connects a service, opened from the sources: Linear's, Jira's or Sentry's. */
+  const [connecting, setConnecting] = createSignal<OwnTracker | 'sentry' | null>(null);
   /** The board or the list, as the user chose last. */
   const [as, setAs] = shownAs('issues');
   /** The column "No task yet" shows all of its issues, not the first few. */
@@ -259,8 +278,8 @@ export function Issues(): JSX.Element {
   const taskNow = (list: Issue[] | undefined, issue: Issue) =>
     (list?.find((one) => one.key === issue.key) ?? issue).taskId;
   const taskOf = (entry: Entry) =>
-    entry.source === 'linear'
-      ? taskNow(mine()?.issues, entry.issue)
+    entry.source
+      ? taskNow(mine[entry.source]()?.issues, entry.issue)
       : taskNow(projects()?.find((one) => one.projectId === entry.projectId())?.issues, entry.issue);
 
   const requestOf = (taskId: string | null) => (taskId ? requests[taskId]?.request : undefined);
@@ -275,7 +294,7 @@ export function Issues(): JSX.Element {
     if (lookingForOthers) return;
     lookingForOthers = true;
     try {
-      const rows = [...(mine()?.issues ?? []), ...(projects() ?? []).flatMap((project) => project.issues)];
+      const rows = [...everyMine(), ...(projects() ?? []).flatMap((project) => project.issues)];
       const wanted = [...new Set(rows.map((issue) => issue.taskId).filter((id): id is string => id !== null))];
       for (const taskId of wanted) {
         if (taskId in others() || requests[taskId] || !state.tasks[taskId]?.info.branch) continue;
@@ -364,13 +383,35 @@ export function Issues(): JSX.Element {
 
   // Once the lists and the tasks' own requests are known, the issues' other requests are looked for.
   createEffect(() => {
-    if (projects() !== null && mine() !== undefined && requestsLoaded()) void lookForOthers();
+    // Read here, so that a list that comes later is looked through as well.
+    everyMine();
+    if (projects() !== null && requestsLoaded()) void lookForOthers();
   });
 
   const agents = () => state.agents.filter((agent) => agent.available);
   const chosenAgent = () => agentId() || defaultAgentId();
   /** The model and the rest the agent offers to set: a task started here starts with what is picked. */
   const choices = createChoices(chosenAgent);
+
+  /** When Jira was asked last whose token it is. 0 once another may be connected. */
+  let jiraAsked = 0;
+  const lookAtJira = async (status: Integrations) => {
+    if (!status.jira.connected) {
+      setJira(null);
+      setJiraProblem(null);
+      return;
+    }
+    if (jira() && Date.now() - jiraAsked < JIRA_KNOWN_MS) return;
+    try {
+      const asked = Date.now();
+      setJira(await jiraAccount());
+      setJiraProblem(null);
+      jiraAsked = asked;
+    } catch (error) {
+      setJira(null);
+      setJiraProblem(message(error));
+    }
+  };
 
   // One reading at a time. A reading asked for while one is on its way is not dropped: what the one
   // on its way brings may be older than what it was asked for (a key that was just saved), so another
@@ -397,8 +438,10 @@ export function Issues(): JSX.Element {
           }),
         ),
       );
-      const mineBefore = mine();
-      setMine(listed.linear && { ...listed.linear, issues: steady(mineBefore?.issues ?? [], listed.linear.issues) });
+      for (const tracker of OWN_TRACKERS) {
+        const now = listed[tracker];
+        setMine[tracker]((was) => now && { ...now, issues: steady(was?.issues ?? [], now.issues) });
+      }
       setServices(status);
       setSyncedAt(Date.now());
       // Who the key belongs to, said back so the user sees the right account is connected, and its teams.
@@ -414,6 +457,7 @@ export function Issues(): JSX.Element {
         setAccount(null);
         setAccountProblem(null);
       }
+      await lookAtJira(status);
     } catch (error) {
       setProblem(message(error));
     } finally {
@@ -431,6 +475,7 @@ export function Issues(): JSX.Element {
     void sync();
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler
     const stop = core.onEvent((event) => {
+      if (event.event === 'integrations.changed') jiraAsked = 0;
       if (
         ['integrations.changed', 'task.created', 'task.archived', 'projects.changed', 'tools.changed'].includes(
           event.event,
@@ -457,7 +502,7 @@ export function Issues(): JSX.Element {
   const [underWay, setUnderWay] = createSignal<{
     projectId: string;
     issue: Issue;
-    source?: 'linear';
+    source?: OwnTracker;
     requests: IssueRequest[];
   } | null>(null);
 
@@ -480,7 +525,7 @@ export function Issues(): JSX.Element {
       // The rows say "No task yet" at once, before the lists are read again.
       const freed = <T extends Issue>(issues: T[]): T[] =>
         issues.map((one) => (one.taskId === taskId ? { ...one, taskId: null } : one));
-      setMine((was) => was && { ...was, issues: freed(was.issues) });
+      for (const tracker of OWN_TRACKERS) setMine[tracker]((was) => was && { ...was, issues: freed(was.issues) });
       setProjects((was) => was?.map((one) => ({ ...one, issues: freed(one.issues) })) ?? null);
       if (!archive) void sync();
       if (again) await start(entry.projectId(), entry.issue, entry.source);
@@ -490,7 +535,7 @@ export function Issues(): JSX.Element {
    * Starts the task, on the branch of a request when one is given. The list stays on screen (#121):
    * one issue after another can be handed out, and the row, and the panel, lead to the task.
    */
-  const startNow = (projectId: string, issue: Issue, source?: 'linear', request?: number) =>
+  const startNow = (projectId: string, issue: Issue, source?: OwnTracker, request?: number) =>
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
     act(async () => {
       setUnderWay(null);
@@ -500,7 +545,7 @@ export function Issues(): JSX.Element {
         // The row leads to the task at once, before the lists are read again.
         const held = <T extends Issue>(issues: T[]): T[] =>
           issues.map((one) => (one.key === issue.key && one.taskId === null ? { ...one, taskId } : one));
-        if (source === 'linear') setMine((was) => was && { ...was, issues: held(was.issues) });
+        if (source) setMine[source]((was) => was && { ...was, issues: held(was.issues) });
         setProjects(
           (was) =>
             was?.map((one) => (one.projectId === projectId ? { ...one, issues: held(one.issues) } : one)) ?? null,
@@ -514,7 +559,7 @@ export function Issues(): JSX.Element {
    * What "Start" does: looks first whether the issue has a request open in this repository. With
    * none, which is the usual case, the task starts at once on a branch of its own.
    */
-  const start = async (projectId: string, issue: Issue, source?: 'linear') => {
+  const start = async (projectId: string, issue: Issue, source?: OwnTracker) => {
     setProblem(null);
     setStarting(`${projectId}:${issue.key}`);
     let requests: IssueRequest[] = [];
@@ -532,12 +577,12 @@ export function Issues(): JSX.Element {
   };
 
   /**
-   * The project a Linear issue of the user's would start in: the one picked here, else the one its
+   * The project an issue of the user's own would start in: the one picked here, else the one its
    * labels speak of ("Frontend" in the frontend's folder, #122), else the project that takes its
-   * issues from the issue's team ("OPS-12" from team OPS), else the first project.
+   * issues from the issue's team, or its project of Jira ("OPS-12" from OPS), else the first project.
    */
-  const placeFor = (issue: Issue): string => {
-    const picked = placeOf()[issue.key];
+  const placeFor = (issue: Issue, source: OwnTracker): string => {
+    const picked = placeOf()[`${source}:${issue.key}`];
     const all = projects() ?? [];
     if (picked && all.some((project) => project.projectId === picked)) return picked;
     return placeOfIssue(
@@ -546,7 +591,7 @@ export function Issues(): JSX.Element {
       all.map((project) => ({
         projectId: project.projectId,
         name: projectName(project.projectId),
-        linearTeam: project.linearTeam,
+        team: source === 'linear' ? project.linearTeam : project.jiraProject,
       })),
     );
   };
@@ -558,10 +603,10 @@ export function Issues(): JSX.Element {
       setKey('');
     });
 
-  const saveTeam = (projectId: string) =>
+  const saveTeam = (projectId: string, tracker: OwnTracker) =>
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
     act(async () => {
-      await setLinearTeam(projectId, team().trim() || null);
+      await (tracker === 'linear' ? setLinearTeam : setJiraProject)(projectId, team().trim() || null);
       setTeamOf(null);
     });
 
@@ -577,6 +622,7 @@ export function Issues(): JSX.Element {
     if (status.github.signedIn) parts.push('GitHub');
     if (status.gitlab.signedIn) parts.push('GitLab');
     if (status.linear.hasKey) parts.push('Linear');
+    if (status.jira.connected) parts.push('Jira');
     if (sentryOn()) parts.push('Sentry');
     if (parts.length === 0) return 'Nothing is connected yet.';
     return `${parts.join(', ')} ${parts.length === 1 ? 'is' : 'are'} connected.`;
@@ -584,7 +630,8 @@ export function Issues(): JSX.Element {
 
   /** The list on show, as it can be shown now: one that is gone from the screen is all of them. */
   const sectionNow = () => {
-    if (section() === 'mine') return mine() ? 'mine' : 'all';
+    const own = OWN_TRACKERS.find((tracker) => section() === MINE_LIST[tracker]);
+    if (own) return mine[own]() ? section() : 'all';
     if (section() === 'sentry') return sentryOn() ? 'sentry' : 'all';
     return (projects() ?? []).some((project) => project.projectId === section()) ? section() : 'all';
   };
@@ -593,13 +640,14 @@ export function Issues(): JSX.Element {
   const sectionName = () => {
     const now = sectionNow();
     if (now === 'all') return 'All open';
-    if (now === 'mine') return 'Assigned to you in Linear';
+    const own = OWN_TRACKERS.find((tracker) => now === MINE_LIST[tracker]);
+    if (own) return `Assigned to you in ${trackerName[own]}`;
     if (now === 'sentry') return 'Sentry errors';
     return projectName(now);
   };
   /** Every issue of the lists that are on show, for what the filters offer. */
   const listed = (): Issue[] => [
-    ...(shows('mine') ? (mine()?.issues ?? []) : []),
+    ...OWN_TRACKERS.flatMap((tracker) => (shows(MINE_LIST[tracker]) ? (mine[tracker]()?.issues ?? []) : [])),
     ...(projects() ?? []).filter((project) => shows(project.projectId)).flatMap((project) => project.issues),
   ];
   const readOf = (issue: Issue): Read => ({
@@ -624,7 +672,7 @@ export function Issues(): JSX.Element {
   const stateNow = () => (states().some((one) => one.state === stateFilter()) ? stateFilter() : '');
   /** Every cycle some issue is planned for: with none, there is nothing to pick by. */
   const cycles = createMemo(() =>
-    [...(mine()?.issues ?? []), ...(projects() ?? []).flatMap((one) => one.issues)].flatMap((issue) =>
+    [...everyMine(), ...(projects() ?? []).flatMap((one) => one.issues)].flatMap((issue) =>
       issue.cycle ? [issue.cycle] : [],
     ),
   );
@@ -673,23 +721,23 @@ export function Issues(): JSX.Element {
     if (filterNow() === 'requested') return 'No issue here has a task with a request.';
     return filterNow() === 'free' ? allTaken : none;
   };
-  const used = (kind: 'github' | 'gitlab' | 'linear') => (projects() ?? []).some((project) => project.source === kind);
+  const used = (kind: ProjectIssues['source']) => (projects() ?? []).some((project) => project.source === kind);
+  /** Whether a tracker of the user's own is connected, by its key or its token. */
+  const trackerOn = (tracker: OwnTracker) =>
+    tracker === 'linear' ? services()?.linear.hasKey === true : services()?.jira.connected === true;
+  /** Who is connected in it, once that is known. */
+  const trackerWho = (tracker: OwnTracker) => (tracker === 'linear' ? account()?.name : jira()?.name);
   const hostOf = (project: ProjectIssues): IssueHost => (project.source === 'none' ? 'github' : project.source);
-  const sourceWords: Record<ProjectIssues['source'], string> = {
-    github: 'GitHub',
-    gitlab: 'GitLab',
-    linear: 'Linear',
-    none: 'No tracker',
-  };
+  const sourceWords: Record<ProjectIssues['source'], string> = { ...trackerName, none: 'No tracker' };
 
-  /** Every issue as an entry: the user's own of Linear first, then each project's. */
-  const mineEntries = (issues: Issue[]): Entry[] =>
+  /** Every issue as an entry: the user's own of Linear and Jira first, then each project's. */
+  const mineEntries = (tracker: OwnTracker, issues: Issue[]): Entry[] =>
     issues.map((issue) => ({
       issue,
-      projectId: () => placeFor(issue),
-      source: 'linear',
-      host: 'linear',
-      from: `Linear · ${issue.key.split('-')[0]}`,
+      projectId: () => placeFor(issue, tracker),
+      source: tracker,
+      host: tracker,
+      from: `${trackerName[tracker]} · ${issue.key.split('-')[0]}`,
     }));
   const projectEntries = (project: ProjectIssues, issues: Issue[]): Entry[] =>
     issues.map((issue) => ({
@@ -731,13 +779,12 @@ export function Issues(): JSX.Element {
   createEffect(() => {
     const wish = wantedIssue();
     if (!wish) return;
-    const entry =
-      wish.source === 'linear'
-        ? mineEntries(mine()?.issues ?? []).find((one) => one.issue.key === wish.key)
-        : (projects() ?? [])
-            .filter((one) => one.projectId === wish.projectId)
-            .flatMap((one) => projectEntries(one, one.issues))
-            .find((one) => one.issue.key === wish.key);
+    const entry = wish.source
+      ? mineEntries(wish.source, mine[wish.source]()?.issues ?? []).find((one) => one.issue.key === wish.key)
+      : (projects() ?? [])
+          .filter((one) => one.projectId === wish.projectId)
+          .flatMap((one) => projectEntries(one, one.issues))
+          .find((one) => one.issue.key === wish.key);
     if (entry) {
       setWantedIssue(null);
       untrack(() => previews.showIssue(opened(entry)));
@@ -757,15 +804,20 @@ export function Issues(): JSX.Element {
     />
   );
 
-  /** "Start" for an issue nobody works on: with the project it would start in, for one of the user's in Linear. */
+  /** "Start" for an issue nobody works on: with the project it would start in, for one of the user's own. */
   const StartButton = (props: { entry: Entry; quiet?: boolean }) => (
     <>
-      <Show when={props.entry.source === 'linear' && (projects() ?? []).length > 1}>
+      <Show when={props.entry.source && (projects() ?? []).length > 1}>
         <select
           class="issue-place"
           aria-label={`Project for ${props.entry.issue.key}`}
-          value={placeFor(props.entry.issue)}
-          onChange={(event) => setPlaceOf({ ...placeOf(), [props.entry.issue.key]: event.currentTarget.value })}
+          value={props.entry.projectId()}
+          onChange={(event) =>
+            setPlaceOf({
+              ...placeOf(),
+              [`${props.entry.source}:${props.entry.issue.key}`]: event.currentTarget.value,
+            })
+          }
         >
           <For each={projects() ?? []}>
             {(project) => <option value={project.projectId}>{projectName(project.projectId)}</option>}
@@ -1031,6 +1083,17 @@ export function Issues(): JSX.Element {
       <Show when={connecting() === 'linear'}>
         <LinearCard />
       </Show>
+      <Show when={connecting() === 'jira' && services()}>
+        {(status) => (
+          <JiraCard
+            jira={status().jira}
+            account={jira()}
+            accountProblem={jiraProblem()}
+            act={act}
+            onDone={() => setConnecting(null)}
+          />
+        )}
+      </Show>
       {/* Sentry's card keeps what is happening with it (a sign-in on its way) while it is closed. */}
       <div class="issues-sentry-card" hidden={connecting() !== 'sentry'}>
         <SentryConnect sentry={sentry} onShow={() => setSection('sentry')} />
@@ -1053,8 +1116,9 @@ export function Issues(): JSX.Element {
       class="btn small ghost"
       disabled={syncing()}
       onClick={() => {
-        // What was found of the issues' requests is looked for anew as well.
+        // What was found of the issues' requests is looked for anew as well, and so are the projects of Jira.
         setOthers({});
+        jiraAsked = 0;
         void sync();
       }}
     >
@@ -1131,7 +1195,7 @@ export function Issues(): JSX.Element {
   });
   const sourcesFolded = () => previews.any() && !unfolded();
 
-  /** The sources there are: every open issue, each project, the user's own in Linear, the errors of Sentry. */
+  /** The sources there are: every open issue, each project, the user's own in Linear and Jira, the errors of Sentry. */
   const sources = createMemo(() => {
     const found: {
       id: string;
@@ -1144,8 +1208,7 @@ export function Issues(): JSX.Element {
         id: 'all',
         name: 'All open',
         kind: 'all',
-        count:
-          (projects() ?? []).reduce((sum, project) => sum + project.issues.length, 0) + (mine()?.issues.length ?? 0),
+        count: (projects() ?? []).reduce((sum, project) => sum + project.issues.length, 0) + everyMine().length,
       },
     ];
     for (const project of projects() ?? []) {
@@ -1153,20 +1216,43 @@ export function Issues(): JSX.Element {
         id: project.projectId,
         name: projectName(project.projectId),
         kind: project.source === 'none' ? 'none' : project.source,
-        from: project.source === 'linear' ? `Linear ${project.linearTeam ?? ''}`.trim() : sourceWords[project.source],
+        from: `${sourceWords[project.source]} ${ownTracker(project.source) ? (project.linearTeam ?? project.jiraProject ?? '') : ''}`.trim(),
         count: project.issues.length,
       });
     }
-    if (mine())
-      found.push({ id: 'mine', name: 'Assigned to you', kind: 'mine', from: 'Linear', count: mine()!.issues.length });
+    for (const tracker of OWN_TRACKERS) {
+      const listed = mine[tracker]();
+      if (listed)
+        found.push({
+          id: MINE_LIST[tracker],
+          name: 'Assigned to you',
+          kind: 'mine',
+          from: trackerName[tracker],
+          count: listed.issues.length,
+        });
+    }
     if (sentryOn()) found.push({ id: 'sentry', name: 'Sentry errors', kind: 'sentry', count: sentry.count() });
     return found;
   });
   /** How many issues of every list are without a task, and how many have a task with a request. */
   const filterCounts = createMemo(() => {
-    const all = [...(mine()?.issues ?? []), ...(projects() ?? []).flatMap((project) => project.issues)];
+    const all = [...everyMine(), ...(projects() ?? []).flatMap((project) => project.issues)];
     return { free: all.filter((issue) => !issue.taskId).length, requested: all.filter(requested).length };
   });
+
+  /** Opens the card of a service, and closes it: to connect it, or to change what is connected. */
+  const ConnectButton = (props: { service: OwnTracker | 'sentry'; name: string; on: boolean }) => (
+    <button
+      type="button"
+      class="btn tiny"
+      classList={{ ghost: props.on }}
+      aria-expanded={connecting() === props.service}
+      aria-label={props.on ? `${props.name} settings` : `Show how to connect ${props.name}`}
+      onClick={() => setConnecting(connecting() === props.service ? null : props.service)}
+    >
+      {props.on ? 'Settings' : 'Connect'}
+    </button>
+  );
 
   const Sources = () => (
     <Show
@@ -1234,46 +1320,32 @@ export function Issues(): JSX.Element {
         </div>
         {/* What is not connected yet, each with the way to connect it; what is, with the way to change it. */}
         <Show when={services()}>
-          {(status) => (
-            <div class="issues-connects">
-              <div class="issues-connect-line host-linear">
-                <HostMark host="linear" />
-                <span class="grow">Linear</span>
-                <button
-                  type="button"
-                  class="btn tiny"
-                  classList={{ ghost: status().linear.hasKey }}
-                  aria-expanded={connecting() === 'linear'}
-                  aria-label={status().linear.hasKey ? 'Linear settings' : 'Show how to connect Linear'}
-                  onClick={() => setConnecting(connecting() === 'linear' ? null : 'linear')}
-                >
-                  {status().linear.hasKey ? 'Settings' : 'Connect'}
-                </button>
-              </div>
-              <Show when={!status().linear.hasKey}>
-                <p class="issues-connect-note">Not connected. The issues assigned to you come from it.</p>
-              </Show>
-              <div class="issues-connect-line host-sentry">
-                <HostMark host="sentry" />
-                <span class="grow">Sentry</span>
-                <button
-                  type="button"
-                  class="btn tiny"
-                  classList={{ ghost: sentryOn() }}
-                  aria-expanded={connecting() === 'sentry'}
-                  aria-label={sentryOn() ? 'Sentry settings' : 'Show how to connect Sentry'}
-                  onClick={() => setConnecting(connecting() === 'sentry' ? null : 'sentry')}
-                >
-                  {sentryOn() ? 'Settings' : 'Connect'}
-                </button>
-              </div>
-              <Show when={!sentryOn()}>
-                <p class="issues-connect-note">
-                  Not connected. Its errors become tasks, stack trace and all. Sentry is only read.
-                </p>
-              </Show>
+          <div class="issues-connects">
+            <For each={OWN_TRACKERS}>
+              {(tracker) => (
+                <>
+                  <div class={`issues-connect-line host-${tracker}`}>
+                    <HostMark host={tracker} />
+                    <span class="grow">{trackerName[tracker]}</span>
+                    <ConnectButton service={tracker} name={trackerName[tracker]} on={trackerOn(tracker)} />
+                  </div>
+                  <Show when={!trackerOn(tracker)}>
+                    <p class="issues-connect-note">Not connected. The issues assigned to you come from it.</p>
+                  </Show>
+                </>
+              )}
+            </For>
+            <div class="issues-connect-line host-sentry">
+              <HostMark host="sentry" />
+              <span class="grow">Sentry</span>
+              <ConnectButton service="sentry" name="Sentry" on={sentryOn()} />
             </div>
-          )}
+            <Show when={!sentryOn()}>
+              <p class="issues-connect-note">
+                Not connected. Its errors become tasks, stack trace and all. Sentry is only read.
+              </p>
+            </Show>
+          </div>
         </Show>
 
         <h2 class="issues-side-title">Filters</h2>
@@ -1323,98 +1395,128 @@ export function Issues(): JSX.Element {
             <SyncNow />
           </div>
           <p class="fine">
-            Starting a task from a Linear issue moves the issue to In progress; merging its request moves it to Done.
+            Starting a task from an issue of Linear or Jira moves the issue to In progress; merging its request moves it
+            to Done.
           </p>
         </div>
       </aside>
     </Show>
   );
 
-  /** The issues of the user's own in Linear, as a group of the list. */
-  const MineGroup = (props: { linear: NonNullable<LinearMine> }) => (
-    <section class="issues-group" aria-label="Assigned to you in Linear">
+  /** The issues of the user's own in Linear or in Jira, as a group of the list. */
+  const MineGroup = (props: { tracker: OwnTracker; mine: NonNullable<MineIssues> }) => (
+    <section class="issues-group" aria-label={`Assigned to you in ${trackerName[props.tracker]}`}>
       <div class="issues-group-head">
-        <h2 class="issues-group-title">Assigned to you in Linear</h2>
+        <h2 class="issues-group-title">Assigned to you in {trackerName[props.tracker]}</h2>
         <span class="stage-note">
-          {countWords(shown(props.linear.issues).length, props.linear.issues.length, query(), 'open', picking())} ·
-          every team
+          {countWords(shown(props.mine.issues).length, props.mine.issues.length, query(), 'open', picking())} ·{' '}
+          {props.tracker === 'linear' ? 'every team' : 'every project'}
         </span>
       </div>
-      <Show when={props.linear.problem}>
-        <p class="stage-row plain danger">{props.linear.problem}</p>
+      <Show when={props.mine.problem}>
+        <p class="stage-row plain danger">{props.mine.problem}</p>
       </Show>
-      <Show when={!props.linear.problem && shown(props.linear.issues).length === 0}>
+      <Show when={!props.mine.problem && shown(props.mine.issues).length === 0}>
         <p class="stage-row plain">
-          {noneWords(props.linear.issues, 'Every issue assigned to you has a task.', 'Nothing is assigned to you.')}
+          {noneWords(props.mine.issues, 'Every issue assigned to you has a task.', 'Nothing is assigned to you.')}
         </p>
       </Show>
-      <For each={mineEntries(shown(props.linear.issues))}>
-        {(entry, at) => <Row entry={entry} group={groupHead(shown(props.linear.issues), at())} />}
+      <For each={mineEntries(props.tracker, shown(props.mine.issues))}>
+        {(entry, at) => <Row entry={entry} group={groupHead(shown(props.mine.issues), at())} />}
       </For>
     </section>
   );
 
-  /** The issues of one project, as a group of the list, with the way to pick its Linear team. */
+  /** What a project may take its issues from in a tracker: the teams of Linear, or the projects of Jira. */
+  const teamsIn = (tracker: OwnTracker) => (tracker === 'linear' ? account()?.teams : jira()?.projects) ?? [];
+  /** What is picked in a tracker: "Linear team", "Jira project". */
+  const TEAM_WORD: Record<OwnTracker, string> = { linear: 'Linear team', jira: 'Jira project' };
+  const teamSet = (project: ProjectIssues, tracker: OwnTracker) =>
+    tracker === 'linear' ? project.linearTeam : project.jiraProject;
+
+  /** Where a project's issues come from when not from its code host: a team or a project, picked or typed. */
+  const TeamPicker = (props: { project: ProjectIssues; tracker: OwnTracker }) => (
+    <>
+      <Show
+        when={teamsIn(props.tracker).length}
+        fallback={
+          <input
+            class="field narrow"
+            aria-label={`${TEAM_WORD[props.tracker]} key for ${projectName(props.project.projectId)}`}
+            placeholder={props.tracker === 'linear' ? 'Team key, such as APP' : 'Project key, such as APP'}
+            value={team()}
+            onInput={(event) => setTeam(event.currentTarget.value)}
+            onKeyDown={(event) => event.key === 'Enter' && void saveTeam(props.project.projectId, props.tracker)}
+          />
+        }
+      >
+        <select
+          class="issue-place"
+          aria-label={`${TEAM_WORD[props.tracker]} for ${projectName(props.project.projectId)}`}
+          value={team()}
+          onChange={(event) => setTeam(event.currentTarget.value)}
+        >
+          <option value="">The code host</option>
+          <For each={teamsIn(props.tracker)}>
+            {(one) => (
+              <option value={one.key}>
+                {one.name} ({one.key})
+              </option>
+            )}
+          </For>
+        </select>
+      </Show>
+      <button type="button" class="btn tiny" onClick={() => void saveTeam(props.project.projectId, props.tracker)}>
+        {team().trim() === '' ? 'Use the code host' : 'Save'}
+      </button>
+      <button type="button" class="btn tiny ghost" onClick={() => setTeamOf(null)}>
+        Cancel
+      </button>
+    </>
+  );
+
+  /** The issues of one project, as a group of the list, with the way to pick its Linear team or Jira project. */
   const ProjectGroup = (props: { project: ProjectIssues }) => (
     <section class="issues-group">
       <div class="issues-group-head">
         <h2 class="issues-group-title">{projectName(props.project.projectId)}</h2>
         <span class="stage-note">
           {props.project.source === 'none'
-            ? 'No tracker: its remote is not on GitHub or GitLab, and no Linear team is set'
+            ? 'No tracker: its remote is not on GitHub or GitLab, and no Linear team or Jira project is set'
             : `${props.project.label} · ${countWords(shown(props.project.issues).length, props.project.issues.length, query(), 'open', picking())}`}
         </span>
         <span class="grow" />
         <Show
-          when={teamOf() === props.project.projectId}
+          when={teamOf()?.projectId === props.project.projectId && teamOf()}
           fallback={
-            <button
-              type="button"
-              class="btn tiny ghost"
-              onClick={() => {
-                setTeam(props.project.linearTeam ?? '');
-                setTeamOf(props.project.projectId);
-              }}
-            >
-              {props.project.linearTeam ? 'Change the Linear team' : 'Use a Linear team'}
-            </button>
+            <For each={OWN_TRACKERS}>
+              {(tracker) => (
+                // A tracker that is neither connected nor picked is not offered beside one that is in use.
+                <Show
+                  when={
+                    tracker === 'linear'
+                      ? !props.project.jiraProject || trackerOn('linear')
+                      : trackerOn('jira') || props.project.jiraProject
+                  }
+                >
+                  <button
+                    type="button"
+                    class="btn tiny ghost"
+                    onClick={() => {
+                      setTeam(teamSet(props.project, tracker) ?? '');
+                      setTeamOf({ projectId: props.project.projectId, tracker });
+                    }}
+                  >
+                    {teamSet(props.project, tracker)
+                      ? `Change the ${TEAM_WORD[tracker]}`
+                      : `Use a ${TEAM_WORD[tracker]}`}
+                  </button>
+                </Show>
+              )}
+            </For>
           }
         >
-          <Show
-            when={account()?.teams.length}
-            fallback={
-              <input
-                class="field narrow"
-                aria-label={`Linear team key for ${projectName(props.project.projectId)}`}
-                placeholder="Team key, such as APP"
-                value={team()}
-                onInput={(event) => setTeam(event.currentTarget.value)}
-                onKeyDown={(event) => event.key === 'Enter' && void saveTeam(props.project.projectId)}
-              />
-            }
-          >
-            <select
-              class="issue-place"
-              aria-label={`Linear team for ${projectName(props.project.projectId)}`}
-              value={team()}
-              onChange={(event) => setTeam(event.currentTarget.value)}
-            >
-              <option value="">The code host</option>
-              <For each={account()!.teams}>
-                {(one) => (
-                  <option value={one.key}>
-                    {one.name} ({one.key})
-                  </option>
-                )}
-              </For>
-            </select>
-          </Show>
-          <button type="button" class="btn tiny" onClick={() => void saveTeam(props.project.projectId)}>
-            {team().trim() === '' ? 'Use the code host' : 'Save'}
-          </button>
-          <button type="button" class="btn tiny ghost" onClick={() => setTeamOf(null)}>
-            Cancel
-          </button>
+          {(picking) => <TeamPicker project={props.project} tracker={picking().tracker} />}
         </Show>
       </div>
 
@@ -1509,7 +1611,13 @@ export function Issues(): JSX.Element {
               <span class="issues-task">Task</span>
               <span class="issues-do" />
             </div>
-            <Show when={shows('mine') && mine()}>{(linear) => <MineGroup linear={linear()} />}</Show>
+            <For each={OWN_TRACKERS}>
+              {(tracker) => (
+                <Show when={shows(MINE_LIST[tracker]) && mine[tracker]()}>
+                  {(listed) => <MineGroup tracker={tracker} mine={listed()} />}
+                </Show>
+              )}
+            </For>
             <Show when={projects() !== null && projects()!.length === 0}>
               <p class="soft">No projects yet. Start a task from Home and its folder becomes a project.</p>
             </Show>
@@ -1539,10 +1647,12 @@ export function Issues(): JSX.Element {
   const boardEntries = createMemo(() => {
     const projectsOn = (projects() ?? []).filter((project) => shows(project.projectId));
     const ofProjects = projectsOn.flatMap((project) => projectEntries(project, shown(project.issues)));
-    const keys = new Set(ofProjects.map((entry) => entry.issue.key));
-    const ofMine = shows('mine')
-      ? mineEntries(shown(mine()?.issues ?? [])).filter((entry) => !keys.has(entry.issue.key))
-      : [];
+    // Linear and Jira may each have an APP-1, and they are two issues.
+    const nameOf = (entry: Entry) => `${entry.host}:${entry.issue.key}`;
+    const listed = new Set(ofProjects.map(nameOf));
+    const ofMine = OWN_TRACKERS.filter((tracker) => shows(MINE_LIST[tracker]))
+      .flatMap((tracker) => mineEntries(tracker, shown(mine[tracker]()?.issues ?? [])))
+      .filter((entry) => !listed.has(nameOf(entry)));
     return { mine: ofMine, projects: ofProjects };
   });
   const heldTask = (entry: Entry) => {
@@ -1712,13 +1822,13 @@ export function Issues(): JSX.Element {
       <div class="issues-inner">
         {/* What is connected, in one line over the board, with the way to connect what is not. */}
         <div class="issues-strip" role="group" aria-label="Sources">
-          <For each={(['github', 'gitlab', 'linear'] as const).filter(used)}>
+          <For each={(['github', 'gitlab', ...OWN_TRACKERS] as const).filter(used)}>
             {(host) => (
               <span class={`issues-strip-one host-${host}`}>
                 <span
                   class="issues-dot"
                   classList={{
-                    on: host === 'linear' ? Boolean(services()?.linear.hasKey) : Boolean(services()?.[host].signedIn),
+                    on: host === 'linear' || host === 'jira' ? trackerOn(host) : Boolean(services()?.[host].signedIn),
                   }}
                   aria-hidden="true"
                 />
@@ -1732,43 +1842,27 @@ export function Issues(): JSX.Element {
               </span>
             )}
           </For>
-          <Show when={!used('linear')}>
-            <span class="issues-strip-one host-linear">
-              <span class="issues-dot" classList={{ on: Boolean(services()?.linear.hasKey) }} aria-hidden="true" />
-              <strong>Linear</strong>
-              <span class="soft">
-                {services()?.linear.hasKey
-                  ? account()?.name
-                    ? `as ${account()!.name}`
-                    : 'connected'
-                  : 'not connected'}
+          <For each={OWN_TRACKERS.filter((tracker) => !used(tracker))}>
+            {(tracker) => (
+              <span class={`issues-strip-one host-${tracker}`}>
+                <span class="issues-dot" classList={{ on: trackerOn(tracker) }} aria-hidden="true" />
+                <strong>{trackerName[tracker]}</strong>
+                <span class="soft">
+                  {!trackerOn(tracker)
+                    ? 'not connected'
+                    : trackerWho(tracker)
+                      ? `as ${trackerWho(tracker)}`
+                      : 'connected'}
+                </span>
+                <ConnectButton service={tracker} name={trackerName[tracker]} on={trackerOn(tracker)} />
               </span>
-              <button
-                type="button"
-                class="btn tiny"
-                classList={{ ghost: Boolean(services()?.linear.hasKey) }}
-                aria-expanded={connecting() === 'linear'}
-                aria-label={services()?.linear.hasKey ? 'Linear settings' : 'Show how to connect Linear'}
-                onClick={() => setConnecting(connecting() === 'linear' ? null : 'linear')}
-              >
-                {services()?.linear.hasKey ? 'Settings' : 'Connect'}
-              </button>
-            </span>
-          </Show>
+            )}
+          </For>
           <span class="issues-strip-one host-sentry">
             <span class="issues-dot" classList={{ on: sentryOn() }} aria-hidden="true" />
             <strong>Sentry</strong>
             <span class="soft">{sentryOn() ? sentry.status()?.org : 'not connected'}</span>
-            <button
-              type="button"
-              class="btn tiny"
-              classList={{ ghost: sentryOn() }}
-              aria-expanded={connecting() === 'sentry'}
-              aria-label={sentryOn() ? 'Sentry settings' : 'Show how to connect Sentry'}
-              onClick={() => setConnecting(connecting() === 'sentry' ? null : 'sentry')}
-            >
-              {sentryOn() ? 'Settings' : 'Connect'}
-            </button>
+            <ConnectButton service="sentry" name="Sentry" on={sentryOn()} />
           </span>
           <span class="grow" />
           <span class="soft">
@@ -1796,7 +1890,11 @@ export function Issues(): JSX.Element {
             Source
             <select value={sectionNow()} onChange={(event) => setSection(event.currentTarget.value)}>
               <For each={sources()}>
-                {(one) => <option value={one.id}>{one.id === 'all' ? 'Every source' : one.name}</option>}
+                {(one) => (
+                  <option value={one.id}>
+                    {one.id === 'all' ? 'Every source' : one.kind === 'mine' ? `${one.name} in ${one.from}` : one.name}
+                  </option>
+                )}
               </For>
             </select>
           </label>
@@ -1915,8 +2013,8 @@ export function Issues(): JSX.Element {
                 {(entry) => <Card entry={entry} />}
               </For>
               <p class="home-col-note issues-col-foot">
-                Starting a task from a Linear issue moves the issue to In progress; merging its request moves it to
-                Done.
+                Starting a task from an issue of Linear or Jira moves the issue to In progress; merging its request
+                moves it to Done.
               </p>
             </div>
           </section>

@@ -5,6 +5,7 @@
 
 import { summary, type CiInfo, type Started } from './ci';
 import type { ReviewComment } from './store';
+import { trackerName, type Tracker } from './trackers';
 
 export type DetailNote = {
   author: string;
@@ -17,7 +18,7 @@ export type DetailNote = {
 };
 
 export type Detail = {
-  source: 'github' | 'gitlab' | 'linear';
+  source: Tracker;
   /** How people call it: `#12`, `!48`, `APP-214`. */
   key: string;
   title: string;
@@ -39,8 +40,6 @@ export type Detail = {
   branch: string | null;
   base: string | null;
 };
-
-export const trackerName: Record<Detail['source'], string> = { github: 'GitHub', gitlab: 'GitLab', linear: 'Linear' };
 
 /**
  * The address a picture of a tracker is shown from: the core fetches it with the user's own

@@ -15,6 +15,7 @@ import {
   type ShownCommit,
   type Task,
 } from '../core/store';
+import { trackerName } from '../core/trackers';
 import { ago, Chip, modKey, StateGlyph } from './bits';
 import { FileIcon } from './FileIcon';
 import { HostMark } from './Previews';
@@ -125,8 +126,6 @@ type Acts = {
   /** Closes the search and goes to a task. */
   goToTask: (taskId: string) => void;
 };
-
-const trackerName = { github: 'GitHub', gitlab: 'GitLab', linear: 'Linear' } as const;
 
 /**
  * A button that copies a text: its label says "Copied" for a moment after a
