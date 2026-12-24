@@ -133,6 +133,24 @@ scripts/sonar-local.sh
 - **GitHub and GitLab** are reached through their own tools, `gh` and `glab`.
   Sign in once with `gh auth login` or `glab auth login`; the core never sees a
   token. Which one a project uses is read from the address of its git remote.
+- **Bitbucket** has no such tool, so it is connected in the editor, once: on the
+  card of a task's pull request, which says so when it is missing, in the first
+  run, or beside the sources on the Issues screen. Bitbucket Cloud takes the
+  e-mail of your Atlassian account and an API token made under it with five
+  scopes, which the form names (app passwords do not work any more); a
+  Bitbucket on a company's own server (Data Center) takes an HTTP access token
+  by itself. Bitbucket is asked whose token it is first, and one it does not
+  take is not kept; the token stays with the core on this computer and is never
+  handed to the page. A task then goes the whole way there: its branch is pushed
+  and a pull request opened, its checks, comments and approvals are read,
+  answered and given from here, and it is merged, by the ways the target branch
+  allows. On the cloud the pipeline is shown step by step: a new one can be
+  started, one that runs can be stopped, and a step that waits for a person can
+  be let go on; Bitbucket has no way to run a single step again from outside. A
+  server of your own has no pipelines, so the builds other services report for
+  the commit are shown, each with its link. Bitbucket keeps no issues any more:
+  a project there takes them from Linear or Jira. One Bitbucket is connected at
+  a time.
 - **Linear** needs a personal API key, pasted in its card on the Issues screen
   ("Connect" beside Linear among the sources at the left, or in the line over
   the board), and a team key per project.
@@ -210,14 +228,14 @@ scripts/sonar-local.sh
 - **Where a branch is deployed** is asked of the code host: GitHub's
   deployments (Vercel, Netlify and the like make them) and GitLab's
   environments and deployments (review apps). Preview shows them as links at
-  its head.
+  its head. Bitbucket's deployments do not say an address, so none is shown.
 
 The first time, an agent can do this for you: **Set up with an agent** at the head of the
 home screen starts Claude or Codex with what you say your team uses (for
 example "Linear team APP, our own GitLab at gitlab.example.com"). It follows
 [docs/AGENT-SETUP.md](docs/AGENT-SETUP.md) through the editor's own tools:
 it reads where things stand, adds your repositories as projects and picks each
-project's Linear team or Jira project. Signing in to `gh`, `glab`, Linear and Jira stays with you;
+project's Linear team or Jira project. Signing in to `gh`, `glab`, Bitbucket, Linear and Jira stays with you;
 the agent names the exact command or screen. It changes no code.
 
 ## The app in Preview: every width and device on one screen
@@ -2784,7 +2802,7 @@ words: a file by its path, text as it is. A program started again is told what w
 before as one long message.
 
 Not checked: anything on Windows or Linux (the CI is written and has never
-run); GitLab, Linear and Jira against the real services; Codex and Gemini; the
+run); GitLab, Bitbucket, Linear and Jira against the real services; Codex and Gemini; the
 real language servers for Rust and Go, and `pylsp` for Python (the ones
 for TypeScript and JavaScript and for Python, Pyright, were tried by hand;
 the tests use a practice server, and one test of the core runs Pyright on a
