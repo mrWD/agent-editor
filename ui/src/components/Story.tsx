@@ -152,8 +152,9 @@ function StoryPanel(props: { previews: Previews; story: Story }): JSX.Element {
   const requestDetail = () => previews.request.detail();
   const title = () =>
     story.issue
-      ? (issueDetail()?.title ?? story.issue.title)
-      : (requestDetail()?.title ?? request()?.title ?? previews.request.opened()?.title ?? '');
+      ? // A tracker that gives no title for it leaves the one the list had.
+        issueDetail()?.title || story.issue.title
+      : requestDetail()?.title || request()?.title || previews.request.opened()?.title || '';
   const hosts = () => {
     const where = { github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', sentry: 'Sentry' };
     const names = [
@@ -1531,8 +1532,8 @@ function WhereItStands(props: {
                 </Show>
               </div>
               {/* Its own title, where the title of the panel is the issue's. */}
-              <Show when={props.story.issue && (detail()?.title ?? known().title)}>
-                <p class="story-request-title">{detail()?.title ?? known().title}</p>
+              <Show when={props.story.issue && (detail()?.title || known().title)}>
+                <p class="story-request-title">{detail()?.title || known().title}</p>
               </Show>
               <Show when={props.previews.request.problem()}>
                 <p class="banner danger story-flat" role="alert">
