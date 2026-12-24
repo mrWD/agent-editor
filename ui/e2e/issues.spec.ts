@@ -407,7 +407,9 @@ test.describe('Issues', () => {
     await app.addProject(shop.dir);
     await openIssues(app);
     const section = sectionOf(app, shop);
-    await expect(section).toContainText('No tracker: its remote is not on GitHub or GitLab, and no Linear team is set');
+    await expect(section).toContainText(
+      'No tracker: its remote is not on GitHub or GitLab, and no Linear team or Jira project is set',
+    );
     await expect(section).toContainText('Nothing to list.');
     // Linear says how to connect it where it is: a link that opens Linear's page of keys, and a box for the key.
     const linear = app.page.getByRole('region', { name: 'Linear' });

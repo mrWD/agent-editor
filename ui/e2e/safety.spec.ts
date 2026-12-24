@@ -5,7 +5,13 @@ import path from 'node:path';
 import { expect, test } from './support/fixtures';
 
 type ToolState = { installed: boolean; signedIn: boolean; hint: string | null };
-type Integrations = { github: ToolState; gitlab: ToolState; docker: ToolState; linear: { hasKey: boolean } };
+type Integrations = {
+  github: ToolState;
+  gitlab: ToolState;
+  docker: ToolState;
+  linear: { hasKey: boolean };
+  jira: { connected: boolean };
+};
 
 test.describe('the test setup itself', () => {
   test('the core runs on stand-ins and cannot reach a real service', async ({ core }) => {
@@ -34,6 +40,7 @@ test.describe('the test setup itself', () => {
     // The stand-in for glab always says "not signed in", whatever the real one would say.
     expect(status.gitlab.signedIn).toBe(false);
     expect(status.linear.hasKey).toBe(false);
+    expect(status.jira.connected).toBe(false);
   });
 
   test('D-04 agents that are not installed cannot be picked, so only the practice agent runs', async ({ app }) => {
