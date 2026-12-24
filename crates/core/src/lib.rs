@@ -10,6 +10,7 @@ pub mod api;
 pub mod attached;
 pub mod automations;
 pub mod awake;
+pub mod bitbucket;
 pub mod byhand;
 pub mod changes;
 pub mod checkpoints;

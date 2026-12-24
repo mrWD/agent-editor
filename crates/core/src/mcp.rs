@@ -66,7 +66,7 @@ fn tools() -> Value {
         },
         {
             "name": "setup_guide",
-            "description": "How to set this editor up for the user's work: projects, GitHub or GitLab (also a company's own), Linear, Jira, Docker and the agents. Read it first when the user asks you to set the editor up or to make its services work.",
+            "description": "How to set this editor up for the user's work: projects, GitHub, GitLab or Bitbucket (also a company's own), Linear, Jira, Docker and the agents. Read it first when the user asks you to set the editor up or to make its services work.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -88,7 +88,7 @@ fn tools() -> Value {
         },
         {
             "name": "set_linear_team",
-            "description": "Say which Linear team a project's issues come from, by the team's key such as APP. \"none\" sends them back to the project's GitHub or GitLab. Only when setting the editor up and you know the team is right.",
+            "description": "Say which Linear team a project's issues come from, by the team's key such as APP. \"none\" sends them back to the project's code host. Only when setting the editor up and you know the team is right.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -100,7 +100,7 @@ fn tools() -> Value {
         },
         {
             "name": "set_jira_project",
-            "description": "Say which project of Jira a project's issues come from, by its key such as APP. \"none\" sends them back to the project's GitHub or GitLab. Only when setting the editor up and you know the project of Jira is right.",
+            "description": "Say which project of Jira a project's issues come from, by its key such as APP. \"none\" sends them back to the project's code host. Only when setting the editor up and you know the project of Jira is right.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

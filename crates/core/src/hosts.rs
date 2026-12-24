@@ -1,20 +1,23 @@
-//! The services a project lives on: GitHub and GitLab for code, issues and
-//! merge requests, Linear for issues. Jira, the other place for issues, has a
-//! file of its own (see `jira`).
+//! The services a project lives on: GitHub, GitLab and Bitbucket for code and
+//! merge requests, the first two for issues as well, Linear for issues. Jira,
+//! the other place for issues, has a file of its own (see `jira`).
 //!
 //! GitHub and GitLab are reached through their own command-line tools, `gh`
 //! and `glab`. That way the core never holds their passwords or tokens: the
 //! user signs in once with the tool, and the core asks the tool. Linear has no
-//! such tool, so it is asked over its API with a key the user gives.
+//! such tool, so it is asked over its API with a key the user gives, and so is
+//! Bitbucket, whose side of every question here is in `bitbucket`.
 //!
 //! Everything here blocks and may use the network. Call it from `spawn_blocking`.
 
+use crate::bitbucket::Bitbucket;
 use crate::tools::find_program;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 /// How long a request to Linear may take.
@@ -25,6 +28,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 pub enum HostKind {
     GitHub,
     GitLab,
+    Bitbucket,
 }
 
 impl HostKind {
@@ -32,13 +36,16 @@ impl HostKind {
         match self {
             HostKind::GitHub => "GitHub",
             HostKind::GitLab => "GitLab",
+            HostKind::Bitbucket => "Bitbucket",
         }
     }
-    /// The command-line tool the host is reached through.
+    /// The command-line tool the host is reached through. Bitbucket has none: nothing here is run
+    /// or installed for it, it is asked over its API.
     pub fn tool(self) -> &'static str {
         match self {
             HostKind::GitHub => "gh",
             HostKind::GitLab => "glab",
+            HostKind::Bitbucket => "",
         }
     }
     /// The page that says how to install the tool, for a computer this app cannot install it on.
@@ -46,6 +53,7 @@ impl HostKind {
         match self {
             HostKind::GitHub => "https://cli.github.com",
             HostKind::GitLab => "https://gitlab.com/gitlab-org/cli#installation",
+            HostKind::Bitbucket => "",
         }
     }
     /// The tool's name in winget, the package manager of Windows.
@@ -53,6 +61,7 @@ impl HostKind {
         match self {
             HostKind::GitHub => "GitHub.cli",
             HostKind::GitLab => "GLab.GLab",
+            HostKind::Bitbucket => "",
         }
     }
     /// What is said when the tool is not on this computer. The interface offers to install it
@@ -63,8 +72,23 @@ impl HostKind {
     /// What a request to merge a branch is called there.
     pub fn request_word(self) -> &'static str {
         match self {
-            HostKind::GitHub => "pull request",
+            HostKind::GitHub | HostKind::Bitbucket => "pull request",
             HostKind::GitLab => "merge request",
+        }
+    }
+    /// The same, as short as people say it.
+    pub fn request_short(self) -> &'static str {
+        match self {
+            HostKind::GitHub | HostKind::Bitbucket => "PR",
+            HostKind::GitLab => "MR",
+        }
+    }
+    /// The name it goes by between the core and the interface.
+    pub fn id(self) -> &'static str {
+        match self {
+            HostKind::GitHub => "github",
+            HostKind::GitLab => "gitlab",
+            HostKind::Bitbucket => "bitbucket",
         }
     }
 }
@@ -76,44 +100,78 @@ pub struct Remote {
     pub kind: HostKind,
     /// The server, such as `github.com`.
     pub host: String,
-    /// The owner and the repository: `owner/name`, or `group/subgroup/name` on GitLab.
+    /// The owner and the repository: `owner/name`, or `group/subgroup/name` on GitLab. On a
+    /// Bitbucket of a company's own the owner is the key of a project, or `~name` for a person.
     pub slug: String,
 }
 
 /// What moving an issue fails with when the Linear key may only read.
 pub const READ_ONLY_KEY: &str = "the Linear key kept here may only read";
 
+/// What is said of a project whose remote is none of the hosts this app knows.
+pub(crate) const NOWHERE: &str = "This project's remote is not on GitHub, GitLab or Bitbucket";
+
 /// Reads `git@github.com:owner/repo.git`, `https://gitlab.com/group/repo` and the like.
-/// `None` for an address that is not on GitHub or GitLab, such as a folder on disk.
+/// `None` for an address that is on none of the hosts, such as a folder on disk.
 pub fn parse_remote(address: &str) -> Option<Remote> {
     let address = address.trim();
-    let rest = address.strip_prefix("ssh://").unwrap_or(address);
-    let (host, path) = if let Some(after) = rest.strip_prefix("https://").or_else(|| rest.strip_prefix("http://")) {
-        let (host, path) = after.split_once('/')?;
-        // A name and password before the host are not part of where it lives.
-        (host.rsplit('@').next()?, path)
-    } else if let Some((user_host, path)) =
-        rest.split_once(':').filter(|(left, _)| left.contains('@') && !left.contains('/'))
-    {
-        (user_host.rsplit('@').next()?, path)
-    } else if let Some((user_host, path)) = rest.split_once('/').filter(|(left, _)| left.contains('@')) {
-        (user_host.rsplit('@').next()?, path)
-    } else {
-        return None;
+    let after = ["https://", "http://", "ssh://"].iter().find_map(|scheme| address.strip_prefix(scheme));
+    let (place, path) = match after {
+        Some(after) => after.split_once('/')?,
+        // `git@host:path`: what follows the colon is no port here.
+        None => address.split_once(':').filter(|(left, _)| left.contains('@') && !left.contains('/'))?,
     };
-    let host = host.split(':').next()?.to_lowercase();
+    // A name and password before the host are not part of where it lives.
+    let place = place.rsplit('@').next()?;
+    let (host, port) = place.split_once(':').map_or((place, None), |(host, port)| (host, Some(port)));
+    let host = host.to_lowercase();
     let slug = path.trim_matches('/').trim_end_matches(".git").to_string();
     if slug.is_empty() || !slug.contains('/') {
         return None;
     }
-    let kind = if host == "github.com" || host.starts_with("github.") {
-        HostKind::GitHub
+    if host == "github.com" || host.starts_with("github.") {
+        Some(Remote { kind: HostKind::GitHub, host, slug })
     } else if host.contains("gitlab") {
-        HostKind::GitLab
+        Some(Remote { kind: HostKind::GitLab, host, slug })
+    } else if host == "bitbucket.org" || host.ends_with(".bitbucket.org") {
+        // `altssh.bitbucket.org` is the same place, for those whose network lets only port 443 out.
+        Some(Remote { kind: HostKind::Bitbucket, host: "bitbucket.org".into(), slug })
     } else {
-        return None;
-    };
-    Some(Remote { kind, host, slug })
+        let slug = on_own_bitbucket(&host, port, &slug)?;
+        Some(Remote { kind: HostKind::Bitbucket, host, slug })
+    }
+}
+
+/// `project/repository` on a Bitbucket of a company's own, which may be called anything: over https
+/// it says `scm` before the two, wherever it is, and over ssh it listens on a port of its own.
+fn on_own_bitbucket(host: &str, port: Option<&str>, path: &str) -> Option<String> {
+    let pieces: Vec<&str> = path.split('/').collect();
+    let (before, last) = pieces.split_at(pieces.len().checked_sub(2)?);
+    let named = host.contains("bitbucket") || host.starts_with("stash.") || port == Some("7999");
+    (before.last() == Some(&"scm") || (before.is_empty() && named)).then(|| last.join("/"))
+}
+
+/// The address of a service on a server of the user's own ("Jira", "Bitbucket") out of what was
+/// typed: the address of any page of it will do. `pages` are the names its pages begin with; what
+/// stands before them is a path the server may keep the service under.
+pub(crate) fn address_typed(typed: &str, service: &str, example: &str, pages: &[&str]) -> Result<String> {
+    let say = || anyhow!("Give the address of your {service}, such as {example}");
+    let typed = typed.trim();
+    let whole = if typed.contains("://") { typed.to_string() } else { format!("https://{typed}") };
+    let url = url::Url::parse(&whole).map_err(|_| say())?;
+    let host = url.host_str().unwrap_or_default().to_string();
+    let local = ["127.0.0.1", "localhost", "[::1]"].contains(&host.as_str());
+    if url.scheme() == "http" && !local {
+        bail!("The address of your {service} has to begin with https://: the token must not travel in the open");
+    }
+    if !["https", "http"].contains(&url.scheme()) || !(local || host.contains('.')) {
+        return Err(say());
+    }
+    let port = url.port().map(|port| format!(":{port}")).unwrap_or_default();
+    let pieces = url.path_segments().into_iter().flatten();
+    let path = pieces.take_while(|piece| !piece.is_empty() && !pages.contains(piece));
+    let path = path.map(|piece| format!("/{piece}")).collect::<String>();
+    Ok(format!("{}://{host}{port}{path}", url.scheme()))
 }
 
 /// Where the repository in `root` lives, by its `origin` remote (or its first remote).
@@ -136,7 +194,7 @@ pub fn remote_of(root: &Path) -> Option<Remote> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Issue {
-    /// How people call it: `#12` on GitHub and GitLab, `APP-214` in Linear.
+    /// How people call it: `#12` on GitHub and GitLab, `APP-214` in Linear and Jira.
     pub key: String,
     /// What the tracker's own commands need: the number, or Linear's id.
     pub id: String,
@@ -229,9 +287,9 @@ pub struct Approval {
     pub by: Vec<String>,
     /// The signed-in user is among them.
     pub mine: bool,
-    /// The signed-in user may approve it: not its author on GitHub, as GitLab's rules say there.
+    /// The signed-in user may approve it: not its author on GitHub and Bitbucket, as GitLab's rules say there.
     pub can_approve: bool,
-    /// An approval of one's own can be taken back from here: on GitLab. GitHub has no command for it.
+    /// An approval of one's own can be taken back from here: on GitLab and Bitbucket. GitHub has no command for it.
     pub can_take_back: bool,
 }
 
@@ -538,8 +596,16 @@ pub fn request_number_in(remote: &Remote, url: &str) -> Option<u64> {
     let mark = match remote.kind {
         HostKind::GitHub => "/pull/",
         HostKind::GitLab => "/-/merge_requests/",
+        HostKind::Bitbucket => "/pull-requests/",
     };
     let (slug, after) = path.split_once(mark)?;
+    // A Bitbucket of a company's own: `projects/SHOP/repos/web`, or `users/ann/repos/web` for `~ann/web`.
+    let pieces: Vec<&str> = slug.split('/').collect();
+    let slug = match pieces.as_slice() {
+        [.., "projects", project, "repos", name] if remote.kind == HostKind::Bitbucket => format!("{project}/{name}"),
+        [.., "users", person, "repos", name] if remote.kind == HostKind::Bitbucket => format!("~{person}/{name}"),
+        _ => slug.to_string(),
+    };
     if !slug.eq_ignore_ascii_case(&remote.slug) {
         return None;
     }
@@ -790,6 +856,8 @@ pub struct Hosts {
     docker: PathBuf,
     installer: Installer,
     linear_url: String,
+    /// The Bitbucket that is connected, if one is. The same for every copy of this.
+    pub(crate) bitbucket: Arc<RwLock<Option<Bitbucket>>>,
 }
 
 /// What installs a missing `gh` or `glab`.
@@ -818,11 +886,12 @@ impl Hosts {
             docker: named("AE_DOCKER").unwrap_or_else(|| PathBuf::from("docker")),
             installer: named("AE_BREW").map_or(Installer::Look, Installer::At),
             linear_url: std::env::var("AE_LINEAR_URL").unwrap_or_else(|_| "https://api.linear.app/graphql".into()),
+            bitbucket: Default::default(),
         }
     }
 
     pub fn with(gh: PathBuf, glab: PathBuf, docker: PathBuf, linear_url: String) -> Self {
-        Self { gh, glab, docker, installer: Installer::Nothing, linear_url }
+        Self { gh, glab, docker, installer: Installer::Nothing, linear_url, bitbucket: Default::default() }
     }
 
     /// The same, with a stand-in for Homebrew that installs a missing tool.
@@ -840,6 +909,7 @@ impl Hosts {
         match kind {
             HostKind::GitHub => &self.gh,
             HostKind::GitLab => &self.glab,
+            HostKind::Bitbucket => Path::new(""),
         }
     }
 
@@ -906,6 +976,9 @@ impl Hosts {
 
     /// The same, giving what the tool printed as it is: for an answer that is not text, such as a picture.
     pub(crate) fn run_bytes_at(&self, kind: HostKind, host: Option<&str>, args: &[&str]) -> Result<Vec<u8>> {
+        if kind == HostKind::Bitbucket {
+            bail!("Bitbucket has no command-line tool to ask");
+        }
         let tool = self.tool(kind);
         let mut command = Command::new(&tool);
         if let Some(host) = host {
@@ -1033,6 +1106,8 @@ impl Hosts {
                 )?;
                 parse_gitlab_issues(&json)
             }
+            // It keeps none: the issues of such a project are in Linear or Jira.
+            HostKind::Bitbucket => Ok(vec![]),
         }
     }
 
@@ -1201,6 +1276,7 @@ impl Hosts {
                     }
                 }
             }
+            HostKind::Bitbucket => self.bitbucket(remote)?.request(&remote.slug, branch),
         }
     }
 
@@ -1222,6 +1298,7 @@ impl Hosts {
                     .context("GitLab's answer could not be read")?;
                 (answer, "web_url")
             }
+            HostKind::Bitbucket => return Ok(vec![]),
         };
         Ok(answer
             .as_array()
@@ -1258,11 +1335,13 @@ impl Hosts {
                 let args = ["api", "--hostname", &remote.host, &path];
                 parse_gitlab_request_list(&self.run_at(HostKind::GitLab, Some(&remote.host), &args)?)
             }
+            HostKind::Bitbucket => self.bitbucket(remote)?.open_requests(&remote.slug),
         }
     }
 
     /// One request of a repository by its number, with the branches it joins.
     pub fn request_by_number(&self, remote: &Remote, number: u64) -> Result<RequestBranch> {
+        let id = number;
         let number = number.to_string();
         match remote.kind {
             HostKind::GitHub => {
@@ -1274,6 +1353,7 @@ impl Hosts {
                 let args = ["api", "--hostname", &remote.host, &path];
                 parse_gitlab_request_branch(&self.run_at(HostKind::GitLab, Some(&remote.host), &args)?)
             }
+            HostKind::Bitbucket => self.bitbucket(remote)?.request_by_number(&remote.slug, id),
         }
     }
 
@@ -1328,6 +1408,7 @@ impl Hosts {
                     ],
                 )?;
             }
+            HostKind::Bitbucket => self.bitbucket(remote)?.create_request(&remote.slug, branch, base, title, body)?,
         }
         self.request(remote, branch)?
             .ok_or_else(|| anyhow!("The {} was opened but cannot be read back yet", remote.kind.request_word()))
@@ -1370,6 +1451,7 @@ impl Hosts {
                     &["api", "--hostname", &remote.host, &path],
                 )?)
             }
+            HostKind::Bitbucket => self.bitbucket(remote)?.comments(&remote.slug, number),
         }
     }
 
@@ -1399,11 +1481,16 @@ impl Hosts {
                     &["api", "--hostname", &remote.host, "-X", "POST", &path, "-f", &text],
                 )?;
             }
+            HostKind::Bitbucket => {
+                let comment = comment_id.parse().map_err(|_| anyhow!("No such comment"))?;
+                self.bitbucket(remote)?.reply(&remote.slug, number, comment, body)?;
+            }
         }
         Ok(())
     }
 
     pub fn merge_request(&self, remote: &Remote, number: u64, squash: bool, delete_branch: bool) -> Result<()> {
+        let id = number;
         let number = number.to_string();
         match remote.kind {
             HostKind::GitHub => {
@@ -1424,12 +1511,14 @@ impl Hosts {
                 }
                 self.run_at(HostKind::GitLab, Some(&remote.host), &args)?;
             }
+            HostKind::Bitbucket => self.bitbucket(remote)?.merge(&remote.slug, id, squash, delete_branch)?,
         }
         Ok(())
     }
 
     /// Who approved a request, and whether the signed-in user may approve it.
     pub fn approval(&self, remote: &Remote, number: u64) -> Result<Approval> {
+        let id = number;
         let number = number.to_string();
         match remote.kind {
             HostKind::GitHub => {
@@ -1444,11 +1533,13 @@ impl Hosts {
                     self.run_at(HostKind::GitLab, Some(&remote.host), &["api", "--hostname", &remote.host, &path])?;
                 parse_gitlab_approval(&answer)
             }
+            HostKind::Bitbucket => self.bitbucket(remote)?.approval(&remote.slug, id),
         }
     }
 
-    /// Approves a request in the signed-in user's name, or takes that approval back (GitLab only).
+    /// Approves a request in the signed-in user's name, or takes that approval back (not on GitHub).
     pub fn approve(&self, remote: &Remote, number: u64, approve: bool) -> Result<()> {
+        let id = number;
         let number = number.to_string();
         let slug = remote.slug.as_str();
         let args = match (remote.kind, approve) {
@@ -1456,12 +1547,14 @@ impl Hosts {
             (HostKind::GitHub, false) => bail!("GitHub takes an approval back only on the pull request's page"),
             (HostKind::GitLab, true) => vec!["mr", "approve", &number, "-R", slug],
             (HostKind::GitLab, false) => vec!["mr", "revoke", &number, "-R", slug],
+            (HostKind::Bitbucket, _) => return self.bitbucket(remote)?.approve(slug, id, approve),
         };
         self.run_at(remote.kind, Some(&remote.host), &args).map(drop)
     }
 
     /// Takes a request out of draft, so it can be reviewed and merged, or puts it back into draft.
     pub fn set_request_ready(&self, remote: &Remote, number: u64, ready: bool) -> Result<()> {
+        let id = number;
         let number = number.to_string();
         let slug = remote.slug.as_str();
         let args = match (remote.kind, ready) {
@@ -1469,6 +1562,7 @@ impl Hosts {
             (HostKind::GitHub, false) => vec!["pr", "ready", &number, "-R", slug, "--undo"],
             (HostKind::GitLab, true) => vec!["mr", "update", &number, "-R", slug, "--ready"],
             (HostKind::GitLab, false) => vec!["mr", "update", &number, "-R", slug, "--draft"],
+            (HostKind::Bitbucket, _) => return self.bitbucket(remote)?.set_ready(slug, id, ready),
         };
         self.run_at(remote.kind, Some(&remote.host), &args).map(drop)
     }
@@ -1564,9 +1658,55 @@ mod tests {
         );
         // A folder on disk, another host, an address without an owner: not a known host.
         assert_eq!(parse_remote("/tmp/remote.git"), None);
-        assert_eq!(parse_remote("git@bitbucket.org:mrx/shop.git"), None);
+        assert_eq!(parse_remote("git@git.sr.ht:~mrx/shop"), None);
         assert_eq!(parse_remote("https://github.com/shop"), None);
         assert_eq!(parse_remote(""), None);
+    }
+
+    #[test]
+    fn a_port_in_an_address_of_ssh_is_not_part_of_the_name() {
+        let read = parse_remote("ssh://git@gitlab.example.org:2222/group/sub/shop.git").unwrap();
+        assert_eq!((read.host.as_str(), read.slug.as_str()), ("gitlab.example.org", "group/sub/shop"));
+    }
+
+    #[test]
+    fn a_bitbucket_is_known_by_its_name_or_by_the_shape_of_its_addresses() {
+        let read = |address: &str| {
+            let remote = parse_remote(address)?;
+            assert_eq!(remote.kind, HostKind::Bitbucket, "{address}");
+            Some((remote.host, remote.slug))
+        };
+        let is = |host: &str, slug: &str| Some((host.to_string(), slug.to_string()));
+        for cloud in [
+            "git@bitbucket.org:acme/shop.git",
+            "https://ann@bitbucket.org/acme/shop.git",
+            "ssh://git@altssh.bitbucket.org:443/acme/shop.git",
+        ] {
+            assert_eq!(read(cloud), is("bitbucket.org", "acme/shop"), "{cloud}");
+        }
+        assert_eq!(read("https://bitbucket.acme.com/scm/SHOP/web.git"), is("bitbucket.acme.com", "SHOP/web"));
+        assert_eq!(read("ssh://git@bitbucket.acme.com:7999/shop/web.git"), is("bitbucket.acme.com", "shop/web"));
+        // One that is called something else: by `scm` before the project, or by the port ssh is on.
+        assert_eq!(read("https://tools.acme.com:8443/git/scm/SHOP/web.git"), is("tools.acme.com", "SHOP/web"));
+        assert_eq!(read("ssh://git@code.acme.com:7999/~ann/web.git"), is("code.acme.com", "~ann/web"));
+        // Not one: a page of it, and a server of another kind that has `scm` in its addresses.
+        assert_eq!(parse_remote("https://bitbucket.acme.com/projects/SHOP/repos/web"), None);
+        assert_eq!(parse_remote("https://code.acme.com/scm/repo/ann/web"), None);
+        assert_eq!(parse_remote("ssh://git@code.acme.com/ann/web.git"), None);
+    }
+
+    #[test]
+    fn the_number_of_a_request_is_found_in_its_address_on_bitbucket() {
+        let cloud = parse_remote("git@bitbucket.org:acme/shop.git").unwrap();
+        let number = |url: &str| request_number_in(&cloud, url);
+        assert_eq!(number("https://bitbucket.org/acme/shop/pull-requests/12/diff"), Some(12));
+        assert_eq!(number("https://bitbucket.org/acme/other/pull-requests/12"), None);
+        let own = parse_remote("ssh://git@bitbucket.acme.com:7999/shop/web.git").unwrap();
+        let page = "https://bitbucket.acme.com/projects/SHOP/repos/web/pull-requests/7/overview";
+        assert_eq!(request_number_in(&own, page), Some(7));
+        let person = parse_remote("ssh://git@bitbucket.acme.com:7999/~ann/web.git").unwrap();
+        let page = "https://bitbucket.acme.com/users/ann/repos/web/pull-requests/3";
+        assert_eq!((request_number_in(&person, page), request_number_in(&own, page)), (Some(3), None));
     }
 
     #[test]

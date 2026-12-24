@@ -6,10 +6,14 @@
 //! GitLab has one pipeline for a commit, made of jobs in stages. GitHub has
 //! one run for each workflow, made of jobs. Both are shown the same way here:
 //! a pipeline of runs, each with its jobs. GitLab's pipeline is one run; its
-//! jobs say which stage they are in.
+//! jobs say which stage they are in. Bitbucket Cloud has a pipeline for each
+//! thing that started one (a push, a request, a person), made of steps: each is
+//! a run, and the steps are its jobs. A Bitbucket of a company's own runs none,
+//! and shows the builds other services report to it.
 //!
 //! A job that waits for a person is a manual one on GitLab (`when: manual`),
-//! which anyone who may run the pipeline starts. GitHub has no such job; what
+//! which anyone who may run the pipeline starts. Bitbucket holds a pipeline at
+//! such a step until it is told to go on. GitHub has no such job; what
 //! comes nearest is a job that deploys to an environment whose reviewers must
 //! let it go first. Such a job waits, and only those reviewers may approve
 //! it: GitHub says, environment by environment, whether the signed-in user is
@@ -18,7 +22,7 @@
 //!
 //! Everything goes through the hosts' own programs, as the rest does: `glab
 //! api` for GitLab's REST API, `gh run` and `gh api` for GitHub. No token is
-//! kept here.
+//! kept here. Bitbucket has no such program: see `bitbucket`.
 
 use crate::hosts::{HostKind, Hosts, Remote};
 use crate::tasks::Manager;
@@ -41,7 +45,7 @@ pub type State = &'static str;
 pub struct Job {
     pub id: String,
     pub name: String,
-    /// GitLab's stage; empty on GitHub, where the run is the group.
+    /// GitLab's stage; empty elsewhere, where the run is the group.
     pub stage: String,
     pub state: State,
     pub url: String,
@@ -49,12 +53,12 @@ pub struct Job {
     pub allowed_to_fail: bool,
 }
 
-/// A GitLab pipeline, or one workflow run on GitHub.
+/// A pipeline of GitLab or Bitbucket, or one workflow run on GitHub.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
     pub id: String,
-    /// The workflow's name on GitHub; "Pipeline #123" on GitLab.
+    /// The workflow's name on GitHub; "Pipeline #123" elsewhere.
     pub name: String,
     pub state: State,
     pub url: String,
@@ -80,7 +84,7 @@ pub struct Review {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Started {
-    /// What was started: the jobs on GitLab, the environments that were approved on GitHub.
+    /// What was started: the jobs, or on GitHub the environments that were approved.
     pub started: Vec<String>,
     /// What the host would not start, each with what it said.
     pub refused: Vec<Refusal>,
@@ -132,7 +136,7 @@ fn github_state(status: &str, conclusion: &str) -> State {
 }
 
 /// How a pipeline of several runs stands: by its worst run.
-fn worst(states: impl Iterator<Item = State>) -> State {
+pub(crate) fn worst(states: impl Iterator<Item = State>) -> State {
     let rank = |state: State| match state {
         "failed" => 6,
         "running" => 5,
@@ -153,7 +157,7 @@ fn number(item: &Value, name: &str) -> String {
     item.get(name).and_then(Value::as_u64).map(|n| n.to_string()).unwrap_or_default()
 }
 
-fn short(sha: &str) -> String {
+pub(crate) fn short(sha: &str) -> String {
     sha.chars().take(8).collect()
 }
 
@@ -282,7 +286,7 @@ fn held_by(run: &mut Run, reviews: Vec<Review>) {
 
 /// A piece of an address, with everything that would mean something else made plain: a
 /// project is named `group/project` and a branch `fix/x`, and both stand inside a path.
-fn in_path(piece: &str) -> String {
+pub(crate) fn in_path(piece: &str) -> String {
     let mut out = String::with_capacity(piece.len());
     for byte in piece.bytes() {
         match byte {
@@ -382,6 +386,7 @@ impl Hosts {
                 }
                 Ok(Some(Pipeline { state: worst(runs.iter().map(|run| run.state)), commit, runs }))
             }
+            HostKind::Bitbucket => self.bitbucket(remote)?.pipeline(&remote.slug, branch, request),
         }
     }
 
@@ -392,8 +397,8 @@ impl Hosts {
     }
 
     /// Starts every job of the branch's pipeline that waits for a person, as the host has them now.
-    /// On GitLab each manual job is started; on GitHub each environment the user may approve is
-    /// approved, which lets the jobs that wait for it go. What the host refuses is said with its
+    /// On GitLab and Bitbucket each manual job is started; on GitHub each environment the user may
+    /// approve is approved, which lets the jobs that wait for it go. What the host refuses is said with its
     /// words, and the rest is still started. Nothing to start is a refusal of its own.
     pub fn start_waiting(&self, remote: &Remote, branch: &str, request: Option<u64>) -> Result<Started> {
         let pipeline = self.pipeline(remote, branch, request)?.ok_or_else(|| anyhow!("Nothing ran for this branch"))?;
@@ -401,10 +406,10 @@ impl Hosts {
         let mut tried = false;
         for run in &pipeline.runs {
             match remote.kind {
-                HostKind::GitLab => {
+                HostKind::GitLab | HostKind::Bitbucket => {
                     for job in run.jobs.iter().filter(|job| job.state == "manual") {
                         tried = true;
-                        match self.gitlab(remote, "POST", &format!("jobs/{}/play", id_of(&job.id)?)) {
+                        match self.pipeline_act(remote, branch, "playJob", &job.id) {
                             Ok(_) => done.started.push(job.name.clone()),
                             Err(error) => {
                                 done.refused.push(Refusal { name: job.name.clone(), said: error.to_string() })
@@ -438,7 +443,7 @@ impl Hosts {
         }
         if !tried {
             bail!(match remote.kind {
-                HostKind::GitLab => "No job waits to be started any more",
+                HostKind::GitLab | HostKind::Bitbucket => "No job waits to be started any more",
                 HostKind::GitHub => "Nothing waits for your approval any more",
             });
         }
@@ -480,8 +485,28 @@ impl Hosts {
             (HostKind::GitHub, "playJob" | "cancelJob" | "runNew") => {
                 bail!("GitHub has no way to do that from here: open the run on GitHub")
             }
+            (HostKind::Bitbucket, _) => self.bitbucket(remote)?.pipeline_act(&remote.slug, branch, what, id),
             (_, other) => bail!("Unknown thing to do with a pipeline: {other}"),
         }
+    }
+
+    /// What can be done to a pipeline on its host, each by the name the interface knows it under.
+    fn pipeline_can(&self, remote: &Remote) -> Value {
+        let (github, gitlab) = (remote.kind == HostKind::GitHub, remote.kind == HostKind::GitLab);
+        // Bitbucket Cloud starts, stops and goes on; it runs nothing of a pipeline again by itself.
+        let bitbucket = remote.kind == HostKind::Bitbucket
+            && self.bitbucket(remote).is_ok_and(|bitbucket| bitbucket.runs_pipelines());
+        json!({
+            // GitLab starts a pipeline for a branch on request, and has jobs that wait to be started
+            // and jobs that can be stopped one by one. On GitHub a run starts from what its workflow listens to.
+            "runNew": gitlab || bitbucket,
+            "playJob": gitlab || bitbucket,
+            "cancelJob": gitlab,
+            "cancelRun": github || gitlab || bitbucket,
+            "retryRun": github || gitlab,
+            "retryJob": github || gitlab,
+            "retryFailed": github || gitlab,
+        })
     }
 }
 
@@ -497,14 +522,7 @@ impl Manager {
             "host": remote.kind.name(),
             "branch": branch,
             "pipeline": pipeline,
-            // GitLab starts a pipeline for a branch on request, and has jobs that wait to be started
-            // and jobs that can be stopped one by one. On GitHub a run starts from what its workflow listens to.
-            "can": {
-                "runNew": remote.kind == HostKind::GitLab,
-                "playJob": remote.kind == HostKind::GitLab,
-                "cancelJob": remote.kind == HostKind::GitLab,
-                "retryFailed": true
-            }
+            "can": self.hosts.pipeline_can(&remote),
         }))
     }
 
@@ -551,7 +569,7 @@ fn started_words(done: &Started, kind: HostKind) -> String {
     if !done.started.is_empty() {
         let list = done.started.iter().map(|name| format!("“{name}”")).collect::<Vec<_>>().join(", ");
         said.push(match kind {
-            HostKind::GitLab => format!("Started on {host}: {list}."),
+            HostKind::GitLab | HostKind::Bitbucket => format!("Started on {host}: {list}."),
             HostKind::GitHub => format!("Approved {list} on {host}: the jobs that waited for it go on."),
         });
     }

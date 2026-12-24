@@ -89,6 +89,8 @@ pub struct ProjectIssues {
     pub issues: Vec<IssueRow>,
     /// Why the issues could not be listed, in words for the user.
     pub problem: Option<String>,
+    /// The host the project's code is on ("github", "gitlab", "bitbucket"), wherever its issues are.
+    pub host: Option<&'static str>,
     /// How a request of this project's repository is called in two letters, "PR" on GitHub and
     /// "MR" on GitLab, whatever tracker its issues come from. `None` for a project on neither.
     pub request_short: Option<&'static str>,
@@ -174,6 +176,7 @@ impl Manager {
         json!({
             "github": self.hosts.tool_state(HostKind::GitHub, &servers[0]),
             "gitlab": self.hosts.tool_state(HostKind::GitLab, &servers[1]),
+            "bitbucket": self.bitbucket_state(),
             "linear": { "hasKey": self.linear_key().is_some(), "readOnly": self.linear_read_only() },
             "jira": self.jira_state(),
             "docker": self.hosts.docker_state(),
@@ -186,7 +189,12 @@ impl Manager {
         let mut servers: [Vec<String>; 2] = [vec![], vec![]];
         for project in self.store().projects().unwrap_or_default() {
             if let Some(remote) = crate::hosts::remote_of(std::path::Path::new(&project.path)) {
-                let list = &mut servers[usize::from(remote.kind == HostKind::GitLab)];
+                let list = match remote.kind {
+                    HostKind::GitHub => &mut servers[0],
+                    HostKind::GitLab => &mut servers[1],
+                    // It is not asked through a tool that signs in to servers.
+                    HostKind::Bitbucket => continue,
+                };
                 if !list.contains(&remote.host) {
                     list.push(remote.host);
                 }
@@ -275,10 +283,7 @@ impl Manager {
         let (kind, label) = match &source {
             Source::Linear { team } => ("linear", format!("Linear team {team}")),
             Source::Jira { project } => ("jira", format!("Jira project {project}")),
-            Source::Host(remote) => (
-                if remote.kind == HostKind::GitHub { "github" } else { "gitlab" },
-                format!("{} {}", remote.kind.name(), remote.slug),
-            ),
+            Source::Host(remote) => (remote.kind.id(), format!("{} {}", remote.kind.name(), remote.slug)),
             Source::None => ("none", "No tracker".to_string()),
         };
         let (issues, problem) = match listed {
@@ -301,6 +306,7 @@ impl Manager {
                 issue,
             })
             .collect();
+        let kind_of_host = remote_of(Path::new(&project.path)).map(|remote| remote.kind);
         Ok(ProjectIssues {
             project_id: project_id.to_string(),
             source: kind,
@@ -309,10 +315,8 @@ impl Manager {
             jira_project: self.jira_project(project_id),
             issues: rows,
             problem,
-            request_short: remote_of(Path::new(&project.path)).map(|remote| match remote.kind {
-                HostKind::GitHub => "PR",
-                HostKind::GitLab => "MR",
-            }),
+            host: kind_of_host.map(|kind| kind.id()),
+            request_short: kind_of_host.map(|kind| kind.request_short()),
         })
     }
 
@@ -344,8 +348,7 @@ impl Manager {
         let source = match self.source_of(&project) {
             Source::Linear { .. } => "linear",
             Source::Jira { .. } => "jira",
-            Source::Host(remote) if remote.kind == HostKind::GitHub => "github",
-            Source::Host(_) => "gitlab",
+            Source::Host(remote) => remote.kind.id(),
             Source::None => return None,
         };
         Some((issue, source))
@@ -356,7 +359,7 @@ impl Manager {
     /// what is attached to it there; for an issue of the code host, the requests the host joins to it (the
     /// pull requests that close it on GitHub, the related merge requests on GitLab). A request of
     /// another repository or from a fork, one that is merged or closed, and one that could not be
-    /// read are left out. Empty for a project that is on neither host, and for an issue nothing
+    /// read are left out. Empty for a project that is on none of the hosts, and for an issue nothing
     /// points from.
     pub fn issue_requests(&self, project_id: &str, key: &str, source: Option<&str>) -> Result<Vec<RequestBranch>> {
         let project = self.store().project(project_id)?;
@@ -479,8 +482,7 @@ impl Manager {
     /// refused, in words, when it is merged or closed, or when its branch is in another repository.
     pub(crate) async fn request_to_go_on(self: &Arc<Self>, project_id: &str, number: u64) -> Result<RequestBranch> {
         let project = self.store().project(project_id)?;
-        let remote = crate::hosts::remote_of(Path::new(&project.path))
-            .ok_or_else(|| anyhow!("This project's remote is not on GitHub or GitLab"))?;
+        let remote = crate::hosts::remote_of(Path::new(&project.path)).ok_or_else(|| anyhow!(crate::hosts::NOWHERE))?;
         let hosts = self.hosts.clone();
         let asked = remote.clone();
         let request = tokio::task::spawn_blocking(move || hosts.request_by_number(&asked, number))
@@ -738,7 +740,7 @@ impl Manager {
         };
         let root = PathBuf::from(&task.cwd);
         let Some(remote) = remote_of(&root) else {
-            bail!("This project's remote is not on GitHub or GitLab, so there is nowhere to open a merge request");
+            bail!("{}, so there is nowhere to open a merge request", crate::hosts::NOWHERE);
         };
         Ok((task, root, branch, remote))
     }
