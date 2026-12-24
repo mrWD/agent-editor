@@ -21,7 +21,8 @@ describe('the sizes of what can be dragged', () => {
     expect(read.changes).toBe(SIZES.changes.initial);
     expect(read.list).toBe(SIZES.list.min);
     expect(read.request).toBe(SIZES.request.initial);
-    expect(Object.keys(read).sort()).toEqual(['changes', 'composer', 'issue', 'list', 'request']);
+    expect(read.story).toBe(SIZES.story.initial);
+    expect(Object.keys(read).sort()).toEqual(['changes', 'composer', 'issue', 'list', 'request', 'story']);
     expect(readSizes('not json')).toEqual(readSizes(null));
     expect(readSizes('[1,2]').composer).toBe(SIZES.composer.initial);
   });
