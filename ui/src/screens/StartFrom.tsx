@@ -157,8 +157,8 @@ export function StartFromPicker(props: {
       </Show>
       <Show when={props.kind === 'request' && requests() && !host()}>
         <p class="start-from-note">
-          This project's remote is not on GitHub or GitLab, so it has no requests to start from. Start from a branch
-          instead.
+          This project's remote is not on GitHub, GitLab or Bitbucket, so it has no requests to start from. Start from a
+          branch instead.
         </p>
       </Show>
       <Show when={props.kind === 'branch' && branches()?.git === false}>

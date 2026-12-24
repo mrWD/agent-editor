@@ -1,9 +1,12 @@
 import { createSignal, Show, type JSX } from 'solid-js';
+import { bitbucketWanted } from '../core/bitbucket';
 import { installerName, installTool, missingTool } from '../core/tools';
+import { BitbucketWanted } from './BitbucketConnect';
 
 /**
- * The red line a card shows when GitHub or GitLab could not be asked. When the reason is that
- * `gh` or `glab` is not on this computer, it says so in plain words and installs it with one press.
+ * The red line a card shows when the code host could not be asked. When the reason is that `gh` or
+ * `glab` is not on this computer, it says so in plain words and installs it with one press. When it is
+ * that nobody connected the project's Bitbucket yet, it connects it there and then.
  * The cards look again by themselves once it is there: the core tells them (`tools.changed`).
  */
 export function ToolProblem(props: {
@@ -33,10 +36,17 @@ export function ToolProblem(props: {
     <Show
       when={tool()}
       fallback={
-        <p class="banner danger flush" role="alert">
-          <span class="grow">{props.said}</span>
-          {props.end}
-        </p>
+        <Show
+          when={bitbucketWanted(props.said)}
+          fallback={
+            <p class="banner danger flush" role="alert">
+              <span class="grow">{props.said}</span>
+              {props.end}
+            </p>
+          }
+        >
+          {(host) => <BitbucketWanted host={host()} said={props.said} />}
+        </Show>
       }
     >
       {(name) => (

@@ -105,7 +105,7 @@ export function PipelineCard(props: {
   const [held, setHeld] = createStore<{ info: CiInfo | null }>({ info: recallCopy<CiInfo>(kept) });
   const info = () => held.info;
   const setInfo = (next: CiInfo) => setHeld('info', reconcile(rememberCopy(kept, next), { key: 'id' }));
-  /** True when the task has nowhere to run pipelines: no branch, or a remote that is not GitLab or GitHub. */
+  /** True when the task has nowhere to run pipelines: no branch, or a remote on none of the hosts the editor knows. */
   const [nowhere, setNowhere] = createSignal(false);
   /** Why the pipeline could not be read. The next reading that works takes it away. */
   const [problem, setProblem] = createSignal<string | null>(null);
@@ -140,7 +140,14 @@ export function PipelineCard(props: {
       // The same for a repository the host does not know (not pushed there yet, or not this account's
       // to see): the request card above says so already, and a second red line would say nothing new.
       // And for a tool that is not installed: the request card says so, with the button that installs it.
-      const none = ['without git', 'not on GitHub or GitLab', 'knows no repository', 'command was not found'];
+      // The same for a Bitbucket nobody connected: the request card has the form.
+      const none = [
+        'without git',
+        'not on GitHub, GitLab or Bitbucket',
+        'knows no repository',
+        'command was not found',
+        'Bitbucket is not connected',
+      ];
       if (none.some((words) => why.includes(words))) setNowhere(true);
       else setProblem(why);
     }
@@ -248,9 +255,11 @@ export function PipelineCard(props: {
       <li class="pipe-job">
         <span class={`pipe-dot ${job.state}`} aria-hidden="true" />
         <span class="pipe-what">
-          <a class="pipe-name" href={job.url} target="_blank" rel="noreferrer">
-            {job.name}
-          </a>
+          <Show when={job.url} fallback={<span class="pipe-name">{job.name}</span>}>
+            <a class="pipe-name" href={job.url} target="_blank" rel="noreferrer">
+              {job.name}
+            </a>
+          </Show>
           <Show when={note}>
             {' '}
             <span class="fine">{note}</span>
@@ -295,16 +304,18 @@ export function PipelineCard(props: {
       <div class="pipe-run" role="group" aria-label={one.name}>
         <div class="pipe-run-head">
           <span class={`pipe-dot ${one.state}`} aria-hidden="true" />
-          <a class="pipe-name strong grow" href={one.url} target="_blank" rel="noreferrer">
-            {one.name}
-          </a>
+          <Show when={one.url} fallback={<span class="pipe-name strong grow">{one.name}</span>}>
+            <a class="pipe-name strong grow" href={one.url} target="_blank" rel="noreferrer">
+              {one.name}
+            </a>
+          </Show>
           <Show when={broken() && info()!.can.retryFailed}>
             {button(`failed:${one.id}`, 'Run failed again', 'retryFailed', one.id, one.name, false)}
           </Show>
-          <Show when={!stillGoing(one.state) && !info()!.can.runNew}>
+          <Show when={!stillGoing(one.state) && info()!.can.retryRun && !info()!.can.runNew}>
             {button(`all:${one.id}`, 'Run all again', 'retryRun', one.id, one.name, true)}
           </Show>
-          <Show when={stillGoing(one.state)}>
+          <Show when={stillGoing(one.state) && info()!.can.cancelRun}>
             {button(`stop:${one.id}`, 'Stop', 'cancelRun', one.id, one.name, true)}
           </Show>
         </div>

@@ -3,6 +3,7 @@ import { createEffect, createSignal, For, on, onCleanup, onMount, Show, type JSX
 import { createKept, recall, remember } from '../core/kept';
 import { createStore, reconcile } from 'solid-js/store';
 import { go, taskHref } from '../app/router';
+import { bitbucketWanted } from '../core/bitbucket';
 import { checksOf } from '../core/checks';
 import { core } from '../core/client';
 import { refreshRequests } from '../core/requests';
@@ -288,7 +289,7 @@ export function RequestCard(props: {
     setTimeout(() => openInEditor(taskId, comment.path!, comment.line ?? undefined), 0);
   };
 
-  const word = () => info()?.host?.word ?? 'merge request';
+  const word = () => info()?.host?.word ?? (bitbucketWanted(problem()) ? 'pull request' : 'merge request');
   const Word = () => word().charAt(0).toUpperCase() + word().slice(1);
 
   /** Where the request goes: the base it was opened against, as the host reported it. */
@@ -433,7 +434,9 @@ export function RequestCard(props: {
 
         <Show when={problem()}>{(said) => <ToolProblem said={said()} />}</Show>
         <Show when={info() && !info()!.host}>
-          <p class="fine">This project's remote is not on GitHub or GitLab, so a request cannot be opened from here.</p>
+          <p class="fine">
+            This project's remote is not on GitHub, GitLab or Bitbucket, so a request cannot be opened from here.
+          </p>
         </Show>
 
         {/* Work on the task's issue that is under way on another branch: it can be read here, and the task can go over to it. */}

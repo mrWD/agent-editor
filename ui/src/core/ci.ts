@@ -1,7 +1,7 @@
 import { core } from './client';
 
 /**
- * The pipeline of a task's branch on GitLab or GitHub: what the core reads,
+ * The pipeline of a task's branch on its code host: what the core reads,
  * what can be done to it, and how a long list of jobs is told briefly.
  */
 
@@ -28,7 +28,7 @@ export type CiReview = {
   reviewers: string[];
 };
 
-/** A GitLab pipeline, or one workflow run on GitHub. */
+/** A pipeline of GitLab or Bitbucket, one workflow run on GitHub, or the builds other services reported. */
 export type CiRun = {
   id: string;
   name: string;
@@ -46,7 +46,17 @@ export type CiInfo = {
   branch: string;
   /** `null` when nothing ever ran for the branch. */
   pipeline: CiPipeline | null;
-  can: { runNew: boolean; playJob: boolean; cancelJob: boolean; retryFailed: boolean };
+  /** What the host lets be done from here. */
+  can: {
+    /** A new pipeline can be started for the branch. */
+    runNew: boolean;
+    playJob: boolean;
+    cancelJob: boolean;
+    cancelRun: boolean;
+    retryRun: boolean;
+    retryJob: boolean;
+    retryFailed: boolean;
+  };
 };
 
 /** What can be done: to a job, to a run, or to the branch. */
@@ -153,7 +163,7 @@ export function jobAct(job: CiJob, can: CiInfo['can']): { what: CiAct; label: st
   switch (job.state) {
     case 'failed':
     case 'canceled':
-      return { what: 'retryJob', label: 'Run again', twice: false };
+      return can.retryJob ? { what: 'retryJob', label: 'Run again', twice: false } : null;
     // Starting a job that waits for a person may deploy something: it takes a second press.
     case 'manual':
       return can.playJob ? { what: 'playJob', label: 'Start', twice: true } : null;

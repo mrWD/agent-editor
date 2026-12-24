@@ -7,7 +7,7 @@ import { forget } from './kept';
 import { doneSending, sendingIn, showSending } from './sending';
 import type { StartFrom } from './startFrom';
 import { setWork } from './work';
-import type { OwnTracker, Tracker } from './trackers';
+import type { CodeHost, OwnTracker, Tracker } from './trackers';
 
 export type AgentDef = {
   id: string;
@@ -1306,7 +1306,7 @@ export type HealthSeen = {
   code: boolean;
   test: { command: string; from: string } | null;
   lint: { command: string; from: string } | null;
-  /** Where it lives on GitHub or GitLab: `owner/name`. */
+  /** Where it lives on GitHub, GitLab or Bitbucket: `owner/name`. */
   host: string | null;
   /** Its pipeline files. `jobs` is counted in files of GitLab and GitHub; `includes`: GitLab brings in more. */
   pipeline: { file: string; jobs: number | null; includes: boolean }[];
@@ -1906,6 +1906,8 @@ export type Integrations = {
   linear: { hasKey: boolean; readOnly?: boolean };
   /** `url`: where the Jira is that is connected. */
   jira: { connected: boolean; url: string | null };
+  /** `url`: where the Bitbucket is that is connected; `name`: whose token it is. */
+  bitbucket: { connected: boolean; url: string | null; name: string | null };
   docker: ToolState;
 };
 
@@ -1945,7 +1947,9 @@ export type ProjectIssues = {
   jiraProject: string | null;
   issues: Issue[];
   problem: string | null;
-  /** How a request of this project's repository is called in two letters: "PR", "MR", or `null` on neither host. */
+  /** Where its code is, wherever its issues are; `null` on none of the hosts the editor knows. */
+  host: CodeHost | null;
+  /** How a request of this project's repository is called in two letters: "PR", "MR", or `null` without a host. */
   requestShort: 'PR' | 'MR' | null;
 };
 
@@ -1971,6 +1975,18 @@ export function connectJira(typed: { url: string; email: string; token: string }
 
 export function forgetJira() {
   return core.request('integrations.forgetJira');
+}
+
+/**
+ * Connects a Bitbucket: its address, the e-mail of the account (for Bitbucket Cloud) and a token.
+ * Refused, with the reason, when Bitbucket does not take them; nothing is kept then.
+ */
+export function connectBitbucket(typed: { url: string; email: string; token: string }) {
+  return core.request<Integrations['bitbucket']>('integrations.connectBitbucket', typed);
+}
+
+export function forgetBitbucket() {
+  return core.request('integrations.forgetBitbucket');
 }
 
 export function setJiraProject(projectId: string, key: string | null) {
@@ -2099,7 +2115,7 @@ export type MergeRequest = {
 };
 
 export type RequestInfo = {
-  host: { kind: 'github' | 'gitlab'; name: string; word: string; slug: string } | null;
+  host: { kind: CodeHost; name: string; word: string; slug: string } | null;
   request: MergeRequest | null;
   ready?: boolean;
   defaults?: { title: string; body: string; base: string | null };

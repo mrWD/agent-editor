@@ -918,7 +918,7 @@ export function Settings(): JSX.Element {
                     </div>
                     <p class="fine settings-foot">
                       Nothing is told while a window of the editor is in front, and each thing is told once. While
-                      either of the two about merge requests is on, the core asks GitHub or GitLab how they stand about
+                      either of the two about merge requests is on, the core asks the code host how they stand about
                       once a minute.
                     </p>
                   </section>

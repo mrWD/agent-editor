@@ -81,7 +81,7 @@ const drawn = {
   'aria-hidden': 'true',
 } as const;
 
-/** Where an issue lives, as the mark before its key: Linear's slashed ring, Jira's diamond, GitHub's dotted ring, GitLab's page, Sentry's triangle. */
+/** Where an issue lives, as the mark before its key: Linear's slashed ring, Jira's diamond, GitHub's dotted ring, GitLab's page, Bitbucket's bucket, Sentry's triangle. */
 export type IssueHost = Tracker | 'sentry';
 
 export function HostMark(props: { host: IssueHost }): JSX.Element {
@@ -106,6 +106,7 @@ export function HostMark(props: { host: IssueHost }): JSX.Element {
         </>
       )}
       {props.host === 'gitlab' && <path d="M3.5 2.5h9v11h-9zM6 2.5v11" />}
+      {props.host === 'bitbucket' && <path d="M2.5 3h11l-1.6 10H4.1zM6 6.3h4l-.6 3.4H6.6z" />}
       {props.host === 'sentry' && <path d="M8 2.5l6 10.5H2z" />}
     </svg>
   );
@@ -156,7 +157,7 @@ export function IssueButton(props: {
   );
 }
 
-/** How a request is called: "MR !48" and "merge request !48" on GitLab, "PR #128" and "pull request #128" on GitHub. */
+/** How a request is called: "MR !48" and "merge request !48" on GitLab, "PR #128" and "pull request #128" on GitHub and Bitbucket. */
 export function requestWords(request: { number: number; url: string }): { short: string; long: string } {
   const gitlab = request.url.includes('/merge_requests/');
   const number = `${gitlab ? '!' : '#'}${request.number}`;
