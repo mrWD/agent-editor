@@ -1,3 +1,5 @@
+import AxeBuilder from '@axe-core/playwright';
+import type { Page } from '@playwright/test';
 import {
   expect,
   pullTemplate,
@@ -9,7 +11,7 @@ import {
   type App,
   type Project,
 } from './support/fixtures';
-import { openStarted } from './support/issueTasks';
+import { issueTask, openStarted, withPull } from './support/issueTasks';
 
 const ISSUES = [
   { number: 12, title: 'Login allows unlimited attempts', body: 'Five a minute is enough.', labels: ['auth'] },
@@ -49,7 +51,10 @@ const whole = (slug: string) => ({
 
 const sectionOf = (app: App, project: Project) =>
   app.page.locator('section', { has: app.page.getByRole('heading', { level: 2, name: project.name }) });
-const panel = (app: App) => app.page.getByRole('complementary', { name: /^Details of issue / });
+/** The story of an issue at the right of Issues: the issue, what its task did, and where its request stands. */
+const panel = (app: App) => app.page.getByRole('complementary', { name: /^Issue / });
+/** The panel of an issue in the editor of a task, and of a request in its Changes: the Details panel. */
+const issueDetails = (app: App) => app.page.getByRole('complementary', { name: /^Details of issue / });
 const requestPanel = (app: App) => app.page.getByRole('complementary', { name: /^Details of request / });
 
 test.describe('An issue and a request in full', () => {
@@ -75,24 +80,27 @@ test.describe('An issue and a request in full', () => {
 
     await rows.filter({ hasText: '#12' }).getByRole('button', { name: 'Login allows unlimited attempts' }).click();
     const side = panel(app);
-    await expect(side).toHaveAccessibleName('Details of issue #12');
+    await expect(side).toHaveAccessibleName('Issue #12');
     await expect(side.getByRole('heading', { level: 2 })).toHaveText('Login allows unlimited attempts');
-    // The head says what it is and opens it in the tracker; under the title, how it stands and who has it.
-    await expect(side.locator('.detail-head')).toContainText('Issue#12');
-    await expect(side.getByRole('link', { name: 'Open in GitHub' })).toHaveAttribute(
+    // The head says which issue it is, and that it has no request yet; under the title, who asked.
+    await expect(side.getByRole('button', { name: 'Issue #12' })).toHaveAttribute('aria-current', 'true');
+    await expect(side.locator('.story-head')).toContainText('no request yet');
+    await expect(side.locator('.detail-from')).toHaveText(`ann asked · ${shop.name} · nobody works on it yet`);
+    // What was asked: where it opens in the tracker, its state, labels and who has it.
+    const step = side.getByRole('region', { name: 'Asked' });
+    await expect(step.getByRole('link', { name: 'Open in GitHub' })).toHaveAttribute(
       'href',
       `https://github.com/${shop.slug}/issues/12`,
     );
-    const standing = side.getByRole('region', { name: 'Where it stands' });
-    await expect(standing.locator('.detail-chip')).toHaveText('open');
-    await expect(standing).toContainText('Assigned to bob');
-    await expect(side.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
-    await expect(side.locator('.detail-people')).toContainText('Opened by ann');
-    await expect(side.locator('.detail-people')).toContainText('Assigned to bob');
-    await expect(side.locator('.detail-labels .tag')).toHaveText(['auth', 'security']);
+    await expect(step.locator('.story-state')).toHaveText('open');
+    await expect(step).toContainText('Assigned to bob');
+    await expect(step.locator('.story-chips .tag')).toHaveText(['auth', 'security']);
+    await expect(step.getByRole('link', { name: 'Edit in GitHub' })).toBeVisible();
 
     // The description is shown as it is meant, and what would run in it is not there and did not run.
+    // A short one is shown whole: there is nothing to unfold.
     const text = side.getByRole('region', { name: 'Description' });
+    await expect(step.getByRole('button', { name: 'Read it all' })).toHaveCount(0);
     await expect(text.locator('strong')).toHaveText('enough');
     await expect(text.locator('script')).toHaveCount(0);
     expect(await app.page.evaluate(() => (window as unknown as { hacked?: number }).hacked)).toBeUndefined();
@@ -114,8 +122,8 @@ test.describe('An issue and a request in full', () => {
       'https://tracker.example.com/pixel.png',
     ]);
 
-    // What was written under it, oldest first, on a tab of its own.
-    await side.getByRole('tab', { name: 'Comments 2' }).click();
+    // What was written under it, oldest first, unfolded under the issue.
+    await step.getByRole('button', { name: 'Comments 2' }).click();
     const notes = side.getByRole('region', { name: 'Comments' });
     await expect(notes.getByRole('heading')).toHaveText('2 comments');
     await expect(notes.getByRole('article')).toHaveText([
@@ -129,10 +137,10 @@ test.describe('An issue and a request in full', () => {
     await expect(side.getByRole('alert')).toContainText('Could not resolve to an Issue with the number of 13');
     await expect(side.getByRole('region', { name: 'Comments' })).toHaveCount(0);
 
-    // Come back to, the first is there at once from what was read before, on what it says; Escape closes the panel.
+    // Come back to, the first is there at once from what was read before, folded; Escape closes the panel.
     await rows.filter({ hasText: '#12' }).getByRole('button', { name: 'Login allows unlimited attempts' }).click();
-    await expect(side.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
-    await side.getByRole('tab', { name: 'Comments 2' }).click();
+    await expect(side.getByRole('region', { name: 'Comments' })).toHaveCount(0);
+    await side.getByRole('button', { name: 'Comments 2' }).click();
     await expect(notes.getByRole('article')).toHaveCount(2);
     await app.page.keyboard.press('Escape');
     await expect(side).toHaveCount(0);
@@ -156,9 +164,9 @@ test.describe('An issue and a request in full', () => {
       .locator('.subbar')
       .getByRole('button', { name: 'Read #12 here: Login allows unlimited attempts' });
     await expect(chip).toHaveAttribute('aria-expanded', 'false');
-    await expect(panel(app)).toHaveCount(0);
+    await expect(issueDetails(app)).toHaveCount(0);
     await chip.click();
-    const side = panel(app);
+    const side = issueDetails(app);
     await expect(side).toHaveAccessibleName('Details of issue #12');
     await expect(chip).toHaveAttribute('aria-expanded', 'true');
     // The same as on Issues: the description, the people, what was written under it. The way to the tracker is here.
@@ -198,7 +206,7 @@ test.describe('An issue and a request in full', () => {
     const rows = sectionOf(app, shop).locator('.issue-row');
     await expect(rows).toHaveCount(2);
     await rows.filter({ hasText: '#12' }).getByRole('button', { name: 'Login allows unlimited attempts' }).click();
-    await expect(panel(app)).toHaveAccessibleName('Details of issue #12');
+    await expect(panel(app)).toHaveAccessibleName('Issue #12');
 
     const beyond = await app.page.evaluate(() => {
       const whole = document.scrollingElement!;
@@ -415,7 +423,7 @@ test.describe('An issue and a request in full', () => {
     await expect(app.request.getByRole('link', { name: 'Open on GitHub' })).toBeVisible();
   });
 
-  test('ID-06 on Issues an issue in work opens three ways: its code, itself at the side, and its request in a panel of its own', async ({
+  test('ID-06 on Issues an issue in work opens two ways: its code, and its story at the side with its request in it', async ({
     app,
     project,
   }) => {
@@ -441,52 +449,50 @@ test.describe('An issue and a request in full', () => {
     await app.page.goto(`${app.core.url}/#/issues`);
     // Its code: the task, as before.
     await expect(row.getByRole('link', { name: 'Open task' })).toHaveAttribute('href', `#/task/${task.id}/code`);
-    // Itself, and its request: two panels, side by side, both open at once.
+    // Itself and its request: one story, with both in it, whichever of the two is pressed.
     await row.getByRole('button', { name: 'Login allows unlimited attempts' }).click();
-    await row.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
-    await expect(panel(app)).toHaveAccessibleName('Details of issue #12');
-    await expect(requestPanel(app)).toHaveAccessibleName('Details of request #128');
-    // The issue stands first and its request after it.
-    expect((await panel(app).boundingBox())!.x).toBeLessThan((await requestPanel(app).boundingBox())!.x);
-    await expect(panel(app).getByRole('heading', { level: 2 })).toHaveText('Login allows unlimited attempts');
-    await expect(requestPanel(app).getByRole('heading', { level: 2 })).toHaveText('TITLE');
-    // Each opens in the browser from its own head.
-    await expect(panel(app).getByRole('link', { name: 'Open in GitHub' })).toHaveAttribute('href', /\/issues\/12$/);
-    await expect(requestPanel(app).getByRole('link', { name: 'Open in GitHub' })).toHaveAttribute(
-      'href',
-      /\/pull\/128$/,
+    const side = panel(app);
+    await expect(side).toHaveAccessibleName('Issue #12 and its pull request #128');
+    await expect(app.page.getByRole('complementary', { name: /^Details of/ })).toHaveCount(0);
+    await expect(row.getByRole('button', { name: 'Open issue #12 at the right' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
     );
-    // The request's panel reads the task's branch: what it changes is there.
-    await requestPanel(app).getByRole('tab', { name: 'Changes' }).click();
-    await expect(requestPanel(app).getByRole('region', { name: 'Changes' })).toContainText(DEMO_FILE);
+    await expect(row.getByRole('button', { name: 'Open pull request #128 at the right' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(side.getByRole('heading', { level: 2 })).toHaveText('Login allows unlimited attempts');
+    // Each opens in the browser from its own step.
+    await expect(
+      side.getByRole('region', { name: 'Asked' }).getByRole('link', { name: 'Open in GitHub' }),
+    ).toHaveAttribute('href', /\/issues\/12$/);
+    const stands = side.getByRole('region', { name: 'Where it stands' });
+    await expect(stands.getByRole('link', { name: 'Open in GitHub' })).toHaveAttribute('href', /\/pull\/128$/);
+    // What the task did: the file of its branch, its change unfolded, and "Open" in the task's editor.
+    const done = side.getByRole('region', { name: 'Done so far' });
+    await expect(done).toContainText('1 file changed +1 −1');
+    await done.getByRole('button', { name: `What changed in ${DEMO_FILE}` }).click();
+    await expect(done.locator('.diff-line.minus')).toHaveText('−  limit: 5,');
+    await expect(done.locator('.diff-line.plus')).toHaveText('+  limit: 6,');
 
-    // Each panel is as wide as its own left edge was dragged; the list keeps the room that is left.
-    const issueEdge = app.page.getByRole('separator', {
-      name: 'Drag to make the panel of the issue wider or narrower',
-    });
-    const widthOf = async (side: ReturnType<typeof panel>) => Math.round((await side.boundingBox())!.width);
-    expect(await widthOf(panel(app))).toBe(420);
-    expect(await widthOf(requestPanel(app))).toBe(420);
-    await issueEdge.focus();
+    // The story is as wide as its left edge was dragged; the list keeps the room that is left.
+    const edge = app.page.getByRole('separator', { name: 'Drag to make the story wider or narrower' });
+    const width = async () => Math.round((await side.boundingBox())!.width);
+    expect(await width()).toBe(520);
+    await edge.focus();
     await app.page.keyboard.press('ArrowRight');
     await app.page.keyboard.press('ArrowRight');
-    expect(await widthOf(panel(app))).toBe(388);
-    expect(await widthOf(requestPanel(app))).toBe(420);
-    await issueEdge.dblclick();
-    expect(await widthOf(panel(app))).toBe(420);
+    expect(await width()).toBe(488);
+    await edge.dblclick();
+    expect(await width()).toBe(520);
 
-    // Escape closes the one opened last; the other stays. Each closes by its own button too.
+    // Escape closes it; so does "Close".
     await app.page.keyboard.press('Escape');
-    await expect(requestPanel(app)).toHaveCount(0);
-    await expect(panel(app)).toBeVisible();
+    await expect(side).toHaveCount(0);
     await row.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
-    await panel(app).getByRole('button', { name: 'Close the issue' }).click();
-    await expect(panel(app)).toHaveCount(0);
-    await expect(requestPanel(app)).toBeVisible();
-    // Opened after its request, the issue still stands before it.
-    await row.getByRole('button', { name: 'Login allows unlimited attempts' }).click();
-    await expect(panel(app)).toBeVisible();
-    expect((await panel(app).boundingBox())!.x).toBeLessThan((await requestPanel(app).boundingBox())!.x);
+    await side.getByRole('button', { name: 'Close Esc' }).click();
+    await expect(side).toHaveCount(0);
   });
 });
 
@@ -660,5 +666,297 @@ test.describe('The jobs of a request that wait for a person', () => {
       `https://github.com/${shop.slug}/actions/runs/9101`,
     );
     await expect(checks.locator('.gate-mark')).toHaveClass(/wait/);
+  });
+});
+
+/** What axe finds wrong in the story at the right: names, contrast, roles. */
+async function storyProblems(page: Page): Promise<string[]> {
+  const found = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .include('aside.story')
+    .analyze();
+  return found.violations.flatMap((rule) =>
+    rule.nodes.map((node) => `${rule.id}: ${rule.help} — ${node.target.join(' ')}`),
+  );
+}
+
+test.describe('The story of an issue at the right of Issues and Home', () => {
+  // It merges, takes out of draft and approves: what `gh` was asked is each test's alone, and Home counts every task.
+  test.use({ freshCore: true });
+
+  /** Pull request 128 as GitHub gives it whole, on the branch of `task`. */
+  const pullWhole = (shop: Project, branch: string, extra: Record<string, unknown> = {}) => ({
+    number: 128,
+    title: 'Allow six attempts',
+    body: 'Closes #12.',
+    state: 'OPEN',
+    isDraft: false,
+    author: { login: 'ann' },
+    assignees: [],
+    reviewRequests: [{ login: 'cy' }],
+    labels: [{ name: 'auth' }],
+    createdAt: '2026-11-10T08:00:00Z',
+    updatedAt: '2026-11-12T19:05:30Z',
+    url: `https://github.com/${shop.slug}/pull/128`,
+    baseRefName: 'main',
+    headRefName: branch,
+    comments: [{ author: { login: 'ann' }, body: 'Ready for a look.', createdAt: '2026-11-11T10:00:00Z' }],
+    reviews: [],
+    ...extra,
+  });
+
+  test('ID-14 an issue in work is one story in one panel: what was asked, what its task did, where its request stands', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github', issues: ISSUES });
+    // A description longer than the few lines it is folded to.
+    const long = [
+      'Five a minute is enough.',
+      ...Array.from({ length: 8 }, (_, at) => `- Line ${at + 1} of what is asked.`),
+    ];
+    shop.setIssueWhole(12, { ...whole(shop.slug!), body: long.join('\n') });
+    const projectId = await app.addProject(shop.dir);
+    const task = await issueTask(app, projectId, '#12');
+    withPull(shop, task, 128, pullTemplate({ checks: 'passed', review: 'REVIEW_REQUIRED' }));
+    shop.setPullWhole(128, pullWhole(shop, task.branch!));
+    shop.setReviewThreads(128, [{ id: 56, author: 'cy', path: DEMO_FILE, line: 2, body: 'Six is too many.' }]);
+    await app.page.goto(`${app.core.url}/#/issues`);
+    const row = sectionOf(app, shop).locator('.issue-row').filter({ hasText: '#12' });
+    await row.getByRole('button', { name: 'Open issue #12 at the right' }).click();
+
+    // One panel, not two: the issue and its request, with an arrow between them in its head.
+    const side = panel(app);
+    await expect(side).toHaveAccessibleName('Issue #12 and its pull request #128');
+    await expect(app.page.getByRole('complementary', { name: /^(Issue|Pull request|Details of)/ })).toHaveCount(1);
+    await expect(side.getByRole('button', { name: 'Issue #12' })).toBeVisible();
+    await expect(side.getByRole('button', { name: 'Pull request #128' })).toBeVisible();
+    // What waits now comes first, then the three steps in their order.
+    await expect(side.getByRole('region', { name: 'Now' })).toBeVisible();
+    await expect(side.locator('.story-part')).toHaveCount(3);
+    // What was asked is folded to a few lines, and read whole on a press.
+    const asked = side.getByRole('region', { name: 'Asked' });
+    const fold = asked.getByRole('button', { name: 'Read it all' });
+    await expect(fold).toHaveAttribute('aria-expanded', 'false');
+    await expect(asked.getByText('Line 8 of what is asked.')).not.toBeInViewport();
+    await fold.click();
+    await expect(asked.getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true');
+    await expect(asked.getByText('Line 8 of what is asked.')).toBeInViewport();
+    await asked.getByRole('button', { name: 'Show less' }).click();
+    expect(
+      await side.locator('.story-part').evaluateAll((parts) => parts.map((part) => part.getAttribute('aria-label'))),
+    ).toEqual(['Asked', 'Done so far', 'Where it stands']);
+
+    // Done so far: the task's agent and where it stands, and the way to the task.
+    const done = side.getByRole('region', { name: 'Done so far' });
+    await expect(done).toContainText('Practice agent · ready');
+    await expect(done.getByRole('link', { name: 'Open task' })).toHaveAttribute('href', `#/task/${task.id}/code`);
+
+    // Where it stands: the request, its branch, and a row for each thing before its merge.
+    const stands = side.getByRole('region', { name: 'Where it stands' });
+    await expect(stands).toContainText('Allow six attempts');
+    await expect(stands.locator('.story-branch')).toHaveText(`${task.branch} → main`);
+    const gates = stands.getByRole('group', { name: 'Before it can merge' });
+    await expect(gates.locator('.gate-title')).toHaveText(['Pipeline', 'Review', 'Conflicts']);
+    await expect(gates.locator('.gate', { hasText: 'Review' })).toContainText('Waiting for cy · 1 open on lines');
+
+    // Its description, folded under it, does not lead to the issue again: the issue is the first step.
+    await stands.getByRole('button', { name: 'Description', exact: true }).click();
+    await expect(stands.getByRole('region', { name: 'Description of the request' })).toContainText('Closes #12.');
+    await expect(stands.getByRole('link', { name: '#12' })).toHaveCount(0);
+
+    // What was written under it, and on its lines: a reply goes to GitHub, in the comment's own thread.
+    await gates.getByRole('button', { name: 'Read them' }).click();
+    await expect(stands.getByRole('region', { name: 'Comments on the request' })).toContainText('Ready for a look.');
+    const lines = stands.getByRole('region', { name: 'Comments on lines' });
+    await expect(lines.getByRole('article')).toContainText('Six is too many.');
+    await lines.getByRole('button', { name: 'Reply' }).click();
+    await lines.getByRole('textbox', { name: `Reply to cy about ${DEMO_FILE}, line 2` }).fill('Five it is.');
+    await lines.getByRole('button', { name: 'Send the reply on GitHub' }).click();
+    await expect(lines.getByRole('textbox')).toHaveCount(0);
+    expect(
+      app.core.calls('gh').some((call) => /pulls\/128\/comments\/56\/replies -f body=Five it is\./.test(call)),
+    ).toBe(true);
+
+    // Its jobs, folded too: the pipeline of the branch, where a job runs again.
+    await stands.getByRole('button', { name: 'Jobs', exact: true }).click();
+    await expect(stands.getByRole('region', { name: 'Checks' })).toBeVisible();
+    // It can be read and used without a mouse.
+    expect(await storyProblems(app.page)).toEqual([]);
+  });
+
+  test("ID-15 the issue's button opens the story on the issue, the request's on the request; a chip in its head goes to the other", async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github', issues: ISSUES });
+    shop.setIssueWhole(12, whole(shop.slug!));
+    const projectId = await app.addProject(shop.dir);
+    const task = await issueTask(app, projectId, '#12');
+    withPull(shop, task, 128, pullTemplate({ checks: 'passed' }));
+    shop.setPullWhole(128, pullWhole(shop, task.branch!));
+    // A window so low that the story is longer than it.
+    await app.page.setViewportSize({ width: 1440, height: 560 });
+    await app.page.goto(`${app.core.url}/#/issues`);
+    const row = sectionOf(app, shop).locator('.issue-row').filter({ hasText: '#12' });
+    const side = panel(app);
+    const asked = side.getByRole('region', { name: 'Asked' });
+    const stands = side.getByRole('region', { name: 'Where it stands' });
+    const scrolled = () => side.locator('.story-scroll').evaluate((scroll) => scroll.scrollTop);
+
+    // On the request: its chip is the one asked for, and where it stands is in view.
+    await row.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
+    await expect(side.getByRole('button', { name: 'Pull request #128' })).toHaveAttribute('aria-current', 'true');
+    await expect(side.getByRole('button', { name: 'Issue #12' })).not.toHaveAttribute('aria-current', 'true');
+    await expect(stands).toBeInViewport();
+    await expect.poll(scrolled).toBeGreaterThan(0);
+    // The chip of the issue goes up to what was asked.
+    await side.getByRole('button', { name: 'Issue #12' }).click();
+    await expect(side.getByRole('button', { name: 'Issue #12' })).toHaveAttribute('aria-current', 'true');
+    await expect(asked).toBeInViewport();
+
+    // On the issue: the story starts at its top. Both buttons of the row are pressed; either closes it.
+    await app.page.keyboard.press('Escape');
+    await row.getByRole('button', { name: 'Open issue #12 at the right' }).click();
+    await expect(side.getByRole('button', { name: 'Issue #12' })).toHaveAttribute('aria-current', 'true');
+    expect(await scrolled()).toBe(0);
+    await expect(row.getByRole('button', { name: 'Open pull request #128 at the right' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await side.getByRole('button', { name: 'Pull request #128' }).click();
+    await expect(stands).toBeInViewport();
+    await row.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
+    await expect(side).toHaveCount(0);
+  });
+
+  test('ID-16 an issue nobody works on: the story says so, and starts a task where and with what it says', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github', issues: ISSUES });
+    shop.setIssueWhole(12, whole(shop.slug!));
+    await app.addProject(shop.dir);
+    // Read in the light theme: the same story in other colours.
+    await app.page.addInitScript(() => localStorage.setItem('ae.theme', 'light'));
+    await app.page.goto(`${app.core.url}/#/issues`);
+    await expect(app.page.locator('html')).toHaveAttribute('data-theme', 'light');
+    const row = sectionOf(app, shop).locator('.issue-row').filter({ hasText: '#12' });
+    await row.getByRole('button', { name: 'Open issue #12 at the right' }).click();
+    const side = panel(app);
+    await expect(side).toHaveAccessibleName('Issue #12');
+    await expect(side.locator('.story-head')).toContainText('no request yet');
+
+    // What waits: a task, with the project it starts in and the agent it starts with, as the row picks them.
+    const now = side.getByRole('region', { name: 'Now' });
+    await expect(now.locator('.detail-chip')).toHaveText('open');
+    await expect(now.getByRole('heading', { level: 3 })).toHaveText('No task yet');
+    await expect(now).toContainText('A task works on it on a branch of its own.');
+    await expect(now).toContainText(`in ${shop.name}`);
+    await expect(now.getByRole('combobox', { name: 'Agent the task starts with' })).toHaveValue('mock');
+    // What the task would do and its request are quiet places to come.
+    await expect(side.getByRole('region', { name: 'Done so far' })).toContainText(
+      "Nothing yet. Once a task starts, its changes, its checks and the agent's turn show here.",
+    );
+    await expect(side.getByRole('region', { name: 'Where it stands' })).toContainText('No request yet.');
+    await expect(side.getByRole('region', { name: 'Asked' })).toBeVisible();
+    expect(await storyProblems(app.page)).toEqual([]);
+
+    // Started from the story: the list stays, and the story goes on with the task.
+    await now.getByRole('button', { name: 'Start a task' }).click();
+    await expect(now.getByRole('button', { name: 'Start a task' })).toHaveCount(0);
+    const done = side.getByRole('region', { name: 'Done so far' });
+    await expect(done.getByRole('link', { name: 'Open task' })).toBeVisible();
+    await expect(done).toContainText('Practice agent');
+    await expect(side.locator('.detail-from')).toContainText(`you work on it with Practice agent in ${shop.name}`);
+    await expect(app.page).toHaveURL(/#\/issues$/);
+    await expect(now.getByRole('heading', { level: 3 })).toHaveText('Practice agent ended its turn', {
+      timeout: 20_000,
+    });
+    await expect(now.getByRole('link', { name: 'Reply' })).toBeVisible();
+  });
+
+  test('ID-17 a request that can merge: the box is green and merges it, with the choices Home finishes with', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github', issues: ISSUES });
+    shop.setIssueWhole(12, whole(shop.slug!));
+    const projectId = await app.addProject(shop.dir);
+    const task = await issueTask(app, projectId, '#12');
+    withPull(shop, task, 128, pullTemplate({ checks: 'passed' }));
+    shop.setPullWhole(128, pullWhole(shop, task.branch!, { reviewRequests: [], comments: [] }));
+    await app.openHome();
+    const card = app.stage('Ready to merge').getByRole('article', { name: 'Login allows unlimited attempts' });
+    await card.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
+    const side = app.page.getByRole('complementary', { name: 'Issue #12 and its pull request #128' });
+
+    const now = side.getByRole('region', { name: 'Now' });
+    await expect(now).toHaveClass(/ready/);
+    await expect(now.locator('.detail-chip')).toHaveText('Ready');
+    await expect(now.getByRole('heading', { level: 3 })).toHaveText('Ready to merge');
+    await expect(now).toContainText('1 check passed and nothing conflicts.');
+    // Every row before the merge is ticked.
+    const gates = side.getByRole('group', { name: 'Before it can merge' });
+    await expect(gates.locator('.gate-title')).toHaveText(['Pipeline', 'Review', 'Conflicts']);
+    await expect(gates.locator('.gate-mark')).toHaveClass([/good/, /good/, /good/]);
+    // What happens at the merge, as Home finishes a task: all three, unless unticked.
+    const how = now.getByRole('group', { name: 'When it merges' });
+    for (const what of ['Squash the commits', 'Delete the branch', 'Archive the task']) {
+      await expect(how.getByRole('checkbox', { name: what })).toBeChecked();
+    }
+    await expect(now.getByRole('button', { name: 'Back to draft' })).toBeVisible();
+
+    await now.getByRole('button', { name: 'Merge into main' }).click();
+    // Merged and archived: the story closes with the task, which is done today.
+    await expect(side).toHaveCount(0);
+    expect(app.core.calls('gh')).toContain(`pr merge 128 -R ${shop.slug} --squash --delete-branch`);
+    await expect(
+      app.stage('Done today').getByRole('article', { name: 'Login allows unlimited attempts' }),
+    ).toBeVisible();
+  });
+
+  test('ID-18 a draft is not offered for approval: it is marked as ready first; a failed pipeline asks the agent to fix it', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project({ remote: 'github', issues: ISSUES });
+    shop.setIssueWhole(12, whole(shop.slug!));
+    const projectId = await app.addProject(shop.dir);
+    const task = await issueTask(app, projectId, '#12');
+    withPull(shop, task, 128, pullTemplate({ draft: true }));
+    shop.setPullWhole(128, pullWhole(shop, task.branch!, { isDraft: true }));
+    await app.openHome();
+    await app.homeTasks
+      .filter({ hasText: 'Login allows unlimited attempts' })
+      .getByRole('button', { name: 'Open pull request #128 at the right' })
+      .click();
+    const side = app.page.getByRole('complementary', { name: 'Issue #12 and its pull request #128' });
+    const now = side.getByRole('region', { name: 'Now' });
+    const gates = side.getByRole('group', { name: 'Before it can merge' });
+    await expect(now.getByRole('heading', { level: 3 })).toHaveText('Waits for you to mark it as ready');
+    await expect(gates.locator('.gate-title')).toHaveText(['Draft', 'Pipeline', 'Review', 'Conflicts']);
+    await expect(gates.locator('.gate', { hasText: 'Draft' })).toContainText('Mark it as ready, above');
+    // Somebody else opened it, yet a draft is not for review: nothing offers to approve it.
+    await expect(side.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+
+    await now.getByRole('button', { name: 'Mark as ready' }).click();
+    await expect(now.getByRole('heading', { level: 3 })).toHaveText('Ready to merge');
+    expect(app.core.calls('gh').filter((call) => call.startsWith('pr ready'))).toEqual([
+      `pr ready 128 -R ${shop.slug}`,
+    ]);
+    // Ready, it may be approved from the row of its review.
+    await expect(gates.locator('.gate', { hasText: 'Review' }).getByRole('button', { name: 'Approve' })).toBeVisible();
+
+    // Its checks fail on GitHub: read again, the box says so and asks the agent to fix them.
+    shop.setPullOf(task.branch!, 128, pullTemplate({ checks: 'failed' }));
+    await side.getByRole('button', { name: 'Read it again from GitHub' }).click();
+    await expect(now.getByRole('heading', { level: 3 })).toHaveText('1 check fails on GitHub');
+    await now.getByRole('button', { name: 'See the jobs' }).click();
+    await expect(side.getByRole('region', { name: 'Checks' })).toBeVisible();
+    await now.getByRole('button', { name: 'Ask agent to fix' }).click();
+    await app.openTask(task.id);
+    await expect(app.messages.last()).toContainText('failed on GitHub');
+    await expect(app.messages.last()).toContainText('fix it, commit and push');
   });
 });

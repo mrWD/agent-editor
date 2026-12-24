@@ -159,7 +159,7 @@ test.describe('Home as a board and as a list, with the issue and the request at 
     await expect(app.homeTasks.filter({ hasText: 'Orders need pagination' })).toHaveJSProperty('tagName', 'ARTICLE');
   });
 
-  test('E-10 the buttons of a task open its issue and its request at the right, the issue first; pressed again, they close', async ({
+  test('E-10 the buttons of a task open its story at the right, on the issue or on the request; pressed again, they close', async ({
     app,
     project,
   }) => {
@@ -175,75 +175,72 @@ test.describe('Home as a board and as a list, with the issue and the request at 
     const issueOf = (card: typeof first, key: string) =>
       card.getByRole('button', { name: `Open issue ${key} at the right` });
     const requestOf = first.getByRole('button', { name: 'Open pull request #128 at the right' });
-    const issuePanel = app.page.getByRole('complementary', { name: /^Details of issue / });
-    const requestPanel = app.page.getByRole('complementary', { name: /^Details of request / });
+    const story = app.page.getByRole('complementary', { name: /^Issue #/ });
     // A task has a button for each of its issue and its request it has: no request, no button for one.
     await expect(issueOf(first, '#12')).toHaveText('#12');
     await expect(requestOf).toHaveText('PR #128');
     await expect(second.getByRole('button', { name: /^Open pull request/ })).toHaveCount(0);
     await expect(issueOf(second, '#13')).toHaveAttribute('aria-pressed', 'false');
 
-    // The request first, then the issue: both are open, and the issue stands before the request.
+    // The request's button opens the task's story on the request: both are in it, and both buttons are pressed.
     await requestOf.click();
-    await expect(requestPanel.getByRole('heading', { level: 2 })).toHaveText('TITLE');
-    await issueOf(first, '#12').click();
-    await expect(issuePanel.getByRole('heading', { level: 2 })).toHaveText('Login allows unlimited attempts');
+    await expect(story).toHaveAccessibleName('Issue #12 and its pull request #128');
+    await expect(story.getByRole('button', { name: 'Pull request #128' })).toHaveAttribute('aria-current', 'true');
+    await expect(story.getByRole('heading', { level: 2 })).toHaveText('Login allows unlimited attempts');
     await expect(issueOf(first, '#12')).toHaveAttribute('aria-pressed', 'true');
     await expect(requestOf).toHaveAttribute('aria-pressed', 'true');
-    expect((await issuePanel.boundingBox())!.x).toBeLessThan((await requestPanel.boundingBox())!.x);
-    // The panel of the issue leads to its task.
-    await expect(issuePanel.getByRole('link', { name: 'Open task' })).toHaveAttribute(
-      'href',
-      `#/task/${withRequest.id}/code`,
-    );
+    // What the task did leads to the task.
+    await expect(
+      story.getByRole('region', { name: 'Done so far' }).getByRole('link', { name: 'Open task' }),
+    ).toHaveAttribute('href', `#/task/${withRequest.id}/code`);
 
-    // Another task's issue takes the place of the open one; the request stays.
+    // Another task's issue takes the place of the open story; it has no request yet.
     await issueOf(second, '#13').click();
-    await expect(issuePanel.getByRole('heading', { level: 2 })).toHaveText('Orders need pagination');
+    await expect(story).toHaveAccessibleName('Issue #13');
+    await expect(story.getByRole('heading', { level: 2 })).toHaveText('Orders need pagination');
+    await expect(story.getByRole('button', { name: 'Issue #13' })).toHaveAttribute('aria-current', 'true');
     await expect(issueOf(second, '#13')).toHaveAttribute('aria-pressed', 'true');
-    await expect(app.page.getByRole('button', { name: 'Open issue #12 at the right' })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    );
-    await expect(requestPanel).toBeVisible();
-
-    // Pressed again, a button closes its own preview and leaves the other; Escape closes the newest, × the other.
-    await requestOf.click();
-    await expect(requestPanel).toHaveCount(0);
+    await expect(issueOf(first, '#12')).toHaveAttribute('aria-pressed', 'false');
     await expect(requestOf).toHaveAttribute('aria-pressed', 'false');
-    await expect(issuePanel).toBeVisible();
-    await app.page.keyboard.press('Escape');
-    await expect(issuePanel).toHaveCount(0);
-    await requestOf.click();
-    await requestPanel.getByRole('button', { name: 'Close the request' }).click();
-    await expect(requestPanel).toHaveCount(0);
 
-    // With both open the board makes room: the columns with least in them fold to a rail, and a rail opens
-    // again, folding another. Closed, every column is back.
+    // Pressed again, a button closes its story; Escape closes it, and so does "Close".
+    await issueOf(second, '#13').click();
+    await expect(story).toHaveCount(0);
     await issueOf(first, '#12').click();
+    await expect(story.getByRole('button', { name: 'Issue #12' })).toHaveAttribute('aria-current', 'true');
     await requestOf.click();
-    await expect(app.page.getByRole('button', { name: 'Unfold Working: 0 tasks' })).toBeVisible();
-    await app.page.getByRole('button', { name: 'Unfold Done today: 0 tasks' }).click();
-    await expect(app.columnCount('Done today')).toHaveText('Done today 0');
-    await expect(app.page.getByRole('button', { name: 'Unfold Ready to merge: 1 task' })).toBeVisible();
+    await expect(story).toHaveCount(0);
+    await requestOf.click();
     await app.page.keyboard.press('Escape');
-    await app.page.keyboard.press('Escape');
+    await expect(story).toHaveCount(0);
+    await issueOf(first, '#12').click();
+    await story.getByRole('button', { name: 'Close Esc' }).click();
+    await expect(story).toHaveCount(0);
+
+    // One panel leaves the board its four columns.
+    await issueOf(first, '#12').click();
+    await expect(story).toBeVisible();
     await expect(app.page.locator('.home-col-title')).toHaveCount(4);
+    await app.page.keyboard.press('Escape');
 
     // The same buttons are on the rows of the list. The name of a task still opens the task.
     await app.page.getByRole('group', { name: 'Show the tasks as' }).getByRole('button', { name: 'List' }).click();
     const row = app.homeTasks.filter({ hasText: 'Login allows unlimited attempts' });
-    await row.getByRole('button', { name: 'Open issue #12 at the right' }).click();
     await row.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
-    await expect(issuePanel).toBeVisible();
-    await expect(requestPanel).toBeVisible();
-    expect((await issuePanel.boundingBox())!.x).toBeLessThan((await requestPanel.boundingBox())!.x);
+    await expect(story).toHaveAccessibleName('Issue #12 and its pull request #128');
+    await expect(row.getByRole('button', { name: 'Open issue #12 at the right' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
     await row.getByRole('link', { name: 'Login allows unlimited attempts' }).click();
     await expect(app.page).toHaveURL(new RegExp(`#/task/${withRequest.id}/code$`));
     expect(without.id).not.toBe(withRequest.id);
   });
 
-  test('E-11 in a narrow window only the newest preview stays open', async ({ app, project }) => {
+  test('E-11 the story is one panel, as wide as its edge was dragged; in a narrow window the board keeps its room', async ({
+    app,
+    project,
+  }) => {
     const shop = await project({ remote: 'github', issues: ISSUES });
     const projectId = await app.addProject(shop.dir);
     const task = await issueTask(app, projectId, '#12');
@@ -251,19 +248,19 @@ test.describe('Home as a board and as a list, with the issue and the request at 
     await app.page.setViewportSize({ width: 1100, height: 800 });
     await app.openHome();
     const card = app.homeTasks.filter({ hasText: 'Login allows unlimited attempts' });
-    await card.getByRole('button', { name: 'Open issue #12 at the right' }).click();
     await card.getByRole('button', { name: 'Open pull request #128 at the right' }).click();
-    await expect(app.page.getByRole('complementary', { name: /^Details of request / })).toBeVisible();
-    await expect(app.page.getByRole('complementary', { name: /^Details of issue / })).toHaveCount(0);
-    await expect(card.getByRole('button', { name: 'Open issue #12 at the right' })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    );
-    // Wide enough again, both stay.
-    await app.page.setViewportSize({ width: 1440, height: 900 });
-    await card.getByRole('button', { name: 'Open issue #12 at the right' }).click();
-    await expect(app.page.getByRole('complementary', { name: /^Details of issue / })).toBeVisible();
-    await expect(app.page.getByRole('complementary', { name: /^Details of request / })).toBeVisible();
+    const story = app.page.getByRole('complementary', { name: 'Issue #12 and its pull request #128' });
+    await expect(story).toBeVisible();
+    await expect(app.page.getByRole('complementary')).toHaveCount(1);
+    expect(Math.round((await story.boundingBox())!.width)).toBe(520);
+    // Dragged wider, it stops where the board beside it would have less than its least room.
+    const edge = app.page.getByRole('separator', { name: 'Drag to make the story wider or narrower' });
+    await edge.focus();
+    for (let step = 0; step < 40; step += 1) await app.page.keyboard.press('ArrowLeft');
+    expect(Math.round((await story.boundingBox())!.width)).toBeGreaterThan(700);
+    expect((await app.page.getByRole('main').boundingBox())!.width).toBeGreaterThanOrEqual(279);
+    await edge.dblclick();
+    expect(Math.round((await story.boundingBox())!.width)).toBe(520);
   });
 });
 
