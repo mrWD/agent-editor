@@ -1096,11 +1096,12 @@ export function Settings(): JSX.Element {
                         <span class="setting-what">Agent Editor</span>
                         <span class="mono">version {state.app?.version ?? 'unknown'}</span>
                       </div>
-                      <div class="stage-row setting-row">
+                      <div class="stage-row setting-row about-first-run">
                         <div class="setting-what">
-                          <span class="name">The first-run setup</span>
+                          <span class="name">The first-run setup and its hints</span>
                           <span class="soft">
-                            Connecting agents and services and adding a project, step by step, as on the first day.
+                            Connecting agents and services and adding a project, step by step, as on the first day; then
+                            the hints on Home, a task and Issues.
                           </span>
                         </div>
                         <button type="button" class="btn small" onClick={() => void showOnboardingAgain()}>

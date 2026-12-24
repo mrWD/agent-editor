@@ -1,15 +1,19 @@
 import { createSignal } from 'solid-js';
 import { core } from './client';
-import type { AgentDef, Integrations } from './store';
+import { isByHand, type AgentDef, type Integrations, type Task } from './store';
+import type { Part, TourStep } from './tour';
 
 /**
- * The first run: the dialog a user sees when they open the editor for the
- * first time. It has three things to connect (agents, services, a project)
- * and after each it says what the user has now.
+ * The first run: what a user sees when they open the editor for the first
+ * time. Three dialogs connect things (agents, code, a tracker); between them,
+ * hints on the interface itself show where the connected things are now: on
+ * Home before a first task, in that task once its agent has had a turn, and
+ * on Issues.
  *
- * This file holds what the dialog knows without drawing anything: whether it
- * is open, the ready-made agents it offers, and the sentences of "what you
- * have now". The core keeps the one switch (shown already, or not yet).
+ * This file holds what the first run knows without drawing anything: whether
+ * it is open, the ready-made agents it offers, the order of its stages, and
+ * the words of its hints. The core keeps the one switch (shown already, or not
+ * yet).
  */
 
 /** The programs the core looks for on this computer: where each is, or `null`. */
@@ -33,8 +37,12 @@ export type Glance = {
   checks: string[];
 };
 
-/** Whether the dialog is on screen. */
+/** Whether the first run is under way: a dialog of its setup or a hint of its tour is on screen. */
 export const [onboardingOpen, setOnboardingOpen] = createSignal(false);
+/** True while a part of the tour waits for something to happen first (an agent's first turn), and covers nothing. */
+export const [onboardingWaits, setOnboardingWaits] = createSignal(false);
+/** Whether the first run covers the page, so that nothing behind it may take a key: open, and not only waiting. */
+export const onboardingCovers = () => onboardingOpen() && !onboardingWaits();
 
 export function getFirstRun() {
   return core.request<FirstRun>('onboarding.get', { programs: PROGRAMS_WANTED });
@@ -541,4 +549,303 @@ export function projectHave(seen: Glance): string[] {
     );
   }
   return lines;
+}
+
+// ----- the order of the first run -----
+
+/**
+ * The stages of the first run, in order. Three are dialogs that connect
+ * something (the setup); the others are parts of the tour, hints on the
+ * interface. Agents and code come first, back to back: a task needs both.
+ * The tracker comes last: a task can do without one.
+ */
+export type Stage = 'agents' | 'code' | 'tasks' | 'review' | 'tracker' | 'issues';
+
+/** The dialogs of the setup, in the order the counter "Set up · 2 of 3" counts them. */
+export const SETUP = ['agents', 'code', 'tracker'] as const;
+export type SetupStage = (typeof SETUP)[number];
+
+/** The part of the tour a stage belongs to, or stands before: the dialogs of agents and code open Tasks. */
+export function partOf(stage: Stage): Part {
+  if (stage === 'review') return 'Review';
+  if (stage === 'tracker' || stage === 'issues') return 'Issues';
+  return 'Tasks';
+}
+
+/** "Set up · 2 of 3" for a dialog of the setup. */
+export function setupCount(stage: SetupStage): string {
+  return `Set up · ${SETUP.indexOf(stage) + 1} of ${SETUP.length}`;
+}
+
+/**
+ * Whether the first turn of a task is over: its agent ended a turn, or stopped
+ * in one to ask the user. That is when the review of it is played. A task done
+ * by hand has no agent to wait for.
+ */
+export function firstTurnOver(task: Pick<Task, 'info' | 'turnsOver'>): boolean {
+  return isByHand(task) || (task.turnsOver ?? 0) > 0 || task.info.state === 'waiting_permission';
+}
+
+/** How long something took, in a few words: "40 seconds", "6 minutes". */
+export function tookWords(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  if (seconds < 60) return plural(seconds, 'second', 'seconds');
+  return plural(Math.round(seconds / 60), 'minute', 'minutes');
+}
+
+// ----- the hints of the tour -----
+
+/** What the hints on Home are written from. */
+export type TasksAbout = {
+  agents: AgentDef[];
+  /** How many projects there are. */
+  projects: number;
+  /** What the first project's folder holds, once it is read. */
+  glance: Glance | null;
+  /** The daily budget in words ("$20.00"), `null` with none set, `undefined` while it is not known. */
+  budget?: string | null;
+};
+
+/** The selectors of the new-task box on Home that the hints point at. */
+const NEW_TASK = '.new-task';
+const START = '.new-task button[type="submit"]';
+
+/**
+ * The hints on Home, before a first task: where a task is described, the
+ * project and the agent it goes to, a race when two agents are ready, where
+ * agents are watched, and Start. A hint about something that is not there is
+ * left out; with neither an agent nor a project there are none at all.
+ */
+export function tasksHints(about: TasksAbout): TourStep[] {
+  const ready = about.agents.filter((agent) => agent.available);
+  if (ready.length === 0 && about.projects === 0) return [];
+  const canStart = ready.length > 0 && about.projects > 0;
+  const steps: TourStep[] = [
+    {
+      part: 'Tasks',
+      target: NEW_TASK,
+      route: '#/',
+      title: 'Start a task here',
+      text: 'Describe the task and press Start. The agent works in the task’s own copy; you read what it changed, line by line, and commit from the Changes view.',
+      note: canStart
+        ? 'You can type in the box now; the hint waits. Next: the project and the agent.'
+        : 'You can type in the box now; the hint waits.',
+      use: true,
+    },
+  ];
+  if (about.projects > 0) {
+    steps.push({
+      part: 'Tasks',
+      target: '.new-task select[aria-label="Project"]',
+      route: '#/',
+      title: 'A task starts in a project',
+      text: 'Pick the project here. “Another folder” adds one more.',
+      lines: about.glance ? projectHave(about.glance) : undefined,
+    });
+  }
+  if (ready.length > 0) {
+    steps.push({
+      part: 'Tasks',
+      target: '.new-task select[aria-label="Agent"]',
+      route: '#/',
+      title: 'Every task goes to one agent',
+      text: 'Pick it here when you start a task. A task can be handed to another agent later, in the head of its conversation.',
+      lines: agentsHave(about.agents),
+    });
+  }
+  if (ready.length > 1) {
+    steps.push({
+      part: 'Tasks',
+      target: '.new-task .race-toggle',
+      route: '#/',
+      title: 'Or to several at once',
+      text: 'Race sends the same task to two or more agents, each in its own copy of the code. You compare the results and keep one.',
+      note: `This hint is here because ${ready.length === 2 ? 'two' : ready.length} agents are ready.`,
+    });
+  }
+  if (ready.length > 0) {
+    steps.push({
+      part: 'Tasks',
+      target: '.header-nav a[href="#/agents"]',
+      route: '#/',
+      title: 'Who is doing what',
+      text: 'Agents shows what each agent is working on, what each task cost, and the budget for a day.',
+      note:
+        about.budget === undefined
+          ? undefined
+          : about.budget === null
+            ? 'There is no budget for a day yet; it is set there.'
+            : `The budget is ${about.budget} a day now; it is changed there.`,
+    });
+  }
+  if (canStart) {
+    steps.push({
+      part: 'Tasks',
+      target: START,
+      hole: NEW_TASK,
+      route: '#/',
+      title: 'Start it',
+      text: 'Press Start: the agent begins in a copy of its own. The tour goes on in the task once its first turn is over.',
+      note: 'Next goes on without a task, and leaves the review of one out.',
+      use: true,
+      badge: 'Press it',
+    });
+  }
+  return steps;
+}
+
+/** What the hints in the first task are written from. */
+export type ReviewAbout = {
+  taskId: string;
+  /** The agent's name; `null` for a task done by hand. */
+  agent: string | null;
+  project: string;
+  /** What the task's project holds, once it is read. */
+  glance: Glance | null;
+  /** How many files are not as they were at the last review. */
+  changed: number;
+  /** How long the first turn took from Start, when the tour saw it end. */
+  took: number | null;
+  /** True when the review began because the agent stopped in its first turn to ask the user something. */
+  asked?: boolean;
+  /** Whether the task waits for the user now. */
+  waits: boolean;
+};
+
+/** The word for a request on a host: GitHub has pull requests, GitLab merge requests. */
+const requestOn = (host: string) => (host === 'GitLab' ? 'merge request' : 'pull request');
+
+/**
+ * The hints in the first task, once its agent's first turn is over: the
+ * conversation, what it changed, the checks, from a commit to a merge, and the
+ * Projects bar where every task shows what it waits for.
+ */
+export function reviewHints(about: ReviewAbout): TourStep[] {
+  const at = (view: string) => `#/task/${about.taskId}/${view}`;
+  const steps: TourStep[] = [];
+  if (about.agent) {
+    steps.push({
+      part: 'Review',
+      target: 'aside.agent-pane',
+      route: at('changes'),
+      title: 'What the agent did, and asks',
+      text: 'Its edits, questions and cost show in the conversation. Answer in the box below. The name at the top hands the task to another agent.',
+      note:
+        about.took === null
+          ? undefined
+          : about.asked
+            ? `This part waited until ${about.agent} asked you something, ${tookWords(about.took)} after Start.`
+            : `This part waited for ${about.agent}’s first turn to end, ${tookWords(about.took)} after Start.`,
+    });
+  }
+  steps.push({
+    part: 'Review',
+    target: 'section.center',
+    route: at('changes'),
+    title: 'Read what it changed',
+    text:
+      about.changed > 0
+        ? `The files ${about.agent ? 'the agent' : 'you'} changed are on the left; here is each one, line by line, with who wrote each line: the agent or you. Revert what is wrong; the rest goes into the commit.`
+        : 'The files a task changes are listed on the left, and each one is shown here, line by line, with who wrote each line: the agent or you. Nothing is changed yet.',
+  });
+  const checks = about.glance?.checks ?? [];
+  steps.push({
+    part: 'Review',
+    target: '.checks-side',
+    route: at('checks'),
+    title: 'Checks before a merge',
+    text:
+      checks.length > 0
+        ? `${about.project}’s own checks run on the task’s copy: ${checks.join(', ')}. While one fails it blocks the merge. “Ask agent to fix” gives it back to ${about.agent ?? 'an agent'}.`
+        : `Checks run on the task’s copy before a merge. ${about.project} has no lint, type or test command of its own yet: one can be added here.`,
+  });
+  const host = about.glance?.host ?? null;
+  steps.push({
+    part: 'Review',
+    target: '.uncommitted-card, section.git',
+    route: at('changes'),
+    title: 'From a commit to a merge',
+    text:
+      about.glance && !about.glance.git
+        ? `${about.project} is a plain folder, so there is nothing to commit: the task works in the folder itself.`
+        : host
+          ? `Commit here. “Push and open a ${requestOn(host)}” sends the branch to ${host}. Once it can merge, “Merge now” merges, cleans up and closes the issue.`
+          : 'Commit here: the commit goes on the task’s own branch. With the project on GitHub or GitLab, its request is opened and merged from here too.',
+  });
+  steps.push({
+    part: 'Review',
+    target: 'section.rail',
+    title: 'Every project and its tasks',
+    text: 'Each task has a mark here that says what it waits for: the agent, your answer, checks, or a merge.',
+    note: about.waits ? `The task in ${about.project} waits for you: its mark says so.` : undefined,
+  });
+  return steps;
+}
+
+/** What the hints on Issues are written from. */
+export type IssuesAbout = { linear: boolean; hosts: string[] };
+
+/** The hints on Issues: where the issues are, where they come from, and where a task from one lives. */
+export function issuesHints(about: IssuesAbout): TourStep[] {
+  if (!about.linear && about.hosts.length === 0) return [];
+  const sources = [
+    about.linear ? 'the ones assigned to you in Linear' : null,
+    about.hosts.length > 0 ? `the open issues of your projects on ${about.hosts.join(' and ')}` : null,
+  ].filter((one): one is string => one !== null);
+  const said = sources.join(', and ');
+  return [
+    {
+      part: 'Issues',
+      target: '.header-nav a[href="#/issues"]',
+      route: '#/',
+      title: 'Your issues are in Issues',
+      text: `${said.charAt(0).toUpperCase()}${said.slice(1)}. Press Issues here, or Next, to look at them.`,
+      press: true,
+      badge: 'Press it',
+    },
+    about.linear
+      ? {
+          part: 'Issues',
+          // Linear among the sources of the list, or in the line over the board.
+          target: '.issues-connect-line.host-linear, .issues-strip-one.host-linear',
+          route: '#/issues',
+          title: 'The issues assigned to you',
+          text: 'Linear is one of the sources here: they are read from it each time you open this page. “Start” turns one into a task: its title names the task, and its text is the first message to the agent.',
+        }
+      : {
+          part: 'Issues',
+          target: '.issues-sources, .issues-strip',
+          route: '#/issues',
+          title: 'The issues of your projects',
+          text: `They are read from ${about.hosts.join(' and ')} each time you open this page. “Start” turns one into a task: its title names the task, and its text is the first message to the agent.`,
+        },
+    {
+      part: 'Issues',
+      target: '.header-nav a[href="#/"]',
+      route: '#/issues',
+      title: 'A task from an issue lives on Home',
+      text: about.linear
+        ? 'Starting one moves the issue on in Linear. When the task’s request is merged, the issue is closed by itself.'
+        : 'When the task’s request is merged, the issue is closed by itself.',
+    },
+  ];
+}
+
+/** The last hint of all: where the first run is played again. */
+export function lastHint(): TourStep {
+  return {
+    target: '.about-first-run',
+    route: '#/settings/about',
+    title: 'Settings plays it again',
+    text: 'Settings changes how an agent is started and adds agents of your own. Here, under About, the setup and these hints can be opened again.',
+    note: 'At any hint, Esc or “Skip the tour” ends the hints the same way.',
+  };
+}
+
+/** The words of the card that waits for the first task's first turn. */
+export function waitingWords(agent: string): { title: string; text: string } {
+  return {
+    title: `Waiting for ${agent}’s first turn`,
+    text: `${agent} is working in its own copy. The review hints play here once its first turn is over, or it asks you something. Meanwhile the task is yours to look at.`,
+  };
 }

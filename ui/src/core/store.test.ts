@@ -29,6 +29,21 @@ function chunk(text: string) {
 }
 
 describe('applying core events to a task', () => {
+  it('counts the turns that are over, whether they ended well or with an error, and not the ones under way', () => {
+    const t = task();
+    seq = 0;
+    applyEvent(t, numbered({ type: 'user_message', text: 'Hi' }));
+    applyEvent(t, numbered({ type: 'state', state: 'running' }));
+    expect(t.turnsOver ?? 0).toBe(0);
+    applyEvent(t, numbered({ type: 'turn_end', stopReason: 'end_turn' }));
+    expect(t.turnsOver).toBe(1);
+    applyEvent(t, numbered({ type: 'error', message: 'The agent stopped' }));
+    expect(t.turnsOver).toBe(2);
+    // An event seen twice is applied once.
+    applyEvent(t, { type: 'turn_end', stopReason: 'end_turn', seq: seq - 1 });
+    expect(t.turnsOver).toBe(2);
+  });
+
   it('glues answer chunks into one message and starts a new one after anything else', () => {
     const t = task();
     seq = 0;

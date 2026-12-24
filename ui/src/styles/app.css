@@ -22353,8 +22353,24 @@ a.settings-more {
   gap: 8px;
 }
 
-/* ---------- The first run ---------- */
+/* ---------- The first run and its tour ---------- */
 
+/* Three dialogs connect things; between them a tour of hints rings one thing on screen at a time,
+   with a card beside it. Both say which part of the tour they are in, and a line at the foot of the
+   window says which keys they answer to. */
+.first-run,
+.tour,
+.tour-waiting {
+  --tour-ring: var(--accent);
+  --tour-glow: rgba(245, 181, 68, 0.22);
+  --tour-dot: var(--line-strong);
+  --tour-card-width: 400px;
+}
+:root[data-theme='light'] .first-run,
+:root[data-theme='light'] .tour,
+:root[data-theme='light'] .tour-waiting {
+  --tour-glow: rgba(143, 78, 0, 0.16);
+}
 .first-scrim {
   z-index: 60;
 }
@@ -22364,8 +22380,9 @@ a.settings-more {
   left: 50%;
   z-index: 61;
   transform: translate(-50%, -50%);
-  width: min(760px, calc(100% - 32px));
-  max-height: calc(100% - 48px);
+  width: min(840px, calc(100% - 32px));
+  /* Clear of the line of keys at the foot of the window. */
+  max-height: calc(100% - 200px);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line-strong);
@@ -22376,57 +22393,99 @@ a.settings-more {
 .first-head,
 .first-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 12px 16px;
+  padding: 12px 20px;
 }
 .first-head {
+  min-height: 50px;
   border-bottom: 1px solid var(--line);
 }
 .first-foot {
+  min-height: 60px;
   border-top: 1px solid var(--line);
 }
-.first-steps {
-  flex: 1 1 0;
+.first-count {
+  white-space: nowrap;
+}
+.first-foot-note {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+/* The parts of the tour, in the dialogs' heads and on the cards. */
+.tour-parts {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 16px;
+  gap: 2px 14px;
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--text-3);
 }
-.first-steps li {
-  display: flex;
+.tour-parts li {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
-.first-steps li.on {
+.tour-parts li.on {
   color: var(--text);
   font-weight: 600;
 }
-.first-steps li.done {
+.tour-parts li.done {
   color: var(--text-2);
 }
-.first-dot {
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
+.tour-check {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tour-arrow {
+  width: 14px;
+  height: 14px;
+  margin-left: 6px;
+  vertical-align: -2px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* What the keys do, at the foot of the window, over the Projects bar. */
+.tour-keys {
+  position: fixed;
+  left: 50%;
+  bottom: 58px;
+  z-index: 72;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 7px 14px;
   border: 1px solid var(--line-strong);
-  border-radius: 50%;
+  border-radius: 99px;
+  background: var(--panel);
   font-size: 12px;
-  font-weight: 500;
+  color: var(--text-2);
+  white-space: nowrap;
+  pointer-events: none;
 }
-.first-steps li.on .first-dot {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--on-accent);
+.tour-keys.aside {
+  visibility: hidden;
 }
-.first-steps li.done .first-dot {
-  border-color: var(--green);
-  color: var(--green);
+.tour-keys > span + span::before {
+  content: '·';
+  margin-right: 6px;
+  color: var(--text-3);
+}
+.tour-keys kbd {
+  margin-right: 2px;
 }
 .first-body {
   flex: 1 1 auto;
@@ -22479,12 +22538,14 @@ a.settings-more {
   border-radius: 10px;
   background: var(--ground);
 }
+/* A name, its tag and what it gives stand in one line while there is room, as a list to run an eye down. */
 .first-what {
   flex: 1 1 320px;
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
 }
 .first-name {
   display: flex;
@@ -22527,24 +22588,187 @@ a.settings-more {
   flex: 1 1 260px;
   min-width: 0;
 }
-.first-have {
-  padding: 12px 14px;
-  border: 1px solid var(--green);
+/* The tour itself: shades around what is free, a ring on what the hint is about, the card. */
+.tour {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  /* Presses fall through the frame itself; its shades take them. */
+  pointer-events: none;
+  visibility: hidden;
+}
+.tour.shown {
+  visibility: visible;
+}
+/* What is not ringed is dimmed, and cannot be pressed while the tour is up. */
+.tour-shade {
+  position: fixed;
+  background: var(--scrim);
+  pointer-events: auto;
+}
+.tour-ring {
+  position: fixed;
+  border: 2px solid var(--tour-ring);
   border-radius: 10px;
-  background: var(--green-bg);
+  box-shadow: 0 0 0 4px var(--tour-glow);
+  /* The ringed thing is looked at, not pressed, unless the hint says it may be. */
+  pointer-events: auto;
 }
-.first-have h3 {
-  margin: 0 0 6px;
-  font-size: 13px;
+.tour-ring.press {
+  pointer-events: none;
+  cursor: pointer;
+}
+.tour-badge {
+  position: fixed;
+  transform: translateY(-50%);
+  padding: 2px 8px;
+  border: 1px solid var(--tour-ring);
+  border-radius: 99px;
+  background: var(--panel);
+  color: var(--tour-ring);
+  font-size: 11px;
   font-weight: 600;
-  color: var(--green);
+  white-space: nowrap;
 }
-.first-have ul {
+/* With no room after the ring, the word stands under it. */
+.tour-badge.under {
+  transform: translateX(-50%);
+}
+.tour-card {
+  position: fixed;
+  width: min(var(--tour-card-width, 400px), calc(100% - 16px));
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+}
+.tour-card p {
+  margin: 0;
+  color: var(--text-2);
+}
+/* The point on the card's edge, turned toward what the card talks about. */
+.tour-point {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  margin: -7px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  transform: rotate(45deg);
+}
+.tour-point.at-top {
+  top: 0;
+  border-right: 0;
+  border-bottom: 0;
+}
+.tour-point.at-bottom {
+  bottom: 0;
+  border-top: 0;
+  border-left: 0;
+}
+.tour-point.at-left {
+  left: 0;
+  border-top: 0;
+  border-right: 0;
+}
+.tour-point.at-right {
+  right: 0;
+  border-bottom: 0;
+  border-left: 0;
+}
+.tour-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.tour-head .tour-parts {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.tour-count {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.tour-title {
+  margin: 4px 0 0;
+  font-family: var(--display);
+  font-weight: 600;
+  font-size: 16px;
+  line-height: 1.3;
+}
+.tour-lines {
   display: flex;
   flex-direction: column;
   gap: 4px;
   margin: 0;
   padding-left: 18px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.tour-card .tour-note {
+  color: var(--text-3);
+}
+/* The last button of a tour has more words than "Next": the row gives way before any of them breaks. */
+.tour-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+.tour-foot .btn {
+  white-space: nowrap;
+}
+.tour-foot .btn.ghost:first-child {
+  margin-left: -8px;
+}
+/* One dash per hint of the part; the one on screen is lit. */
+.tour-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+.tour-dots span {
+  width: 14px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--tour-dot);
+}
+.tour-dots span.on {
+  background: var(--tour-ring);
+}
+/* A part that waits for something to happen first dims nothing: it stands at the foot, out of the way. */
+.tour-waiting {
+  left: 50%;
+  bottom: 64px;
+  z-index: 70;
+  transform: translateX(-50%);
+}
+.tour-working::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--tour-ring);
+  animation: tour-beat 1.4s ease-in-out infinite;
+}
+@keyframes tour-beat {
+  50% {
+    opacity: 0.3;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-working::before {
+    animation: none;
+  }
 }
 
 /* ---------- The pipeline of a branch ---------- */
@@ -22762,93 +22986,6 @@ a.settings-more {
 .practice-note.by-hand {
   border-color: var(--line-strong);
   background: var(--raised);
-}
-
-/* ---------- Hints on the interface: a tour ---------- */
-
-.tour {
-  position: fixed;
-  inset: 0;
-  z-index: 70;
-  /* Presses fall through the frame itself; its shades take them. */
-  pointer-events: none;
-  visibility: hidden;
-}
-.tour.shown {
-  visibility: visible;
-}
-/* What is not ringed is dimmed, and cannot be pressed while the tour is up. */
-.tour-shade {
-  position: fixed;
-  background: var(--scrim);
-  pointer-events: auto;
-}
-.tour-ring {
-  position: fixed;
-  border: 2px solid var(--accent);
-  border-radius: 10px;
-  /* The ringed thing is looked at, not pressed, unless the hint says it may be. */
-  pointer-events: auto;
-}
-.tour-ring.press {
-  pointer-events: none;
-  cursor: pointer;
-}
-.tour-card {
-  position: fixed;
-  width: min(392px, calc(100% - 16px));
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 14px;
-  border: 1px solid var(--line-strong);
-  border-radius: 12px;
-  background: var(--panel);
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
-  pointer-events: auto;
-}
-.tour-card p {
-  margin: 0;
-  color: var(--text-2);
-}
-.tour-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-}
-.tour-count {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-.tour-title {
-  flex: 1 1 0;
-  min-width: 0;
-  margin: 0;
-  font-family: var(--display);
-  font-weight: 600;
-  font-size: 16px;
-  line-height: 1.3;
-}
-.tour-lines {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0;
-  padding-left: 18px;
-  font-size: 13px;
-  color: var(--text-2);
-}
-/* The last button of a tour has more words than "Next": the row gives way before any of them breaks. */
-.tour-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 4px;
-}
-.tour-foot .btn {
-  white-space: nowrap;
 }
 
 /* ---------- The light theme ---------- */

@@ -2716,14 +2716,25 @@ Typing in the editor:
   keyboard is somewhere else. The tint of your lines and of the agent's runs
   on under the line numbers, as one band from the edge of the editor.
 
-The first time the editor is opened it takes the user through three chapters:
-trackers, agents, code. Each is a dialog that connects something, and then
-hints on the interface itself: one thing on screen is ringed, a card beside it
-says what it is, and "Next" and "Back" move between the hints. Where a hint
-says so, pressing the ringed thing is the way on. The last hint of a chapter
-opens the next chapter's dialog; the last of all leaves the user in the editor.
-A chapter in which nothing was connected has nothing to point at and goes
-straight on. Trackers: Linear, with a key that is checked. Agents: the ones
+The first time the editor is opened it takes the user through a setup of three
+dialogs and a tour of hints between them, in this order: agents, then code
+(back to back, since a task needs both), hints on Home, hints in the first task,
+the tracker, hints on Issues. Each dialog says where it stands ("Set up · 2 of
+3"), and every dialog and hint names the part of the tour it belongs to: Tasks,
+Review or Issues. A hint rings one thing on screen with a card beside it that
+points at it; "Next" and "Back", or the arrow keys, move between the hints, and
+a line at the foot of the window says so. Where a hint says so, pressing the
+ringed thing is the way on. The hints on Home end at Start: the box can be typed
+into while they wait, and pressing Start starts the task and moves the tour on.
+The hints of Review wait for that task's first turn to be over (or for its agent
+to ask something), with a card that says so, dims nothing and can be skipped;
+then they go through the conversation, what changed, the checks, a commit and a
+merge, and the Projects bar, in that task. "Next" at Start goes on without a
+task and leaves Review out. The last hint is on Settings › About, where "The
+first-run setup and its hints" are opened again. A part in which nothing was
+connected has nothing to point at and is left out. "Skip the tour" or Escape on
+a hint ends the hints; the tracker's dialog still comes if it is ahead. Trackers:
+Linear, with a key that is checked. Agents: the ones
 the editor comes with; command-line agents found on this computer, from the
 list Orca knows (Claude Code, Codex, Cursor, Antigravity, Gemini, Copilot,
 OpenCode, Qwen Code, Kimi, Qoder, CodeBuddy, Trae and more), each added as an
