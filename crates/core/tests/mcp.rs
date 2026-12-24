@@ -144,7 +144,8 @@ async fn the_tools_speak_the_protocol_and_only_to_a_known_key() {
             "setup_guide",
             "setup_status",
             "add_project",
-            "set_linear_team"
+            "set_linear_team",
+            "set_jira_project"
         ]
     );
     let unknown = unknown.1.unwrap();

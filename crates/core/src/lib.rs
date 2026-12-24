@@ -32,6 +32,7 @@ pub mod hosts;
 pub mod imports;
 pub mod infra;
 pub mod integrations;
+pub mod jira;
 pub mod jobs;
 pub mod limits;
 pub mod load;
