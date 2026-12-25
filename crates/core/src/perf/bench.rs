@@ -163,7 +163,7 @@ pub struct Row {
 fn time_of(timing: &Timing) -> Option<f64> {
     match timing.unit {
         Unit::Ns => Some(timing.value),
-        Unit::Ops => (timing.value > 0.0).then(|| 1_000_000_000.0 / timing.value),
+        Unit::Ops => (timing.value > 0.0).then_some(1_000_000_000.0 / timing.value),
     }
 }
 
