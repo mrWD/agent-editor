@@ -1682,7 +1682,7 @@ export function Home(): JSX.Element {
               type="button"
               class="btn small ghost"
               aria-expanded={setUpOpen()}
-              title="Claude or Codex connects your projects, GitLab or GitHub and Linear"
+              title="Claude or Codex connects your projects, GitLab or GitHub, and Linear or Jira"
               onClick={() => setSetUpOpen(!setUpOpen())}
             >
               <span>

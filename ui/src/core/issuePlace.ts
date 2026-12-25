@@ -1,11 +1,15 @@
 /**
- * Which project (folder) a Linear issue of the user's starts in, when nobody picked one for it.
- * A product may have several folders for one Linear team, a backend and a frontend, and its
+ * Which project (folder) an issue of the user's in Linear or Jira starts in, when nobody picked one
+ * for it. A product may have several folders for one Linear team, a backend and a frontend, and its
  * issues say by their labels which one they are about: "Frontend", "backend", "API" (#122).
  */
 
-/** A project an issue may start in: its id, its name, and the Linear team it takes issues from. */
-export type Place = { projectId: string; name: string; linearTeam: string | null };
+/**
+ * A project an issue may start in: its id, its name, and the team of Linear, or the project of Jira, it
+ * takes issues from: what stands before the number in the key of an issue. The caller gives the one of
+ * the tracker the issue is in: the two may have the same key for different things.
+ */
+export type Place = { projectId: string; name: string; team: string | null };
 
 /** Words that mean the same side of a product, as labels and folder names write them. */
 const SIDES: readonly (readonly string[])[] = [
@@ -44,7 +48,7 @@ function fit(label: string, name: string): number {
  */
 export function placeOfIssue(key: string, labels: readonly string[], places: readonly Place[]): string {
   const team = key.split('-')[0] ?? '';
-  const ofTeam = places.filter((place) => place.linearTeam === team);
+  const ofTeam = places.filter((place) => place.team === team);
   const best = (among: readonly Place[]) => {
     let found: Place | undefined;
     let score = 0;

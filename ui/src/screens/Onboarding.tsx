@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from 'solid-js';
 import { go } from '../app/router';
 import { Chip, money } from '../components/bits';
+import { createJiraForm, JiraFields } from '../components/JiraConnect';
 import { Tour, TourArrow, TourKeys, TourParts, TourWaiting } from '../components/Tour';
 import { core } from '../core/client';
 import {
@@ -32,6 +33,7 @@ import {
   addProject,
   integrationsStatus,
   isByHand,
+  jiraAccount,
   linearAccount,
   reloadAgents,
   setLinearKey,
@@ -119,6 +121,9 @@ export function Onboarding(): JSX.Element {
   const [services, setServices] = createSignal<Integrations | null>(null);
   const [linearKey, setLinearKeyText] = createSignal('');
   const [linearName, setLinearName] = createSignal<string | null>(null);
+  const [jiraName, setJiraName] = createSignal<string | null>(null);
+  /** The form for Jira asks for three things: it opens when asked for, so the step stays short. */
+  const [jiraOpen, setJiraOpen] = createSignal(false);
   const lookAtServices = () =>
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
     act(async () => {
@@ -129,7 +134,19 @@ export function Onboarding(): JSX.Element {
         const account = await linearAccount().catch(() => null);
         setLinearName(account?.name ?? account?.workspace ?? null);
       }
+      if (now.jira.connected && jiraName() === null) {
+        setJiraName((await jiraAccount().catch(() => null))?.name ?? null);
+      }
     });
+
+  // A Jira that does not take what was typed is not kept: the core asks it first.
+  const jira = createJiraForm((connect) =>
+    act(async () => {
+      await connect();
+      setServices(await integrationsStatus());
+      setJiraName((await jiraAccount().catch(() => null))?.name ?? null);
+    }),
+  );
 
   const connectLinear = () =>
     // eslint-disable-next-line solid/reactivity -- called later, as an event handler: it reads what is current then
@@ -246,8 +263,13 @@ export function Onboarding(): JSX.Element {
   const ready = () => agents().filter((agent) => agent.available);
   /** Something on Home to point at: an agent that is ready, or a project. */
   const hasTasks = () => ready().length > 0 || state.projects.length > 0;
-  /** Something on Issues to point at: Linear, or a code host whose issues are listed there. */
-  const hasIssues = () => services()?.linear.hasKey === true || hosts().length > 0;
+  /** The trackers of the user's own that are connected. */
+  const trackers = () => [
+    ...(services()?.linear.hasKey ? ['Linear'] : []),
+    ...(services()?.jira.connected ? ['Jira'] : []),
+  ];
+  /** Something on Issues to point at: Linear, Jira, or a code host whose issues are listed there. */
+  const hasIssues = () => trackers().length > 0 || hosts().length > 0;
 
   /** The day's budget in words, read as the hints on Home begin: `null` with none set, `undefined` until known. */
   const [budget, setBudget] = createSignal<string | null | undefined>(undefined);
@@ -289,7 +311,7 @@ export function Onboarding(): JSX.Element {
   /** Whether the hints on Issues come before the last hint, or are left out. */
   const [issueHints, setIssueHints] = createSignal(true);
   const issuesSteps = () => [
-    ...(issueHints() ? issuesHints({ linear: services()?.linear.hasKey === true, hosts: hosts() }) : []),
+    ...(issueHints() ? issuesHints({ trackers: trackers(), hosts: hosts() }) : []),
     lastHint(),
   ];
 
@@ -503,7 +525,7 @@ export function Onboarding(): JSX.Element {
                   </h2>
                   <p class="soft">
                     A task can start from an issue: its title names the task and its text is what the agent is told.
-                    Linear is connected here.{' '}
+                    Linear and Jira are connected here.{' '}
                     {hosts().length > 0
                       ? `The issues of your projects on ${hosts().join(' and ')} are in already.`
                       : 'Issues on GitHub and GitLab come with your code, once you are signed in to them.'}
@@ -562,6 +584,54 @@ export function Onboarding(): JSX.Element {
                                 </button>
                               </div>
                             </form>
+                          </Show>
+                        </div>
+                        <div class="first-row" role="group" aria-label="Jira">
+                          <div class="first-what">
+                            <span class="first-name">
+                              <span class="name">Jira</span>
+                              <span class="tag" classList={{ good: known().jira.connected }}>
+                                {known().jira.connected ? 'Connected' : 'Not connected'}
+                              </span>
+                            </span>
+                            <span class="fine">
+                              <Show
+                                when={known().jira.connected}
+                                fallback="Jira Cloud, or a Jira on your company’s own server."
+                              >
+                                {jiraName() ? `Signed in as ${jiraName()}.` : 'A token is kept.'} Issues assigned to you
+                                start tasks.
+                              </Show>
+                            </span>
+                          </div>
+                          <Show when={!known().jira.connected}>
+                            <Show
+                              when={jiraOpen()}
+                              fallback={
+                                <button type="button" class="btn small" onClick={() => setJiraOpen(true)}>
+                                  Connect Jira
+                                </button>
+                              }
+                            >
+                              <form
+                                class="first-form"
+                                aria-label="Jira"
+                                onSubmit={(event) => {
+                                  event.preventDefault();
+                                  void jira.connect();
+                                }}
+                              >
+                                <JiraFields form={jira} id="first-jira" />
+                                <div class="actions">
+                                  <button type="submit" class="btn primary" disabled={busy()}>
+                                    Connect Jira
+                                  </button>
+                                  <button type="button" class="btn ghost" onClick={() => setJiraOpen(false)}>
+                                    Cancel
+                                  </button>
+                                </div>
+                              </form>
+                            </Show>
                           </Show>
                         </div>
                       </div>
@@ -840,9 +910,9 @@ export function Onboarding(): JSX.Element {
                   </button>
                 </Match>
                 <Match when={stage() === 'tracker'}>
-                  <Show when={hosts().length > 0 && services()?.linear.hasKey === false}>
+                  <Show when={hosts().length > 0 && services() && trackers().length === 0}>
                     <span class="fine first-foot-note">
-                      Linear can wait: your {hosts().join(' and ')} issues are there either way.
+                      They can wait: your {hosts().join(' and ')} issues are there either way.
                     </span>
                   </Show>
                   <span class="grow" />
@@ -854,7 +924,7 @@ export function Onboarding(): JSX.Element {
                   <button
                     type="button"
                     class="btn"
-                    classList={{ primary: !hasIssues() || hintsOff() || services()?.linear.hasKey === true }}
+                    classList={{ primary: !hasIssues() || hintsOff() || trackers().length > 0 }}
                     onClick={() => toIssues(true)}
                   >
                     {hintsOff() ? 'Finish' : hasIssues() ? 'Show me Issues' : 'Not now'}

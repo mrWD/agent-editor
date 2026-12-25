@@ -227,15 +227,17 @@ impl Manager {
 
     /// Stores an event of a chat and sends it to every connected interface.
     fn emit_chat(&self, task_id: &str, chat_id: &str, mut event: Value) {
-        let seq = {
-            let mut seqs = self.chats.seqs.lock().unwrap();
-            let next = match seqs.get(chat_id) {
-                Some(n) => *n,
-                None => self.store.next_chat_seq(chat_id).unwrap_or(0),
-            };
-            seqs.insert(chat_id.to_string(), next + 1);
-            next
+        // The computer is kept awake for an agent that works in a chat as for any other.
+        if event["type"] == "state" {
+            self.agent_works(chat_id, event["state"] == "running");
+        }
+        // Held until the event is sent, so that events go out in the order of their numbers (see `emit`).
+        let mut seqs = self.chats.seqs.lock().unwrap();
+        let seq = match seqs.get(chat_id) {
+            Some(n) => *n,
+            None => self.store.next_chat_seq(chat_id).unwrap_or(0),
         };
+        seqs.insert(chat_id.to_string(), seq + 1);
         let at = now_ms();
         event["taskId"] = json!(task_id);
         event["chatId"] = json!(chat_id);
@@ -243,10 +245,6 @@ impl Manager {
         event["at"] = json!(at);
         if let Err(error) = self.store.insert_chat_event(chat_id, seq, at, &event) {
             tracing::error!("Could not store an event of chat {chat_id}: {error:#}");
-        }
-        // The computer is kept awake for an agent that works in a chat as for any other.
-        if event["type"] == "state" {
-            self.agent_works(chat_id, event["state"] == "running");
         }
         self.broadcast("chat.event", event);
     }

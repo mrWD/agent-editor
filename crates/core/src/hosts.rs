@@ -1,5 +1,6 @@
 //! The services a project lives on: GitHub and GitLab for code, issues and
-//! merge requests, Linear for issues.
+//! merge requests, Linear for issues. Jira, the other place for issues, has a
+//! file of its own (see `jira`).
 //!
 //! GitHub and GitLab are reached through their own command-line tools, `gh`
 //! and `glab`. That way the core never holds their passwords or tokens: the

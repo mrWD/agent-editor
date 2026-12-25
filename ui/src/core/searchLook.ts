@@ -1,4 +1,5 @@
-import type { FeedItem, Issue, LinearMine, ProjectIssues } from './store';
+import type { FeedItem, Issue, MineIssues, ProjectIssues } from './store';
+import { OWN_TRACKERS, type OwnTracker, type Tracker } from './trackers';
 
 /**
  * What the search over everything works out beside its list: the words over
@@ -58,28 +59,34 @@ export function everyPlace(text: string, needle: string): number[] {
   return marks;
 }
 
-/** An open issue as the search knows it: of a project's tracker, or one of the user's own in Linear. */
+/** An open issue as the search knows it: of a project's tracker, or one of the user's own in Linear or Jira. */
 export type FoundIssue = Issue & {
-  /** The project whose tracker lists it; for an issue of the user's own in Linear, where its task would start, if anywhere. */
+  /** The project whose tracker lists it; for an issue of the user's own, where its task would start, if anywhere. */
   projectId: string | null;
-  host: 'github' | 'gitlab' | 'linear';
-  /** `linear` for an issue of the user's own in Linear that no project's tracker lists. */
-  source?: 'linear';
+  host: Tracker;
+  /** The tracker of an issue of the user's own that no project's tracker lists. */
+  source?: OwnTracker;
 };
 
 /**
- * The open issues of every project, and the user's own in Linear that no
+ * The open issues of every project, and the user's own in Linear and Jira that no
  * project lists, from what `issues.list` answered. A project without a
  * tracker has none.
  */
-export function issuesOf(projects: readonly ProjectIssues[], linear: LinearMine): FoundIssue[] {
+export function issuesOf(
+  projects: readonly ProjectIssues[],
+  mine: Partial<Record<OwnTracker, MineIssues>>,
+): FoundIssue[] {
   const found: FoundIssue[] = projects.flatMap((project) => {
     const host = project.source;
     return host === 'none' ? [] : project.issues.map((issue) => ({ ...issue, projectId: project.projectId, host }));
   });
-  const listed = new Set(found.filter((issue) => issue.host === 'linear').map((issue) => issue.key));
-  for (const issue of linear?.issues ?? []) {
-    if (!listed.has(issue.key)) found.push({ ...issue, host: 'linear', source: 'linear' });
+  // Linear and Jira may each have an APP-1, and they are two issues.
+  const listed = new Set(found.map((issue) => `${issue.host}:${issue.key}`));
+  for (const tracker of OWN_TRACKERS) {
+    for (const issue of mine[tracker]?.issues ?? []) {
+      if (!listed.has(`${tracker}:${issue.key}`)) found.push({ ...issue, host: tracker, source: tracker });
+    }
   }
   return found;
 }

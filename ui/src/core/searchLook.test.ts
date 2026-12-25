@@ -30,6 +30,7 @@ const project = (projectId: string, source: ProjectIssues['source'], issues: Iss
   source,
   label: '',
   linearTeam: null,
+  jiraProject: null,
   issues,
   problem: null,
   requestShort: null,
@@ -104,7 +105,7 @@ describe('marks in a line', () => {
 });
 
 describe('the issues the search looks through', () => {
-  it('takes every project with a tracker, and the user’s own Linear issues no project lists', () => {
+  it('takes every project with a tracker, and the user’s own issues of Linear and Jira no project lists', () => {
     const found = issuesOf(
       [
         project('shop', 'github', [issue('#12', 'Login allows unlimited attempts')]),
@@ -112,19 +113,24 @@ describe('the issues the search looks through', () => {
         project('none', 'none', []),
       ],
       {
-        issues: [
-          { ...issue('APP-1', 'Feed'), projectId: 'blog' },
-          { ...issue('APP-7', 'Mine alone'), projectId: null },
-        ],
-        problem: null,
+        linear: {
+          issues: [
+            { ...issue('APP-1', 'Feed'), projectId: 'blog' },
+            { ...issue('APP-7', 'Mine alone'), projectId: null },
+          ],
+          problem: null,
+        },
+        // The same name in another tracker is another issue.
+        jira: { issues: [{ ...issue('APP-1', 'Invoices'), projectId: null }], problem: null },
       },
     );
     expect(found.map((one) => [one.key, one.projectId, one.host, one.source])).toEqual([
       ['#12', 'shop', 'github', undefined],
       ['APP-1', 'blog', 'linear', undefined],
       ['APP-7', null, 'linear', 'linear'],
+      ['APP-1', null, 'jira', 'jira'],
     ]);
-    expect(issuesOf([], null)).toEqual([]);
+    expect(issuesOf([], { linear: null, jira: null })).toEqual([]);
   });
 
   it('finds an issue by words of its title, marked, or by the start of its key', () => {

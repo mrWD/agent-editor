@@ -21,12 +21,13 @@ import {
   type CommitHit,
   type FileHit,
   type FileHitIn,
-  type LinearMine,
+  type MineIssues,
   type ProjectIssues,
   type Task,
   type TextHit,
   type TextHitIn,
 } from '../core/store';
+import { trackerName } from '../core/trackers';
 import { openInEditor, setBottomOpen, setWork } from '../core/work';
 import { ago, Chip, Icon, modKey, StateGlyph, stateLabel } from './bits';
 import { setWantedIssue } from './Previews';
@@ -51,7 +52,6 @@ const kindNames: Record<Kind, string> = {
   issues: 'Issues',
   commands: 'Commands',
 };
-const trackerName = { github: 'GitHub', gitlab: 'GitLab', linear: 'Linear' } as const;
 
 /** One row of results. `text` is what is shown, `marks` the characters to highlight in it. */
 type Row = {
@@ -87,13 +87,14 @@ function freshenIssues() {
   const screenAt = recall<number>('issues.syncedAt');
   const screen = recall<ProjectIssues[]>('issues.projects');
   if (screen && screenAt !== null && screenAt > (knownIssues()?.at ?? 0)) {
-    setKnownIssues({ at: screenAt, issues: issuesOf(screen, recall<LinearMine>('issues.mine')) });
+    const mine = { linear: recall<MineIssues>('issues.mine'), jira: recall<MineIssues>('issues.mineJira') };
+    setKnownIssues({ at: screenAt, issues: issuesOf(screen, mine) });
   }
   if (listingIssues || Date.now() - (knownIssues()?.at ?? 0) < ISSUES_FRESH_MS) return;
   listingIssues = true;
   const asked = Date.now();
   void listIssues()
-    .then((listed) => setKnownIssues({ at: asked, issues: issuesOf(listed.projects, listed.linear) }))
+    .then((listed) => setKnownIssues({ at: asked, issues: issuesOf(listed.projects, listed) }))
     .catch(() => {
       // Everything else is still found; the Issues screen says what went wrong with a tracker.
     })
@@ -443,7 +444,7 @@ export function SearchPalette(): JSX.Element {
     go('#/issues');
   };
 
-  /** The open issues of every project's tracker, and the user's own in Linear, as last listed. */
+  /** The open issues of every project's tracker, and the user's own in Linear and Jira, as last listed. */
   const issueRows = createMemo<Row[]>(() => {
     const text = parsed().text;
     return (knownIssues()?.issues ?? []).flatMap((issue): Row[] => {

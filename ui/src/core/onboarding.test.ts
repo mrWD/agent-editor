@@ -256,12 +256,24 @@ describe('what you have now', () => {
   it('names what each connected service gives, and says so when none is connected', () => {
     const off = { installed: true, signedIn: false, hint: null };
     const on = { installed: true, signedIn: true, hint: null };
-    const none: Integrations = { github: off, gitlab: off, linear: { hasKey: false }, docker: off };
+    const none: Integrations = {
+      github: off,
+      gitlab: off,
+      linear: { hasKey: false },
+      jira: { connected: false, url: null },
+      docker: off,
+    };
     expect(servicesHave(none)).toHaveLength(1);
     expect(servicesHave(none)[0]).toContain('Nothing is connected yet');
-    const all: Integrations = { github: on, gitlab: off, linear: { hasKey: true }, docker: on };
+    const all: Integrations = {
+      github: on,
+      gitlab: off,
+      linear: { hasKey: true },
+      jira: { connected: true, url: 'https://acme.atlassian.net' },
+      docker: on,
+    };
     const lines = servicesHave(all);
-    expect(lines.map((line) => line.split(':')[0])).toEqual(['GitHub', 'Linear', 'Docker']);
+    expect(lines.map((line) => line.split(':')[0])).toEqual(['GitHub', 'Linear', 'Jira', 'Docker']);
   });
 
   it('reads a project by what its folder holds', () => {
@@ -451,8 +463,8 @@ describe('the hints in the first task', () => {
 });
 
 describe('the hints on Issues and the last hint', () => {
-  it('name where the issues come from: Linear, the code hosts, or both', () => {
-    const both = issuesHints({ linear: true, hosts: ['GitHub'] });
+  it('name where the issues come from: Linear, Jira, the code hosts, or several of them', () => {
+    const both = issuesHints({ trackers: ['Linear'], hosts: ['GitHub'] });
     expect(titles(both)).toEqual([
       'Your issues are in Issues',
       'The issues assigned to you',
@@ -462,10 +474,17 @@ describe('the hints on Issues and the last hint', () => {
       'The ones assigned to you in Linear, and the open issues of your projects on GitHub. Press Issues here, or Next, to look at them.',
     );
     expect(both[0]!.press).toBe(true);
-    const hosts = issuesHints({ linear: false, hosts: ['GitHub', 'GitLab'] });
+    const jira = issuesHints({ trackers: ['Jira'], hosts: [] });
+    expect(jira[0]!.text).toContain('The ones assigned to you in Jira. ');
+    expect(jira[1]!.target).toBe('.issues-connect-line.host-jira, .issues-strip-one.host-jira');
+    expect(jira[1]!.text).toContain('Jira is one of the sources here: they are read from it each time');
+    expect(jira[2]!.text).toContain('moves the issue on in Jira.');
+    const two = issuesHints({ trackers: ['Linear', 'Jira'], hosts: [] });
+    expect(two[1]!.text).toContain('Linear and Jira are two of the sources here: they are read each time');
+    const hosts = issuesHints({ trackers: [], hosts: ['GitHub', 'GitLab'] });
     expect(hosts[1]!.title).toBe('The issues of your projects');
     expect(hosts[2]!.text).not.toContain('Linear');
-    expect(issuesHints({ linear: false, hosts: [] })).toEqual([]);
+    expect(issuesHints({ trackers: [], hosts: [] })).toEqual([]);
   });
 
   it('ends on Settings › About, in no part, where the setup and its hints are opened again', () => {
