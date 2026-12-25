@@ -53,3 +53,42 @@ export function oneAtATime(work: (key: string) => Promise<unknown>): (key: strin
     }
   };
 }
+
+/**
+ * Reads several things in rounds, and shows a round whole. `read` reads one thing and gives back
+ * what shows it; `show` runs all of those as one change of the screen. A file that moved from one
+ * folder to another is then never on the screen in both, as it was when each folder was shown the
+ * moment it was read. What is asked for in one go is one round; what is asked for while a round is
+ * under way, however often, is the next one, so what is shown in the end is never older than the
+ * last change. Something that cannot be read keeps nothing else from being shown.
+ */
+export function inRounds(
+  read: (key: string) => Promise<() => void>,
+  show: (all: () => void) => void,
+): (keys: string[]) => void {
+  const wanted = new Set<string>();
+  let underWay = false;
+  const goOn = async () => {
+    try {
+      // The rest of what is asked for in this go belongs to this round.
+      await Promise.resolve();
+      while (wanted.size > 0) {
+        const keys = [...wanted];
+        wanted.clear();
+        const found = await Promise.all(keys.map((key) => read(key).catch(() => () => {})));
+        show(() => {
+          for (const one of found) one();
+        });
+      }
+    } finally {
+      // In the same breath as the last look at what is wanted: nothing asked for falls in between.
+      underWay = false;
+    }
+  };
+  return (keys) => {
+    for (const key of keys) wanted.add(key);
+    if (underWay || wanted.size === 0) return;
+    underWay = true;
+    void goOn();
+  };
+}

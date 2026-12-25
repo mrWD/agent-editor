@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filesToRead, foldersToRead, oneAtATime } from './disk';
+import { filesToRead, foldersToRead, inRounds, oneAtATime } from './disk';
 
 describe('what a batch of changes on disk says about the tree', () => {
   it('names the folders that are read and list other entries now', () => {
@@ -66,5 +66,76 @@ describe('reading a folder one run at a time', () => {
     await read('src');
     await read('src');
     expect(runs).toBe(2);
+  });
+});
+
+describe('reading several folders in rounds', () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  /** Folders whose readings end when the test says so, and what was shown, one list for each change of the screen. */
+  function tree() {
+    const asked: string[] = [];
+    const gates = new Map<string, { end: () => void; fail: () => void }>();
+    const shown: string[][] = [];
+    let now: string[] = [];
+    const readTogether = inRounds(
+      (key) => {
+        asked.push(key);
+        return new Promise((resolve, reject) => {
+          gates.set(key, { end: () => resolve(() => now.push(key)), fail: () => reject(new Error('gone')) });
+        });
+      },
+      (all) => {
+        now = [];
+        all();
+        shown.push(now);
+      },
+    );
+    return { asked, gates, shown, readTogether };
+  }
+
+  it('shows what was asked for in one go as one change, whichever is read first', async () => {
+    const { asked, gates, shown, readTogether } = tree();
+    // A move opens the folder the file went to, and has the others read again.
+    readTogether(['src']);
+    readTogether(['', 'src']);
+    await tick();
+    expect(asked).toEqual(['src', '']);
+    gates.get('src')!.end();
+    await tick();
+    expect(shown).toEqual([]);
+    gates.get('')!.end();
+    await tick();
+    expect(shown).toEqual([['src', '']]);
+  });
+
+  it('reads what is asked for meanwhile in one more round, however often it is asked', async () => {
+    const { asked, gates, shown, readTogether } = tree();
+    readTogether(['src']);
+    await tick();
+    readTogether(['src']);
+    readTogether(['src', 'docs']);
+    await tick();
+    expect(asked).toEqual(['src']);
+    gates.get('src')!.end();
+    await tick();
+    expect(asked).toEqual(['src', 'src', 'docs']);
+    gates.get('src')!.end();
+    gates.get('docs')!.end();
+    await tick();
+    expect(shown).toEqual([['src'], ['src', 'docs']]);
+    // And what is asked for after the last round starts a new one.
+    readTogether(['docs']);
+    await tick();
+    expect(asked).toEqual(['src', 'src', 'docs', 'docs']);
+  });
+
+  it('shows the others when one cannot be read', async () => {
+    const { gates, shown, readTogether } = tree();
+    readTogether(['src', 'docs']);
+    await tick();
+    gates.get('src')!.fail();
+    gates.get('docs')!.end();
+    await tick();
+    expect(shown).toEqual([['docs']]);
   });
 });
