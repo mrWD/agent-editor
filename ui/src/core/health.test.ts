@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  findingsByProject,
   findingsOf,
   kindsOf,
   missingSummary,
@@ -180,6 +181,16 @@ describe('the counts of Health', () => {
     expect(findingsOf(findings, kindsOf(pipeline))).toHaveLength(2);
     expect(findingsOf(findings, kindsOf(pipeline), 'p1')).toHaveLength(0);
     expect([toFixLabel(0), toFixLabel(2)]).toEqual(['Nothing to fix', '2 to fix']);
+  });
+
+  it('groups the findings by project, each project’s in the order they came', () => {
+    const of = (projectId: string, kind: string) => ({ projectId, kind }) as Finding;
+    const [first, other, second] = [of('p1', 'lint'), of('p2', 'tests'), of('p1', 'tests')];
+    const found = findingsByProject([first, other, second]);
+    expect(found.get('p1')).toEqual([first, second]);
+    expect(found.get('p2')).toEqual([other]);
+    // A project that misses nothing is not in it.
+    expect(found.get('p3')).toBeUndefined();
   });
 });
 

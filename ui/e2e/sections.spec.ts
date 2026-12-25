@@ -620,8 +620,10 @@ test.describe('Health: what the projects are missing', () => {
 
     // A row for each thing the editor looks for, a place in it for each project.
     const table = app.page.getByRole('table', { name: 'What the editor looks for' });
-    // Every project of the test core is read first, and a busy machine takes its time over dozens of them.
-    await expect(table).toBeVisible({ timeout: 90_000 });
+    await expect(table).toBeVisible();
+    // The core has the projects of every test before this one, a hundred of them and more, and reads the ones on
+    // screen first. As a person would, the test goes to the column of its own project instead of waiting for all.
+    await table.getByRole('columnheader', { name: new RegExp(`^${shop.name} `) }).scrollIntoViewIfNeeded();
     const fix = app.page.getByRole('button', { name: `Fix: There is no lint command, in ${shop.name}` });
     const place = table.getByRole('cell').filter({ has: fix });
     await expect(place).toContainText('None in its files');
