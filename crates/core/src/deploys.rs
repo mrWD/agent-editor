@@ -225,12 +225,14 @@ impl Hosts {
                 let deployments = ask("deployments?order_by=created_at&sort=desc&per_page=100".to_string())?;
                 parse_gitlab(&environments, &deployments, branch, request)
             }
+            // It knows of deployments, but not at what address they are.
+            HostKind::Bitbucket => Ok(vec![]),
         }
     }
 }
 
 impl Manager {
-    /// Where a task's branch is deployed. A task with no branch, or on neither host, has no such place:
+    /// Where a task's branch is deployed. A task with no branch, or on none of the hosts, has no such place:
     /// that is an answer, not a failure.
     pub fn deploys_of(&self, task_id: &str) -> Result<Value> {
         let Ok((_, root, branch, remote)) = self.request_place(task_id) else {

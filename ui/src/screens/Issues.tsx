@@ -15,6 +15,7 @@ import {
 } from '../components/Previews';
 import { ANOTHER_FOLDER, askToMove, canMove } from '../core/moving';
 import { ShownAsSwitch } from '../components/ShownAs';
+import { BitbucketCard } from '../components/BitbucketConnect';
 import { JiraCard } from '../components/JiraConnect';
 import { createSentry, SentryConnect, SentryIssues } from '../components/SentryIssues';
 import type { Detail } from '../core/details';
@@ -249,8 +250,8 @@ export function Issues(): JSX.Element {
   /** The project whose tracker is being picked, and which tracker: a team of Linear or a project of Jira. */
   const [teamOf, setTeamOf] = createSignal<{ projectId: string; tracker: OwnTracker } | null>(null);
   const [team, setTeam] = createSignal('');
-  /** The card that connects a service, opened from the sources: Linear's, Jira's or Sentry's. */
-  const [connecting, setConnecting] = createSignal<OwnTracker | 'sentry' | null>(null);
+  /** The card that connects a service, opened from the sources: Linear's, Jira's, Bitbucket's or Sentry's. */
+  const [connecting, setConnecting] = createSignal<OwnTracker | 'bitbucket' | 'sentry' | null>(null);
   /** The board or the list, as the user chose last. */
   const [as, setAs] = shownAs('issues');
   /** The column "No task yet" shows all of its issues, not the first few. */
@@ -621,6 +622,7 @@ export function Issues(): JSX.Element {
     const parts: string[] = [];
     if (status.github.signedIn) parts.push('GitHub');
     if (status.gitlab.signedIn) parts.push('GitLab');
+    if (status.bitbucket.connected) parts.push('Bitbucket');
     if (status.linear.hasKey) parts.push('Linear');
     if (status.jira.connected) parts.push('Jira');
     if (sentryOn()) parts.push('Sentry');
@@ -727,6 +729,14 @@ export function Issues(): JSX.Element {
     tracker === 'linear' ? services()?.linear.hasKey === true : services()?.jira.connected === true;
   /** Who is connected in it, once that is known. */
   const trackerWho = (tracker: OwnTracker) => (tracker === 'linear' ? account()?.name : jira()?.name);
+  const bitbucketOn = () => services()?.bitbucket.connected === true;
+  /** Bitbucket is spoken of here once a project's code is there: the others are asked for nothing of it. */
+  const bitbucketMatters = () => bitbucketOn() || (projects() ?? []).some((project) => project.host === 'bitbucket');
+  /** Why a project on Bitbucket lists nothing: its issues are in a tracker of the user's own. */
+  const noIssuesOnBitbucket = () =>
+    OWN_TRACKERS.some(trackerOn)
+      ? 'Bitbucket keeps no issues. Pick the Linear team or the Jira project they are in.'
+      : 'Bitbucket keeps no issues. Connect Linear or Jira to list them here.';
   const hostOf = (project: ProjectIssues): IssueHost => (project.source === 'none' ? 'github' : project.source);
   const sourceWords: Record<ProjectIssues['source'], string> = { ...trackerName, none: 'No tracker' };
 
@@ -1094,6 +1104,9 @@ export function Issues(): JSX.Element {
           />
         )}
       </Show>
+      <Show when={connecting() === 'bitbucket' && services()}>
+        {(status) => <BitbucketCard bitbucket={status().bitbucket} act={act} onDone={() => setConnecting(null)} />}
+      </Show>
       {/* Sentry's card keeps what is happening with it (a sign-in on its way) while it is closed. */}
       <div class="issues-sentry-card" hidden={connecting() !== 'sentry'}>
         <SentryConnect sentry={sentry} onShow={() => setSection('sentry')} />
@@ -1241,7 +1254,7 @@ export function Issues(): JSX.Element {
   });
 
   /** Opens the card of a service, and closes it: to connect it, or to change what is connected. */
-  const ConnectButton = (props: { service: OwnTracker | 'sentry'; name: string; on: boolean }) => (
+  const ConnectButton = (props: { service: OwnTracker | 'bitbucket' | 'sentry'; name: string; on: boolean }) => (
     <button
       type="button"
       class="btn tiny"
@@ -1335,6 +1348,18 @@ export function Issues(): JSX.Element {
                 </>
               )}
             </For>
+            <Show when={bitbucketMatters()}>
+              <div class="issues-connect-line host-bitbucket">
+                <HostMark host="bitbucket" />
+                <span class="grow">Bitbucket</span>
+                <ConnectButton service="bitbucket" name="Bitbucket" on={bitbucketOn()} />
+              </div>
+              <Show when={!bitbucketOn()}>
+                <p class="issues-connect-note">
+                  Not connected. Pull requests and pipelines come from it; it keeps no issues.
+                </p>
+              </Show>
+            </Show>
             <div class="issues-connect-line host-sentry">
               <HostMark host="sentry" />
               <span class="grow">Sentry</span>
@@ -1482,8 +1507,10 @@ export function Issues(): JSX.Element {
         <h2 class="issues-group-title">{projectName(props.project.projectId)}</h2>
         <span class="stage-note">
           {props.project.source === 'none'
-            ? 'No tracker: its remote is not on GitHub or GitLab, and no Linear team or Jira project is set'
-            : `${props.project.label} · ${countWords(shown(props.project.issues).length, props.project.issues.length, query(), 'open', picking())}`}
+            ? 'No tracker: its remote is not on GitHub, GitLab or Bitbucket, and no Linear team or Jira project is set'
+            : props.project.source === 'bitbucket'
+              ? `${props.project.label} · no Linear team or Jira project is set`
+              : `${props.project.label} · ${countWords(shown(props.project.issues).length, props.project.issues.length, query(), 'open', picking())}`}
         </span>
         <span class="grow" />
         <Show
@@ -1533,7 +1560,9 @@ export function Issues(): JSX.Element {
         <p class="stage-row plain">
           {props.project.source === 'none'
             ? 'Nothing to list.'
-            : noneWords(props.project.issues, 'Every open issue has a task.', 'No open issues.')}
+            : props.project.source === 'bitbucket'
+              ? noIssuesOnBitbucket()
+              : noneWords(props.project.issues, 'Every open issue has a task.', 'No open issues.')}
         </p>
       </Show>
       <For each={projectEntries(props.project, shown(props.project.issues))}>
@@ -1858,6 +1887,20 @@ export function Issues(): JSX.Element {
               </span>
             )}
           </For>
+          <Show when={bitbucketMatters()}>
+            <span class="issues-strip-one host-bitbucket">
+              <span class="issues-dot" classList={{ on: bitbucketOn() }} aria-hidden="true" />
+              <strong>Bitbucket</strong>
+              <span class="soft">
+                {!bitbucketOn()
+                  ? 'not connected'
+                  : services()?.bitbucket.name
+                    ? `as ${services()?.bitbucket.name}`
+                    : 'connected'}
+              </span>
+              <ConnectButton service="bitbucket" name="Bitbucket" on={bitbucketOn()} />
+            </span>
+          </Show>
           <span class="issues-strip-one host-sentry">
             <span class="issues-dot" classList={{ on: sentryOn() }} aria-hidden="true" />
             <strong>Sentry</strong>
@@ -1984,7 +2027,11 @@ export function Issues(): JSX.Element {
                 </Show>
                 <Show when={free().mine.length + free().rest.length === 0}>
                   <p class="home-col-empty">
-                    {searching() ? `Nothing here matches “${query().trim()}”.` : 'Every open issue here has a task.'}
+                    {searching()
+                      ? `Nothing here matches “${query().trim()}”.`
+                      : totals().all === 0 && used('bitbucket')
+                        ? noIssuesOnBitbucket()
+                        : 'Every open issue here has a task.'}
                   </p>
                 </Show>
                 <Show when={shows('sentry') && sentryOn()}>

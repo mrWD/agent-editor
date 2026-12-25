@@ -96,8 +96,10 @@ describe('a pipeline told briefly', () => {
 });
 
 describe('what can be done to a job', () => {
-  const gitlab = { runNew: true, playJob: true, cancelJob: true, retryFailed: true };
-  const github = { runNew: false, playJob: false, cancelJob: false, retryFailed: true };
+  const again = { cancelRun: true, retryRun: true, retryJob: true, retryFailed: true };
+  const gitlab = { ...again, runNew: true, playJob: true, cancelJob: true };
+  const github = { ...again, runNew: false, playJob: false, cancelJob: false };
+  const bitbucket = { ...gitlab, cancelJob: false, retryRun: false, retryJob: false, retryFailed: false };
 
   it('runs a failed or stopped job again with one press', () => {
     expect(jobAct(job('unit', 'test', 'failed'), gitlab)).toEqual({
@@ -116,6 +118,10 @@ describe('what can be done to a job', () => {
   it('offers nothing a host cannot do, and nothing for a job that is done', () => {
     expect(jobAct(job('deploy', '', 'manual'), github)).toBeNull();
     expect(jobAct(job('e2e', '', 'running'), github)).toBeNull();
+    // Bitbucket lets a step go on that waits, and runs none again.
+    expect(jobAct(job('deploy', '', 'manual'), bitbucket)?.what).toBe('playJob');
+    expect(jobAct(job('unit', '', 'failed'), bitbucket)).toBeNull();
+    expect(jobAct(job('unit', '', 'running'), bitbucket)).toBeNull();
     expect(jobAct(job('lint', 'checks', 'passed'), gitlab)).toBeNull();
     expect(jobAct(job('notify', 'deploy', 'skipped'), gitlab)).toBeNull();
   });

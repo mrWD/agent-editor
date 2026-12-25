@@ -1433,6 +1433,18 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             manager.forget_jira()?;
             Ok(json!({}))
         }
+        // The answer says where it is and whose token it is: `{ connected, url, name }`. A token
+        // Bitbucket does not take is not kept.
+        "integrations.connectBitbucket" => {
+            let typed = |name: &str| params.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
+            let (url, email, token) = (typed("url"), typed("email"), typed("token"));
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.connect_bitbucket(&url, &email, &token)).await?
+        }
+        "integrations.forgetBitbucket" => {
+            manager.forget_bitbucket()?;
+            Ok(json!({}))
+        }
         "integrations.setJiraProject" => {
             manager.set_jira_project(text_param(params, "projectId")?, params.get("key").and_then(Value::as_str))?;
             Ok(json!({}))

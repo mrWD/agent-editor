@@ -4,7 +4,8 @@
 //! set it up. The agent reads the guide (`docs/AGENT-SETUP.md`), looks at
 //! where things stand, and does the parts that need no secret: adding the
 //! user's repositories as projects and picking each project's Linear team or
-//! Jira project. Signing in to `gh`, `glab`, Linear and Jira stays with the user.
+//! Jira project. Signing in to `gh`, `glab`, Bitbucket, Linear and Jira stays
+//! with the user.
 
 use crate::hosts::{HostKind, ToolState, remote_of};
 use crate::store::Project;
@@ -62,15 +63,20 @@ impl Manager {
             let host = match remote_of(Path::new(&project.path)) {
                 Some(remote) => format!("{} at {}, {}", remote.kind.name(), remote.host, remote.slug),
                 None if Path::new(&project.path).join(".git").exists() => {
-                    "no GitHub or GitLab remote the editor recognises".into()
+                    "no GitHub, GitLab or Bitbucket remote the editor recognises".into()
                 }
                 None => "not a git repository".into(),
             };
             let issues = match (self.linear_team(&project.id), self.jira_project(&project.id)) {
                 (Some(team), _) => format!("Linear team {team}"),
                 (None, Some(key)) => format!("Jira project {key}"),
-                (None, None) if remote_of(Path::new(&project.path)).is_some() => "the code host".into(),
-                (None, None) => "nowhere".into(),
+                (None, None) => match remote_of(Path::new(&project.path)).map(|remote| remote.kind) {
+                    Some(HostKind::Bitbucket) => {
+                        "nowhere yet: Bitbucket keeps none, pick a Linear team or a Jira project".into()
+                    }
+                    Some(_) => "the code host".into(),
+                    None => "nowhere".into(),
+                },
             };
             let _ = writeln!(out, "- {} ({}): code on {host}; issues come from {issues}.", project.name, project.path);
         }
@@ -81,6 +87,16 @@ impl Manager {
         out.push('\n');
         out.push_str(&tool_line("glab", "GitLab", &self.hosts.tool_state(HostKind::GitLab, &gitlab)));
         out.push('\n');
+        let bitbucket = self.bitbucket_state();
+        match bitbucket["url"].as_str() {
+            Some(url) => {
+                let _ = writeln!(out, "- Bitbucket: connected as {} at {url}.", bitbucket["name"].as_str().unwrap_or("?"));
+            }
+            None => out.push_str(
+                "- Bitbucket: not connected. Needed only for projects that live there. The user connects it in the \
+                 Issues screen: a token, with the account's e-mail for bitbucket.org, by itself for a server of their own.\n",
+            ),
+        }
         if !gitlab.is_empty() {
             let _ = writeln!(out, "GitLab servers of the projects: {}.", gitlab.join(", "));
         }

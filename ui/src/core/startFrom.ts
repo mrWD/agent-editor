@@ -1,5 +1,6 @@
 import { core } from './client';
 import type { IssueRequest } from './store';
+import type { CodeHost } from './trackers';
 
 /**
  * What a new task starts from: a branch of its own made from what the project has checked out (as
@@ -24,10 +25,10 @@ export type OpenRequest = IssueRequest & {
   taskId: string | null;
 };
 
-export type Host = { kind: 'github' | 'gitlab'; name: string; word: string; slug: string };
+export type Host = { kind: CodeHost; name: string; word: string; slug: string };
 
 export type OpenRequests = {
-  /** Where the repository is; `null` for a project on neither GitHub nor GitLab. */
+  /** Where the repository is; `null` for a project on none of the hosts the editor knows. */
   host: Host | null;
   requests: OpenRequest[];
   /** Why the host could not be asked, in words. */

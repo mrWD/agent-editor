@@ -491,8 +491,8 @@ test.describe('Changes: the branch and its remote', () => {
     expect(shop.remoteBranches()).toEqual([task.branch]);
     expect(shop.git(['log', '--format=%s', '-1', task.branch!], shop.bare!)).toBe('Allow six attempts');
     await expect(app.activities.filter({ hasText: 'pushed' }).last()).toBeVisible();
-    // The remote is a plain folder, not GitHub or GitLab: no request can be opened.
-    await expect(app.request).toContainText("This project's remote is not on GitHub or GitLab");
+    // The remote is a plain folder, on none of the hosts: no request can be opened.
+    await expect(app.request).toContainText("This project's remote is not on GitHub, GitLab or Bitbucket");
 
     // What is pushed cannot be undone, only reverted, and that wants a second press.
     await expect(first.getByRole('button', { name: 'Undo' })).toHaveCount(0);

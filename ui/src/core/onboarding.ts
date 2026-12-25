@@ -26,7 +26,7 @@ export type Glance = {
   name: string;
   path: string;
   git: boolean;
-  /** "GitHub" or "GitLab", when its remote is on one of them. */
+  /** "GitHub", "GitLab" or "Bitbucket", when its remote is on one of them. */
   host: string | null;
   server: string | null;
   repository: string | null;
@@ -509,6 +509,11 @@ export function servicesHave(found: Integrations): string[] {
       `${hosts.join(' and ')}: the issues of your projects are listed in Issues, and a task goes from its first edit to a merged request without leaving the editor.`,
     );
   }
+  if (found.bitbucket.connected) {
+    lines.push(
+      'Bitbucket: a task goes from its first edit to a merged pull request without leaving the editor. Its issues come from Jira or Linear.',
+    );
+  }
   if (found.linear.hasKey) {
     lines.push(
       'Linear: the issues assigned to you start tasks; starting one moves the issue on, and merging the task closes it.',
@@ -526,7 +531,7 @@ export function servicesHave(found: Integrations): string[] {
   }
   if (lines.length === 0) {
     lines.push(
-      'Nothing is connected yet. Tasks, the editor, checks and commits work without any of these; push and merge requests need GitHub or GitLab.',
+      'Nothing is connected yet. Tasks, the editor, checks and commits work without any of these; push and merge requests need GitHub, GitLab or Bitbucket.',
     );
   }
   return lines;
@@ -775,7 +780,7 @@ export function reviewHints(about: ReviewAbout): TourStep[] {
         ? `${about.project} is a plain folder, so there is nothing to commit: the task works in the folder itself.`
         : host
           ? `Commit here. “Push and open a ${requestOn(host)}” sends the branch to ${host}. Once it can merge, “Merge now” merges, cleans up and closes the issue.`
-          : 'Commit here: the commit goes on the task’s own branch. With the project on GitHub or GitLab, its request is opened and merged from here too.',
+          : 'Commit here: the commit goes on the task’s own branch. With the project on GitHub, GitLab or Bitbucket, its request is opened and merged from here too.',
   });
   steps.push({
     part: 'Review',

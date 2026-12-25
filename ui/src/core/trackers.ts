@@ -3,15 +3,18 @@
  * a tracker of the user's own that the editor is connected to.
  */
 
+/** Where code lives. Bitbucket keeps no issues: those of a project there come from a tracker of the user's own. */
+export type CodeHost = 'github' | 'gitlab' | 'bitbucket';
 /** A tracker the user connects with a key of their own, apart from the code hosts. */
 export type OwnTracker = 'linear' | 'jira';
-export type Tracker = 'github' | 'gitlab' | OwnTracker;
+export type Tracker = CodeHost | OwnTracker;
 
 export const OWN_TRACKERS: readonly OwnTracker[] = ['linear', 'jira'];
 
 export const trackerName: Record<Tracker, string> = {
   github: 'GitHub',
   gitlab: 'GitLab',
+  bitbucket: 'Bitbucket',
   linear: 'Linear',
   jira: 'Jira',
 };

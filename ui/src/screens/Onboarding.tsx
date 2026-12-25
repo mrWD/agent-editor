@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from 'solid-js';
 import { go } from '../app/router';
 import { Chip, money } from '../components/bits';
+import { BitbucketForm, createBitbucketForm } from '../components/BitbucketConnect';
 import { createJiraForm, JiraFields } from '../components/JiraConnect';
 import { Tour, TourArrow, TourKeys, TourParts, TourWaiting } from '../components/Tour';
 import { core } from '../core/client';
@@ -145,6 +146,15 @@ export function Onboarding(): JSX.Element {
       await connect();
       setServices(await integrationsStatus());
       setJiraName((await jiraAccount().catch(() => null))?.name ?? null);
+    }),
+  );
+
+  /** Bitbucket has no program of its own to sign in with: it is connected here, once its form is asked for. */
+  const [bitbucketOpen, setBitbucketOpen] = createSignal(false);
+  const bitbucket = createBitbucketForm((connect) =>
+    act(async () => {
+      await connect();
+      setServices(await integrationsStatus());
     }),
   );
 
@@ -799,7 +809,8 @@ export function Onboarding(): JSX.Element {
                   </h2>
                   <p class="soft">
                     The editor reaches GitHub and GitLab through their own programs, so it keeps no password of yours:
-                    you sign in once, in a terminal, and it uses that. Then add a project: a folder with your code.
+                    you sign in once, in a terminal, and it uses that. Bitbucket is connected here, with a token. Then
+                    add a project: a folder with your code.
                   </p>
                   <Show when={services()} fallback={<p class="soft">Looking at what is connected</p>}>
                     {(known) => (
@@ -807,6 +818,45 @@ export function Onboarding(): JSX.Element {
                         <div class="first-list">
                           {service('GitHub', known().github, 'Issues, pull requests and their checks.')}
                           {service('GitLab', known().gitlab, 'Issues, merge requests and their pipelines.')}
+                          <div class="first-row" role="group" aria-label="Bitbucket">
+                            <div class="first-what">
+                              <span class="first-name">
+                                <span class="name">Bitbucket</span>
+                                <span class="tag" classList={{ good: known().bitbucket.connected }}>
+                                  {known().bitbucket.connected ? 'Connected' : 'Not connected'}
+                                </span>
+                              </span>
+                              <span class="fine">
+                                <Show
+                                  when={known().bitbucket.connected}
+                                  fallback="Bitbucket Cloud, or a Bitbucket on your company’s own server."
+                                >
+                                  {known().bitbucket.name
+                                    ? `Signed in as ${known().bitbucket.name}.`
+                                    : 'A token is kept.'}{' '}
+                                  Pull requests and their pipelines.
+                                </Show>
+                              </span>
+                            </div>
+                            <Show when={!known().bitbucket.connected}>
+                              <Show
+                                when={bitbucketOpen()}
+                                fallback={
+                                  <button type="button" class="btn small" onClick={() => setBitbucketOpen(true)}>
+                                    Connect Bitbucket
+                                  </button>
+                                }
+                              >
+                                <BitbucketForm
+                                  form={bitbucket}
+                                  id="first-bitbucket"
+                                  class="first-form"
+                                  cancel="Cancel"
+                                  onCancel={() => setBitbucketOpen(false)}
+                                />
+                              </Show>
+                            </Show>
+                          </div>
                           {service('Docker', known().docker, 'Services of a compose file, started for each task.')}
                         </div>
                         <p>

@@ -136,12 +136,12 @@ export function gateOf(
   ];
 }
 
-/** How a request is called where it lives, by its address: "MR !48" on GitLab, "PR #128" on GitHub. */
+/** How a request is called where it lives, by its address: "MR !48" on GitLab, "PR #128" on GitHub and Bitbucket. */
 export function requestName(request: { number: number; url: string }): string {
   return request.url.includes('/merge_requests/') ? `MR !${request.number}` : `PR #${request.number}`;
 }
 
-/** What a request is called where it lives: a pull request on GitHub, a merge request on GitLab. */
+/** What a request is called where it lives: a merge request on GitLab, a pull request on the others. */
 export function requestKind(source: Detail['source']): string {
   return source === 'gitlab' ? 'Merge request' : 'Pull request';
 }

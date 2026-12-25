@@ -53,7 +53,7 @@ pub struct Note {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Detail {
-    /// "github", "gitlab", "linear" or "jira".
+    /// "github", "gitlab", "bitbucket", "linear" or "jira".
     pub source: &'static str,
     /// How people call it: `#12`, `!48`, `APP-214`.
     pub key: String,
@@ -299,11 +299,13 @@ impl Hosts {
                 let path = format!("projects/{}/issues/{number}", gitlab_project(&remote.slug));
                 self.gitlab_detail(remote, &path, false)
             }
+            HostKind::Bitbucket => bail!("Bitbucket keeps no issues: they are in Linear or Jira"),
         }
     }
 
     /// One request of a repository, whole.
     pub fn request_detail(&self, remote: &Remote, number: u64) -> Result<Detail> {
+        let id = number;
         let number = number.to_string();
         match remote.kind {
             HostKind::GitHub => {
@@ -316,6 +318,7 @@ impl Hosts {
                 let path = format!("projects/{}/merge_requests/{number}", gitlab_project(&remote.slug));
                 self.gitlab_detail(remote, &path, true)
             }
+            HostKind::Bitbucket => self.bitbucket(remote)?.detail(&remote.slug, id),
         }
     }
 
@@ -385,6 +388,8 @@ pub fn fetch_plan(remote: Option<&Remote>, linear_uploads: &str, src: &str) -> O
             (plain(secret, "") && plain(name, "._-%+"))
                 .then(|| Fetch::GitLab(format!("projects/{}/uploads/{secret}/{name}", gitlab_project(&remote.slug))))
         }
+        // It gives the pictures of its texts to a browser that is signed in, and not to a token.
+        HostKind::Bitbucket => None,
     }
 }
 
@@ -434,7 +439,7 @@ impl Manager {
             None => {}
         }
         let remote = crate::hosts::remote_of(std::path::Path::new(&project.path))
-            .ok_or_else(|| anyhow!("This project's remote is not on GitHub or GitLab"))?;
+            .ok_or_else(|| anyhow!(crate::hosts::NOWHERE))?;
         let number: u64 =
             key.trim_start_matches('#').parse().map_err(|_| anyhow!("{key} is not the number of an issue"))?;
         self.hosts.issue_detail(&remote, number).map_err(|error| crate::hosts::said_plainly(&remote, error))
@@ -444,7 +449,7 @@ impl Manager {
     pub fn request_detail_of(&self, project_id: &str, number: u64) -> Result<Detail> {
         let project = self.store().project(project_id)?;
         let remote = crate::hosts::remote_of(std::path::Path::new(&project.path))
-            .ok_or_else(|| anyhow!("This project's remote is not on GitHub or GitLab"))?;
+            .ok_or_else(|| anyhow!(crate::hosts::NOWHERE))?;
         self.hosts.request_detail(&remote, number).map_err(|error| crate::hosts::said_plainly(&remote, error))
     }
 

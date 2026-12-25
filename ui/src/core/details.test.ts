@@ -191,7 +191,15 @@ describe('the jobs of a request that wait for a person', () => {
       commit: '01234567',
       runs: [{ id: '31', name: 'Deploy', state: 'manual', url: 'https://ci.example/run/31', jobs, reviews }],
     },
-    can: { runNew: host === 'GitLab', playJob: host === 'GitLab', cancelJob: host === 'GitLab', retryFailed: true },
+    can: {
+      runNew: host === 'GitLab',
+      playJob: host === 'GitLab',
+      cancelJob: host === 'GitLab',
+      cancelRun: true,
+      retryRun: true,
+      retryJob: true,
+      retryFailed: true,
+    },
   });
   const passed = Array.from({ length: 41 }, (_, at) => job(`unit ${at}`, 'passed'));
   const manual = (count: number, allowedToFail = true) =>

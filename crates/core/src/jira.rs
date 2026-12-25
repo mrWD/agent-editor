@@ -80,32 +80,14 @@ fn list<'a>(item: &'a Value, pointer: &str) -> impl Iterator<Item = &'a Value> {
 
 /// The address of a Jira out of what was typed: the address of any page of it will do.
 fn address_of(typed: &str) -> Result<String> {
-    const SAY: &str = "Give the address of your Jira, such as https://acme.atlassian.net";
-    let typed = typed.trim();
-    let whole = if typed.contains("://") { typed.to_string() } else { format!("https://{typed}") };
-    let url = Url::parse(&whole).map_err(|_| anyhow!(SAY))?;
-    let host = url.host_str().unwrap_or_default().to_string();
-    let local = ["127.0.0.1", "localhost", "[::1]"].contains(&host.as_str());
-    if url.scheme() == "http" && !local {
-        bail!("The address of your Jira has to begin with https://: the token must not travel in the open");
-    }
-    if !["https", "http"].contains(&url.scheme()) || !(local || host.contains('.')) {
-        bail!(SAY);
-    }
-    // A server of one's own may keep Jira under a path. What comes after the first page's name is not that path.
     let pages = ["browse", "projects", "issues", "secure", "software", "rest", "plugins", "login.jsp"];
-    let path: Vec<&str> = match is_cloud(&host) {
-        true => vec![],
-        false => url
-            .path_segments()
-            .into_iter()
-            .flatten()
-            .take_while(|piece| !piece.is_empty() && !pages.contains(piece))
-            .collect(),
-    };
-    let port = url.port().map(|port| format!(":{port}")).unwrap_or_default();
-    let path = path.iter().map(|piece| format!("/{piece}")).collect::<String>();
-    Ok(format!("{}://{host}{port}{path}", url.scheme()))
+    let address = crate::hosts::address_typed(typed, "Jira", "https://acme.atlassian.net", &pages)?;
+    let mut url = Url::parse(&address)?;
+    // Only a server of one's own may keep Jira under a path.
+    if is_cloud(url.host_str().unwrap_or_default()) {
+        url.set_path("");
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
 fn is_cloud(host: &str) -> bool {

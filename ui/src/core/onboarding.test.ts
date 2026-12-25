@@ -261,6 +261,7 @@ describe('what you have now', () => {
       gitlab: off,
       linear: { hasKey: false },
       jira: { connected: false, url: null },
+      bitbucket: { connected: false, url: null, name: null },
       docker: off,
     };
     expect(servicesHave(none)).toHaveLength(1);
@@ -270,10 +271,11 @@ describe('what you have now', () => {
       gitlab: off,
       linear: { hasKey: true },
       jira: { connected: true, url: 'https://acme.atlassian.net' },
+      bitbucket: { connected: true, url: 'https://bitbucket.org', name: 'Ann Lee' },
       docker: on,
     };
     const lines = servicesHave(all);
-    expect(lines.map((line) => line.split(':')[0])).toEqual(['GitHub', 'Linear', 'Jira', 'Docker']);
+    expect(lines.map((line) => line.split(':')[0])).toEqual(['GitHub', 'Bitbucket', 'Linear', 'Jira', 'Docker']);
   });
 
   it('reads a project by what its folder holds', () => {
@@ -453,7 +455,7 @@ describe('the hints in the first task', () => {
     );
     expect(bare[1]!.text).toContain('Nothing is changed yet.');
     expect(bare[2]!.text).toContain('shop has no lint, type or test command of its own yet');
-    expect(bare[3]!.text).toContain('With the project on GitHub or GitLab');
+    expect(bare[3]!.text).toContain('With the project on GitHub, GitLab or Bitbucket');
     expect(bare[4]!.note).toBeUndefined();
     const plain = reviewHints({ ...about, glance: { ...shop, git: false } });
     expect(plain[3]!.text).toContain('plain folder, so there is nothing to commit');

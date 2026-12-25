@@ -296,7 +296,7 @@ pub struct Manager {
     pictures: Mutex<HashMap<String, Vec<crate::pictures::Picture>>>,
     /// What else goes with that message: files, text, a commit.
     attached: Mutex<HashMap<String, Vec<crate::attached::Attached>>>,
-    /// The way out to GitHub, GitLab, Linear and Docker.
+    /// The way out to GitHub, GitLab, Bitbucket, Linear and Docker.
     pub(crate) hosts: Hosts,
     /// What was last read from those services, so screens do not ask them on every look.
     pub(crate) remembered: crate::integrations::Remembered,
@@ -336,6 +336,7 @@ impl Manager {
     pub fn with_hosts(registry: Registry, store: Store, data_dir: PathBuf, hosts: Hosts) -> Arc<Self> {
         let (events, _) = broadcast::channel(4096);
         let agents_now = RwLock::new(Arc::new(crate::settings::agents_as_set(&registry, &store)));
+        hosts.use_bitbucket(&store);
         Arc::new(Self {
             registry,
             agents_now,

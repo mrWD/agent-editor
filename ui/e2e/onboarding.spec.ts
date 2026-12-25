@@ -260,6 +260,13 @@ test.describe('The first run', () => {
     const gitlab = dialog(app).getByRole('group', { name: 'GitLab' });
     await expect(gitlab).toContainText('Not connected');
     await expect(gitlab).toContainText('glab auth login');
+    // Bitbucket has no program to sign in with: it is connected right here, once its form is asked for.
+    const bitbucket = dialog(app).getByRole('group', { name: 'Bitbucket' });
+    await expect(bitbucket).toContainText('Not connected');
+    await bitbucket.getByRole('button', { name: 'Connect Bitbucket' }).click();
+    await expect(bitbucket.getByLabel('Address of your Bitbucket')).toHaveValue('https://bitbucket.org');
+    await bitbucket.getByRole('button', { name: 'Cancel' }).click();
+    await expect(bitbucket.getByLabel('Address of your Bitbucket')).toHaveCount(0);
 
     // Nothing typed is said, not sent.
     await press(app, 'Add the project');

@@ -28,6 +28,7 @@ const issue = (key: string, title: string, taskId: string | null = null): Issue 
 const project = (projectId: string, source: ProjectIssues['source'], issues: Issue[]): ProjectIssues => ({
   projectId,
   source,
+  host: null,
   label: '',
   linearTeam: null,
   jiraProject: null,
