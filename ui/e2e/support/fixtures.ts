@@ -136,6 +136,11 @@ export const test = base.extend<Options & PerTest, PerWorker>({
         return (original as (...args: unknown[]) => unknown).call(this, kind, ...rest);
       } as typeof original;
     });
+    // Playwright keeps the browser's own file dialogs shut only while somebody listens for them, and
+    // `waitForEvent` stops listening the moment it is told of one. Firefox tells first and opens after: when
+    // it was slow to open, the real dialog came up, nobody could close it, and the page's next dialog never
+    // opened. With one who always listens, a test may pick files as often as it likes.
+    page.on('filechooser', () => {});
     // An error nobody caught in the page is a bug, whatever the test was looking at.
     const uncaught: string[] = [];
     page.on('pageerror', (error) => uncaught.push(error.stack || error.message));

@@ -1285,4 +1285,71 @@ test.describe('Over the tree: the files the task changed, the open ones, or both
       app.files.getByRole('list', { name: 'Open in the editor' }).getByRole('button', { name: /^Open README\.md/ }),
     ).toBeVisible();
   });
+
+  test('FL-30 a change that comes between the two presses on a file does not move the tree: the file that was pressed opens', async ({
+    app,
+    project,
+  }) => {
+    const { page } = app;
+    // How often the core has answered what the task changed: the list is drawn from that.
+    const asked = new Set<unknown>();
+    let answers = 0;
+    page.on('websocket', (socket) => {
+      const read = (payload: string | Buffer) => JSON.parse(String(payload)) as { id?: unknown; method?: string };
+      socket.on('framesent', ({ payload }) => {
+        const { id, method } = read(payload);
+        if (method === 'git.files') asked.add(id);
+      });
+      socket.on('framereceived', ({ payload }) => {
+        if (asked.delete(read(payload).id)) answers += 1;
+      });
+    });
+    await page.clock.install();
+    const shop = await project();
+    await app.openHome();
+    const taskId = await app.createTask({ text: unique('Describe the limiter'), folder: shop.dir });
+    const folder = await app.folderOf(taskId);
+    await expect(app.files.getByText('This task has not changed a file yet.')).toBeVisible();
+    const row = app.files.getByRole('button', { name: /^README\.md/ });
+    const top = async () => (await row.boundingBox())!.y;
+
+    // The page's clock stands still, so however slow the computer is, the second press comes in time.
+    await page.clock.pauseAt(Date.now() + 60_000);
+    const box = (await row.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.up();
+    writeFileSync(path.join(folder, 'package.json'), '{}\n');
+    const before = answers;
+    await app.comeBackToWindow();
+    await page.clock.runFor(200);
+    await expect.poll(() => answers).toBeGreaterThan(before);
+    expect(await top()).toBe(box.y);
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    await expect(app.tab('README.md')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.tab('README.md')).not.toHaveClass(/passing/);
+    await expect(page.getByRole('group', { name: 'Open files' }).getByRole('tab')).toHaveCount(1);
+
+    // With both presses made, the list says what changed and the tree makes room for it.
+    await page.clock.runFor(1);
+    await expect(
+      app.files
+        .getByRole('list', { name: 'Changed by this task' })
+        .getByRole('button', { name: /^Open package\.json/ }),
+    ).toBeVisible();
+    expect(await top()).toBeGreaterThan(box.y);
+
+    // One press is held for as long as a second may follow, and no longer.
+    await row.click();
+    writeFileSync(path.join(folder, 'compose.yaml'), '{}\n');
+    await app.comeBackToWindow();
+    const soFar = answers;
+    await page.clock.runFor(200);
+    await expect.poll(() => answers).toBeGreaterThan(soFar);
+    const listed = app.files.getByRole('list', { name: 'Changed by this task' }).getByRole('listitem');
+    await expect(listed).toHaveCount(1);
+    await page.clock.runFor(500);
+    await expect(listed).toHaveCount(2);
+  });
 });

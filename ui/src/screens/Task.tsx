@@ -1363,6 +1363,9 @@ function ChangedList(props: {
 /** What the task changed, as the list above the tree has it: over its whole branch, or what is not committed. */
 type Touched = { files: GitFile[]; whole: boolean } | { problem: string };
 
+/** For how long after a press another one makes the two a double press, in milliseconds: what systems start with. */
+const SECOND_PRESS = 500;
+
 /**
  * The short list above the tree of all files, as in the design "Code A": the files this task
  * changed, each with how many lines it adds and takes away; or the files open in the editor; or
@@ -1430,21 +1433,39 @@ function TouchedList(props: {
   // While a press goes on in the side the list stands in (a drag in the tree, the presses that open a
   // file), what the list shows stays as it was: a row that came or went would move the tree under the
   // pointer, and the drop or the second press would land on another file. What changed shows after.
+  // Between the two presses nothing is pressed, so a press beside the list goes on until no second one
+  // can follow it. A press in the list itself ends when it is let go: what it did shows at once.
   let blockEl: HTMLDivElement | undefined;
   const [held, setHeld] = createSignal(false);
   onMount(() => {
-    const side = blockEl?.parentElement;
-    if (!side) return;
-    const hold = (event: PointerEvent) => event.button === 0 && setHeld(true);
+    const block = blockEl;
+    const side = block?.parentElement;
+    if (!block || !side) return;
+    let mayFollow = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const hold = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      clearTimeout(timer);
+      mayFollow = !(event.target instanceof Node && block.contains(event.target));
+      setHeld(true);
+    };
+    const releaseAfter = (wait: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => setHeld(false), wait);
+    };
+    const letGo = () => releaseAfter(mayFollow ? SECOND_PRESS : 0);
     // After whatever the end of the press does, the drop and the click included.
-    const release = () => setTimeout(() => setHeld(false), 0);
+    const release = () => releaseAfter(0);
     side.addEventListener('pointerdown', hold, true);
-    window.addEventListener('pointerup', release);
+    side.addEventListener('dblclick', release);
+    window.addEventListener('pointerup', letGo);
     window.addEventListener('pointercancel', release);
     window.addEventListener('blur', release);
     onCleanup(() => {
+      clearTimeout(timer);
       side.removeEventListener('pointerdown', hold, true);
-      window.removeEventListener('pointerup', release);
+      side.removeEventListener('dblclick', release);
+      window.removeEventListener('pointerup', letGo);
       window.removeEventListener('pointercancel', release);
       window.removeEventListener('blur', release);
     });
