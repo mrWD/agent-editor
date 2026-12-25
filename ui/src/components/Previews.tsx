@@ -5,6 +5,7 @@ import type { Detail } from '../core/details';
 import { requests } from '../core/requests';
 import { sizeOf } from '../core/sizes';
 import type { Task, TaskIssue } from '../core/store';
+import { ownTracker, type OwnTracker, type Tracker } from '../core/trackers';
 import { createDetails, DetailDock, IssuePanel, RequestPanel, type Details, type Opened } from './DetailPanel';
 
 /**
@@ -31,7 +32,7 @@ export type Previews = {
 export const LEAST_BESIDE_PREVIEWS = 400;
 
 /** An issue picked in the search over everything, for the Issues screen to open at the right. `at`: when it was picked. */
-export type WantedIssue = { projectId: string | null; key: string; source?: 'linear'; at: number };
+export type WantedIssue = { projectId: string | null; key: string; source?: OwnTracker; at: number };
 const [wanted, setWanted] = createSignal<WantedIssue | null>(null);
 export { wanted as wantedIssue, setWanted as setWantedIssue };
 
@@ -80,8 +81,8 @@ const drawn = {
   'aria-hidden': 'true',
 } as const;
 
-/** Where an issue lives, as the mark before its key: Linear's slashed ring, GitHub's dotted ring, GitLab's page, Sentry's triangle. */
-export type IssueHost = 'github' | 'gitlab' | 'linear' | 'sentry';
+/** Where an issue lives, as the mark before its key: Linear's slashed ring, Jira's diamond, GitHub's dotted ring, GitLab's page, Bitbucket's bucket, Sentry's triangle. */
+export type IssueHost = Tracker | 'sentry';
 
 export function HostMark(props: { host: IssueHost }): JSX.Element {
   return (
@@ -92,6 +93,12 @@ export function HostMark(props: { host: IssueHost }): JSX.Element {
           <path d="M4.2 11.8l7.6-7.6" />
         </>
       )}
+      {props.host === 'jira' && (
+        <>
+          <path d="M8 2l6 6-6 6-6-6z" />
+          <path d="M8 6.2L9.8 8 8 9.8 6.2 8z" />
+        </>
+      )}
       {props.host === 'github' && (
         <>
           <circle cx="8" cy="8" r="5.5" />
@@ -99,6 +106,7 @@ export function HostMark(props: { host: IssueHost }): JSX.Element {
         </>
       )}
       {props.host === 'gitlab' && <path d="M3.5 2.5h9v11h-9zM6 2.5v11" />}
+      {props.host === 'bitbucket' && <path d="M2.5 3h11l-1.6 10H4.1zM6 6.3h4l-.6 3.4H6.6z" />}
       {props.host === 'sentry' && <path d="M8 2.5l6 10.5H2z" />}
     </svg>
   );
@@ -149,7 +157,7 @@ export function IssueButton(props: {
   );
 }
 
-/** How a request is called: "MR !48" and "merge request !48" on GitLab, "PR #128" and "pull request #128" on GitHub. */
+/** How a request is called: "MR !48" and "merge request !48" on GitLab, "PR #128" and "pull request #128" on GitHub and Bitbucket. */
 export function requestWords(request: { number: number; url: string }): { short: string; long: string } {
   const gitlab = request.url.includes('/merge_requests/');
   const number = `${gitlab ? '!' : '#'}${request.number}`;
@@ -185,12 +193,12 @@ export function RequestButton(props: {
 
 /** The name an issue is opened under: the same on Home, on Issues and in a task, so what was read anywhere is shown at once. */
 export function issueOpenedId(projectId: string, issue: Pick<TaskIssue, 'key' | 'source'>): string {
-  return `issue:${issue.source === 'linear' ? 'linear' : projectId}:${issue.key}`;
+  return `issue:${ownTracker(issue.source) ?? projectId}:${issue.key}`;
 }
 
 /** An issue of a project, to open at the right. With `taskId`, its foot leads to the task that works on it. */
 export function projectIssue(projectId: string, issue: TaskIssue, taskId?: string): Opened {
-  const source = issue.source === 'linear' ? 'linear' : undefined;
+  const source = ownTracker(issue.source);
   return {
     id: issueOpenedId(projectId, issue),
     title: issue.title,

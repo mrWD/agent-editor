@@ -189,7 +189,7 @@ struct Seen {
     code: bool,
     test: Option<checks::CheckDef>,
     lint: Option<checks::CheckDef>,
-    /// Where the project lives on GitHub or GitLab: `owner/name`.
+    /// Where the project lives on GitHub, GitLab or Bitbucket: `owner/name`.
     host: Option<String>,
     pipeline: Vec<PipelineFile>,
     runs_lint: Option<Option<String>>,

@@ -3,8 +3,9 @@
 //! Someone opening the editor for the first time can ask Claude or Codex to
 //! set it up. The agent reads the guide (`docs/AGENT-SETUP.md`), looks at
 //! where things stand, and does the parts that need no secret: adding the
-//! user's repositories as projects and picking each project's Linear team.
-//! Signing in to `gh`, `glab` and Linear stays with the user.
+//! user's repositories as projects and picking each project's Linear team or
+//! Jira project. Signing in to `gh`, `glab`, Bitbucket, Linear and Jira stays
+//! with the user.
 
 use crate::hosts::{HostKind, ToolState, remote_of};
 use crate::store::Project;
@@ -51,7 +52,7 @@ impl Manager {
     }
 
     /// Where the setup stands, in words an agent reads: the projects with their servers and trackers, the
-    /// tools, Linear and the agents. Asks `gh`, `glab`, Docker and Linear, so call it off the async threads.
+    /// tools, Linear, Jira and the agents. Asks each of them, so call it off the async threads.
     pub fn setup_report(&self) -> String {
         let mut out = String::from("# Where the setup stands\n\n## Projects\n");
         let projects = self.store().projects().unwrap_or_default();
@@ -62,14 +63,20 @@ impl Manager {
             let host = match remote_of(Path::new(&project.path)) {
                 Some(remote) => format!("{} at {}, {}", remote.kind.name(), remote.host, remote.slug),
                 None if Path::new(&project.path).join(".git").exists() => {
-                    "no GitHub or GitLab remote the editor recognises".into()
+                    "no GitHub, GitLab or Bitbucket remote the editor recognises".into()
                 }
                 None => "not a git repository".into(),
             };
-            let issues = match self.linear_team(&project.id) {
-                Some(team) => format!("Linear team {team}"),
-                None if remote_of(Path::new(&project.path)).is_some() => "the code host".into(),
-                None => "nowhere".into(),
+            let issues = match (self.linear_team(&project.id), self.jira_project(&project.id)) {
+                (Some(team), _) => format!("Linear team {team}"),
+                (None, Some(key)) => format!("Jira project {key}"),
+                (None, None) => match remote_of(Path::new(&project.path)).map(|remote| remote.kind) {
+                    Some(HostKind::Bitbucket) => {
+                        "nowhere yet: Bitbucket keeps none, pick a Linear team or a Jira project".into()
+                    }
+                    Some(_) => "the code host".into(),
+                    None => "nowhere".into(),
+                },
             };
             let _ = writeln!(out, "- {} ({}): code on {host}; issues come from {issues}.", project.name, project.path);
         }
@@ -80,6 +87,16 @@ impl Manager {
         out.push('\n');
         out.push_str(&tool_line("glab", "GitLab", &self.hosts.tool_state(HostKind::GitLab, &gitlab)));
         out.push('\n');
+        let bitbucket = self.bitbucket_state();
+        match bitbucket["url"].as_str() {
+            Some(url) => {
+                let _ = writeln!(out, "- Bitbucket: connected as {} at {url}.", bitbucket["name"].as_str().unwrap_or("?"));
+            }
+            None => out.push_str(
+                "- Bitbucket: not connected. Needed only for projects that live there. The user connects it in the \
+                 Issues screen: a token, with the account's e-mail for bitbucket.org, by itself for a server of their own.\n",
+            ),
+        }
         if !gitlab.is_empty() {
             let _ = writeln!(out, "GitLab servers of the projects: {}.", gitlab.join(", "));
         }
@@ -110,6 +127,33 @@ impl Manager {
                 }
                 Err(error) => {
                     let _ = writeln!(out, "A key is saved, but Linear did not take it: {error:#}");
+                }
+            },
+        }
+
+        out.push_str("\n## Jira\n");
+        match self.jira() {
+            None => out.push_str(
+                "Not connected. The user connects it in the Issues screen: the address of their Jira, and a token \
+                 (with the account's e-mail for Jira Cloud, by itself for a server of their own).\n",
+            ),
+            Some(jira) => match jira.account() {
+                Ok(account) => {
+                    let text = |name: &str| account[name].as_str().unwrap_or("?");
+                    let _ = writeln!(out, "Connected as {} at {}.", text("name"), text("site"));
+                    let projects: Vec<String> = account["projects"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|one| {
+                            format!("{} ({})", one["key"].as_str().unwrap_or("?"), one["name"].as_str().unwrap_or(""))
+                        })
+                        .collect();
+                    let shown = if projects.is_empty() { "none".into() } else { projects.join(", ") };
+                    let _ = writeln!(out, "Projects it sees: {shown}.");
+                }
+                Err(error) => {
+                    let _ = writeln!(out, "Jira is set up, but did not answer as it should: {error:#}");
                 }
             },
         }

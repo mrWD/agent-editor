@@ -133,9 +133,42 @@ scripts/sonar-local.sh
 - **GitHub and GitLab** are reached through their own tools, `gh` and `glab`.
   Sign in once with `gh auth login` or `glab auth login`; the core never sees a
   token. Which one a project uses is read from the address of its git remote.
+- **Bitbucket** has no such tool, so it is connected in the editor, once: on the
+  card of a task's pull request, which says so when it is missing, in the first
+  run, or beside the sources on the Issues screen. Bitbucket Cloud takes the
+  e-mail of your Atlassian account and an API token made under it with five
+  scopes, which the form names (app passwords do not work any more); a
+  Bitbucket on a company's own server (Data Center) takes an HTTP access token
+  by itself. Bitbucket is asked whose token it is first, and one it does not
+  take is not kept; the token stays with the core on this computer and is never
+  handed to the page. A task then goes the whole way there: its branch is pushed
+  and a pull request opened, its checks, comments and approvals are read,
+  answered and given from here, and it is merged, by the ways the target branch
+  allows. On the cloud the pipeline is shown step by step: a new one can be
+  started, one that runs can be stopped, and a step that waits for a person can
+  be let go on; Bitbucket has no way to run a single step again from outside. A
+  server of your own has no pipelines, so the builds other services report for
+  the commit are shown, each with its link. Bitbucket keeps no issues any more:
+  a project there takes them from Linear or Jira. One Bitbucket is connected at
+  a time.
 - **Linear** needs a personal API key, pasted in its card on the Issues screen
   ("Connect" beside Linear among the sources at the left, or in the line over
   the board), and a team key per project.
+- **Jira** is connected from its card in the same place. Jira Cloud
+  (`acme.atlassian.net`) takes the e-mail of your Atlassian account and an API
+  token made under it, the kind without scopes; a Jira on a company's own
+  server (Data Center) takes a personal access token by itself. The address of
+  any page of your Jira will do. Jira is asked whose token it is first, and one
+  it does not take is not kept; the token stays with the core on this computer
+  and is never handed to the page. The open issues assigned to you are then
+  listed, and a project can take its issues from a project of Jira ("Use a Jira
+  project") instead of its code host. Descriptions and comments are read from
+  Jira's own markup, with their tables, code and pictures. Starting a task moves
+  its issue to a status that says work goes on, and merging the task's request
+  to one that says it is done, by the steps the project's workflow offers your
+  account: the usual names ("In Progress", "Done") are taken first, and a step
+  that gives an issue up ("Won't do", "Duplicate") never is. What Jira refuses,
+  such as a field it wants filled in, is said in the task in its words.
 - **An issue or a request in full.** On Home and on Issues every card and row
   that has an issue has a button with the tracker's mark and its key ("#12",
   "APP-6226"), and one whose task has a request a button with its name ("PR
@@ -162,7 +195,7 @@ scripts/sonar-local.sh
   it stays on the line: what was started, and what the host said when it
   refused. A picture in a
   description is kept by the tracker for signed-in people only, so the core
-  fetches it with your own sign-in (`gh`, `glab`, the Linear key) and hands
+  fetches it with your own sign-in (`gh`, `glab`, the key of Linear or Jira) and hands
   it on. It does that only for the tracker's own places for uploads, and only
   when what comes back is a picture. Nothing is written: no comment is added
   from here.
@@ -195,14 +228,14 @@ scripts/sonar-local.sh
 - **Where a branch is deployed** is asked of the code host: GitHub's
   deployments (Vercel, Netlify and the like make them) and GitLab's
   environments and deployments (review apps). Preview shows them as links at
-  its head.
+  its head. Bitbucket's deployments do not say an address, so none is shown.
 
 The first time, an agent can do this for you: **Set up with an agent** at the head of the
 home screen starts Claude or Codex with what you say your team uses (for
 example "Linear team APP, our own GitLab at gitlab.example.com"). It follows
 [docs/AGENT-SETUP.md](docs/AGENT-SETUP.md) through the editor's own tools:
 it reads where things stand, adds your repositories as projects and picks each
-project's Linear team. Signing in to `gh`, `glab` and Linear stays with you;
+project's Linear team or Jira project. Signing in to `gh`, `glab`, Bitbucket, Linear and Jira stays with you;
 the agent names the exact command or screen. It changes no code.
 
 ## The app in Preview: every width and device on one screen
@@ -1768,8 +1801,8 @@ kept is compared with it.
 
 **Issues** is a list with the sources at its left, or a board. The list has
 every source with its count (each project with its tracker, the issues
-assigned to you in Linear, Sentry's errors), where Linear and Sentry are
-connected, the filters "Without a task" and "Has a request", and when it
+assigned to you in Linear and in Jira, Sentry's errors), where Linear, Jira and
+Sentry are connected, the filters "Without a task" and "Has a request", and when it
 last synced. Each issue is a row: its key (a button that opens it at the
 right), its name and labels, who has it, its task and that task's request,
 and "Start" or "Open task". The board has three columns: no task yet (with
@@ -2380,10 +2413,10 @@ in detail is in the same file under "Состояние на 13.11.2026". Built 
   and ask an agent to explain or fix it; the ▾ asks another agent in a new
   chat. A call over HTTP to another project is not drawn: the map cannot tie
   it to that project's route exactly.
-- **M8, the sections.** Issues from GitHub, GitLab or a Linear team; "Start"
+- **M8, the sections.** Issues from GitHub, GitLab, a Linear team or a project of Jira; "Start"
   turns one into a task, and in the task the key of its issue opens the
   issue at the side of the editor. An issue that has a request open in the
-  project's repository already (attached to it in Linear, or joined to it on
+  project's repository already (attached to it in Linear or Jira, or joined to it on
   GitHub or GitLab) is asked about first: the task goes on with that request,
   on its branch, or starts on a new branch. A task that is on a branch of its
   own shows that request in its row and in its Changes, to read and to go
@@ -2734,7 +2767,7 @@ task and leaves Review out. The last hint is on Settings › About, where "The
 first-run setup and its hints" are opened again. A part in which nothing was
 connected has nothing to point at and is left out. "Skip the tour" or Escape on
 a hint ends the hints; the tracker's dialog still comes if it is ahead. Trackers:
-Linear, with a key that is checked. Agents: the ones
+Linear and Jira, each with a key that is checked. Agents: the ones
 the editor comes with; command-line agents found on this computer, from the
 list Orca knows (Claude Code, Codex, Cursor, Antigravity, Gemini, Copilot,
 OpenCode, Qwen Code, Kimi, Qoder, CodeBuddy, Trae and more), each added as an
@@ -2769,7 +2802,7 @@ words: a file by its path, text as it is. A program started again is told what w
 before as one long message.
 
 Not checked: anything on Windows or Linux (the CI is written and has never
-run); GitLab and Linear against the real services; Codex and Gemini; the
+run); GitLab, Bitbucket, Linear and Jira against the real services; Codex and Gemini; the
 real language servers for Rust and Go, and `pylsp` for Python (the ones
 for TypeScript and JavaScript and for Python, Pyright, were tried by hand;
 the tests use a practice server, and one test of the core runs Pyright on a

@@ -5,6 +5,7 @@
 
 import { summary, type CiInfo, type Started } from './ci';
 import type { ReviewComment } from './store';
+import { trackerName, type Tracker } from './trackers';
 
 export type DetailNote = {
   author: string;
@@ -17,7 +18,7 @@ export type DetailNote = {
 };
 
 export type Detail = {
-  source: 'github' | 'gitlab' | 'linear';
+  source: Tracker;
   /** How people call it: `#12`, `!48`, `APP-214`. */
   key: string;
   title: string;
@@ -39,8 +40,6 @@ export type Detail = {
   branch: string | null;
   base: string | null;
 };
-
-export const trackerName: Record<Detail['source'], string> = { github: 'GitHub', gitlab: 'GitLab', linear: 'Linear' };
 
 /**
  * The address a picture of a tracker is shown from: the core fetches it with the user's own
@@ -137,12 +136,12 @@ export function gateOf(
   ];
 }
 
-/** How a request is called where it lives, by its address: "MR !48" on GitLab, "PR #128" on GitHub. */
+/** How a request is called where it lives, by its address: "MR !48" on GitLab, "PR #128" on GitHub and Bitbucket. */
 export function requestName(request: { number: number; url: string }): string {
   return request.url.includes('/merge_requests/') ? `MR !${request.number}` : `PR #${request.number}`;
 }
 
-/** What a request is called where it lives: a pull request on GitHub, a merge request on GitLab. */
+/** What a request is called where it lives: a merge request on GitLab, a pull request on the others. */
 export function requestKind(source: Detail['source']): string {
   return source === 'gitlab' ? 'Merge request' : 'Pull request';
 }

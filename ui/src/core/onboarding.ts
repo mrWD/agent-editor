@@ -26,7 +26,7 @@ export type Glance = {
   name: string;
   path: string;
   git: boolean;
-  /** "GitHub" or "GitLab", when its remote is on one of them. */
+  /** "GitHub", "GitLab" or "Bitbucket", when its remote is on one of them. */
   host: string | null;
   server: string | null;
   repository: string | null;
@@ -509,9 +509,19 @@ export function servicesHave(found: Integrations): string[] {
       `${hosts.join(' and ')}: the issues of your projects are listed in Issues, and a task goes from its first edit to a merged request without leaving the editor.`,
     );
   }
+  if (found.bitbucket.connected) {
+    lines.push(
+      'Bitbucket: a task goes from its first edit to a merged pull request without leaving the editor. Its issues come from Jira or Linear.',
+    );
+  }
   if (found.linear.hasKey) {
     lines.push(
       'Linear: the issues assigned to you start tasks; starting one moves the issue on, and merging the task closes it.',
+    );
+  }
+  if (found.jira.connected) {
+    lines.push(
+      'Jira: the issues assigned to you start tasks; starting one moves the issue on, and merging the task moves it to done.',
     );
   }
   if (found.docker.installed && found.docker.signedIn) {
@@ -521,7 +531,7 @@ export function servicesHave(found: Integrations): string[] {
   }
   if (lines.length === 0) {
     lines.push(
-      'Nothing is connected yet. Tasks, the editor, checks and commits work without any of these; push and merge requests need GitHub or GitLab.',
+      'Nothing is connected yet. Tasks, the editor, checks and commits work without any of these; push and merge requests need GitHub, GitLab or Bitbucket.',
     );
   }
   return lines;
@@ -770,7 +780,7 @@ export function reviewHints(about: ReviewAbout): TourStep[] {
         ? `${about.project} is a plain folder, so there is nothing to commit: the task works in the folder itself.`
         : host
           ? `Commit here. “Push and open a ${requestOn(host)}” sends the branch to ${host}. Once it can merge, “Merge now” merges, cleans up and closes the issue.`
-          : 'Commit here: the commit goes on the task’s own branch. With the project on GitHub or GitLab, its request is opened and merged from here too.',
+          : 'Commit here: the commit goes on the task’s own branch. With the project on GitHub, GitLab or Bitbucket, its request is opened and merged from here too.',
   });
   steps.push({
     part: 'Review',
@@ -783,13 +793,19 @@ export function reviewHints(about: ReviewAbout): TourStep[] {
 }
 
 /** What the hints on Issues are written from. */
-export type IssuesAbout = { linear: boolean; hosts: string[] };
+export type IssuesAbout = {
+  /** The trackers of the user's own that are connected: "Linear", "Jira", in this order. */
+  trackers: string[];
+  hosts: string[];
+};
 
 /** The hints on Issues: where the issues are, where they come from, and where a task from one lives. */
 export function issuesHints(about: IssuesAbout): TourStep[] {
-  if (!about.linear && about.hosts.length === 0) return [];
+  if (about.trackers.length === 0 && about.hosts.length === 0) return [];
+  const own = about.trackers[0];
+  const everyOwn = about.trackers.join(' and ');
   const sources = [
-    about.linear ? 'the ones assigned to you in Linear' : null,
+    own ? `the ones assigned to you in ${everyOwn}` : null,
     about.hosts.length > 0 ? `the open issues of your projects on ${about.hosts.join(' and ')}` : null,
   ].filter((one): one is string => one !== null);
   const said = sources.join(', and ');
@@ -803,14 +819,14 @@ export function issuesHints(about: IssuesAbout): TourStep[] {
       press: true,
       badge: 'Press it',
     },
-    about.linear
+    own
       ? {
           part: 'Issues',
-          // Linear among the sources of the list, or in the line over the board.
-          target: '.issues-connect-line.host-linear, .issues-strip-one.host-linear',
+          // The tracker among the sources of the list, or in the line over the board.
+          target: `.issues-connect-line.host-${own.toLowerCase()}, .issues-strip-one.host-${own.toLowerCase()}`,
           route: '#/issues',
           title: 'The issues assigned to you',
-          text: 'Linear is one of the sources here: they are read from it each time you open this page. “Start” turns one into a task: its title names the task, and its text is the first message to the agent.',
+          text: `${everyOwn} ${about.trackers.length === 1 ? 'is one' : 'are two'} of the sources here: they are read ${about.trackers.length === 1 ? 'from it ' : ''}each time you open this page. “Start” turns one into a task: its title names the task, and its text is the first message to the agent.`,
         }
       : {
           part: 'Issues',
@@ -824,8 +840,8 @@ export function issuesHints(about: IssuesAbout): TourStep[] {
       target: '.header-nav a[href="#/"]',
       route: '#/issues',
       title: 'A task from an issue lives on Home',
-      text: about.linear
-        ? 'Starting one moves the issue on in Linear. When the task’s request is merged, the issue is closed by itself.'
+      text: own
+        ? `Starting one moves the issue on in ${everyOwn}. When the task’s request is merged, the issue is closed by itself.`
         : 'When the task’s request is merged, the issue is closed by itself.',
     },
   ];

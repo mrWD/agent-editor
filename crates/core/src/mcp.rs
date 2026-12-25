@@ -13,9 +13,10 @@
 //!
 //! And for setting the editor up when the user asks for that (see `setup`):
 //! - `setup_guide`: what "working" means and the steps to get there;
-//! - `setup_status`: the projects, code hosts, Linear, Docker and agents;
+//! - `setup_status`: the projects, code hosts, Linear, Jira, Docker and agents;
 //! - `add_project`: a repository of the user's becomes a project;
-//! - `set_linear_team`: which Linear team a project's issues come from.
+//! - `set_linear_team`: which Linear team a project's issues come from;
+//! - `set_jira_project`: which project of Jira they come from.
 //!
 //! The server is part of the core's own web server. Each running agent gets
 //! an address with a key of its own, so a tool call is always known to come
@@ -65,12 +66,12 @@ fn tools() -> Value {
         },
         {
             "name": "setup_guide",
-            "description": "How to set this editor up for the user's work: projects, GitHub or GitLab (also a company's own), Linear, Docker and the agents. Read it first when the user asks you to set the editor up or to make its services work.",
+            "description": "How to set this editor up for the user's work: projects, GitHub, GitLab or Bitbucket (also a company's own), Linear, Jira, Docker and the agents. Read it first when the user asks you to set the editor up or to make its services work.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "setup_status",
-            "description": "Where the editor's setup stands: each project with its code host and where its issues come from, whether gh, glab and Docker are ready, whether Linear is connected and its teams, and which agents can start. Call it before asking the user anything and again after each change.",
+            "description": "Where the editor's setup stands: each project with its code host and where its issues come from, whether gh, glab and Docker are ready, whether Linear and Jira are connected with their teams and projects, and which agents can start. Call it before asking the user anything and again after each change.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -87,7 +88,7 @@ fn tools() -> Value {
         },
         {
             "name": "set_linear_team",
-            "description": "Say which Linear team a project's issues come from, by the team's key such as APP. \"none\" sends them back to the project's GitHub or GitLab. Only when setting the editor up and you know the team is right.",
+            "description": "Say which Linear team a project's issues come from, by the team's key such as APP. \"none\" sends them back to the project's code host. Only when setting the editor up and you know the team is right.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -95,6 +96,18 @@ fn tools() -> Value {
                     "team": text("The team's key, or \"none\".")
                 },
                 "required": ["project", "team"]
+            }
+        },
+        {
+            "name": "set_jira_project",
+            "description": "Say which project of Jira a project's issues come from, by its key such as APP. \"none\" sends them back to the project's code host. Only when setting the editor up and you know the project of Jira is right.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": text("The project's name, as setup_status lists it."),
+                    "key": text("The key of the project in Jira, or \"none\".")
+                },
+                "required": ["project", "key"]
             }
         }
     ])
@@ -254,6 +267,7 @@ impl Manager {
                 Ok(format!("{} ({}) is a project of the editor.", project.name, project.path))
             }
             "set_linear_team" => self.setup_linear_team(&text_of("project"), &text_of("team")),
+            "set_jira_project" => self.setup_jira_project(&text_of("project"), &text_of("key")),
             other => anyhow::bail!("No such tool: {other}"),
         }
     }

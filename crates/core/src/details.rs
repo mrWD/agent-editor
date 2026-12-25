@@ -6,7 +6,8 @@
 //! comments in the order they were written, and the pictures in them.
 //!
 //! Each tracker is asked the way it is asked for everything else: GitHub
-//! through `gh`, GitLab through `glab api`, Linear with the user's key.
+//! through `gh`, GitLab through `glab api`, Linear with the user's key, Jira
+//! with the user's token (see `jira`).
 //!
 //! A picture in a description is an address at the tracker that only a
 //! signed-in person may fetch. The interface cannot show it by itself, so the
@@ -17,6 +18,7 @@
 //! Nothing is written here: no comment is added and nothing is changed.
 
 use crate::hosts::{HostKind, Hosts, IssueLink, Remote, parse_time};
+use crate::integrations::Tracker;
 use crate::tasks::Manager;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
@@ -51,7 +53,7 @@ pub struct Note {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Detail {
-    /// "github", "gitlab" or "linear".
+    /// "github", "gitlab", "bitbucket", "linear" or "jira".
     pub source: &'static str,
     /// How people call it: `#12`, `!48`, `APP-214`.
     pub key: String,
@@ -115,7 +117,7 @@ fn labels(item: &Value) -> Vec<String> {
         .collect()
 }
 
-fn sorted(mut notes: Vec<Note>) -> Vec<Note> {
+pub(crate) fn sorted(mut notes: Vec<Note>) -> Vec<Note> {
     notes.sort_by_key(|note| note.at);
     notes.truncate(MOST_NOTES);
     notes
@@ -297,11 +299,13 @@ impl Hosts {
                 let path = format!("projects/{}/issues/{number}", gitlab_project(&remote.slug));
                 self.gitlab_detail(remote, &path, false)
             }
+            HostKind::Bitbucket => bail!("Bitbucket keeps no issues: they are in Linear or Jira"),
         }
     }
 
     /// One request of a repository, whole.
     pub fn request_detail(&self, remote: &Remote, number: u64) -> Result<Detail> {
+        let id = number;
         let number = number.to_string();
         match remote.kind {
             HostKind::GitHub => {
@@ -314,6 +318,7 @@ impl Hosts {
                 let path = format!("projects/{}/merge_requests/{number}", gitlab_project(&remote.slug));
                 self.gitlab_detail(remote, &path, true)
             }
+            HostKind::Bitbucket => self.bitbucket(remote)?.detail(&remote.slug, id),
         }
     }
 
@@ -338,6 +343,8 @@ impl Hosts {
 pub enum Fetch {
     /// With the user's Linear key, from Linear's uploads.
     Linear(String),
+    /// With what the user's Jira is asked with, from the files of its issues.
+    Jira(String, String),
     /// With the token `gh` is signed in with, from GitHub's places for attachments.
     GitHub(String),
     /// Through GitLab's API: the upload of a project by its secret and its name.
@@ -381,6 +388,8 @@ pub fn fetch_plan(remote: Option<&Remote>, linear_uploads: &str, src: &str) -> O
             (plain(secret, "") && plain(name, "._-%+"))
                 .then(|| Fetch::GitLab(format!("projects/{}/uploads/{secret}/{name}", gitlab_project(&remote.slug))))
         }
+        // It gives the pictures of its texts to a browser that is signed in, and not to a token.
+        HostKind::Bitbucket => None,
     }
 }
 
@@ -416,18 +425,21 @@ fn get(url: &str, authorization: &str) -> Result<Vec<u8>> {
 }
 
 impl Manager {
-    /// An issue of a project, whole. `source` is "linear" for one of the user's own Linear issues,
-    /// whatever tracker the project itself uses.
+    /// An issue of a project, whole. `source` is "linear" or "jira" for one of the user's own issues
+    /// there, whatever tracker the project itself uses.
     pub fn issue_detail(&self, project_id: &str, key: &str, source: Option<&str>) -> Result<Detail> {
         let project = self.store().project(project_id)?;
-        let linear = source == Some("linear") || self.linear_team(project_id).is_some();
-        if linear {
-            let token =
-                self.linear_key().ok_or_else(|| anyhow!("Linear is not connected yet. Paste a key in Issues."))?;
-            return self.hosts.linear_detail(&token, key);
+        match self.tracker_of(project_id, source) {
+            Some(Tracker::Linear) => {
+                let token =
+                    self.linear_key().ok_or_else(|| anyhow!("Linear is not connected yet. Paste a key in Issues."))?;
+                return self.hosts.linear_detail(&token, key);
+            }
+            Some(Tracker::Jira) => return self.jira_or_say()?.detail(key),
+            None => {}
         }
         let remote = crate::hosts::remote_of(std::path::Path::new(&project.path))
-            .ok_or_else(|| anyhow!("This project's remote is not on GitHub or GitLab"))?;
+            .ok_or_else(|| anyhow!(crate::hosts::NOWHERE))?;
         let number: u64 =
             key.trim_start_matches('#').parse().map_err(|_| anyhow!("{key} is not the number of an issue"))?;
         self.hosts.issue_detail(&remote, number).map_err(|error| crate::hosts::said_plainly(&remote, error))
@@ -437,7 +449,7 @@ impl Manager {
     pub fn request_detail_of(&self, project_id: &str, number: u64) -> Result<Detail> {
         let project = self.store().project(project_id)?;
         let remote = crate::hosts::remote_of(std::path::Path::new(&project.path))
-            .ok_or_else(|| anyhow!("This project's remote is not on GitHub or GitLab"))?;
+            .ok_or_else(|| anyhow!(crate::hosts::NOWHERE))?;
         self.hosts.request_detail(&remote, number).map_err(|error| crate::hosts::said_plainly(&remote, error))
     }
 
@@ -461,9 +473,15 @@ impl Manager {
     pub fn tracker_picture(&self, project_id: &str, src: &str) -> Result<(Vec<u8>, &'static str)> {
         let project = self.store().project(project_id)?;
         let remote = crate::hosts::remote_of(std::path::Path::new(&project.path));
-        let plan = fetch_plan(remote.as_ref(), &self.hosts.linear_uploads(), src)
-            .ok_or_else(|| anyhow!("That picture is not kept by the project's tracker, so it is not fetched"))?;
+        let jira = self.jira().filter(|jira| jira.keeps(src));
+        let plan = match &jira {
+            // Jira Cloud sends on to where it keeps its files; the token is not sent along there.
+            Some(jira) => Fetch::Jira(src.to_string(), jira.authorization()),
+            None => fetch_plan(remote.as_ref(), &self.hosts.linear_uploads(), src)
+                .ok_or_else(|| anyhow!("That picture is not kept by the project's tracker, so it is not fetched"))?,
+        };
         let bytes = match plan {
+            Fetch::Jira(url, authorization) => get(&url, &authorization)?,
             Fetch::Linear(url) => {
                 let key = self.linear_key().ok_or_else(|| anyhow!("Linear is not connected"))?;
                 get(&url, &key)?

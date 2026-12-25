@@ -98,11 +98,11 @@ pub struct MarksRow {
 pub struct TaskIssue {
     /// How people call it: `#12` or `APP-214`.
     pub key: String,
-    /// What the tracker's commands need: the number, or Linear's id.
+    /// What the tracker's commands need: the number, or the id Linear or Jira keeps it under.
     pub id: String,
     pub url: String,
     pub title: String,
-    /// "github", "gitlab" or "linear".
+    /// "github", "gitlab", "linear" or "jira".
     pub source: String,
 }
 

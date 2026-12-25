@@ -35,8 +35,34 @@ pub struct Remembered {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Source {
     Linear { team: String },
+    Jira { project: String },
     Host(Remote),
     None,
+}
+
+/// A tracker the user connected with a key of their own, apart from the code hosts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tracker {
+    Linear,
+    Jira,
+}
+
+impl Tracker {
+    /// The tracker by the name a task and the interface keep it under.
+    pub fn named(name: Option<&str>) -> Option<Self> {
+        match name {
+            Some("linear") => Some(Self::Linear),
+            Some("jira") => Some(Self::Jira),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Jira => "jira",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,21 +78,25 @@ pub struct IssueRow {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectIssues {
     pub project_id: String,
-    /// "github", "gitlab", "linear" or "none".
+    /// "github", "gitlab", "linear", "jira" or "none".
     pub source: &'static str,
-    /// What the source is called on screen: "GitHub mrx/shop", "Linear team APP".
+    /// What the source is called on screen: "GitHub mrx/shop", "Linear team APP", "Jira project APP".
     pub label: String,
     /// The Linear team set for this project, whether or not Linear is the source in use.
     pub linear_team: Option<String>,
+    /// The project of Jira set for this project, whether or not Jira is connected.
+    pub jira_project: Option<String>,
     pub issues: Vec<IssueRow>,
     /// Why the issues could not be listed, in words for the user.
     pub problem: Option<String>,
+    /// The host the project's code is on ("github", "gitlab", "bitbucket"), wherever its issues are.
+    pub host: Option<&'static str>,
     /// How a request of this project's repository is called in two letters, "PR" on GitHub and
     /// "MR" on GitLab, whatever tracker its issues come from. `None` for a project on neither.
     pub request_short: Option<&'static str>,
 }
 
-fn team_setting(project_id: &str) -> String {
+pub(crate) fn team_setting(project_id: &str) -> String {
     format!("project.{project_id}.linearTeam")
 }
 
@@ -146,7 +176,9 @@ impl Manager {
         json!({
             "github": self.hosts.tool_state(HostKind::GitHub, &servers[0]),
             "gitlab": self.hosts.tool_state(HostKind::GitLab, &servers[1]),
+            "bitbucket": self.bitbucket_state(),
             "linear": { "hasKey": self.linear_key().is_some(), "readOnly": self.linear_read_only() },
+            "jira": self.jira_state(),
             "docker": self.hosts.docker_state(),
         })
     }
@@ -157,7 +189,12 @@ impl Manager {
         let mut servers: [Vec<String>; 2] = [vec![], vec![]];
         for project in self.store().projects().unwrap_or_default() {
             if let Some(remote) = crate::hosts::remote_of(std::path::Path::new(&project.path)) {
-                let list = &mut servers[usize::from(remote.kind == HostKind::GitLab)];
+                let list = match remote.kind {
+                    HostKind::GitHub => &mut servers[0],
+                    HostKind::GitLab => &mut servers[1],
+                    // It is not asked through a tool that signs in to servers.
+                    HostKind::Bitbucket => continue,
+                };
                 if !list.contains(&remote.host) {
                     list.push(remote.host);
                 }
@@ -172,18 +209,32 @@ impl Manager {
         self.store().set_setting("linear.key", key)?;
         // What was found out about the old key says nothing about the new one.
         self.store().set_setting(LINEAR_READ_ONLY, None)?;
-        self.remembered.issues.lock().unwrap().clear();
-        self.broadcast("integrations.changed", json!({}));
+        self.tracker_changed();
         Ok(())
     }
 
+    /// Another key, or none, for a tracker: what was listed with the old one is let go.
+    pub(crate) fn tracker_changed(&self) {
+        self.remembered.issues.lock().unwrap().clear();
+        self.broadcast("integrations.changed", json!({}));
+    }
+
+    /// A project takes its issues from somewhere else now.
+    pub(crate) fn project_tracker_changed(&self, project_id: &str) {
+        self.remembered.issues.lock().unwrap().remove(project_id);
+        self.broadcast("integrations.changed", json!({}));
+    }
+
     /// Says which Linear team a project's issues come from; `None` goes back to the code host.
+    /// A project has one tracker: a project of Jira it had goes.
     pub fn set_linear_team(&self, project_id: &str, team: Option<&str>) -> Result<()> {
         self.store().project(project_id)?;
         let team = team.map(|team| team.trim().to_uppercase()).filter(|team| !team.is_empty());
         self.store().set_setting(&team_setting(project_id), team.as_deref())?;
-        self.remembered.issues.lock().unwrap().remove(project_id);
-        self.broadcast("integrations.changed", json!({}));
+        if team.is_some() {
+            self.keep_jira_project(project_id, None)?;
+        }
+        self.project_tracker_changed(project_id);
         Ok(())
     }
 
@@ -191,9 +242,20 @@ impl Manager {
         self.store().setting(&team_setting(project_id)).ok().flatten()
     }
 
+    /// The tracker of the user's own an issue is asked of: the one `source` names, else the one the
+    /// project takes its issues from. `None` for an issue of the project's code host.
+    pub(crate) fn tracker_of(&self, project_id: &str, source: Option<&str>) -> Option<Tracker> {
+        Tracker::named(source)
+            .or_else(|| self.linear_team(project_id).map(|_| Tracker::Linear))
+            .or_else(|| self.jira_project(project_id).map(|_| Tracker::Jira))
+    }
+
     fn source_of(&self, project: &Project) -> Source {
         if let Some(team) = self.linear_team(&project.id) {
             return Source::Linear { team };
+        }
+        if let Some(project) = self.jira_project(&project.id) {
+            return Source::Jira { project };
         }
         match remote_of(Path::new(&project.path)) {
             Some(remote) => Source::Host(remote),
@@ -212,6 +274,7 @@ impl Manager {
                 Some(key) => self.hosts.linear_issues(&key, team),
                 None => Err(anyhow!("Linear is not connected yet. Paste a key above.")),
             },
+            Source::Jira { project } => self.jira_or_say().and_then(|jira| jira.issues(project)),
             Source::Host(remote) => {
                 self.hosts.issues(remote).map_err(|error| crate::hosts::said_plainly(remote, error))
             }
@@ -219,10 +282,8 @@ impl Manager {
         };
         let (kind, label) = match &source {
             Source::Linear { team } => ("linear", format!("Linear team {team}")),
-            Source::Host(remote) => (
-                if remote.kind == HostKind::GitHub { "github" } else { "gitlab" },
-                format!("{} {}", remote.kind.name(), remote.slug),
-            ),
+            Source::Jira { project } => ("jira", format!("Jira project {project}")),
+            Source::Host(remote) => (remote.kind.id(), format!("{} {}", remote.kind.name(), remote.slug)),
             Source::None => ("none", "No tracker".to_string()),
         };
         let (issues, problem) = match listed {
@@ -245,17 +306,17 @@ impl Manager {
                 issue,
             })
             .collect();
+        let kind_of_host = remote_of(Path::new(&project.path)).map(|remote| remote.kind);
         Ok(ProjectIssues {
             project_id: project_id.to_string(),
             source: kind,
             label,
             linear_team: self.linear_team(project_id),
+            jira_project: self.jira_project(project_id),
             issues: rows,
             problem,
-            request_short: remote_of(Path::new(&project.path)).map(|remote| match remote.kind {
-                HostKind::GitHub => "PR",
-                HostKind::GitLab => "MR",
-            }),
+            host: kind_of_host.map(|kind| kind.id()),
+            request_short: kind_of_host.map(|kind| kind.request_short()),
         })
     }
 
@@ -286,32 +347,31 @@ impl Manager {
         let project = self.store().project(project_id).ok()?;
         let source = match self.source_of(&project) {
             Source::Linear { .. } => "linear",
-            Source::Host(remote) if remote.kind == HostKind::GitHub => "github",
-            Source::Host(_) => "gitlab",
+            Source::Jira { .. } => "jira",
+            Source::Host(remote) => remote.kind.id(),
             Source::None => return None,
         };
         Some((issue, source))
     }
 
     /// The open requests of this project's repository that an issue points at: the work on it that
-    /// is under way already, which a task can go on with. For an issue of Linear they are what is
-    /// attached to it there; for an issue of the code host, the requests the host joins to it (the
+    /// is under way already, which a task can go on with. For an issue of Linear or Jira they are
+    /// what is attached to it there; for an issue of the code host, the requests the host joins to it (the
     /// pull requests that close it on GitHub, the related merge requests on GitLab). A request of
     /// another repository or from a fork, one that is merged or closed, and one that could not be
-    /// read are left out. Empty for a project that is on neither host, and for an issue nothing
+    /// read are left out. Empty for a project that is on none of the hosts, and for an issue nothing
     /// points from.
     pub fn issue_requests(&self, project_id: &str, key: &str, source: Option<&str>) -> Result<Vec<RequestBranch>> {
         let project = self.store().project(project_id)?;
         let Some(remote) = crate::hosts::remote_of(Path::new(&project.path)) else { return Ok(vec![]) };
-        let linear = source == Some("linear") || self.linear_team(project_id).is_some();
-        let links: Vec<String> = match (linear, self.linear_key()) {
+        let links: Vec<String> = match self.tracker_of(project_id, source) {
             // The list has not what is attached: the issue is read by itself.
-            (true, Some(token)) => {
-                self.hosts.linear_issue(&token, key)?.links.into_iter().map(|link| link.url).collect()
-            }
-            (true, None) => vec![],
+            Some(tracker) => match self.read_issue(tracker, key) {
+                Some(read) => read?.links.into_iter().map(|link| link.url).collect(),
+                None => vec![],
+            },
             // Not being told is no reason to stop a task from starting: it is then taken that nothing is joined.
-            (false, _) => match key.trim_start_matches('#').parse::<u64>() {
+            None => match key.trim_start_matches('#').parse::<u64>() {
                 Ok(number) => self.hosts.issue_request_links(&remote, number).unwrap_or_default(),
                 Err(_) => vec![],
             },
@@ -338,7 +398,7 @@ impl Manager {
     pub fn task_issue_requests(&self, task_id: &str) -> Result<Vec<RequestBranch>> {
         let task = self.store().task(task_id)?;
         let Some(issue) = &task.issue else { return Ok(vec![]) };
-        let source = (issue.source == "linear").then_some("linear");
+        let source = Tracker::named(Some(&issue.source)).map(Tracker::name);
         let mut found = self.issue_requests(&task.project_id, &issue.key, source)?;
         found.retain(|request| Some(&request.branch) != task.branch.as_ref());
         Ok(found)
@@ -422,8 +482,7 @@ impl Manager {
     /// refused, in words, when it is merged or closed, or when its branch is in another repository.
     pub(crate) async fn request_to_go_on(self: &Arc<Self>, project_id: &str, number: u64) -> Result<RequestBranch> {
         let project = self.store().project(project_id)?;
-        let remote = crate::hosts::remote_of(Path::new(&project.path))
-            .ok_or_else(|| anyhow!("This project's remote is not on GitHub or GitLab"))?;
+        let remote = crate::hosts::remote_of(Path::new(&project.path)).ok_or_else(|| anyhow!(crate::hosts::NOWHERE))?;
         let hosts = self.hosts.clone();
         let asked = remote.clone();
         let request = tokio::task::spawn_blocking(move || hosts.request_by_number(&asked, number))
@@ -481,18 +540,18 @@ impl Manager {
                     .ok_or_else(|| anyhow!("There is no open issue {key} in this project"))?
             }
         };
-        // A Linear issue is read once more by itself: the list has neither what is
+        // An issue of Linear or Jira is read once more by itself: the list has neither what is
         // attached to it nor what was written since. If that fails, the list's is used.
-        let issue = match (source == "linear", self.linear_key()) {
-            (true, Some(token)) => {
-                let (hosts, wanted) = (self.hosts.clone(), issue.key.clone());
-                match tokio::task::spawn_blocking(move || hosts.linear_issue(&token, &wanted)).await? {
+        let issue = match Tracker::named(Some(source)) {
+            Some(tracker) => {
+                let (manager, wanted) = (self.clone(), issue.key.clone());
+                match tokio::task::spawn_blocking(move || manager.read_issue(tracker, &wanted)).await? {
                     // Only the very issue that was asked for takes the place of the list's.
-                    Ok(read) if read.key == issue.key => read,
+                    Some(Ok(read)) if read.key == issue.key => read,
                     _ => issue,
                 }
             }
-            _ => issue,
+            None => issue,
         };
         let attached = TaskIssue {
             key: issue.key.clone(),
@@ -508,30 +567,54 @@ impl Manager {
         let text = format!("{}{note}", first_message(&issue));
         let task = self.create_on(project_id, agent_id, &text, Some(attached), choices, on).await?;
 
-        self.linear_started(&task, project_id);
+        self.issue_started(&task, project_id);
         Ok(task)
     }
 
-    /// In Linear a started task means a started issue. A failure here must not undo the task.
-    fn linear_started(self: &Arc<Self>, task: &TaskInfo, project_id: &str) {
-        let Some(issue) = task.row.issue.clone().filter(|issue| issue.source == "linear") else { return };
-        let manager = self.clone();
-        let (project, task_id) = (project_id.to_string(), task.row.id.clone());
-        tokio::task::spawn_blocking(move || manager.move_linear_issue(&task_id, &project, &issue, "started"));
+    /// One issue read by itself from a tracker, with what is attached to it. `None` when the tracker is not connected.
+    fn read_issue(&self, tracker: Tracker, key: &str) -> Option<Result<Issue>> {
+        match tracker {
+            Tracker::Linear => self.linear_key().map(|token| self.hosts.linear_issue(&token, key)),
+            Tracker::Jira => self.jira().map(|jira| jira.issue(key)),
+        }
     }
 
-    /// The open Linear issues assigned to whoever the key belongs to, in every team, each with the task working
-    /// on it. They need no project set up: a task for one starts in whichever project the user picks.
-    pub fn linear_mine(&self) -> Value {
-        let Some(key) = self.linear_key() else { return Value::Null };
+    /// In Linear and in Jira a started task means a started issue. A failure here must not undo the task.
+    fn issue_started(self: &Arc<Self>, task: &TaskInfo, project_id: &str) {
+        let Some(issue) = task.row.issue.clone() else { return };
+        let manager = self.clone();
+        let (project, task_id) = (project_id.to_string(), task.row.id.clone());
+        tokio::task::spawn_blocking(move || manager.move_issue(&task_id, &project, &issue, "started"));
+    }
+
+    /// Moves a task's issue in its tracker to a state of a kind, "started" or "completed". The code
+    /// hosts have no such states: a merge closes an issue there by itself.
+    fn move_issue(&self, task_id: &str, project_id: &str, issue: &TaskIssue, kind: &str) {
+        match Tracker::named(Some(&issue.source)) {
+            Some(Tracker::Linear) => self.move_linear_issue(task_id, project_id, issue, kind),
+            Some(Tracker::Jira) => self.move_jira_issue(task_id, issue, kind),
+            None => {}
+        }
+    }
+
+    /// The open issues of a tracker assigned to whoever its key belongs to, wherever they are there, each with
+    /// the task working on it. They need no project set up: a task for one starts in whichever project the user
+    /// picks. `null` when the tracker is not connected.
+    pub fn issues_of_mine(&self, tracker: Tracker) -> Value {
+        let listed = match tracker {
+            Tracker::Linear => self.linear_key().map(|key| self.hosts.linear_mine(&key)),
+            Tracker::Jira => self.jira().map(|jira| jira.mine()),
+        };
+        let Some(listed) = listed else { return Value::Null };
         let tasks = self.store().tasks().unwrap_or_default();
-        match self.hosts.linear_mine(&key) {
+        match listed {
             Ok(issues) => {
                 let rows: Vec<Value> = issues
                     .into_iter()
                     .map(|issue| {
                         let task = tasks.iter().find(|task| {
-                            task.issue.as_ref().is_some_and(|mine| mine.source == "linear" && mine.key == issue.key)
+                            let mine = task.issue.as_ref();
+                            mine.is_some_and(|mine| mine.source == tracker.name() && mine.key == issue.key)
                         });
                         let mut row = json!(issue);
                         row["taskId"] = json!(task.map(|task| task.id.clone()));
@@ -551,9 +634,10 @@ impl Manager {
         self.hosts.linear_account(&key)
     }
 
-    /// Starts a task in a project for a Linear issue, whatever tracker the project itself uses.
-    pub async fn start_linear_issue(
+    /// Starts a task in a project for an issue of Linear or Jira, whatever tracker the project itself uses.
+    pub async fn start_tracker_issue(
         self: &Arc<Self>,
+        tracker: Tracker,
         project_id: &str,
         key: &str,
         agent_id: &str,
@@ -561,23 +645,27 @@ impl Manager {
         choices: &[(String, String)],
     ) -> Result<TaskInfo> {
         self.store().project(project_id)?;
-        let already = self
-            .store()
-            .tasks()?
-            .into_iter()
-            .any(|task| task.issue.as_ref().is_some_and(|issue| issue.source == "linear" && issue.key == key));
+        let already =
+            self.store().tasks()?.into_iter().any(|task| {
+                task.issue.as_ref().is_some_and(|issue| issue.source == tracker.name() && issue.key == key)
+            });
         if already {
             bail!("A task for {key} is already open");
         }
-        let token = self.linear_key().ok_or_else(|| anyhow!("Linear is not connected yet"))?;
-        let (hosts, wanted) = (self.hosts.clone(), key.to_string());
-        let issue = tokio::task::spawn_blocking(move || hosts.linear_issue(&token, &wanted)).await??;
+        let (manager, wanted) = (self.clone(), key.to_string());
+        let issue =
+            tokio::task::spawn_blocking(move || manager.read_issue(tracker, &wanted)).await?.ok_or_else(|| {
+                match tracker {
+                    Tracker::Linear => anyhow!("Linear is not connected yet"),
+                    Tracker::Jira => anyhow!("Jira is not connected yet"),
+                }
+            })??;
         let attached = TaskIssue {
             key: issue.key.clone(),
             id: issue.id.clone(),
             url: issue.url.clone(),
             title: issue.title.clone(),
-            source: "linear".into(),
+            source: tracker.name().into(),
         };
         let (on, note) = match request {
             Some(number) => self.on_request(project_id, number).await.map(|(on, note)| (Some(on), note))?,
@@ -585,7 +673,7 @@ impl Manager {
         };
         let text = format!("{}{note}", first_message(&issue));
         let task = self.create_on(project_id, agent_id, &text, Some(attached), choices, on).await?;
-        self.linear_started(&task, project_id);
+        self.issue_started(&task, project_id);
         Ok(task)
     }
 
@@ -652,7 +740,7 @@ impl Manager {
         };
         let root = PathBuf::from(&task.cwd);
         let Some(remote) = remote_of(&root) else {
-            bail!("This project's remote is not on GitHub or GitLab, so there is nowhere to open a merge request");
+            bail!("{}, so there is nowhere to open a merge request", crate::hosts::NOWHERE);
         };
         Ok((task, root, branch, remote))
     }
@@ -782,8 +870,8 @@ impl Manager {
             task_id,
             json!({ "type": "git", "action": "merged", "subject": format!("{word} {}", merged.number), "short": "" }),
         );
-        if let Some(issue) = task.issue.as_ref().filter(|issue| issue.source == "linear") {
-            self.move_linear_issue(task_id, &task.project_id, issue, "completed");
+        if let Some(issue) = &task.issue {
+            self.move_issue(task_id, &task.project_id, issue, "completed");
         }
         self.broadcast("mr.changed", json!({ "taskId": task_id }));
         Ok(merged)

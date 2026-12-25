@@ -7,6 +7,7 @@ import { forget } from './kept';
 import { doneSending, sendingIn, showSending } from './sending';
 import type { StartFrom } from './startFrom';
 import { setWork } from './work';
+import type { CodeHost, OwnTracker, Tracker } from './trackers';
 
 export type AgentDef = {
   id: string;
@@ -86,7 +87,7 @@ export type PictureToSend = { name: string; mimeType: string; data: string };
 /** How full the agent's context is and what the session has cost, as the agent reports it. */
 export type Usage = { used: number; size: number; cost: number | null; currency: string };
 
-export type TaskIssue = { key: string; id: string; url: string; title: string; source: 'github' | 'gitlab' | 'linear' };
+export type TaskIssue = { key: string; id: string; url: string; title: string; source: Tracker };
 
 export type PermissionOption = { optionId: string; name: string; kind: string };
 export type Diff = { path: string; oldText: string; newText: string };
@@ -1305,7 +1306,7 @@ export type HealthSeen = {
   code: boolean;
   test: { command: string; from: string } | null;
   lint: { command: string; from: string } | null;
-  /** Where it lives on GitHub or GitLab: `owner/name`. */
+  /** Where it lives on GitHub, GitLab or Bitbucket: `owner/name`. */
   host: string | null;
   /** Its pipeline files. `jobs` is counted in files of GitLab and GitHub; `includes`: GitLab brings in more. */
   pipeline: { file: string; jobs: number | null; includes: boolean }[];
@@ -1903,6 +1904,10 @@ export type Integrations = {
   gitlab: ToolState;
   /** `readOnly`: Linear has refused to change anything with the key kept here, so issues are not moved. */
   linear: { hasKey: boolean; readOnly?: boolean };
+  /** `url`: where the Jira is that is connected. */
+  jira: { connected: boolean; url: string | null };
+  /** `url`: where the Bitbucket is that is connected; `name`: whose token it is. */
+  bitbucket: { connected: boolean; url: string | null; name: string | null };
   docker: ToolState;
 };
 
@@ -1918,11 +1923,11 @@ export type Issue = {
   updatedAt: number;
   /** The open task that works on this issue, if there is one. */
   taskId: string | null;
-  /** What kind of state it is in, where the tracker says: Linear's "triage", "backlog", "unstarted" or "started". */
+  /** What kind of state it is in, where the tracker says: "triage", "backlog", "unstarted" or "started", as Linear has them. */
   stateType?: string;
   /** The cycle it is planned for, where the tracker has cycles and it is in one. Times in milliseconds. */
   cycle?: IssueCycle | null;
-  /** The project it belongs to, where the tracker has projects (Linear's). */
+  /** The project it belongs to, where the tracker has projects (Linear and Jira). */
   project?: string | null;
   /** How urgent it is, as Linear numbers it: 1 urgent, 2 high, 3 medium, 4 low, 0 none set. */
   priority?: number;
@@ -1935,12 +1940,16 @@ export type IssueCycle = { number: number; name: string; startsAt: number; endsA
 
 export type ProjectIssues = {
   projectId: string;
-  source: 'github' | 'gitlab' | 'linear' | 'none';
+  source: Tracker | 'none';
   label: string;
   linearTeam: string | null;
+  /** The key of the project of Jira the issues come from. A project has this, or a Linear team, or neither. */
+  jiraProject: string | null;
   issues: Issue[];
   problem: string | null;
-  /** How a request of this project's repository is called in two letters: "PR", "MR", or `null` on neither host. */
+  /** Where its code is, wherever its issues are; `null` on none of the hosts the editor knows. */
+  host: CodeHost | null;
+  /** How a request of this project's repository is called in two letters: "PR", "MR", or `null` without a host. */
   requestShort: 'PR' | 'MR' | null;
 };
 
@@ -1956,11 +1965,39 @@ export function setLinearTeam(projectId: string, team: string | null) {
   return core.request('integrations.setLinearTeam', { projectId, team });
 }
 
-/** The Linear issues assigned to whoever the key belongs to; `null` when Linear is not connected. */
-export type LinearMine = { issues: (Issue & { projectId: string | null })[]; problem: string | null } | null;
+/**
+ * Connects a Jira: its address, the e-mail of the account (for Jira Cloud) and a token. Refused, with
+ * the reason, when Jira does not take them; nothing is kept then.
+ */
+export function connectJira(typed: { url: string; email: string; token: string }) {
+  return core.request<{ name: string | null; site: string }>('integrations.connectJira', typed);
+}
+
+export function forgetJira() {
+  return core.request('integrations.forgetJira');
+}
+
+/**
+ * Connects a Bitbucket: its address, the e-mail of the account (for Bitbucket Cloud) and a token.
+ * Refused, with the reason, when Bitbucket does not take them; nothing is kept then.
+ */
+export function connectBitbucket(typed: { url: string; email: string; token: string }) {
+  return core.request<Integrations['bitbucket']>('integrations.connectBitbucket', typed);
+}
+
+export function forgetBitbucket() {
+  return core.request('integrations.forgetBitbucket');
+}
+
+export function setJiraProject(projectId: string, key: string | null) {
+  return core.request('integrations.setJiraProject', { projectId, key });
+}
+
+/** The issues of a tracker assigned to whoever its key belongs to; `null` when it is not connected. */
+export type MineIssues = { issues: (Issue & { projectId: string | null })[]; problem: string | null } | null;
 
 export function listIssues() {
-  return core.request<{ projects: ProjectIssues[]; linear: LinearMine }>('issues.list');
+  return core.request<{ projects: ProjectIssues[]; linear: MineIssues; jira: MineIssues }>('issues.list');
 }
 
 /** Who the Linear key belongs to, in which workspace, and the teams there. */
@@ -1970,15 +2007,22 @@ export function linearAccount() {
   return core.request<LinearAccount>('integrations.linearAccount');
 }
 
+/** Who the Jira token belongs to, where that Jira is, and the projects they see there. */
+export type JiraAccount = { name: string | null; site: string; projects: { key: string; name: string }[] };
+
+export function jiraAccount() {
+  return core.request<JiraAccount>('integrations.jiraAccount');
+}
+
 /**
- * Starts a task for an issue. Returns the new task's id. A Linear issue of the user's own (`source: 'linear'`)
- * may be started in any project, whatever tracker the project uses.
+ * Starts a task for an issue. Returns the new task's id. An issue of the user's own in Linear or Jira
+ * (`source` says which) may be started in any project, whatever tracker the project uses.
  */
 export async function startIssue(
   projectId: string,
   key: string,
   agentId: string,
-  source?: 'linear',
+  source?: OwnTracker,
   /** The number of an open request the issue points at: the task goes on with its branch instead of a new one. */
   request?: number,
   /** What was picked for the task ahead of its agent: its model and the rest the agent offers to set. */
@@ -2026,7 +2070,7 @@ export type IssueRequest = {
  * The open requests of the project's repository that are attached to an issue in its tracker.
  * Empty when there are none, which is the usual case.
  */
-export async function issueRequests(projectId: string, key: string, source?: 'linear'): Promise<IssueRequest[]> {
+export async function issueRequests(projectId: string, key: string, source?: OwnTracker): Promise<IssueRequest[]> {
   const found = await core.request<{ requests: IssueRequest[] }>('issues.requests', {
     projectId,
     key,
@@ -2071,7 +2115,7 @@ export type MergeRequest = {
 };
 
 export type RequestInfo = {
-  host: { kind: 'github' | 'gitlab'; name: string; word: string; slug: string } | null;
+  host: { kind: CodeHost; name: string; word: string; slug: string } | null;
   request: MergeRequest | null;
   ready?: boolean;
   defaults?: { title: string; body: string; base: string | null };

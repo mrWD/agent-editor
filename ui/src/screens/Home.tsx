@@ -1619,9 +1619,10 @@ export function Home(): JSX.Element {
   const finish = (task: Task) => mergeRequest(task.info.id, { squash: true, deleteBranch: true, archive: true });
   /** Tells the agent which jobs of its request's pipeline failed, read from the host, and asks it to fix them. */
   const fix = async (task: Task) => {
-    const gitlab = requests[task.info.id]?.request.url.includes('/merge_requests/') ?? false;
+    const url = requests[task.info.id]?.request.url ?? '';
+    const gitlab = url.includes('/merge_requests/');
     const word = gitlab ? 'merge request' : 'pull request';
-    let host = gitlab ? 'GitLab' : 'GitHub';
+    let host = gitlab ? 'GitLab' : url.includes('/pull-requests/') ? 'Bitbucket' : 'GitHub';
     let failed: { name: string; stage: string; url: string }[] = [];
     try {
       const ci = await getPipeline(task.info.id);
@@ -1682,7 +1683,7 @@ export function Home(): JSX.Element {
               type="button"
               class="btn small ghost"
               aria-expanded={setUpOpen()}
-              title="Claude or Codex connects your projects, GitLab or GitHub and Linear"
+              title="Claude or Codex connects your projects, where their code lives, and Linear or Jira"
               onClick={() => setSetUpOpen(!setUpOpen())}
             >
               <span>

@@ -7,7 +7,7 @@ const NEW_FOLDER = '__new__';
 
 /**
  * Lets an agent set the editor up: Claude or Codex reads the editor's setup guide, looks at where things stand,
- * adds projects and picks Linear teams, and says what is left for the user (signing in to glab, gh and Linear).
+ * adds projects, picks Linear teams and Jira projects, and says what is left for the user (signing in to each).
  * The form a button at the head of Home opens. It never opens by itself: the first run has its own dialogs,
  * which connect the same things by hand, and whoever skipped those does not want a form instead.
  */
@@ -65,15 +65,15 @@ export function SetUp(props: { onClose: () => void }): JSX.Element {
       <h2>Set up the editor with an agent</h2>
       <p>
         The agent reads the editor's setup guide, looks at what is connected, adds your repositories and picks your
-        Linear teams. Signing in stays with you: it tells you the exact command or screen. It changes no code and
-        commits nothing.
+        Linear teams or Jira projects. Signing in stays with you: it tells you the exact command or screen. It changes
+        no code and commits nothing.
       </p>
       <label for="setup-told">What does your team use?</label>
       <textarea
         id="setup-told"
         class="git-message"
         rows="3"
-        placeholder="For example: issues in Linear, team APP; code on our own GitLab at gitlab.example.com; repositories in ~/Projects/backend and ~/Projects/frontend."
+        placeholder="For example: issues in Linear, team APP, or in Jira, project APP; code on our own GitLab at gitlab.example.com; repositories in ~/Projects/backend and ~/Projects/frontend."
         value={told()}
         onInput={(event) => setTold(event.currentTarget.value)}
       />

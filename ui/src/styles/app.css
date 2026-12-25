@@ -3790,6 +3790,13 @@ h2.turn-title {
 .tool-missing-note.danger {
   color: var(--red);
 }
+.tool-missing-form {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+.tool-missing-form .tool-missing-note {
+  margin-bottom: 8px;
+}
 
 /* The code, in one pane or cut into several. Each pane has its place by numbers and never moves
    in the page, so cutting a pane or closing one leaves every other editor as it was. */
@@ -6482,7 +6489,8 @@ button.issue-chip[aria-expanded='true'] {
   gap: 6px 18px;
   min-height: 38px;
   margin: 0 -28px;
-  padding: 0 28px;
+  /* Air above and below, for the width where the sources take two lines. */
+  padding: 5px 28px;
   border-bottom: 1px solid var(--line);
   font-size: 12.5px;
 }
@@ -20234,6 +20242,24 @@ button.picked-source:hover {
   content: counter(connect-step) '.';
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
+}
+/* Jira is connected with three things: each field stands under its own name. */
+.account-form {
+  display: grid;
+  gap: 5px;
+  max-width: 460px;
+}
+.account-form .field {
+  margin-bottom: 5px;
+}
+.account-where {
+  margin: 0 0 5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.account-where code {
+  color: var(--text-2);
+  font-size: 0.95em;
 }
 .connect-more summary {
   width: fit-content;

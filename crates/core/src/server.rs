@@ -10,6 +10,7 @@
 //! messages: one byte that says what it is, the terminal's number as four
 //! bytes, then the bytes themselves.
 
+use crate::integrations::Tracker;
 use crate::lsp::Lsp;
 use crate::marks::Author;
 use crate::runner::Runner;
@@ -1421,14 +1422,46 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
             manager.set_linear_team(text_param(params, "projectId")?, params.get("team").and_then(Value::as_str))?;
             Ok(json!({}))
         }
+        // The answer says whose token it is: `{ name, site }`. A token Jira does not take is not kept.
+        "integrations.connectJira" => {
+            let typed = |name: &str| params.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
+            let (url, email, token) = (typed("url"), typed("email"), typed("token"));
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.connect_jira(&url, &email, &token)).await?
+        }
+        "integrations.forgetJira" => {
+            manager.forget_jira()?;
+            Ok(json!({}))
+        }
+        // The answer says where it is and whose token it is: `{ connected, url, name }`. A token
+        // Bitbucket does not take is not kept.
+        "integrations.connectBitbucket" => {
+            let typed = |name: &str| params.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
+            let (url, email, token) = (typed("url"), typed("email"), typed("token"));
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.connect_bitbucket(&url, &email, &token)).await?
+        }
+        "integrations.forgetBitbucket" => {
+            manager.forget_bitbucket()?;
+            Ok(json!({}))
+        }
+        "integrations.setJiraProject" => {
+            manager.set_jira_project(text_param(params, "projectId")?, params.get("key").and_then(Value::as_str))?;
+            Ok(json!({}))
+        }
         "issues.list" => {
             let manager = manager.clone();
-            let (projects, linear) = tokio::task::spawn_blocking(move || {
+            let (projects, linear, jira) = tokio::task::spawn_blocking(move || {
                 let projects = manager.all_issues();
-                (projects, manager.linear_mine())
+                // One tracker that is slow to answer does not hold up the other.
+                std::thread::scope(|scope| {
+                    let linear = scope.spawn(|| manager.issues_of_mine(Tracker::Linear));
+                    let jira = manager.issues_of_mine(Tracker::Jira);
+                    (projects, linear.join().unwrap_or(Value::Null), jira)
+                })
             })
             .await?;
-            Ok(json!({ "projects": projects?, "linear": linear }))
+            Ok(json!({ "projects": projects?, "linear": linear, "jira": jira }))
         }
         "issues.detail" | "mr.detail" | "mr.detailOf" => crate::details::command(manager, method, params).await,
         "mr.ofIssue" => {
@@ -1449,11 +1482,11 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
                 (text_param(params, "projectId")?, text_param(params, "key")?, text_param(params, "agentId")?);
             // The number of an open request the issue points at: the task goes on with its branch.
             let request = params.get("request").and_then(Value::as_u64);
-            // A Linear issue of the user's own may be started in any project, whatever tracker it uses.
-            let task = if params.get("source").and_then(Value::as_str) == Some("linear") {
-                manager.start_linear_issue(project, key, agent, request, &choices_of(params)).await?
-            } else {
-                manager.start_issue(project, key, agent, request, &choices_of(params)).await?
+            // An issue of the user's own in Linear or Jira may be started in any project, whatever tracker it uses.
+            let choices = choices_of(params);
+            let task = match Tracker::named(params.get("source").and_then(Value::as_str)) {
+                Some(tracker) => manager.start_tracker_issue(tracker, project, key, agent, request, &choices).await?,
+                None => manager.start_issue(project, key, agent, request, &choices).await?,
             };
             Ok(json!(task))
         }
@@ -1468,6 +1501,10 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         "integrations.linearAccount" => {
             let manager = manager.clone();
             tokio::task::spawn_blocking(move || manager.linear_account()).await?
+        }
+        "integrations.jiraAccount" => {
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.jira_account()).await?
         }
 
         "mr.get" => {

@@ -123,7 +123,7 @@ export const SECTIONS: Section[] = [
         look: (seen) => {
           const [first, ...more] = seen.pipeline;
           if (!first) {
-            if (!seen.host) return none(['None'], 'and no remote on GitHub or GitLab to run one');
+            if (!seen.host) return none(['None'], 'and no remote on GitHub, GitLab or Bitbucket to run one');
             return none(['None']);
           }
           const counted = seen.pipeline.every((file) => file.jobs !== null);
