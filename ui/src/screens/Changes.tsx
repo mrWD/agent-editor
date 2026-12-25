@@ -125,7 +125,7 @@ export function Sure(props: {
  * press does not forget the first one, and the keyboard keeps its place, each
  * time the list is read again.
  */
-function steady<T>(before: T[], now: T[]): T[] {
+export function steady<T>(before: T[], now: T[]): T[] {
   const kept = new Map(before.map((item) => [JSON.stringify(item), item]));
   return now.map((item) => kept.get(JSON.stringify(item)) ?? item);
 }

@@ -17,7 +17,7 @@ import {
   type ToolPreset,
   type ToolServer,
 } from '../core/toolservers';
-import { Sure } from '../screens/Changes';
+import { steady, Sure } from '../screens/Changes';
 
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -47,9 +47,12 @@ export function ToolServers(): JSX.Element {
   const [url, setUrl] = createSignal('');
   const [headers, setHeaders] = createSignal('');
 
+  /** Every change is told to every window, this one too, which reads the list again: a row that reads the same
+      stays as it is drawn, or its "Remove" would forget that it was pressed once. */
+  const show = (now: ToolServer[]) => setServers((before) => steady(before ?? [], now));
   const load = async () => {
     try {
-      setServers(await listToolServers());
+      show(await listToolServers());
     } catch (error) {
       setProblem(said(error));
     }
@@ -94,7 +97,7 @@ export function ToolServers(): JSX.Element {
     setBusy(true);
     setProblem(null);
     try {
-      setServers(await work());
+      show(await work());
       return true;
     } catch (error) {
       setProblem(said(error));
