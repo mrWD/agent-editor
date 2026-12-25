@@ -655,6 +655,36 @@ test.describe('The Preview of a task', () => {
     await expect(preview.tool('SEO')).toHaveAttribute('aria-pressed', 'true');
   });
 
+  test('PV-51 an address typed while the app before it is slow shows the new app, and asks the old one for nothing of it', async ({
+    app,
+    project,
+  }) => {
+    const old = await startPage({ slowMs: 1500 });
+    const settings = await startMirrorPage();
+    const showsNew = async (preview: Preview) => {
+      for (const frame of ['Phone 320', 'Tablet 768'])
+        await expect(preview.pageIn(frame).getByRole('heading', { name: 'Security settings' })).toBeVisible();
+    };
+    try {
+      const preview = await openPreview(app, (await project()).dir, old.address);
+      await preview.show(`${settings.address}/settings/security`);
+      await showsNew(preview);
+      expect(old.asked).not.toContain('/settings/security');
+
+      // The old app again, at a page it is slow with, and the same page of the new one before it answers.
+      await preview.show(`${old.address}/settings/security`);
+      await expect.poll(() => old.asked).toContain('/settings/security');
+      await preview.show(`${settings.address}/settings/security`);
+      await showsNew(preview);
+      // By now the old app has answered: what it said must not come into a frame.
+      await app.page.waitForTimeout(2000);
+      await showsNew(preview);
+    } finally {
+      await new Promise((resolve) => old.server.close(resolve));
+      await new Promise((resolve) => settings.server.close(resolve));
+    }
+  });
+
   test('PV-50 a request that failed says what came back, is copied as curl, and goes to the agent to be fixed', async ({
     app,
     project,
@@ -998,6 +1028,8 @@ async function drawnBox(screen: Locator) {
       width,
       height,
       natural: [img.naturalWidth, img.naturalHeight] as [number, number],
+      /** The corner of the element, which the picture may not fill. */
+      corner: { x: box.left, y: box.top },
     };
   });
 }
@@ -2242,12 +2274,14 @@ test.describe('The Mirror on simulators and emulators', () => {
     // taps the same element where it stands on its own screen, never the same place.
     // Where a pixel of the picture is, from the picture's own corner: the frames are small, and the strip of
     // the Mirror above them grows and shrinks as it speaks, so a place on the page would move under the mouse.
+    // The corner is measured with the picture, and both again when the frame moved before the press.
     const tapOn = async (device: Locator, x: number, y: number) => {
       const screen = device.getByRole('img');
-      const box = await drawnBox(screen);
-      const corner = await screen.evaluate((img: HTMLImageElement) => img.getBoundingClientRect());
-      const at = pixel(box, x, y);
-      await screen.click({ position: { x: at.x - corner.left, y: at.y - corner.top } });
+      await expect(async () => {
+        const box = await drawnBox(screen);
+        const at = pixel(box, x, y);
+        await screen.click({ position: { x: at.x - box.corner.x, y: at.y - box.corner.y }, timeout: 1000 });
+      }).toPass();
     };
     await tapOn(iphone, 30, 75);
     await expect.poll(idb).toContain(`ui describe-point --udid ${PHONE} --json 10 25`);

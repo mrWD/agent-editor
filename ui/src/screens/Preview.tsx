@@ -10,6 +10,7 @@ import {
   onMount,
   Show,
   Switch,
+  untrack,
   type JSX,
 } from 'solid-js';
 import { createStore, unwrap } from 'solid-js/store';
@@ -250,7 +251,8 @@ export function PreviewView(props: { task: Task }): JSX.Element {
   // What ran last time is there at once; it is asked anew behind that. The way to the page is not kept:
   // it is closed when this view goes, and opened anew when it comes.
   const [run, setRun] = createKept<RunState | null>(`task:${taskId}:preview.run`, null);
-  const [relay, setRelay] = createSignal<Relay | null>(null);
+  /** The way to the page. `leadsTo` is the app it was opened for, as the address names it. */
+  const [relay, setRelay] = createSignal<(Relay & { leadsTo: string }) | null>(null);
   const [problem, setProblem] = createSignal<string | null>(null);
   // What was looked at last is what opens next: a task on a service is not looked at as a page.
   const [kind, setKind] = createKept<Kind>(`task:${taskId}:preview.kind`, 'app');
@@ -522,11 +524,8 @@ export function PreviewView(props: { task: Task }): JSX.Element {
         .request<Relay>('preview.open', { taskId, target: wanted, origin: location.origin })
         .then((opened) => {
           if (mine !== asked) return;
-          const before = relay();
-          setRelay(opened);
+          setRelay({ ...opened, leadsTo: wanted });
           setProblem(null);
-          // The same relay now shows another app: the pages in the frames are of the old one.
-          if (before && before.port === opened.port && before.target !== opened.target) reloadAll(true);
         })
         .catch((error) => {
           if (mine !== asked) return;
@@ -537,7 +536,17 @@ export function PreviewView(props: { task: Task }): JSX.Element {
   );
 
   const origin = () => (relay() ? `http://${frameHost}:${relay()!.port}` : null);
-  const pageUrl = () => (origin() && parts() ? origin()! + parts()!.path : null);
+  /**
+   * What the frames load. An address of another app is typed at once, and the relay leads there a moment later:
+   * until it does the frames stay on what they show, or they would ask the old app for a page of the new one.
+   */
+  const pageUrl = createMemo<string | null>((before) => {
+    const [at, now] = [origin(), parts()];
+    if (!at || !now) return null;
+    return relay()!.leadsTo === now.target ? at + now.path : before;
+  }, null);
+  /** The app behind the relay. Each has frames of its own (see `Frame`). */
+  const appShown = createMemo(() => (relay() ? `${relay()!.port} ${relay()!.target}` : null));
   /** Whether a page is on the screen to pick in, draw on and measure: a width, and the app's page through the relay. */
   const pagesOn = () => webOn() && pageUrl() !== null;
 
@@ -879,8 +888,8 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     if (frames[String(width)]?.ready && !fromAddress) post(width, { type: 'reload' });
     else frame.src = url;
   };
-  const reloadAll = (fromAddress: boolean) => {
-    for (const width of shown()) reload(width, fromAddress);
+  const reloadAll = () => {
+    for (const width of shown()) reload(width, false);
   };
 
   /** The files of the task changed: frames whose page does not reload itself are reloaded. */
@@ -1615,9 +1624,6 @@ export function PreviewView(props: { task: Task }): JSX.Element {
     const theme = () => themeOf(settings, width);
     const own = () => settings.themes[key] ?? null;
     const state = () => frames[key];
-    // A frame is named after its theme when it is made, so the page's script knows the theme before
-    // the page's first script runs. Later changes travel as messages, and the script renames the frame.
-    const firstName = `ae-preview:${themeOf(settings, width)}`;
 
     if (!frames[key]) setFrames(key, freshFrame());
     onCleanup(() => {
@@ -1811,17 +1817,35 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               transform: `scale(${scale()})`,
             }}
           >
-            <iframe
-              ref={(el) => iframes.set(width, el)}
-              title={`${name}: the page`}
-              name={firstName}
-              src={pageUrl() ?? 'about:blank'}
-              // The page may do what an app does, except take the whole window away from the interface.
-              sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"
-              allow="clipboard-read; clipboard-write; fullscreen"
-              style={{ width: `${width}px`, height: `${pageHeight()}px`, 'color-scheme': theme() }}
-              onLoad={onLoad}
-            />
+            {/* Another app gets a frame of its own. The relay keeps its port, so the address of a page may well be
+                the one the frame is still loading from the old app, and Chromium drops a second loading of the
+                same address while the first is under way: the frame would stay on the old app. */}
+            <Show when={appShown()} keyed>
+              {(_app) => {
+                // A frame is named after its theme when it is made, so the page's script knows the theme before
+                // the page's first script runs. Later changes travel as messages, and the script renames the frame.
+                const firstName = untrack(() => `ae-preview:${theme()}`);
+                // Nothing of the page before is true of this one. What was counted goes on.
+                setFrames(key, (before) => ({
+                  ...freshFrame(),
+                  loads: before?.loads ?? 0,
+                  answers: before?.answers ?? 0,
+                }));
+                return (
+                  <iframe
+                    ref={(el) => iframes.set(width, el)}
+                    title={`${name}: the page`}
+                    name={firstName}
+                    src={pageUrl() ?? 'about:blank'}
+                    // The page may do what an app does, except take the whole window away from the interface.
+                    sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"
+                    allow="clipboard-read; clipboard-write; fullscreen"
+                    style={{ width: `${width}px`, height: `${pageHeight()}px`, 'color-scheme': theme() }}
+                    onLoad={onLoad}
+                  />
+                );
+              }}
+            </Show>
           </div>
         </div>
       </section>
@@ -1946,7 +1970,7 @@ export function PreviewView(props: { task: Task }): JSX.Element {
               title={reloadWords().title}
               disabled={webOn() && deviceKeys().length === 0 ? !pageUrl() : !address() && !buildOnDevice()}
               onClick={() => {
-                if (webOn() && pageUrl()) reloadAll(false);
+                if (webOn() && pageUrl()) reloadAll();
                 if (deviceKeys().length > 0) setDeviceReloads((n) => n + 1);
               }}
             >
