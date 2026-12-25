@@ -43,11 +43,15 @@ test.describe('A task moved to another folder', () => {
     await app.goHome();
     const card = app.stageRow('Your turn', 'The login page shows no error');
     await card.getByRole('button', { name: 'Move…' }).click();
-    await expect(ask.getByRole('combobox', { name: 'Folder' })).toHaveValue(
-      (await app.core.request<{ id: string; name: string }[]>('projects.list', {})).find(
-        (one) => one.name === back.name,
-      )!.id,
+    // It offers every project but the task's own, and opens on the first of them. The core may hold
+    // projects of the tests before this one, so which that is, is read from the core.
+    const others = (await app.core.request<{ id: string; name: string }[]>('projects.list', {})).filter(
+      (one) => one.id !== frontId,
     );
+    expect(others.map((one) => one.name)).toContain(back.name);
+    const folders = ask.getByRole('combobox', { name: 'Folder' });
+    await expect(folders.getByRole('option')).toHaveText([...others.map((one) => one.name), 'Another folder…']);
+    await expect(folders).toHaveValue(others[0]!.id);
     await ask.getByRole('button', { name: 'Cancel' }).click();
     await expect(ask).toHaveCount(0);
   });
