@@ -468,14 +468,17 @@ test.describe('The Preview of a task', () => {
       'The page reloads itself when you or Practice agent change the code.',
     );
 
-    const before = shop.served();
+    // What stands in the frames, not what the app was asked for: the core reads the page too, for the SEO panel.
+    const shown = async () => [await preview.servedIn('Phone 320'), await preview.servedIn('Tablet 768')];
+    const before = await shown();
     await app.core.request('files.write', { taskId: app.taskId(), path: 'README.md', text: '# Shop\n\nChanged.\n' });
     // Long enough for a reload to have happened, had one been asked for.
     await app.page.waitForTimeout(1500);
-    expect(shop.served()).toBe(before);
+    expect(await shown()).toEqual(before);
     // The button still loads the page anew when the user says so.
     await preview.reloadButton.click();
-    await expect.poll(() => shop.served()).toBeGreaterThan(before);
+    await expect.poll(() => preview.servedIn('Phone 320')).toBeGreaterThan(Math.max(...before));
+    await expect.poll(() => preview.servedIn('Tablet 768')).toBeGreaterThan(Math.max(...before));
   });
 
   test('PV-13 an address that is not on this computer is refused in plain words; a project without a dev script says so', async ({
