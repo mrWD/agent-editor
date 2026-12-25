@@ -180,4 +180,48 @@ test.describe('The link to the core', () => {
     await expect(app.tab('rateLimit.ts')).toHaveAttribute('aria-selected', 'true');
     await expect(app.editor).toContainText('limit: 7,');
   });
+
+  test('A-12 the histories of many tasks are taken in together: Home is not drawn anew for each of them', async ({
+    app,
+    project,
+    core,
+  }) => {
+    const MANY = 12;
+    const shop = await project();
+    const projectId = await app.addProject(shop.dir);
+    for (let made = 0; made < MANY; made++) {
+      await core.request('tasks.create', { projectId, agentId: 'mock', text: unique('Describe the limiter') });
+    }
+    const states = async () => (await core.request<{ state: string }[]>('tasks.list')).map((task) => task.state);
+    await expect.poll(states).toEqual(Array(MANY).fill('idle'));
+
+    // Every card that is put on the board is counted, a card that is made a second time as well.
+    await app.page.addInitScript(() => {
+      const counted = window as unknown as { cardsMade: number };
+      counted.cardsMade = 0;
+      new MutationObserver((changes) => {
+        for (const change of changes) {
+          for (const node of change.addedNodes) {
+            if (!(node instanceof Element)) continue;
+            counted.cardsMade += node.matches('.home-card') ? 1 : node.querySelectorAll('.home-card').length;
+          }
+        }
+      }).observe(document, { childList: true, subtree: true });
+    });
+    const cardsMade = () => app.page.evaluate(() => (window as unknown as { cardsMade: number }).cardsMade);
+    const link = await linkOf(app.page);
+    link.holding = (method) => method === 'tasks.history';
+    await app.openHome();
+    await expect(app.homeTasks).toHaveCount(MANY);
+    await expect.poll(() => link.held.length).toBe(MANY);
+
+    // They come one right after another, as they do when the page opens. Taken in one by one, each
+    // would have the whole board made anew, and with some hundreds of tasks everything the user
+    // does meanwhile, such as asking for the branches of a project, waits for the last of them.
+    const before = await cardsMade();
+    link.holding = () => false;
+    link.letGo();
+    await expect(app.homeTasks.filter({ hasText: 'The limiter allows five attempts a minute' })).toHaveCount(MANY);
+    expect(await cardsMade()).toBeLessThanOrEqual(before + 4 * MANY);
+  });
 });
