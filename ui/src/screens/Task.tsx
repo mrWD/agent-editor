@@ -49,7 +49,7 @@ import { terminalsOf } from '../core/termText';
 import { Chip, Icon, modKey, onMac, sideKeys } from '../components/bits';
 import { stageOfTask } from '../core/requests';
 import { stageWord } from '../core/stages';
-import { core } from '../core/client';
+import { core, isConnectionLost } from '../core/client';
 import { createDetails, DetailDock, IssuePanel } from '../components/DetailPanel';
 import type { Detail } from '../core/details';
 import { ownTracker } from '../core/trackers';
@@ -2505,6 +2505,9 @@ function CodeView(props: {
       // The copy of what is not saved goes with what was learnt of the disk.
       if (fileAt(path)?.dirty) backups.touch(path);
     } catch (error) {
+      // No answer is not "gone": the file is looked at again once the core is back. Closing the tab here
+      // lost it for good, for in Firefox a page that is being left still hears its connection end.
+      if (isConnectionLost(error)) return;
       // The file is gone. A tab without edits of its own goes with it; one with edits says so.
       const now = fileAt(path);
       if (now && !now.dirty) void close(path);
@@ -2845,6 +2848,8 @@ function CodeView(props: {
       if (event.event === 'link.open') {
         for (const file of files) if (file.dirty || file.gone) backups.touch(file.path);
         rememberPlace();
+        // What happened to the open files meanwhile was not heard either.
+        for (const file of files) void refresh(file.path);
       }
     });
     // Coming back to the window: another program may have changed the files meanwhile.

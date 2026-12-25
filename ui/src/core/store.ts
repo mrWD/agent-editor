@@ -1,7 +1,7 @@
 import { batch, createSignal } from 'solid-js';
 import { createStore, produce, reconcile } from 'solid-js/store';
 import { namesFrom, type AttachedName, type AttachedToSend, type Command } from './attached';
-import { core, type CoreEvent } from './client';
+import { core, isConnectionLost, type CoreEvent } from './client';
 import type { Detail as ConversationDetail, Listing } from './imports';
 import { forget } from './kept';
 import { doneSending, sendingIn, showSending } from './sending';
@@ -620,6 +620,17 @@ function applyOne(task: Task, event: any) {
 }
 
 /**
+ * Lets a reading go on that nobody waits for. The connection may go away under it: then there is
+ * nothing to do and nothing to say, for everything is read anew once the core is back
+ * (`link.open`). Anything else that goes wrong is a mistake, and stays one that is seen.
+ */
+function goOn(reading: Promise<unknown>) {
+  void reading.catch((error: unknown) => {
+    if (!isConnectionLost(error)) throw error;
+  });
+}
+
+/**
  * Live events that arrived for a task whose history is still being fetched.
  * They are applied after the history, so nothing is skipped and nothing is shown twice.
  */
@@ -784,7 +795,7 @@ export async function addChat(taskId: string, agentId: string): Promise<string> 
   const info = await core.request<ChatInfo>('chats.add', { taskId, agentId });
   if (!state.chats[info.id]) {
     addChatHere(info);
-    void loadChatHistory(info.id, info.state);
+    goOn(loadChatHistory(info.id, info.state));
   }
   return info.id;
 }
@@ -865,7 +876,7 @@ function onEvent(event: CoreEvent) {
   switch (event.event) {
     case 'link.open':
     case 'resync':
-      void reload();
+      goOn(reload());
       return;
     case 'task.event': {
       if (saysTheMessage(event.data)) doneSending(event.data.taskId);
@@ -892,7 +903,7 @@ function onEvent(event: CoreEvent) {
       const info = event.data as ChatInfo;
       if (state.chats[info.id]) return;
       addChatHere(info);
-      if (state.chats[info.id]) void loadChatHistory(info.id, info.state);
+      if (state.chats[info.id]) goOn(loadChatHistory(info.id, info.state));
       return;
     }
     case 'chat.updated':
@@ -910,7 +921,7 @@ function onEvent(event: CoreEvent) {
       void reloadAgents().catch(() => {});
       if (state.tasks[info.id]) return;
       addTask(info);
-      void loadHistory(info.id, info.state);
+      goOn(loadHistory(info.id, info.state));
       return;
     }
     case 'rule.offer':
@@ -932,7 +943,7 @@ function onEvent(event: CoreEvent) {
     case 'task.reload': {
       // The conversation itself was changed (a rewind took messages out or put them back).
       const task = state.tasks[event.data.taskId];
-      if (task) void loadHistory(task.info.id, task.info.state);
+      if (task) goOn(loadHistory(task.info.id, task.info.state));
       return;
     }
     case 'task.config':
@@ -960,7 +971,7 @@ function onEvent(event: CoreEvent) {
       void reloadAgents().catch(() => {});
       return;
     case 'projects.changed':
-      void reloadProjects();
+      goOn(reloadProjects());
       return;
     case 'review.changed':
       void loadChanged(event.data.taskId);
