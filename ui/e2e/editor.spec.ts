@@ -1149,7 +1149,9 @@ test.describe('Typing: the key that takes a suggestion, and indentation', () => 
     await expect(completions(app).nth(1)).toBeVisible();
     await take('Tab');
     expect([await textOf(app, 3), await textOf(app, 4)]).toEqual(['    def name():', '        pass']);
+    // The name is offered as soon as it is written, being a name now. Tab goes on to the next gap all the same.
     await app.page.keyboard.type('total');
+    await expect(completions(app).first()).toHaveText('total');
     await app.page.keyboard.press('Tab');
     await app.page.keyboard.type('self');
     await app.page.keyboard.press('Tab');

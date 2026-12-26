@@ -107,10 +107,14 @@ export type TestApp = {
   address: string;
   /** How many times the page was served so far. */
   served: () => number;
+  /** The pages it was asked for, in order. */
+  asked: string[];
 };
 
-export async function startPage(): Promise<TestApp> {
+/** Serves the page. `slowMs`: how long it takes over any page but its first, as an app that is still building does. */
+export async function startPage({ slowMs = 0 } = {}): Promise<TestApp> {
   let served = 0;
+  const asked: string[] = [];
   const server = createServer((request, response) => {
     const path = (request.url ?? '/').split('?')[0];
     // The icon a browser asks for, and the socket a "hot" page opens: neither is the page.
@@ -142,11 +146,17 @@ export async function startPage(): Promise<TestApp> {
       return;
     }
     served += 1;
-    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    response.end(pageOf(served));
+    asked.push(path);
+    const page = pageOf(served);
+    const answer = () => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      response.end(page);
+    };
+    if (slowMs > 0 && path !== '/') setTimeout(answer, slowMs);
+    else answer();
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return { server, address: `localhost:${(server.address() as AddressInfo).port}`, served: () => served };
+  return { server, address: `localhost:${(server.address() as AddressInfo).port}`, served: () => served, asked };
 }
 
 /** The page's own colours, as its style sheet has them for the two themes. */

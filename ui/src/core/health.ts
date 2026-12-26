@@ -260,6 +260,17 @@ export function findingsOf(findings: Finding[], kinds: string[], projectId?: str
   return findings.filter((one) => kinds.includes(one.kind) && (projectId === undefined || one.projectId === projectId));
 }
 
+/** The findings of each project that has any, by the project's id, each project's in the order they came. */
+export function findingsByProject(findings: Finding[]): Map<string, Finding[]> {
+  const found = new Map<string, Finding[]>();
+  for (const one of findings) {
+    const own = found.get(one.projectId);
+    if (own) own.push(one);
+    else found.set(one.projectId, [one]);
+  }
+  return found;
+}
+
 /** Every kind of finding a section shows. */
 export const kindsOf = (section: Section): string[] => section.rows.flatMap((row) => row.kinds);
 

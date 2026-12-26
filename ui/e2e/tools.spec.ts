@@ -62,6 +62,10 @@ test.describe('Tool servers of the user’s own', () => {
     await expect(row(app, 'Wiki')).toContainText('Off');
     await row(app, 'Wiki').getByRole('button', { name: 'Remove' }).click();
     await expect(row(app, 'Wiki')).toBeVisible();
+    // The list is read again whenever it changes, here by another window: the first press is not forgotten.
+    const { servers } = await app.core.request<{ servers: { name: string }[] }>('tools.list');
+    await app.core.request('tools.save', { ...servers.find((one) => one.name === 'Sentry'), on: false });
+    await expect(sentry).toContainText('Off');
     await row(app, 'Wiki').getByRole('button', { name: 'Press again to remove' }).click();
     await expect(row(app, 'Wiki')).toHaveCount(0);
     // The list is the core's: it is there after a reload.

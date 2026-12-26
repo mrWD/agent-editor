@@ -1,13 +1,14 @@
 import { SiteSetCard } from '../components/SiteSet';
 import { SonarRow } from '../components/SonarCard';
 import { Mark } from '../components/HealthMark';
-import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from 'solid-js';
+import { createMemo, createSignal, For, mapArray, Match, onCleanup, onMount, Show, Switch, type JSX } from 'solid-js';
 import { createKept } from '../core/kept';
 import { go, taskHref } from '../app/router';
 import { ChoiceSelects, createChoices } from '../components/AgentChoices';
 import { whenLabel } from '../components/bits';
 import { core } from '../core/client';
 import {
+  findingsByProject,
   findingsOf,
   kindsOf,
   missingSummary,
@@ -105,12 +106,22 @@ export function Health(): JSX.Element {
   /** The table's scroller and the heads of its columns: what is on screen is read first. */
   let scroller: HTMLDivElement | undefined;
   const heads = new Map<string, HTMLElement>();
-  const onScreen = (projectId: string) => {
-    const head = heads.get(projectId);
-    if (!scroller || !head) return false;
-    const [box, place] = [scroller.getBoundingClientRect(), head.getBoundingClientRect()];
-    return place.right > box.left && place.left < box.right;
+  /** The projects whose columns are on screen, as they were last looked at. `null`: to be looked at again. Where
+      the columns stand is asked once and not after each project that is read: the table has just changed then,
+      and the browser would have to lay all of it out to answer. What a column says does not move the others. */
+  let seenOnScreen: Set<string> | null = null;
+  const lookAgain = () => (seenOnScreen = null);
+  const lookAtColumns = () => {
+    const box = scroller?.getBoundingClientRect();
+    const seen = new Set<string>();
+    if (!box) return seen;
+    for (const [projectId, head] of heads) {
+      const place = head.getBoundingClientRect();
+      if (place.right > box.left && place.left < box.right) seen.add(projectId);
+    }
+    return seen;
   };
+  const onScreen = (projectId: string) => (seenOnScreen ??= lookAtColumns()).has(projectId);
 
   const readNext = () => {
     while (!gone && busyReading.size < READ_AT_ONCE) {
@@ -155,6 +166,7 @@ export function Health(): JSX.Element {
       unreadable.clear();
       for (const one of kept.projects) if (one.reading) toReadSince.set(one.projectId, kepts);
       setHealth((before) => withKept(before, kept));
+      lookAgain();
       readNext();
     } catch (error) {
       setProblem(message(error));
@@ -165,7 +177,11 @@ export function Health(): JSX.Element {
     const stop = core.onEvent((event) => {
       if (['projects.changed', 'checks.changed', 'health.changed'].includes(event.event)) void load();
     });
-    onCleanup(stop);
+    window.addEventListener('resize', lookAgain);
+    onCleanup(() => {
+      stop();
+      window.removeEventListener('resize', lookAgain);
+    });
   });
 
   const findings = () => health()?.findings ?? [];
@@ -174,7 +190,23 @@ export function Health(): JSX.Element {
   const projectIds = createMemo(() => (health()?.projects ?? []).map((one) => one.projectId), [] as string[], {
     equals: (before, now) => before.length === now.length && before.every((id, at) => id === now[at]),
   });
-  const projectOf = (projectId: string) => health()?.projects.find((one) => one.projectId === projectId);
+  // What a column says hangs on its own project and its own findings alone. Each project that is read makes
+  // Health anew: with a hundred projects, every place of the table would be worked out again a hundred times.
+  const projectsById = createMemo(() => new Map((health()?.projects ?? []).map((one) => [one.projectId, one])));
+  const foundById = createMemo(() => findingsByProject(findings()));
+  const columnList = createMemo(
+    mapArray(projectIds, (projectId) => {
+      const project = createMemo(() => projectsById().get(projectId));
+      const found = createMemo(() => foundById().get(projectId) ?? [], [] as Finding[], {
+        equals: (before, now) => before.length === now.length && before.every((one, at) => one === now[at]),
+      });
+      return [projectId, { project, found }] as const;
+    }),
+  );
+  const columnOf = createMemo(() => new Map(columnList()));
+  const projectOf = (projectId: string) => columnOf().get(projectId)?.project();
+  /** What a project is missing. */
+  const foundIn = (projectId: string) => columnOf().get(projectId)?.found() ?? [];
   /** The project's files are being read for the first time: its column says so until they are. */
   const reading = (projectId: string) => unknownYet(projectOf(projectId));
   const columns = () => projectIds().length;
@@ -300,7 +332,7 @@ export function Health(): JSX.Element {
         {(projectId) => {
           const place = () => {
             const project = projectOf(projectId);
-            return project ? placeOf(props.row, project, findings()) : null;
+            return project ? placeOf(props.row, project, foundIn(projectId)) : null;
           };
           return (
             <td classList={place() ? placeClass(place()!) : {}}>
@@ -456,7 +488,7 @@ export function Health(): JSX.Element {
   /** What SonarQube found in a project: one line for each finding. */
   const sonarKinds = SECTIONS.flatMap((section) => section.rows).find((row) => row.id === 'sonar')!.kinds;
   const SonarFound = (props: { projectId: string }) => (
-    <For each={findingsOf(findings(), sonarKinds, props.projectId)}>
+    <For each={findingsOf(foundIn(props.projectId), sonarKinds)}>
       {(finding) => {
         const place = (): Place => ({
           mark: finding.category === 'Security' ? 'serious' : 'missing',
@@ -535,7 +567,7 @@ export function Health(): JSX.Element {
         </Show>
 
         <Show when={projectIds().length > 0}>
-          <div class="health-scroll" ref={scroller}>
+          <div class="health-scroll" ref={scroller} onScroll={lookAgain}>
             <table
               class="health-table"
               aria-label="What the editor looks for"
@@ -552,7 +584,7 @@ export function Health(): JSX.Element {
                   </th>
                   <For each={projectIds()}>
                     {(projectId) => {
-                      const count = () => findings().filter((one) => one.projectId === projectId).length;
+                      const count = () => foundIn(projectId).length;
                       onCleanup(() => heads.delete(projectId));
                       return (
                         <th scope="col" ref={(head) => heads.set(projectId, head)}>
@@ -609,7 +641,7 @@ export function Health(): JSX.Element {
                               <SonarRow
                                 status={sonar()}
                                 projectIds={projectIds()}
-                                foundIn={(projectId) => findingsOf(findings(), sonarKinds, projectId).length}
+                                foundIn={(projectId) => findingsOf(foundIn(projectId), sonarKinds).length}
                                 reading={reading}
                                 found={(projectId) => <SonarFound projectId={projectId} />}
                                 onChanged={() => void load()}
