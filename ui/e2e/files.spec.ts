@@ -1060,6 +1060,17 @@ test.describe('Moving files and folders in the tree', () => {
     const here = (file: string) => existsSync(path.join(folder, file));
     const row = (name: string) => app.files.getByRole('button', { name, exact: true });
     const cut = app.files.getByRole('status');
+    // Looks at the tree each time it is drawn, and notes a file that has a row in two folders at once.
+    await app.files.evaluate((tree) => {
+      const seen: string[] = ((window as unknown as { twice: string[] }).twice = []);
+      new MutationObserver(() => {
+        for (const name of ['README.md', 'package.json']) {
+          const rows = [...tree.querySelectorAll<HTMLElement>('.tree-row[data-path]')].map((one) => one.dataset.path!);
+          const found = rows.filter((path) => path.split('/').pop() === name);
+          if (found.length > 1) seen.push(found.join(' and '));
+        }
+      }).observe(tree, { childList: true, subtree: true });
+    });
 
     await row('README.md').focus();
     await app.page.keyboard.press('ControlOrMeta+x');
@@ -1070,7 +1081,7 @@ test.describe('Moving files and folders in the tree', () => {
     await expect(cut).toHaveCount(0);
     await expect.poll(() => here('src/README.md')).toBe(true);
     await expect(row('src')).toHaveAttribute('aria-expanded', 'true');
-    await expect(row('README.md')).toBeVisible();
+    await expect(row('README.md')).toHaveAttribute('data-path', 'src/README.md');
 
     // Pasted on a file, it lands beside the file. Escape, or "Leave it", lets a cut row be.
     await row('package.json').focus();
@@ -1091,6 +1102,9 @@ test.describe('Moving files and folders in the tree', () => {
     await cut.getByRole('button', { name: 'To the top folder' }).click();
     await expect.poll(() => here('package.json')).toBe(true);
     expect(here('src/package.json')).toBe(false);
+    await expect(row('package.json')).toHaveAttribute('data-path', 'package.json');
+    // A file that moved was never shown in both places.
+    expect(await app.page.evaluate(() => (window as unknown as { twice: string[] }).twice)).toEqual([]);
 
     // In the box a name is typed in, the same keys cut and paste text, as everywhere.
     await app.files.getByRole('button', { name: 'Rename package.json' }).click();

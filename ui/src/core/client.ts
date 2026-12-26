@@ -5,6 +5,14 @@ export type CoreEvent = { event: string; data: any };
 
 export type LinkStatus = 'connecting' | 'open' | 'lost';
 
+/**
+ * The connection to the core went away before it answered, or was not there to ask over. This says
+ * nothing about what was asked: not that it was refused, and not that a file or a task is gone.
+ */
+export class ConnectionLost extends Error {}
+
+export const isConnectionLost = (error: unknown): boolean => error instanceof ConnectionLost;
+
 type Waiting = { resolve: (value: any) => void; reject: (reason: Error) => void };
 
 /**
@@ -83,7 +91,8 @@ class CoreClient {
     socket.addEventListener('close', () => {
       if (this.socket !== socket) return;
       this.setStatus('lost');
-      for (const waiter of this.waiting.values()) waiter.reject(new Error('The connection to the core was lost'));
+      for (const waiter of this.waiting.values())
+        waiter.reject(new ConnectionLost('The connection to the core was lost'));
       this.waiting.clear();
       const delay = Math.min(5000, 300 * 2 ** this.attempts++);
       setTimeout(() => this.connect(), delay);
@@ -99,7 +108,7 @@ class CoreClient {
     await this.opened;
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
-      throw new Error('The core is not connected');
+      throw new ConnectionLost('The core is not connected');
     }
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {

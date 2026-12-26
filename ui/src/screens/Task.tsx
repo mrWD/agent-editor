@@ -1,4 +1,5 @@
 import {
+  batch,
   createEffect,
   createMemo,
   createUniqueId,
@@ -49,7 +50,7 @@ import { terminalsOf } from '../core/termText';
 import { Chip, Icon, modKey, onMac, sideKeys } from '../components/bits';
 import { stageOfTask } from '../core/requests';
 import { stageWord } from '../core/stages';
-import { core } from '../core/client';
+import { core, isConnectionLost } from '../core/client';
 import { createDetails, DetailDock, IssuePanel } from '../components/DetailPanel';
 import type { Detail } from '../core/details';
 import { ownTracker } from '../core/trackers';
@@ -101,7 +102,7 @@ import {
 import { NAME_AFTER, namesElsewhere, suggestion, usualEnding } from '../core/newName';
 import { keepOpenFolders, openFoldersOf } from '../core/treeOpen';
 import { changedTree, keepChangedAs, keptChangedAs, type ChangedAs, type ChangedNode } from '../core/changedTree';
-import { filesToRead, foldersToRead, oneAtATime, type DiskBatch } from '../core/disk';
+import { filesToRead, foldersToRead, inRounds, oneAtATime, type DiskBatch } from '../core/disk';
 import { isSnippetPath, readProjectSnippets, touchesSnippets } from '../core/projectSnippets';
 import { canMoveInto, foldersTo, inFolder, landsIn, nameOf, type TreeEntry } from '../core/treeMove';
 import {
@@ -347,36 +348,50 @@ function FileTree(props: {
   };
   /** Opens a folder and every folder on the way to it. */
   const openTo = (folder: string) => {
+    const first = foldersTo(folder).filter((path) => !folders[path]);
     for (const path of foldersTo(folder)) {
-      if (!folders[path]) void load(path);
-      else setFolders(path, 'open', true);
+      if (folders[path]) setFolders(path, 'open', true);
+      else awaitEntries(path);
     }
+    readTogether(first);
   };
 
-  const load = async (path: string, quiet = false) => {
-    if (!quiet) setFolders(path, { entries: [], open: true, loading: true, problem: null });
+  /** Opens a folder that was not read yet: what is in it is on its way. */
+  const awaitEntries = (path: string) => setFolders(path, { entries: [], open: true, loading: true, problem: null });
+  /** Reads a folder and gives back what shows it, so that several folders can be shown as one change. */
+  const reading = async (path: string): Promise<() => void> => {
     try {
-      const result = await listFiles(taskId, path);
-      if (!folders[path]) return;
-      // Entries that are still there stay the rows they were: a name being typed in one of them,
-      // or a row under the pointer, is not made anew because a file appeared next to it.
-      setFolders(path, 'entries', reconcile(result.entries, { key: 'path' }));
-      setFolders(path, { loading: false, problem: null });
-      // A folder that is no longer listed is gone, or has another name: what was known of it goes too.
-      const listed = new Set(result.entries.filter((entry) => entry.isDir).map((entry) => entry.path));
-      for (const known of Object.keys(folders)) {
-        if (known !== '' && parentOf(known) === path && !listed.has(known)) forget(known);
-      }
-      // A row that was cut and is no longer there has nothing left to paste.
-      const waiting = cut();
-      if (waiting && parentOf(waiting.path) === path && !result.entries.some((entry) => entry.path === waiting.path)) {
-        setCut(null);
-      }
+      const { entries } = await listFiles(taskId, path);
+      return () => {
+        if (!folders[path]) return;
+        // Entries that are still there stay the rows they were: a name being typed in one of them,
+        // or a row under the pointer, is not made anew because a file appeared next to it.
+        setFolders(path, 'entries', reconcile(entries, { key: 'path' }));
+        setFolders(path, { loading: false, problem: null });
+        // A folder that is no longer listed is gone, or has another name: what was known of it goes too.
+        const listed = new Set(entries.filter((entry) => entry.isDir).map((entry) => entry.path));
+        for (const known of Object.keys(folders)) {
+          if (known !== '' && parentOf(known) === path && !listed.has(known)) forget(known);
+        }
+        // A row that was cut and is no longer there has nothing left to paste.
+        const waiting = cut();
+        if (waiting && parentOf(waiting.path) === path && !entries.some((entry) => entry.path === waiting.path)) {
+          setCut(null);
+        }
+      };
     } catch (error) {
-      if (!quiet) setFolders(path, { entries: [], open: true, loading: false, problem: message(error) });
-      // Read again because something changed, and the folder is gone: so is what was known of it.
-      else if (path !== '' && /^No such path|^Not a folder/.test(message(error))) forget(path);
+      return () => {
+        // Just opened: the folder says why it shows nothing.
+        if (folders[path]?.loading) setFolders(path, { loading: false, problem: message(error) });
+        // Read again because something changed, and the folder is gone: so is what was known of it.
+        else if (path !== '' && /^No such path|^Not a folder/.test(message(error))) forget(path);
+      };
     }
+  };
+  /** Opens a folder for the first time. */
+  const load = async (path: string) => {
+    awaitEntries(path);
+    batch(await reading(path));
   };
   /** Drops what is known of a folder and of every folder inside it. */
   const forget = (path: string) => {
@@ -385,13 +400,12 @@ function FileTree(props: {
     }
   };
   // Changes may come faster than a folder is read: each folder is read once at a time, and once
-  // more when something changed meanwhile.
-  // eslint-disable-next-line solid/reactivity -- called later, when something changed: it reads what is current then
-  const reload = oneAtATime((path) => load(path, true));
+  // more when something changed meanwhile. What is read in one go is shown in one go: a file that
+  // moved is in the folder it went to the moment it is gone from the one it was in. The core reads
+  // the folders of a task one after another, with nothing done to its files from here in between.
+  const readTogether = inRounds(reading, batch);
   const read = () => Object.keys(folders).filter((path) => folders[path] && !folders[path]!.loading);
-  const reloadAll = () => {
-    for (const path of read()) void reload(path);
-  };
+  const reloadAll = () => readTogether(read());
 
   const toggle = (path: string) => {
     const folder = folders[path];
@@ -423,7 +437,7 @@ function FileTree(props: {
       .catch(() => {})
       .then(() => {
         // A folder whose first reading is still on its way is read again as well: that reading may be the older one.
-        for (const path of Object.keys(folders)) void reload(path);
+        readTogether(Object.keys(folders));
       });
 
   onMount(() => {
@@ -438,7 +452,7 @@ function FileTree(props: {
       // So does what a terminal, an agent or another program did on disk: the folders that list
       // other entries now are read again, and stay open or closed as they were.
       if (event.event === 'files.disk' && event.data.taskId === taskId) {
-        for (const path of foldersToRead(event.data as DiskBatch, read())) void reload(path);
+        readTogether(foldersToRead(event.data as DiskBatch, read()));
       }
       // The connection was gone for a while: the core has to be told again what is on show here,
       // and what happened meanwhile was not heard.
@@ -2505,6 +2519,9 @@ function CodeView(props: {
       // The copy of what is not saved goes with what was learnt of the disk.
       if (fileAt(path)?.dirty) backups.touch(path);
     } catch (error) {
+      // No answer is not "gone": the file is looked at again once the core is back. Closing the tab here
+      // lost it for good, for in Firefox a page that is being left still hears its connection end.
+      if (isConnectionLost(error)) return;
       // The file is gone. A tab without edits of its own goes with it; one with edits says so.
       const now = fileAt(path);
       if (now && !now.dirty) void close(path);
@@ -2845,6 +2862,8 @@ function CodeView(props: {
       if (event.event === 'link.open') {
         for (const file of files) if (file.dirty || file.gone) backups.touch(file.path);
         rememberPlace();
+        // What happened to the open files meanwhile was not heard either.
+        for (const file of files) void refresh(file.path);
       }
     });
     // Coming back to the window: another program may have changed the files meanwhile.

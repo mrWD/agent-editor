@@ -1,7 +1,7 @@
 import { batch, createSignal } from 'solid-js';
 import { createStore, produce, reconcile } from 'solid-js/store';
 import { namesFrom, type AttachedName, type AttachedToSend, type Command } from './attached';
-import { core, type CoreEvent } from './client';
+import { core, isConnectionLost, type CoreEvent } from './client';
 import type { Detail as ConversationDetail, Listing } from './imports';
 import { forget } from './kept';
 import { doneSending, sendingIn, showSending } from './sending';
@@ -620,6 +620,55 @@ function applyOne(task: Task, event: any) {
 }
 
 /**
+ * Lets a reading go on that nobody waits for. The connection may go away under it: then there is
+ * nothing to do and nothing to say, for everything is read anew once the core is back
+ * (`link.open`). Anything else that goes wrong is a mistake, and stays one that is seen.
+ */
+function goOn(reading: Promise<unknown>) {
+  void reading.catch((error: unknown) => {
+    if (!isConnectionLost(error)) throw error;
+  });
+}
+
+/**
+ * What came for the lists of tasks and is not in them yet, and the wait before it is taken in.
+ * Whatever changes a task has every list that counts tasks counted again and Home drawn anew. When
+ * the page opens, the core answers for every task at once: taken in one by one, those answers
+ * cost the square of the number of tasks, and with a hundred of them whatever the user asks for
+ * meanwhile waits for seconds. So what comes within a moment is taken in together.
+ */
+const GATHER_MS = 40;
+let gathered: (() => void)[] = [];
+
+/** Takes something into the store with whatever else comes within a moment. Resolves when it is in. */
+function takeInTogether(apply: () => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    // One that cannot be taken in keeps none of the others out.
+    gathered.push(() => {
+      try {
+        apply();
+        resolve();
+      } catch (error) {
+        reject(error);
+      }
+    });
+    if (gathered.length > 1) return;
+    setTimeout(() => {
+      const all = gathered;
+      gathered = [];
+      batch(() => {
+        for (const one of all) one();
+      });
+    }, GATHER_MS);
+  });
+}
+
+type TakeIn = (apply: () => void) => void | Promise<void>;
+
+/** Takes something into the store at once: for what comes alone. */
+const takeInNow: TakeIn = (apply) => apply();
+
+/**
  * Live events that arrived for a task whose history is still being fetched.
  * They are applied after the history, so nothing is skipped and nothing is shown twice.
  */
@@ -670,29 +719,33 @@ function applyTo(taskId: string, events: any[]) {
  * agent asked in between would then be shown, but the task would not be
  * "waiting for you" until its next change of state.)
  */
-async function loadHistory(taskId: string, current: TaskState) {
+async function loadHistory(taskId: string, current: TaskState, takeIn: TakeIn = takeInNow) {
   if (!waitingForHistory.has(taskId)) waitingForHistory.set(taskId, []);
   const history = await core.request<{ events: any[] }>('tasks.history', { taskId });
-  const live = waitingForHistory.get(taskId) ?? [];
-  waitingForHistory.delete(taskId);
-  if (!state.tasks[taskId]) return;
-  setState(
-    'tasks',
-    taskId,
-    produce((task: Task) => {
-      task.feed = [];
-      task.lastSeq = -1;
-      task.usage = null;
-      task.spentBefore = 0;
-      task.turnsOver = 0;
-      // The state event of a past sleep must not hide what the running agent offers now.
-      const config = task.info.config;
-      task.info.state = current;
-      for (const event of history.events) applyEvent(task, event);
-      if (task.info.state !== 'asleep') task.info.config = config;
-      for (const event of live) applyEvent(task, event);
-    }),
-  );
+  // eslint-disable-next-line solid/reactivity -- called once, when the history is taken in: it reads what is current then
+  await takeIn(() => {
+    // Live events are held until this very moment: one that came while the history waited is among them.
+    const live = waitingForHistory.get(taskId) ?? [];
+    waitingForHistory.delete(taskId);
+    if (!state.tasks[taskId]) return;
+    setState(
+      'tasks',
+      taskId,
+      produce((task: Task) => {
+        task.feed = [];
+        task.lastSeq = -1;
+        task.usage = null;
+        task.spentBefore = 0;
+        task.turnsOver = 0;
+        // The state event of a past sleep must not hide what the running agent offers now.
+        const config = task.info.config;
+        task.info.state = current;
+        for (const event of history.events) applyEvent(task, event);
+        if (task.info.state !== 'asleep') task.info.config = config;
+        for (const event of live) applyEvent(task, event);
+      }),
+    );
+  });
 }
 
 // ----- the chats beside a task's own conversation -----
@@ -749,27 +802,30 @@ function removeChatHere(chatId: string) {
 }
 
 /** Rebuilds a chat's feed from its stored history, the way `loadHistory` does for a task. */
-async function loadChatHistory(chatId: string, current: TaskState) {
+async function loadChatHistory(chatId: string, current: TaskState, takeIn: TakeIn = takeInNow) {
   if (!waitingForHistory.has(chatId)) waitingForHistory.set(chatId, []);
   const history = await core.request<{ events: any[] }>('chats.history', { chatId });
-  const live = waitingForHistory.get(chatId) ?? [];
-  waitingForHistory.delete(chatId);
-  if (!state.chats[chatId]) return;
-  setState(
-    'chats',
-    chatId,
-    produce((chat: Chat) => {
-      chat.feed = [];
-      chat.lastSeq = -1;
-      chat.usage = null;
-      chat.spentBefore = 0;
-      const config = chat.info.config;
-      chat.info.state = current;
-      for (const event of history.events) applyEvent(chat, event);
-      if (chat.info.state !== 'asleep') chat.info.config = config;
-      for (const event of live) applyEvent(chat, event);
-    }),
-  );
+  // eslint-disable-next-line solid/reactivity -- called once, when the history is taken in: it reads what is current then
+  await takeIn(() => {
+    const live = waitingForHistory.get(chatId) ?? [];
+    waitingForHistory.delete(chatId);
+    if (!state.chats[chatId]) return;
+    setState(
+      'chats',
+      chatId,
+      produce((chat: Chat) => {
+        chat.feed = [];
+        chat.lastSeq = -1;
+        chat.usage = null;
+        chat.spentBefore = 0;
+        const config = chat.info.config;
+        chat.info.state = current;
+        for (const event of history.events) applyEvent(chat, event);
+        if (chat.info.state !== 'asleep') chat.info.config = config;
+        for (const event of live) applyEvent(chat, event);
+      }),
+    );
+  });
 }
 
 /** The chats of a task beside its own conversation, oldest first. */
@@ -784,7 +840,7 @@ export async function addChat(taskId: string, agentId: string): Promise<string> 
   const info = await core.request<ChatInfo>('chats.add', { taskId, agentId });
   if (!state.chats[info.id]) {
     addChatHere(info);
-    void loadChatHistory(info.id, info.state);
+    goOn(loadChatHistory(info.id, info.state));
   }
   return info.id;
 }
@@ -847,8 +903,8 @@ async function reload() {
     }
   });
   await Promise.all([
-    ...tasks.map((info) => loadHistory(info.id, info.state)),
-    ...chats.map((info) => loadChatHistory(info.id, info.state)),
+    ...tasks.map((info) => loadHistory(info.id, info.state, takeInTogether)),
+    ...chats.map((info) => loadChatHistory(info.id, info.state, takeInTogether)),
   ]);
   setState('ready', true);
 }
@@ -865,7 +921,7 @@ function onEvent(event: CoreEvent) {
   switch (event.event) {
     case 'link.open':
     case 'resync':
-      void reload();
+      goOn(reload());
       return;
     case 'task.event': {
       if (saysTheMessage(event.data)) doneSending(event.data.taskId);
@@ -892,7 +948,7 @@ function onEvent(event: CoreEvent) {
       const info = event.data as ChatInfo;
       if (state.chats[info.id]) return;
       addChatHere(info);
-      if (state.chats[info.id]) void loadChatHistory(info.id, info.state);
+      if (state.chats[info.id]) goOn(loadChatHistory(info.id, info.state));
       return;
     }
     case 'chat.updated':
@@ -910,7 +966,7 @@ function onEvent(event: CoreEvent) {
       void reloadAgents().catch(() => {});
       if (state.tasks[info.id]) return;
       addTask(info);
-      void loadHistory(info.id, info.state);
+      goOn(loadHistory(info.id, info.state));
       return;
     }
     case 'rule.offer':
@@ -932,7 +988,7 @@ function onEvent(event: CoreEvent) {
     case 'task.reload': {
       // The conversation itself was changed (a rewind took messages out or put them back).
       const task = state.tasks[event.data.taskId];
-      if (task) void loadHistory(task.info.id, task.info.state);
+      if (task) goOn(loadHistory(task.info.id, task.info.state));
       return;
     }
     case 'task.config':
@@ -960,7 +1016,7 @@ function onEvent(event: CoreEvent) {
       void reloadAgents().catch(() => {});
       return;
     case 'projects.changed':
-      void reloadProjects();
+      goOn(reloadProjects());
       return;
     case 'review.changed':
       void loadChanged(event.data.taskId);
