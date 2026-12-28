@@ -7,7 +7,7 @@ import { Chip } from './bits';
 
 /** The agent colour a button is tinted with. */
 const toneOf = (agentId: string) =>
-  ['claude', 'codex', 'gemini'].includes(agentId) ? `tone-${agentId}` : 'tone-plain';
+  ['claude', 'codex', 'gemini', 'antigravity'].includes(agentId) ? `tone-${agentId}` : 'tone-plain';
 
 /**
  * The first row of the conversation pane of a race's entrant: that this is a

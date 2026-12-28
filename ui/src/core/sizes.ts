@@ -9,13 +9,15 @@ import { createSignal } from 'solid-js';
  * these are the rest: the box a message is typed in, the column of Changes,
  * the lists of the Preview, and the panels of an issue and a request.
  */
-export type SizeName = 'composer' | 'changes' | 'list' | 'issue' | 'request';
+export type SizeName = 'composer' | 'agentFeed' | 'changes' | 'list' | 'issue' | 'request';
 
 export type Limits = { min: number; max: number; initial: number };
 
 export const SIZES: Record<SizeName, Limits> = {
   /** The height of the box a message is typed in. */
   composer: { min: 44, max: 560, initial: 56 },
+  /** The height of the conversation log kept under a terminal agent's live terminal. */
+  agentFeed: { min: 56, max: 360, initial: 132 },
   /** The width of the column of Changes: what goes in, the commits, the request. */
   changes: { min: 240, max: 640, initial: 320 },
   /** The width of a list in the Preview: the operations of an API, the jobs. */

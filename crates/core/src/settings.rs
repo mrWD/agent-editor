@@ -731,6 +731,13 @@ mod tests {
             claude.about.as_deref(),
             Some("Claude Code, behind an adapter that speaks the Agent Client Protocol.")
         );
+        let antigravity = known.get("antigravity").expect("Antigravity is always in the list");
+        assert_eq!(antigravity.args, ["acp"]);
+        assert_eq!(antigravity.speaks, Speaks::Acp);
+        assert_eq!(
+            antigravity.about.as_deref(),
+            Some("Antigravity CLI, which speaks the Agent Client Protocol by itself.")
+        );
         assert_eq!(known.get("mock").expect("the practice agent").about, None);
 
         let command = Command { program: "/nonexistent/ae-test/x".into(), args: vec![], env: vec![] };

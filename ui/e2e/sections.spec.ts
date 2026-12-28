@@ -42,8 +42,11 @@ test.describe('Agents: who is doing what', () => {
     await expect(practice).toContainText('costs nothing');
     // The agents that are not installed have no card: they are named under the cards, with why.
     await expect(app.page.getByRole('region', { name: 'Claude', exact: true })).toHaveCount(0);
-    await expect(app.page.getByText('Claude, Codex and Gemini, which are not installed.')).toContainText(
+    await expect(app.page.getByText('Claude, Codex and Gemini, which are not installed')).toContainText(
       'Needs Node.js: the npx command was not found.',
+    );
+    await expect(app.page.getByText('Antigravity, which is not installed')).toContainText(
+      'Needs the Antigravity CLI: the agy command was not found.',
     );
     await openUnderBudget(app, /^Cost by task/);
     await expect(app.page.getByText('No task has cost anything today.')).toBeVisible();

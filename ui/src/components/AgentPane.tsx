@@ -31,6 +31,7 @@ import {
   setTaskOption,
   spentOn,
   state,
+  stopAgent,
   switchAgent,
   type Chat,
   type ConfigOption,
@@ -283,6 +284,8 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   // An agent that speaks no protocol runs in a terminal: that terminal is shown in place of what it would say.
   const inTerminal = () => agent()?.speaks === 'terminal';
   const agentTerminal = () => talk().info.config?.terminal ?? null;
+  /** True while this conversation has a live agent terminal running. */
+  const hasTerminal = () => inTerminal() && agentTerminal() !== null;
   const canSend = () => sessionState() === 'idle' || sessionState() === 'asleep';
   const work = () => workOf(taskId());
 
@@ -320,6 +323,16 @@ export function AgentPane(props: { task: Task }): JSX.Element {
     return [get, set] as const;
   }
   const [setting, setSetting] = ofTask(false);
+  /** Whether the user folded the live terminal away to focus on the conversation. */
+  const [terminalHidden, setTerminalHidden] = ofTask(false);
+  /** True when the live agent terminal is mounted and expanded above the conversation. */
+  const terminalShown = () => hasTerminal() && !terminalHidden();
+  // A freshly started terminal opens expanded so the user sees its output and any sign-in prompt.
+  createEffect(
+    on(agentTerminal, (termId, prev) => {
+      if (termId !== null && termId !== prev) setTerminalHidden(false);
+    }),
+  );
   const pick = (option: ConfigOption, value: string) => {
     if (value === option.currentValue) return;
     setSetting(true);
@@ -376,6 +389,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   const [problem, setProblem] = ofTask<string | null>(null);
   const [starting, setStarting] = ofTask(false);
   let feedEl: HTMLDivElement | undefined;
+  let termEl: HTMLElement | undefined;
 
   /** How far down the conversation was read, for when the pane comes back from being folded away. */
   let readAt = 0;
@@ -1260,7 +1274,7 @@ export function AgentPane(props: { task: Task }): JSX.Element {
   return (
     <aside
       class="agent-pane"
-      classList={{ racing: Boolean(props.task.info.race) }}
+      classList={{ racing: Boolean(props.task.info.race), 'has-terminal': terminalShown() }}
       style={{
         // Folded away it is only not drawn: the conversation goes on, and is here when the pane comes back.
         display: sideOpen('agent') ? undefined : 'none',
@@ -1641,26 +1655,80 @@ export function AgentPane(props: { task: Task }): JSX.Element {
 
         <PreviewPointed task={props.task} agentName={name()} onOpen={showFile} />
 
-        <Show when={inTerminal() && agentTerminal() !== null ? agentTerminal() : null} keyed>
+        <Show when={hasTerminal() ? agentTerminal() : null} keyed>
           {(termId) => (
-            <section class="agent-terminal" aria-label={`The terminal of ${name()}`}>
-              <span class="fine" role="status">
-                <Show
-                  when={sessionState() === 'idle'}
-                  fallback={`${name()} runs here. What you send below is typed into it; you can also type into it yourself.`}
+            <section
+              class="agent-terminal"
+              classList={{ collapsed: terminalHidden() }}
+              ref={termEl}
+              aria-label={`The terminal of ${name()}`}
+            >
+              <div class="agent-terminal-head">
+                <span
+                  class="agent-terminal-dot"
+                  classList={{ needs: sessionState() === 'idle', busy: sessionState() === 'running' }}
+                  aria-hidden="true"
+                />
+                <span class="agent-terminal-title">Terminal</span>
+                <span class="agent-terminal-state" classList={{ needs: sessionState() === 'idle' }}>
+                  {sessionState() === 'idle' ? 'Your turn' : 'Running'}
+                </span>
+                <span class="grow" />
+                <button
+                  type="button"
+                  class="btn tiny ghost"
+                  aria-expanded={!terminalHidden()}
+                  onClick={() => setTerminalHidden(!terminalHidden())}
                 >
-                  <strong>Your turn.</strong> {name()} has gone quiet. It may be done, or it may be asking you
-                  something: answer in its terminal, or say what to do next.
-                </Show>
-              </span>
-              <Suspense>
-                <TerminalView taskId={taskId()} visible attach={termId} follow quiet />
-              </Suspense>
+                  {terminalHidden() ? 'Show' : 'Hide'}
+                </button>
+                <button
+                  type="button"
+                  class="btn tiny ghost"
+                  title={`Stop ${name()} and close this terminal`}
+                  onClick={() => void act(() => stopAgent(taskId()))}
+                >
+                  Stop
+                </button>
+              </div>
+              <Show when={!terminalHidden()}>
+                <p class="agent-terminal-hint" role="status">
+                  <Show
+                    when={sessionState() === 'idle'}
+                    fallback={`${name()} runs here. Messages sent below are typed into it; you can also type here directly.`}
+                  >
+                    {name()} has gone quiet. It may be done, or waiting for an answer or sign-in: answer here, send a
+                    message below, or stop it.
+                  </Show>
+                </p>
+              </Show>
+              <div class="agent-terminal-body" style={{ display: terminalHidden() ? 'none' : undefined }}>
+                <Suspense>
+                  <TerminalView taskId={taskId()} visible={!terminalHidden()} attach={termId} follow quiet />
+                </Suspense>
+              </div>
             </section>
           )}
         </Show>
 
-        <div class="feed talk" classList={{ beside: inTerminal() }} ref={feedEl} onScroll={onScroll}>
+        <Show when={terminalShown()}>
+          <div class="agent-split">
+            <Grip
+              name="agentFeed"
+              edge="top"
+              label="Drag to make the conversation under the terminal taller or shorter"
+              room={() => (termEl?.clientHeight ?? 240) + (feedEl?.clientHeight ?? 0) - 160}
+            />
+          </div>
+        </Show>
+
+        <div
+          class="feed talk"
+          classList={{ beside: terminalShown(), empty: terminalShown() && rows().length === 0 && !onItsWay() }}
+          style={terminalShown() ? { '--agent-feed-max': `${sizeOf('agentFeed')}px` } : undefined}
+          ref={feedEl}
+          onScroll={onScroll}
+        >
           <For each={rows()}>{(row) => <RowView row={row} />}</For>
           {/* What the user just sent stands here at once; the core's own word takes its place when it comes. */}
           <Show when={onItsWay()}>
@@ -1718,7 +1786,11 @@ export function AgentPane(props: { task: Task }): JSX.Element {
             name="composer"
             edge="top"
             label="Drag to make the box you type in taller or shorter"
-            room={() => (feedEl?.clientHeight ?? 400) + sizeOf('composer') - LEAST_FEED}
+            room={() =>
+              (terminalShown() ? (termEl?.clientHeight ?? 240) : (feedEl?.clientHeight ?? 400)) +
+              sizeOf('composer') -
+              LEAST_FEED
+            }
           />
           {/* Whose turn it is, in a word that stands out when it is the user's, and what that means. */}
           <Show when={turnWord()}>

@@ -1,3 +1,4 @@
+import { AgentCatalog } from '../components/AgentCatalog';
 import { ToolServers } from '../components/ToolServers';
 import { EditingSettings } from '../components/EditingSettings';
 import {
@@ -317,6 +318,8 @@ export function Settings(): JSX.Element {
   const [busy, setBusy] = createSignal(false);
   /** The agent whose form is open, `NEW` for the form of a new one, `null` for none. */
   const [editing, setEditing] = createSignal<string | null>(null);
+  /** True while the catalog of ready-made agents is open. */
+  const [picking, setPicking] = createSignal(false);
   const [name, setName] = createSignal('');
   const [short, setShort] = createSignal('');
   const [program, setProgram] = createSignal('');
@@ -334,8 +337,17 @@ export function Settings(): JSX.Element {
   const [tools, setTools] = createSignal<ToolServer[] | null>(recall<ToolServer[]>('settings.tools'));
 
   const section = sectionNow;
-  // A form left open in one section is not waiting in it when the user comes back.
-  createEffect(on(section, () => setEditing(null), { defer: true }));
+  // A form or catalog left open in one section is not waiting in it when the user comes back.
+  createEffect(
+    on(
+      section,
+      () => {
+        setEditing(null);
+        setPicking(false);
+      },
+      { defer: true },
+    ),
+  );
 
   const load = async () => {
     try {
@@ -725,16 +737,40 @@ export function Settings(): JSX.Element {
                       count={`${known().agents.length} set up, ${known().agents.filter((agent) => agent.available).length} installed`}
                       note="A command line that speaks the Agent Client Protocol, or a program in a terminal. Every task starts its own."
                     >
-                      <button
-                        type="button"
-                        class="btn small"
-                        aria-expanded={editing() === NEW}
-                        onClick={() => (editing() === NEW ? setEditing(null) : openForm(null))}
-                      >
-                        <Icon.Plus />
-                        Add an agent
-                      </button>
+                      <div class="actions">
+                        <button
+                          type="button"
+                          class="btn small"
+                          aria-expanded={picking()}
+                          onClick={() => {
+                            setPicking(!picking());
+                            setEditing(null);
+                          }}
+                        >
+                          Pick one that is ready
+                        </button>
+                        <button
+                          type="button"
+                          class="btn small ghost"
+                          aria-expanded={editing() === NEW}
+                          onClick={() => {
+                            setPicking(false);
+                            if (editing() === NEW) setEditing(null);
+                            else openForm(null);
+                          }}
+                        >
+                          <Icon.Plus />
+                          Add an agent
+                        </button>
+                      </div>
                     </SectionHead>
+                    <Show when={picking()}>
+                      <AgentCatalog
+                        existingNames={() => known().agents.map((agent) => agent.name)}
+                        onAdded={(saved) => setKnown(saved)}
+                        onClose={() => setPicking(false)}
+                      />
+                    </Show>
                     <Show when={editing() === NEW}>{form(null)}</Show>
                     <div class="stage settings-card">
                       <For each={known().agents}>{(agent) => agentRow(agent)}</For>
