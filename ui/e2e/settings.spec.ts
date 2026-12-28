@@ -199,6 +199,7 @@ test.describe('Settings: the section', () => {
     await expect(agentRow(app, 'Claude').locator('code')).toContainText('-y @agentclientprotocol/claude-agent-acp');
     await expect(agentRow(app, 'Codex').locator('code')).toContainText('-y @agentclientprotocol/codex-acp');
     await expect(agentRow(app, 'Gemini').locator('code')).toContainText('-y @google/gemini-cli --acp');
+    await expect(agentRow(app, 'Antigravity').locator('code')).toContainText('agy acp');
 
     // A section at a time: each is a link in the list at the left, with an address of its own.
     const sections = app.page.getByRole('navigation', { name: 'Settings sections' });
@@ -456,6 +457,31 @@ test.describe('Settings: the section', () => {
     await expect(
       app.page.getByLabel('Agent', { exact: true }).getByRole('option', { name: 'Second look' }),
     ).toHaveCount(0);
+  });
+
+  test('ST-17 ready-made agents can be searched, filtered and added from Settings', async ({ app, core }) => {
+    // A program found on this computer is offered both as a protocol agent and as a terminal one.
+    const cursorBin = path.join(core.toolsDir, 'cursor-agent');
+    writeFileSync(cursorBin, '#!/bin/sh\nexit 0\n');
+    chmodSync(cursorBin, 0o755);
+
+    await openSettings(app);
+    await app.page.getByRole('button', { name: 'Pick one that is ready' }).click();
+    const list = app.page.getByRole('list', { name: 'Agents that are ready to add' });
+    await expect(list).toBeVisible();
+
+    await app.page.getByRole('searchbox', { name: 'Filter ready-made agents' }).fill('Cursor');
+    const cursorItem = list.getByRole('listitem').filter({ hasText: /^CursorProtocol/ });
+    await expect(cursorItem).toBeVisible();
+    await cursorItem.getByRole('button', { name: 'Add', exact: true }).click();
+
+    await expect(agentRow(app, 'Cursor')).toBeVisible();
+    await expect(agentRow(app, 'Cursor').locator('code')).toContainText('cursor-agent acp');
+    await expect(cursorItem).toContainText('Added');
+
+    await app.page.getByRole('searchbox', { name: 'Filter ready-made agents' }).fill('');
+    await app.page.getByRole('button', { name: /^Local/ }).click();
+    await expect(list).toContainText('A local or self-hosted model');
   });
 
   test('ST-06 formatting on save is what a new project starts with; the offer of a rule is stopped everywhere at once', async ({

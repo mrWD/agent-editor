@@ -206,12 +206,12 @@ describe('the ready-made agents of the first run', () => {
       const made = agentFrom(preset(id), {});
       return 'agent' in made ? made.agent.args : null;
     };
-    expect(args('gemini-terminal')).toEqual(['-i', '{message}']);
+    expect(args('gemini-terminal')).toEqual(['{message}']);
+    expect(args('agy-terminal')).toEqual(['-i', '{message}']);
     expect(args('opencode-terminal')).toEqual(['--prompt', '{message}']);
     expect(args('traecli-terminal')).toEqual(['--', '{message}']);
     expect(args('kiro-cli-terminal')).toEqual(['chat', '--tui']);
     // Where the way in is not known for sure, the message is typed.
-    expect(args('agy-terminal')).toEqual([]);
     expect(args('aider-terminal')).toEqual([]);
   });
 

@@ -25,10 +25,10 @@ pub enum Speaks {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentDef {
-    /// Stable id used in the protocol: "mock", "claude", "codex", "gemini".
+    /// Stable id used in the protocol: "mock", "claude", "codex", "gemini", "antigravity".
     pub id: String,
     pub name: String,
-    /// Two letters for the chip next to the agent's lines: "Cl", "Cx", "Gm".
+    /// Two letters for the chip next to the agent's lines: "Cl", "Cx", "Gm", "Ag".
     pub short: String,
     pub vendor: String,
     /// The command and its arguments. Not sent to the interface.
@@ -92,6 +92,19 @@ impl Registry {
             "Google",
             &["@google/gemini-cli", "--acp"],
             "Gemini CLI, which speaks the Agent Client Protocol by itself.",
+        ));
+        let agy = find_program("agy");
+        agents.push(Self::via_program(
+            &agy,
+            "antigravity",
+            "Antigravity",
+            "Ag",
+            "Google",
+            "agy",
+            &["acp"],
+            "Antigravity CLI, which speaks the Agent Client Protocol by itself.",
+            "Uses the agy command on this computer, with its own sign-in.",
+            "Needs the Antigravity CLI: the agy command was not found.",
         ));
         Self { agents }
     }
@@ -194,6 +207,35 @@ impl Registry {
             } else {
                 "Needs Node.js: the npx command was not found.".into()
             }),
+            about: Some(about.into()),
+            spends_tokens: true,
+            speaks: Speaks::Acp,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn via_program(
+        found: &Option<PathBuf>,
+        id: &str,
+        name: &str,
+        short: &str,
+        vendor: &str,
+        command: &str,
+        args: &[&str],
+        about: &str,
+        ready_note: &str,
+        missing_note: &str,
+    ) -> AgentDef {
+        AgentDef {
+            id: id.into(),
+            name: name.into(),
+            short: short.into(),
+            vendor: vendor.into(),
+            program: found.as_ref().map_or_else(|| command.to_string(), |p| p.to_string_lossy().into_owned()),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            env: vec![],
+            available: found.is_some(),
+            note: Some(if found.is_some() { ready_note.into() } else { missing_note.into() }),
             about: Some(about.into()),
             spends_tokens: true,
             speaks: Speaks::Acp,

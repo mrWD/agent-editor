@@ -67,7 +67,7 @@ export function money(amount: number, currency: string): string {
 
 /** The two-letter mark of whoever wrote or did something. */
 export function Chip(props: { agentId: string; short: string; flat?: boolean; label?: string }): JSX.Element {
-  const tone = () => (['claude', 'codex', 'gemini', 'you'].includes(props.agentId) ? props.agentId : '');
+  const tone = () => (['claude', 'codex', 'gemini', 'antigravity', 'you'].includes(props.agentId) ? props.agentId : '');
   return (
     <span
       class={`chip ${tone()} ${props.flat ? 'flat' : ''}`}

@@ -25,6 +25,8 @@
   --codex-bg: rgba(111, 177, 255, 0.16);
   --gemini: #56d4c4;
   --gemini-bg: rgba(86, 212, 196, 0.16);
+  --antigravity: #8aa4ff;
+  --antigravity-bg: rgba(138, 164, 255, 0.16);
 
   --green: #5bd08a;
   --green-bg: rgba(91, 208, 138, 0.1);
@@ -424,6 +426,10 @@ textarea::placeholder {
 .chip.gemini {
   background: var(--gemini-bg);
   color: var(--gemini);
+}
+.chip.antigravity {
+  background: var(--antigravity-bg);
+  color: var(--antigravity);
 }
 .chip.you {
   width: 30px;
@@ -1000,6 +1006,10 @@ textarea::placeholder {
 .need-band.gemini {
   background: rgba(86, 212, 196, 0.1);
   color: var(--gemini);
+}
+.need-band.antigravity {
+  background: rgba(138, 164, 255, 0.1);
+  color: var(--antigravity);
 }
 .need-band .what {
   flex-grow: 1;
@@ -2725,8 +2735,10 @@ button.what.cut:hover {
 }
 /* The box to type in stays in reach at the foot of its column, whatever scrolls above it. */
 .agent-pane .composer {
+  flex: none;
   position: sticky;
   bottom: 0;
+  z-index: 4;
   background: var(--ground-deep);
 }
 .composer textarea {
@@ -3678,6 +3690,12 @@ h2.turn-title {
   --agent-soft: var(--gemini-bg);
   --agent-tint: rgba(86, 212, 196, 0.07);
   --agent-line: rgba(86, 212, 196, 0.35);
+}
+.tone-antigravity {
+  --agent-color: var(--antigravity);
+  --agent-soft: var(--antigravity-bg);
+  --agent-tint: rgba(138, 164, 255, 0.07);
+  --agent-line: rgba(138, 164, 255, 0.35);
 }
 .tone-plain {
   --agent-color: var(--text-2);
@@ -20421,6 +20439,76 @@ button.picked-source:hover {
   color: var(--text);
   font-weight: 500;
 }
+/* Ready-made agents catalog inside Settings -> Agents. */
+.agent-catalog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+}
+.agent-catalog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.agent-catalog-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+.agent-catalog-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.agent-catalog-search {
+  width: 100%;
+}
+.agent-catalog-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.agent-catalog-count {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.agent-presets {
+  margin-top: 2px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.agent-presets .agent-preset-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 10px 12px;
+}
+.agent-presets .agent-preset-item.open {
+  border-color: var(--line-strong);
+  background: var(--raised);
+}
+.agent-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.agent-preset-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.agent-preset-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
 .setting-form {
   flex: 1 1 100%;
   margin: 4px 0;
@@ -22331,21 +22419,117 @@ a.settings-more {
 
 /* ---------- An agent that runs in a terminal ---------- */
 
-/* Its terminal stands where the conversation would; what the editor itself knows of the task stays above it. */
+/* While a live terminal is expanded, it and the compact feed manage their own scrolling so the
+   outer pane does not stack a third scrollbar or push the message box out of view. */
+.agent-pane.has-terminal {
+  overflow-y: hidden;
+}
+
+/* Its terminal stands where the conversation would, framed cleanly with its own header and controls. */
 /* It gives way before the message box does: in a low window the box must stay in reach. */
 .agent-terminal {
   flex: 1 1 0;
-  min-height: 80px;
+  min-height: 120px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 12px 0;
+  padding: 8px 12px 10px;
   border-top: 1px solid var(--line-soft);
 }
-/* It takes the room its words need and no more: the terminal has the rest. */
+.agent-terminal.collapsed {
+  flex: none;
+  min-height: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.agent-terminal-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  min-width: 0;
+}
+.agent-terminal-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.agent-terminal-dot.needs {
+  background: var(--accent);
+}
+.agent-terminal-dot.busy {
+  background: var(--text-3);
+  animation: talk-pulse 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-terminal-dot.busy {
+    animation: none;
+  }
+}
+.agent-terminal-title {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.agent-terminal-state {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.agent-terminal-state.needs {
+  color: var(--accent);
+  font-weight: 600;
+}
+.agent-terminal-hint {
+  flex: none;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+.agent-terminal-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--term-bg);
+}
+.agent-terminal-body .terminal {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.agent-terminal-body .terminal-host .xterm {
+  padding-left: 4px;
+}
+.agent-split {
+  flex: none;
+  position: relative;
+  height: 1px;
+  background: var(--line);
+}
+/* Under an expanded terminal, the log takes only what its messages need up to the dragged height. */
 .feed.beside {
   flex: 0 1 auto;
-  max-height: 26%;
+  max-height: min(var(--agent-feed-max, 132px), 42%);
+  min-height: 0;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+.feed.beside.empty {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.feed.beside > :first-child {
+  margin-top: 0;
 }
 .setting-check {
   display: flex;
@@ -23020,6 +23204,8 @@ a.settings-more {
   --codex-bg: rgba(18, 91, 181, 0.12);
   --gemini: #086f63;
   --gemini-bg: rgba(8, 111, 99, 0.12);
+  --antigravity: #2f54c9;
+  --antigravity-bg: rgba(47, 84, 201, 0.12);
 
   --green: #136b38;
   --green-bg: rgba(19, 107, 56, 0.09);

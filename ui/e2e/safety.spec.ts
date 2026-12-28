@@ -40,7 +40,7 @@ test.describe('the test setup itself', () => {
     await app.openHome();
     const agents = app.page.getByLabel('Agent', { exact: true });
     await expect(agents.getByRole('option', { name: 'Practice agent' })).toBeEnabled();
-    for (const name of ['Claude', 'Codex', 'Gemini']) {
+    for (const name of ['Claude', 'Codex', 'Gemini', 'Antigravity']) {
       await expect(agents.getByRole('option', { name: `${name} (not installed)` })).toBeDisabled();
     }
     await expect(agents).toHaveValue('mock');

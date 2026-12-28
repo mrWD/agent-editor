@@ -114,6 +114,13 @@ test.describe('An agent that runs in a terminal', () => {
     await typeInto(app, '/exit');
     await expect(conversation(app).getByRole('heading', { name: `${name} is not running` })).toBeVisible();
     await expect(conversation(app).locator('.agent-terminal')).toHaveCount(0);
+    // Without a live terminal, the feed takes all available room and keeps the composer at the bottom.
+    await expect(conversation(app).locator('.feed')).not.toHaveClass(/\bbeside\b/);
+    const paneBox = await conversation(app).boundingBox();
+    const composerBox = await conversation(app).locator('.composer').boundingBox();
+    expect(paneBox).not.toBeNull();
+    expect(composerBox).not.toBeNull();
+    expect(Math.abs(paneBox!.y + paneBox!.height - (composerBox!.y + composerBox!.height))).toBeLessThan(8);
 
     const box = conversation(app).getByRole('textbox', { name: `Message ${name}` });
     await box.fill('Are you back?');
@@ -133,5 +140,40 @@ test.describe('An agent that runs in a terminal', () => {
     await conversation(app).getByRole('button', { name: 'Stop this turn' }).click();
     // The practice program ends at that key, as programs that read lines do.
     await expect(conversation(app).getByRole('heading', { name: `${name} is not running` })).toBeVisible();
+  });
+
+  test('TA-08 the terminal keeps the composer in view, can be hidden and shown, and can be stopped from its bar', async ({
+    app,
+    project,
+  }) => {
+    const shop = await project();
+    const name = await addTerminalAgent(app);
+    const title = unique('Check terminal controls');
+    await startTask(app, name, shop.dir, title);
+
+    const pane = conversation(app);
+    const terminal = pane.locator('.agent-terminal');
+    await expect(pane).toHaveClass(/\bhas-terminal\b/);
+    await expect(pane.locator('.feed')).toHaveClass(/\bbeside\b/);
+    // The message box stays inside the pane, never pushed off-screen by the terminal.
+    const paneBox = await pane.boundingBox();
+    const composerBox = await pane.locator('.composer').boundingBox();
+    expect(paneBox).not.toBeNull();
+    expect(composerBox).not.toBeNull();
+    expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(paneBox!.y + paneBox!.height + 2);
+
+    // Hiding the terminal folds it to its header bar and expands the feed without losing terminal output.
+    await terminal.getByRole('button', { name: 'Hide', exact: true }).click();
+    await expect(terminal).toHaveClass(/\bcollapsed\b/);
+    await expect(pane.locator('.feed')).not.toHaveClass(/\bbeside\b/);
+    await terminal.getByRole('button', { name: 'Show', exact: true }).click();
+    await expect(terminal).not.toHaveClass(/\bcollapsed\b/);
+    await expect(screen(app)).toContainText(`You said: ${title}`);
+
+    // Stopping from the terminal bar ends the process and puts the task to sleep.
+    await terminal.getByRole('button', { name: 'Stop', exact: true }).click();
+    await expect(pane.getByRole('heading', { name: `${name} is not running` })).toBeVisible();
+    await expect(pane.locator('.agent-terminal')).toHaveCount(0);
+    await expect(pane.locator('.feed')).not.toHaveClass(/\bbeside\b/);
   });
 });

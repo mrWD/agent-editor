@@ -221,7 +221,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 /** The agent colour a part of the screen is tinted with. */
 function toneOf(agentId: string): string {
-  return ['claude', 'codex', 'gemini'].includes(agentId) ? `tone-${agentId}` : 'tone-plain';
+  return ['claude', 'codex', 'gemini', 'antigravity'].includes(agentId) ? `tone-${agentId}` : 'tone-plain';
 }
 
 /** The marks next to a changed file: who changed it. */
