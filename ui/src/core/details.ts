@@ -3,7 +3,7 @@
  * and the words the side panel makes of it. Nothing here asks the core.
  */
 
-import { summary, type CiInfo, type Started } from './ci';
+import { brokenJobs, summary, type CiInfo, type Started } from './ci';
 import type { ReviewComment } from './store';
 import { trackerName, type Tracker } from './trackers';
 
@@ -56,13 +56,110 @@ export function listed(names: string[]): string {
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
-/** Who is on it, a line for each kind: who wrote it, who has it, who was asked to review. */
+/** Who is on a request, a piece for each kind: who wrote it, who has it, who reviews it. */
 export function peopleLines(detail: Pick<Detail, 'author' | 'assignees' | 'reviewers'>): string[] {
   const lines: string[] = [];
   if (detail.author) lines.push(`Opened by ${detail.author}`);
   if (detail.assignees.length > 0) lines.push(`Assigned to ${listed(detail.assignees)}`);
-  if (detail.reviewers.length > 0) lines.push(`Review asked of ${listed(detail.reviewers)}`);
+  if (detail.reviewers.length > 0)
+    lines.push(`${listed(detail.reviewers)} ${detail.reviewers.length === 1 ? 'reviews' : 'review'}`);
   return lines;
+}
+
+/** The line under the title of an issue: who opened it, who has it, and whose it is: "Ann opened it · assigned to Bob · team APP". */
+export function issueFrom(detail: Pick<Detail, 'author' | 'assignees' | 'key' | 'source'>, project: string): string {
+  const prefix = /^([A-Za-z][A-Za-z0-9_]*)-\d+$/.exec(detail.key)?.[1];
+  const place =
+    prefix && detail.source === 'linear'
+      ? `team ${prefix}`
+      : prefix && detail.source === 'jira'
+        ? `project ${prefix}`
+        : project;
+  return [
+    detail.author ? `${detail.author} opened it` : '',
+    detail.assignees.length > 0 ? `assigned to ${listed(detail.assignees)}` : 'nobody is assigned',
+    place,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** The colour of an issue's state. Trackers let people name their states, so it goes by the words most of them use. */
+export function issueTone(state: string): 'going' | 'ready' | 'wait' {
+  if (/progress|review|started|doing|develop|testing/i.test(state)) return 'going';
+  if (/done|closed|completed|resolved|merged|released/i.test(state)) return 'ready';
+  return 'wait';
+}
+
+/** How the request of an issue stands, to end the sentence "Its merge request !48 …". */
+export function requestStands(known: {
+  request: {
+    state: 'open' | 'merged' | 'closed';
+    draft: boolean;
+    mergeable: boolean | null;
+    checks: { state: 'none' | 'pending' | 'waiting' | 'passed' | 'failed'; failed: number };
+    review: 'approved' | 'changes_requested' | 'review_required' | 'none';
+  };
+  ready: boolean;
+}): string {
+  const { request } = known;
+  if (request.state === 'merged') return 'is merged';
+  if (request.state === 'closed') return 'was closed without merging';
+  if (request.checks.state === 'failed') {
+    return request.checks.failed > 1 ? `fails ${request.checks.failed} checks` : 'fails a check';
+  }
+  if (request.mergeable === false) return 'has conflicts';
+  if (request.draft) return 'is a draft';
+  if (request.review === 'changes_requested') return 'waits for changes';
+  if (request.checks.state === 'waiting') return 'has a job that waits to be started';
+  if (request.checks.state === 'pending') return 'runs its checks';
+  if (known.ready) return 'is ready to merge';
+  return request.review === 'review_required' ? 'waits for a review' : 'is open';
+}
+
+/** The letters in the ring before what a person wrote: "JB" for "Jonas Berg", "A" for "ann". */
+export function initials(name: string): string {
+  const words = name.split(/[\s._-]+/).filter((word) => /[\p{L}\p{N}]/u.test(word));
+  return words
+    .slice(0, 2)
+    .map((word) => [...word][0]!.toLocaleUpperCase())
+    .join('');
+}
+
+/** Where a link leads, by the name people know the place by: "Figma", "GitHub", or the server's own name. */
+export function linkPlace(url: string): string {
+  let host: string;
+  try {
+    host = new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+  const known: [RegExp, string][] = [
+    [/(^|\.)figma\.com$/, 'Figma'],
+    [/(^|\.)github\.com$/, 'GitHub'],
+    [/(^|\.)gitlab\./, 'GitLab'],
+    [/(^|\.)bitbucket\./, 'Bitbucket'],
+    [/(^|\.)linear\.app$/, 'Linear'],
+    [/(^|\.)atlassian\.net$/, 'Atlassian'],
+    [/(^|\.)notion\.(so|site)$/, 'Notion'],
+    [/(^|\.)slack\.com$/, 'Slack'],
+    [/(^|\.)docs\.google\.com$/, 'Google Docs'],
+    [/(^|\.)sentry\.io$/, 'Sentry'],
+  ];
+  return known.find(([where]) => where.test(host))?.[1] ?? host;
+}
+
+/**
+ * What was written under a request apart from the comments on lines that are still open. GitLab lists
+ * those among the rest, and they are shown on their own: nobody should read them twice.
+ */
+export function apartFrom(notes: DetailNote[], open: Pick<ReviewComment, 'path' | 'body'>[]): DetailNote[] {
+  return notes.filter(
+    (note) =>
+      note.kind !== 'comment' ||
+      note.about === '' ||
+      !open.some((one) => one.path === note.about && one.body.trim() === note.body.trim()),
+  );
 }
 
 /** "3 comments", "1 comment and 2 reviews": what was written under it, counted. */
@@ -136,6 +233,32 @@ export function gateOf(
   ];
 }
 
+/** The line of the pipeline when it failed: which jobs, and how the others stand. "e2e failed · 46 passed, 2 skipped". */
+export function pipelineFailed(info: CiInfo | null): string {
+  const broken = new Set(brokenJobs(info));
+  if (!info || broken.size === 0) return '';
+  const names = [...broken].map((job) => job.name);
+  const failed = names.length <= 2 ? listed(names) : `${names.length} jobs`;
+  const others = (info.pipeline?.runs ?? []).flatMap((run) => run.jobs).filter((job) => !broken.has(job));
+  return [`${failed} failed`, others.length > 0 ? summary(others, info.host) : ''].filter(Boolean).join(' · ');
+}
+
+/** The line of the review: what was decided and by whom, who is waited for, and how many threads are still open. */
+export function reviewWords(
+  review: 'approved' | 'changes_requested' | 'review_required' | 'none',
+  who: { reviewers: string[]; approvedBy: string[]; threads: number },
+): string {
+  const threads = who.threads > 0 ? `${who.threads} ${who.threads === 1 ? 'thread' : 'threads'} open` : '';
+  const approved = who.approvedBy.length > 0 ? `approved by ${listed(who.approvedBy)}` : '';
+  const stands = {
+    approved: approved ? approved.replace(/^a/, 'A') : 'Approved',
+    changes_requested: 'Changes were asked for',
+    review_required: who.reviewers.length > 0 ? `Waits for ${listed(who.reviewers)}` : 'Waiting for a review',
+    none: 'Not required',
+  }[review];
+  return [stands, review === 'approved' ? '' : approved, threads].filter(Boolean).join(' · ');
+}
+
 /** How a request is called where it lives, by its address: "MR !48" on GitLab, "PR #128" on GitHub and Bitbucket. */
 export function requestName(request: { number: number; url: string }): string {
   return request.url.includes('/merge_requests/') ? `MR !${request.number}` : `PR #${request.number}`;
@@ -149,9 +272,9 @@ export function requestKind(source: Detail['source']): string {
 /**
  * What the head of a panel says first: a chip with how it stands, what it waits for in words,
  * and a sentence on what clears it. `ready`: nothing stands in the way; `wait`: something is on
- * its way or the request is over; `bad`: someone must act.
+ * its way or the request is over; `bad`: someone must act; `failed`: something broke.
  */
-export type Standing = { tone: 'ready' | 'wait' | 'bad'; chip: string; title: string; hint: string };
+export type Standing = { tone: 'ready' | 'wait' | 'bad' | 'failed'; chip: string; title: string; hint: string };
 
 const counted = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
@@ -159,7 +282,8 @@ const counted = (count: number, one: string, many: string) => `${count} ${count 
  * Where the request of a task stands, as its host and this computer say. The order is the request
  * card's (see `verdictOf`): a draft first, then what failed, then what is still on its way.
  * `here` is how the checks of this computer stand; `ready` is the core's word that it can merge;
- * `waiting` the jobs of its pipeline that wait for a person, when the pipeline was read.
+ * `waiting` the jobs of its pipeline that wait for a person, and `failed` the names of those that
+ * failed, when the pipeline was read.
  */
 export function standingOf(
   request: {
@@ -179,6 +303,7 @@ export function standingOf(
   host: string,
   target: string,
   waiting: Waiting | null = null,
+  failed: string[] = [],
 ): Standing {
   const failedHere = here?.failed ?? 0;
   const runningHere = here?.running ?? 0;
@@ -199,25 +324,31 @@ export function standingOf(
   }
   if (failedHere > 0) {
     return {
-      tone: 'bad',
-      chip: cannot,
+      tone: 'failed',
+      chip: 'Failed',
       title: `${counted(failedHere, 'check fails', 'checks fail')} here`,
       hint: 'The Checks view of the task says what failed. Fix it, or turn that check off there.',
     };
   }
   if (request.mergeable === false) {
     return {
-      tone: 'bad',
+      tone: 'failed',
       chip: cannot,
       title: `Conflicts with ${target}`,
       hint: `Update the branch from ${target}, then push.`,
     };
   }
   if (checks.state === 'failed') {
+    const several = failed.length > 1;
+    // By name while they are few: "The e2e job", "The e2e and lint jobs", "7 jobs".
+    const named = failed.length <= 2 ? `The ${listed(failed)} ${several ? 'jobs' : 'job'}` : `${failed.length} jobs`;
     return {
-      tone: 'bad',
-      chip: cannot,
-      title: `${counted(checks.failed, 'check fails', 'checks fail')} on ${host}`,
+      tone: 'failed',
+      chip: 'Failed',
+      title:
+        failed.length > 0
+          ? `${named} failed. It cannot merge until ${several ? 'they pass' : 'it passes'}.`
+          : `${counted(checks.failed, 'check fails', 'checks fail')} on ${host}`,
       hint: 'Checks lists the jobs. A failed one runs again with one press.',
     };
   }
@@ -237,7 +368,7 @@ export function standingOf(
         tone: 'bad',
         chip: 'Waiting',
         title: `${waiting.count} manual ${waiting.count === 1 ? 'job waits' : 'jobs wait'} for you`,
-        hint: 'The pipeline goes on once they are started, on the line of the checks.',
+        hint: `The pipeline goes on once ${waiting.count === 1 ? 'it is' : 'they are'} started.`,
       };
     }
     return waiting.act === 'approve'
@@ -245,7 +376,7 @@ export function standingOf(
           tone: 'bad',
           chip: 'Waiting',
           title: jobs(' for your approval'),
-          hint: 'They run once you approve them, on the line of the checks.',
+          hint: `${waiting.count === 1 ? 'It runs' : 'They run'} once you approve.`,
         }
       : {
           tone: 'wait',
@@ -294,7 +425,7 @@ export function standingOf(
     hint:
       request.review === 'review_required'
         ? `${host} still asks for a review: it may refuse the merge without one.`
-        : 'Nothing stands in the way. It merges from the Changes of its task.',
+        : 'Nothing stands in the way.',
   };
 }
 
@@ -329,22 +460,35 @@ export function fixPrompt(comments: ReviewComment[], word: string): string {
 
 /**
  * What the agent is told when the checks of its request failed: the jobs that failed, by name and
- * with their pages, as the pipeline says. Without the pipeline only that the checks failed.
+ * with their pages and the end of their logs, as the pipeline says. Without the pipeline only that
+ * the checks failed.
  */
-export function fixChecksPrompt(failed: { name: string; stage: string; url: string }[], word: string, host: string) {
+export function fixChecksPrompt(failed: FailedJob[], word: string, host: string) {
   const ask =
     'Read their logs, find out why, fix it, commit and push. Say in a sentence what was wrong and what you changed.';
   if (failed.length === 0) {
     return `The checks of the ${word} failed on ${host}. Find out which failed and why, fix it, commit and push. Say in a sentence what was wrong and what you changed.`;
   }
-  const one = (job: { name: string; stage: string; url: string }) =>
+  const one = (job: FailedJob) =>
     `- \`${job.name}\`${job.stage ? ` (${job.stage})` : ''}${job.url ? `: ${job.url}` : ''}`;
   const head =
     failed.length === 1
       ? `A job of the ${word}'s pipeline failed on ${host}:`
       : `${failed.length} jobs of the ${word}'s pipeline failed on ${host}:`;
-  return `${head}\n\n${failed.map(one).join('\n')}\n\n${ask}`;
+  const logs = failed
+    .filter((job) => job.log?.trim())
+    .map((job) => {
+      const log = job.log!.trimEnd();
+      // A fence longer than any in the log, so nothing the job printed ends it.
+      const longest = Math.max(2, ...(log.match(/`+/g) ?? []).map((run) => run.length));
+      const fence = '`'.repeat(longest + 1);
+      return `The end of the log of \`${job.name}\`, as the job printed it:\n\n${fence}\n${log}\n${fence}`;
+    });
+  return [head, failed.map(one).join('\n'), ...logs, ask].join('\n\n');
 }
+
+/** A job that failed, as the agent is told of it. `log`: the end of what it printed, where that could be read. */
+export type FailedJob = { name: string; stage: string; url: string; log?: string };
 
 /** The jobs of a request's pipeline that wait for a person, as its line of checks tells of them. */
 export type Waiting = {

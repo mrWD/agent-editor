@@ -153,6 +153,7 @@ fn read_comments(activities: &[Value], page: &str) -> Vec<Comment> {
                 author: Some(at(comment, "/author/displayName"))
                     .filter(|name| !name.is_empty())
                     .unwrap_or("someone".into()),
+                at: number(comment, "createdDate"),
                 path: Some(at(one, "/commentAnchor/path")).filter(|path| !path.is_empty()),
                 line: one.pointer("/commentAnchor/line").and_then(Value::as_u64),
                 body: text(comment, "text").trim().to_string(),

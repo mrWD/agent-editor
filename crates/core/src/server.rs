@@ -847,7 +847,7 @@ pub async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<
         | "notifications.attention" => crate::settings::command(manager, method, params).await,
 
         "load.get" | "load.release" | "load.important" => crate::load::command(manager, method, params),
-        "ci.get" | "ci.act" | "ci.startWaiting" => crate::ci::command(manager, method, params).await,
+        "ci.get" | "ci.log" | "ci.act" | "ci.startWaiting" => crate::ci::command(manager, method, params).await,
         "tools.install" => {
             let kind = match text_param(params, "tool")? {
                 "gh" => crate::hosts::HostKind::GitHub,

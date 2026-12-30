@@ -2183,6 +2183,8 @@ export type RequestInfo = {
 export type ReviewComment = {
   id: string;
   author: string;
+  /** When it was written, in milliseconds. 0 when the host does not say. */
+  at: number;
   path: string | null;
   line: number | null;
   body: string;

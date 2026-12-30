@@ -23311,8 +23311,8 @@ a.settings-more {
 }
 
 /* ---------- An issue or a request in full, at the side of the screen ---------- */
-/* Details panel, as "A · Status header and tabs": a head with what it is and its key, the title,
-   a box that says what it waits for with the press that clears it, then tabs. Everything under
+/* Two calm panels: a head with what it is, the title, one line on how it stands with the one press
+   that moves it on, what is left before the merge folded into a row, then tabs. Everything under
    the head scrolls as one; the tabs stay at its top. It reads at 400 px as well as at 560. */
 
 /* The panels stand side by side at the right edge: the issue outermost, the request of its task beside it. */
@@ -23366,7 +23366,7 @@ a.settings-more {
     --detail-pad: 16px;
   }
   .detail-tabs {
-    gap: 16px;
+    gap: 14px;
   }
 }
 .detail-head {
@@ -23379,31 +23379,42 @@ a.settings-more {
   padding: 6px 8px 6px var(--detail-pad);
   border-bottom: 1px solid var(--line);
 }
-.detail-kind-mark {
-  flex: none;
+/* What it is and its key, as the button on its row has them. */
+.detail-token {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--raised);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.detail-token .host-mark {
   color: var(--text-3);
 }
 .detail-kind {
   color: var(--text-2);
-  white-space: nowrap;
 }
 .detail-key {
-  color: var(--text);
-  font-size: 12.5px;
-  text-decoration: none;
-  white-space: nowrap;
+  font-size: 12px;
 }
-.detail-key:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.detail-out svg {
-  margin-left: -2px;
-}
-.btn.detail-icon {
+.btn.detail-close {
+  gap: 5px;
   padding: 0 6px;
 }
-.detail-icon.turning svg {
+.detail-close kbd {
+  padding: 0 4px;
+  border: 1px solid var(--line-dashed);
+  border-radius: 4px;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 15px;
+}
+.detail-again.turning svg {
   animation: detail-turn 0.9s linear infinite;
 }
 @keyframes detail-turn {
@@ -23412,7 +23423,7 @@ a.settings-more {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .detail-icon.turning svg {
+  .detail-again.turning svg {
     animation: none;
   }
 }
@@ -23425,12 +23436,11 @@ a.settings-more {
 .detail-top {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 16px var(--detail-pad) 0;
+  gap: 4px;
+  padding: 14px var(--detail-pad) 0;
 }
 .detail-title {
-  font-family: var(--display);
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 600;
   line-height: 24px;
   overflow-wrap: anywhere;
@@ -23450,42 +23460,24 @@ p.detail-flat {
   margin: 12px var(--detail-pad) 0;
 }
 
-/* What it waits for: a box tinted by how it stands. What someone must do is amber, what is on its
-   way is grey, what can merge is green. An issue has a quiet one-line box. */
+/* How it stands: a chip and a sentence in one line, no box. What someone must do is amber, what broke
+   is red, what is on its way is grey or blue, what can merge is green. */
 .detail-status {
   display: flex;
   flex-direction: column;
-  margin: 14px var(--detail-pad) 0;
-  padding: 12px 14px 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: 12px;
-  background: var(--veil-2);
+  padding: 12px var(--detail-pad) 0;
 }
-.detail-status.bad {
-  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-}
-.detail-status.ready {
-  border-color: color-mix(in srgb, var(--green) 40%, transparent);
-  background: var(--green-bg);
-}
-.detail-status.quiet {
-  padding: 8px 10px 8px 12px;
-  border-color: var(--line);
-  background: var(--veil-1);
-}
-.detail-status-top {
+.detail-standing {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  min-height: 24px;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 12px;
 }
 .detail-chip {
   flex: none;
   padding: 1px 8px;
   border-radius: 99px;
-  background: var(--veil-3);
+  background: var(--pressed);
   color: var(--text-2);
   font-size: 11px;
   font-weight: 600;
@@ -23493,66 +23485,161 @@ p.detail-flat {
   line-height: 18px;
   text-transform: uppercase;
 }
-.detail-status.bad .detail-chip {
+.detail-chip.going {
+  background: color-mix(in srgb, var(--codex) 14%, transparent);
+  color: var(--codex);
+}
+.detail-chip.bad {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--accent);
 }
-.detail-status.ready .detail-chip {
-  background: color-mix(in srgb, var(--green) 16%, transparent);
+.detail-chip.failed {
+  background: color-mix(in srgb, var(--red) 16%, transparent);
+  color: var(--red);
+}
+.detail-chip.ready {
+  background: color-mix(in srgb, var(--green) 15%, transparent);
   color: var(--green);
 }
 .detail-status-title {
   min-width: 0;
-  font-size: 15px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.detail-status-title .chip {
+  vertical-align: middle;
+}
+.detail-turn {
+  color: var(--accent);
   font-weight: 600;
-  line-height: 22px;
 }
-.detail-status-hint {
-  margin: 2px 0 6px;
-  color: var(--text-2);
-  font-size: 12.5px;
-  line-height: 18px;
+.detail-request {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
-.detail-status-do {
+.detail-acts {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-left: auto;
+  gap: 8px;
 }
-.detail-status > .detail-status-do {
-  margin: 4px 0 6px;
+.detail-note-line {
+  margin-top: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+.detail-starts {
+  line-height: 24px;
+}
+.detail-starts b {
+  color: var(--text);
+  font-weight: 500;
 }
 .detail-status .tool-missing,
 .detail-status .banner {
-  margin: 4px 0 6px;
+  margin: 10px 0 0;
 }
-.detail-gates {
-  display: flex;
-  flex-direction: column;
-}
-.detail-gates .gate {
-  min-height: 34px;
-  padding: 3px 0;
-}
-.detail-gates .gate-title {
-  flex-basis: 84px;
-}
-.detail-gates .gate .grow {
-  font-size: 12.5px;
-  color: var(--text-2);
-}
-.detail-gates .gate.good .grow {
-  color: var(--text-3);
-}
-/* What came of a press on a line, under it, where its note begins: what was started, or the host's refusal. */
-.detail-gates .gate-said {
-  margin: -2px 0 6px 110px;
+/* What came of starting the jobs that waited: what was started, or the host's refusal. */
+.detail-status .gate-said {
+  margin-top: 8px;
   font-size: 12px;
   line-height: 17px;
   color: var(--green);
 }
-.detail-gates .gate-said.bad {
+.detail-status .gate-said.bad {
   color: var(--red);
+}
+/* What is left before the merge: one row to press, with a mark for each line that is under it. */
+.detail-gates {
+  margin-top: 12px;
+}
+.detail-fold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 10px 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--veil-1);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.detail-fold:hover {
+  border-color: var(--line-strong);
+}
+.detail-fold-name {
+  font-weight: 500;
+}
+.detail-fold-marks {
+  display: flex;
+  gap: 4px;
+}
+.detail-fold-marks .gate-mark {
+  flex-basis: 16px;
+  height: 16px;
+  font-size: 10px;
+}
+.detail-fold-left {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.detail-fold-do {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.detail-lines {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 2px 0;
+}
+.detail-lines .gate {
+  gap: 10px;
+  min-height: 32px;
+  padding: 3px 0;
+}
+.detail-lines .gate-title {
+  flex-basis: 76px;
+}
+.detail-lines .gate.good .gate-title {
+  font-weight: 500;
+}
+.gate-note {
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.gate.good .gate-note {
+  color: var(--text-3);
+}
+.gate-mark.failed {
+  background: color-mix(in srgb, var(--red) 16%, transparent);
+  color: var(--red);
+}
+/* It waits for somebody else, or is on its way: a ring that is not closed. */
+.detail .gate-mark.wait {
+  box-sizing: border-box;
+  border: 1.5px dashed var(--line-dashed);
+  background: none;
 }
 
 /* The tabs: words with a line under the one that is open. They stay at the top of the scroll. */
@@ -23561,8 +23648,8 @@ p.detail-flat {
   top: 0;
   z-index: 1;
   display: flex;
-  gap: 22px;
-  margin-top: 16px;
+  gap: 18px;
+  margin-top: 14px;
   padding: 0 var(--detail-pad);
   overflow-x: auto;
   scrollbar-width: none;
@@ -23617,8 +23704,8 @@ p.detail-flat {
 .detail-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 14px var(--detail-pad) 0;
+  gap: 12px;
+  padding: 12px var(--detail-pad) 0;
 }
 
 /* The overview: who is on it and where it goes, in two columns, then what it says. */
@@ -23637,10 +23724,21 @@ p.detail-flat {
   min-width: 0;
   margin: 0;
 }
-.detail-people {
+/* The time of the last change, with the way to ask for it anew. */
+.detail-changed {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 14px;
+  align-items: center;
+  gap: 0 4px;
+  color: var(--text-2);
+}
+.btn.detail-again {
+  height: 20px;
+  padding: 0 6px;
+}
+.detail-facts .detail-link {
+  color: var(--text);
+  font-size: 12px;
 }
 .detail-branch {
   color: var(--text-2);
@@ -23683,81 +23781,261 @@ p.detail-flat {
   color: var(--text-3);
   font-size: 12px;
 }
+/* What is attached: where each link leads is said at its end. */
+.detail-attached {
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.detail-attached .detail-caps {
+  line-height: 24px;
+}
 .detail-links {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
   margin: 0;
   padding: 0;
   list-style: none;
+}
+.detail-links a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  color: var(--text);
+  text-decoration: none;
+}
+.detail-links a:hover .detail-link-name {
+  text-decoration: underline;
+}
+.detail-links svg {
+  flex: none;
+  color: var(--text-3);
+}
+.detail-link-name {
+  flex: 1 1 0;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-/* Comments, changes and the pipeline. */
-.detail-notes {
+/* Comments, changes and the pipeline: each part has a quiet name, with what can be done with it at the right. */
+.detail-part-head {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  min-height: 26px;
 }
-.detail-sub {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-2);
+.detail-part-head > .btn,
+.detail-part-head > .detail-copy {
+  margin-left: auto;
+}
+.detail-caps.open {
+  color: var(--accent);
 }
 .detail-note {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  column-gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line-soft);
 }
-.detail-note.review {
-  border-style: dashed;
+.detail-notes:last-child .detail-note:last-child {
+  border-bottom: 0;
+}
+.detail-who {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--pressed);
+  color: var(--text-2);
+  font-size: 9.5px;
+  font-weight: 700;
 }
 .detail-note-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 8px;
+  justify-content: space-between;
+  gap: 8px;
+  line-height: 22px;
 }
 .detail-note-head .who {
+  min-width: 0;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
-.detail-changes,
-.detail-checks {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.detail-note-head .fine {
+  flex: none;
+}
+.detail-note-body {
+  grid-column: 2;
+  min-width: 0;
+}
+/* The line a comment is about, or what a reviewer decided. A line opens in the code. */
+.detail-about {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 18px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+button.detail-about {
+  cursor: pointer;
+}
+button.detail-about:hover {
+  color: var(--text);
+  text-decoration: underline;
 }
 .detail-file summary {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
-  min-height: 26px;
-  cursor: default;
-  overflow-wrap: anywhere;
+  min-height: 30px;
+  cursor: pointer;
+  list-style: none;
 }
-.detail-file summary::before {
-  content: '▸';
+.detail-file summary > svg {
+  flex: none;
   color: var(--text-3);
-}
-.detail-file[open] summary::before {
-  content: '▾';
 }
 .detail-file summary::-webkit-details-marker {
   display: none;
 }
-.detail-file .diff {
-  margin: 4px 0 8px;
-  max-height: 50vh;
+/* The name of a file is always whole; the folders before it give way. */
+.detail-path {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  font-size: 12px;
+  white-space: nowrap;
 }
-.diff-line.at {
+.detail-folder {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text-3);
 }
-.detail-checks .git-mr-card,
-.detail-checks .pipeline {
+.detail-file-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.detail-folder {
+  flex: 0 1000 auto;
+}
+.detail-sizes {
+  flex: none;
+  font-size: 11.5px;
+}
+.detail-sizes .plus {
+  color: var(--green);
+}
+.detail-sizes .minus {
+  color: var(--red);
+}
+.detail-file .diff {
+  margin: 2px 0 8px;
+  max-height: 50vh;
+}
+.detail-hunk {
+  padding: 0 10px;
+  color: var(--text-3);
+  font-family: var(--sans);
+  font-size: 12px;
+  line-height: 26px;
+}
+.detail-no {
+  flex: 0 0 32px;
+  padding-right: 4px;
+  color: var(--text-3);
+  text-align: right;
+  user-select: none;
+}
+
+/* The pipeline as a tab of the panel: no frame of its own, and a failed job with the end of its log. */
+.pipeline.in-panel {
   margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.in-panel .pane-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.pipe-number {
+  color: var(--text-3);
+  font-size: 12px;
+  text-decoration: none;
+}
+.pipe-number:hover {
+  text-decoration: underline;
+}
+.in-panel .pipe-run {
+  padding-top: 0;
+  border-top: 0;
+}
+.in-panel .pipe-run + .pipe-run {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.in-panel .pipe-run-head {
+  justify-content: flex-end;
+}
+.in-panel .pipe-run-head:empty {
+  display: none;
+}
+.in-panel .pipe-share.passed {
+  order: -1;
+}
+.in-panel .pipe-group.quiet {
+  padding-top: 0;
+  border-top: 0;
+}
+.in-panel .pipe-fold {
+  width: 100%;
+  min-height: 36px;
+}
+.pipe-failed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--veil-1);
+}
+.pipe-failed-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.pipe-failed .pipe-name.strong {
+  font-weight: 600;
+}
+.pipe-again,
+.pipe-read {
+  align-self: flex-start;
+}
+.pipe-log {
+  max-height: 170px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--ground);
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 17px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 /* The title of an issue in a list opens it at the side. */
 button.issue-open {

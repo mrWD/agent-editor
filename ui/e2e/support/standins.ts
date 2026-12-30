@@ -145,6 +145,7 @@ case "$1 $2" in
     file="$here/state/gh/$owner"_"$name/threads-$number.json"
     if [ -f "$file" ]; then cat "$file"; else echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}'; fi ;;
   "api --hostname") echo '{}' ;;
+  "api repos/"*"/actions/jobs/"*"/logs") echo "HTTP 404: Not Found" >&2; exit 1 ;;
   "api repos/"*"/pending_deployments")
     # The environments a run waits on for people to approve: what a test wrote for the run, or none.
     slug=$(printf '%s' "$2" | sed 's|^repos/||; s|/actions/.*||')
@@ -181,6 +182,11 @@ case "$1 $2" in
     # The runs of a branch, newest first: what a test wrote, or none.
     if [ -f "$state/runs.json" ]; then cat "$state/runs.json"; else echo "[]"; fi ;;
   "run view")
+    if [ "$3" = "--job" ]; then
+      # The log of a failed job: what a test wrote for it, or GitHub's refusal.
+      if [ -f "$state/log-$4.txt" ]; then cat "$state/log-$4.txt"; exit 0; fi
+      echo "log not found: $4" >&2; exit 1
+    fi
     if [ -f "$state/jobs-$3.json" ]; then cat "$state/jobs-$3.json"; else echo '{"jobs":[]}'; fi ;;
   "run rerun")
     # A run started again is a run in progress, and so are its jobs that had failed.
@@ -1019,6 +1025,7 @@ export function threadsAnswer(threads: ReviewThread[]): string {
           author: { login: thread.author },
           path: thread.path,
           line: thread.line,
+          createdAt: '2026-11-12T10:00:00Z',
           body: thread.body,
           url: `https://github.com/e2e/pull#discussion_r${thread.id}`,
         },

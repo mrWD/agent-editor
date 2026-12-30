@@ -1,14 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import {
+  apartFrom,
   fixChecksPrompt,
   gateOf,
+  initials,
+  issueFrom,
+  issueTone,
+  linkPlace,
   listed,
   noteAbout,
   notesWords,
   peopleLines,
   pictureFrom,
+  pipelineFailed,
   requestKind,
   requestName,
+  requestStands,
+  reviewWords,
   standingOf,
   standingOfDetail,
   startedWords,
@@ -20,7 +28,7 @@ import type { CiInfo, CiJob, CiReview, CiState } from './ci';
 const note = (kind: DetailNote['kind'], about = ''): DetailNote => ({ author: 'Ann', at: 1, body: '', kind, about });
 
 describe('an issue or a request in full', () => {
-  it('lists who is on it, a line for each kind', () => {
+  it('lists who is on it, a piece for each kind', () => {
     expect(listed([])).toBe('');
     expect(listed(['Ann'])).toBe('Ann');
     expect(listed(['Ann', 'Bob'])).toBe('Ann and Bob');
@@ -28,8 +36,9 @@ describe('an issue or a request in full', () => {
     expect(peopleLines({ author: 'Ann', assignees: ['Bob'], reviewers: ['Cy', 'Dee'] })).toEqual([
       'Opened by Ann',
       'Assigned to Bob',
-      'Review asked of Cy and Dee',
+      'Cy and Dee review',
     ]);
+    expect(peopleLines({ author: '', assignees: [], reviewers: ['Cy'] })).toEqual(['Cy reviews']);
     expect(peopleLines({ author: '', assignees: [], reviewers: [] })).toEqual([]);
   });
 
@@ -46,6 +55,78 @@ describe('an issue or a request in full', () => {
     expect(pictureFrom('p 1')('/uploads/abc/shot 1.png?x=1&y=2')).toBe(
       '/api/tracker/picture?project=p%201&src=%2Fuploads%2Fabc%2Fshot%201.png%3Fx%3D1%26y%3D2',
     );
+  });
+});
+
+describe('what the panels say in a line', () => {
+  it('says who opened an issue, who has it and whose it is', () => {
+    const of = (key: string, source: 'linear' | 'jira' | 'github', assignees: string[]) =>
+      issueFrom({ author: 'Ann', assignees, key, source }, 'shop');
+    expect(of('APP-6226', 'linear', ['Bob'])).toBe('Ann opened it · assigned to Bob · team APP');
+    expect(of('PAY-7', 'jira', [])).toBe('Ann opened it · nobody is assigned · project PAY');
+    expect(of('#12', 'github', ['Bob'])).toBe('Ann opened it · assigned to Bob · shop');
+  });
+
+  it('colours the state of an issue by the words trackers use for it', () => {
+    expect(['In Progress', 'In Review', 'Done', 'closed', 'Todo', 'open'].map(issueTone)).toEqual([
+      'going',
+      'going',
+      'ready',
+      'ready',
+      'wait',
+      'wait',
+    ]);
+  });
+
+  it('says how the request of an issue stands', () => {
+    const known = (over: object, ready = false) => ({
+      request: {
+        state: 'open' as const,
+        draft: false,
+        mergeable: true,
+        checks: { state: 'passed' as const, failed: 0 },
+        review: 'none' as const,
+        ...over,
+      },
+      ready,
+    });
+    expect(requestStands(known({ checks: { state: 'failed', failed: 1 }, draft: true }))).toBe('fails a check');
+    expect(requestStands(known({ checks: { state: 'failed', failed: 3 } }))).toBe('fails 3 checks');
+    expect(requestStands(known({ draft: true }))).toBe('is a draft');
+    expect(requestStands(known({ state: 'merged' }))).toBe('is merged');
+    expect(requestStands(known({}, true))).toBe('is ready to merge');
+    expect(requestStands(known({ review: 'review_required' }))).toBe('waits for a review');
+  });
+
+  it('says how the review stands, by whom, and how many threads are open', () => {
+    const who = { reviewers: ['Jonas'], approvedBy: [] as string[], threads: 2 };
+    expect(reviewWords('review_required', who)).toBe('Waits for Jonas · 2 threads open');
+    expect(reviewWords('approved', { ...who, approvedBy: ['Ann'], threads: 0 })).toBe('Approved by Ann');
+    expect(reviewWords('none', { ...who, approvedBy: ['Ann'], threads: 1 })).toBe(
+      'Not required · approved by Ann · 1 thread open',
+    );
+  });
+
+  it('gives a person two letters and a link the name of its place', () => {
+    expect([initials('Jonas Berg'), initials('ann'), initials('mary-jane.w'), initials('')]).toEqual([
+      'JB',
+      'A',
+      'MJ',
+      '',
+    ]);
+    expect(linkPlace('https://www.figma.com/file/1')).toBe('Figma');
+    expect(linkPlace('https://gitlab.example.com/g/shop')).toBe('GitLab');
+    // Only the place itself has its name, not an address that merely holds it.
+    expect(linkPlace('https://notfigma.com/x')).toBe('notfigma.com');
+    expect(linkPlace('not an address')).toBe('');
+  });
+
+  it('does not list a comment on a line twice', () => {
+    const open = [{ path: 'src/limit.ts', body: 'Too many.' }];
+    const same = { ...note('comment', 'src/limit.ts'), body: 'Too many. ' };
+    const other = { ...note('comment', 'src/limit.ts'), body: 'Settled.' };
+    const whole = { ...note('comment'), body: 'Too many.' };
+    expect(apartFrom([same, other, whole], open)).toEqual([other, whole]);
   });
 });
 
@@ -118,8 +199,8 @@ describe('what the head of a panel says first', () => {
     expect(said(draft)).toEqual(['bad', 'Draft', 'Waits for you to mark it as ready']);
     expect(draft.hint).toBe('A draft cannot merge. Reviewers are told about it once it is ready.');
     expect(said(standingOf({ ...green, mergeable: false }, { failed: 2 }, false, 'GitLab', 'main'))).toEqual([
-      'bad',
-      'Can’t merge',
+      'failed',
+      'Failed',
       '2 checks fail here',
     ]);
     expect(standingOf({ ...green, mergeable: false }, null, false, 'GitLab', 'develop').title).toBe(
@@ -127,6 +208,11 @@ describe('what the head of a panel says first', () => {
     );
     const failed = { ...green, checks: { state: 'failed' as const, passed: 3, failed: 1, pending: 0 } };
     expect(standingOf(failed, null, false, 'GitHub', 'main').title).toBe('1 check fails on GitHub');
+    // The pipeline knows the jobs by name, and they are named while they are few.
+    const named = (jobs: string[]) => standingOf(failed, null, false, 'GitHub', 'main', null, jobs).title;
+    expect(named(['e2e'])).toBe('The e2e job failed. It cannot merge until it passes.');
+    expect(named(['e2e', 'lint'])).toBe('The e2e and lint jobs failed. It cannot merge until they pass.');
+    expect(named(['a', 'b', 'c'])).toBe('3 jobs failed. It cannot merge until they pass.');
     expect(standingOf({ ...green, review: 'changes_requested' }, null, false, 'GitHub', 'main').title).toBe(
       'Waits for the changes reviewers asked for',
     );
@@ -201,6 +287,15 @@ describe('the jobs of a request that wait for a person', () => {
       retryFailed: true,
     },
   });
+  it('that failed are named on the line of the pipeline, and the others counted', () => {
+    const jobs = [job('e2e', 'failed'), job('lint', 'passed'), job('docs', 'skipped')];
+    expect(pipelineFailed(info('GitHub', jobs))).toBe('e2e failed · 1 passed, 1 skipped');
+    expect(pipelineFailed(info('GitHub', [job('e2e', 'failed')]))).toBe('e2e failed');
+    // One that may fail does not fail the pipeline.
+    expect(pipelineFailed(info('GitLab', [job('flaky', 'failed', true)]))).toBe('');
+    expect(pipelineFailed(null)).toBe('');
+  });
+
   const passed = Array.from({ length: 41 }, (_, at) => job(`unit ${at}`, 'passed'));
   const manual = (count: number, allowedToFail = true) =>
     Array.from({ length: count }, (_, at) => job(`deploy ${at}`, 'manual', allowedToFail));
@@ -320,6 +415,21 @@ describe('what the agent is told when the checks of its request failed', () => {
     );
     expect(two).toContain("2 jobs of the pull request's pipeline failed on GitHub:");
     expect(two).toContain('- `lint`\n- `unit`: https://github.com/x/y/runs/2');
+  });
+
+  it('gives the end of a log as the job printed it, and nothing in the log ends its fence', () => {
+    const said = fixChecksPrompt(
+      [
+        { name: 'e2e', stage: 'test', url: 'https://ci.example/1', log: 'expected 5\n```\nreceived 6\n' },
+        { name: 'lint', stage: '', url: '', log: '  \n' },
+      ],
+      'merge request',
+      'GitLab',
+    );
+    expect(said).toContain(
+      'The end of the log of `e2e`, as the job printed it:\n\n````\nexpected 5\n```\nreceived 6\n````',
+    );
+    expect(said).not.toContain('The end of the log of `lint`');
   });
 
   it('says only that they failed when the pipeline is not known', () => {

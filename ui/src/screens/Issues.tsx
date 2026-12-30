@@ -19,6 +19,7 @@ import { BitbucketCard } from '../components/BitbucketConnect';
 import { JiraCard } from '../components/JiraConnect';
 import { createSentry, SentryConnect, SentryIssues } from '../components/SentryIssues';
 import type { Detail } from '../core/details';
+import type { MenuItem } from '../core/menu';
 import { placeOfIssue } from '../core/issuePlace';
 import { refreshRequests, requests, requestsLoaded } from '../core/requests';
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack, type JSX } from 'solid-js';
@@ -105,64 +106,6 @@ const AT_FIRST = 12;
 function steady<T>(before: T[], now: T[]): T[] {
   const kept = new Map(before.map((item) => [JSON.stringify(item), item]));
   return now.map((item) => kept.get(JSON.stringify(item)) ?? item);
-}
-
-/**
- * What can be done with the issue that is open at the side: start a task on it, or go to the one it
- * has, or start over without that one.
- */
-function IssueFoot(props: {
-  taskId: string | null;
-  busy: boolean;
-  onStart: () => void;
-  onStartOver: () => void;
-}): JSX.Element {
-  return (
-    <Show
-      when={props.taskId}
-      fallback={
-        <button
-          type="button"
-          class="btn"
-          title="Start a task on it and open it in the editor: the agent, the code, the changes and the preview"
-          disabled={props.busy}
-          onClick={() => props.onStart()}
-        >
-          Start a task
-        </button>
-      }
-    >
-      {(taskId) => (
-        <>
-          <a
-            class="btn"
-            href={taskHref(taskId())}
-            title="Open its task in the editor: the agent, the code, the changes and the preview"
-          >
-            Open task
-          </a>
-          <Show when={canMove(taskId())}>
-            <button
-              type="button"
-              class="btn ghost"
-              title="Move its task to another project's folder: the backend's task that turned out to be the frontend's"
-              onClick={() => askToMove(taskId())}
-            >
-              Move…
-            </button>
-          </Show>
-          <button
-            type="button"
-            class="btn ghost"
-            title="Let the task go of this issue, to start the issue from scratch"
-            onClick={() => props.onStartOver()}
-          >
-            Start over…
-          </button>
-        </>
-      )}
-    </Show>
-  );
 }
 
 /** One issue as a list or a board has it: the issue, the project its task is (or would be) in, and where it lives. */
@@ -259,7 +202,7 @@ export function Issues(): JSX.Element {
 
   /** The issue that is open at the right, whole, and the request of the task that works on it beside it. */
   const previews: Previews = createPreviews();
-  const issueOpened = (entry: Entry, foot: () => JSX.Element): Opened => {
+  const opened = (entry: Entry): Opened => {
     const { issue, source } = entry;
     const projectId = entry.projectId();
     return {
@@ -267,7 +210,15 @@ export function Issues(): JSX.Element {
       title: issue.title,
       projectId,
       ask: () => core.request<Detail>('issues.detail', { projectId, key: issue.key, source }),
-      foot,
+      worksOnIt: () => taskOf(entry),
+      start: {
+        busy: () => starting() !== null || chosenAgent() === '' || entry.projectId() === '',
+        run: () => void start(entry.projectId(), issue, source),
+        project: () => projectName(entry.projectId()),
+        agent: () => agents().find((agent) => agent.id === chosenAgent()),
+        change: () => startChoices(entry),
+      },
+      more: () => taskChoices(entry),
     };
   };
 
@@ -770,19 +721,32 @@ export function Issues(): JSX.Element {
       }).length,
   );
 
-  /** The press that opens an issue at the right: its title in a row, its key button, the head of a card. */
-  const openFoot = (entry: Entry) => () => (
-    <IssueFoot
-      taskId={taskOf(entry)}
-      busy={starting() !== null || chosenAgent() === '' || entry.projectId() === ''}
-      onStart={() => void start(entry.projectId(), entry.issue, entry.source)}
-      onStartOver={() => {
-        const taskId = taskOf(entry);
-        if (taskId) setOver({ entry, taskId, archive: true });
-      }}
-    />
-  );
-  const opened = (entry: Entry) => issueOpened(entry, openFoot(entry));
+  /** What a task on an issue may be started with instead: another agent, and another project for one of the user's own issues. */
+  const startChoices = (entry: Entry): MenuItem[] => [
+    ...(entry.source && (projects() ?? []).length > 1 ? (projects() ?? []) : []).map((project): MenuItem => ({
+      group: 'open',
+      label: `Start in ${projectName(project.projectId)}`,
+      disabled: project.projectId === entry.projectId() ? 'It starts there already' : undefined,
+      run: () => setPlaceOf({ ...placeOf(), [`${entry.source}:${entry.issue.key}`]: project.projectId }),
+    })),
+    ...agents().map((agent): MenuItem => ({
+      group: 'agent',
+      label: `Start with ${agent.name}`,
+      disabled: agent.id === chosenAgent() ? 'It starts with it already' : undefined,
+      run: () => setAgentId(agent.id),
+    })),
+  ];
+  /** What else can be done about the task that works on an issue: move it to another project, or start over without it. */
+  const taskChoices = (entry: Entry): MenuItem[] => {
+    const taskId = taskOf(entry);
+    if (!taskId) return [];
+    return [
+      ...(canMove(taskId)
+        ? [{ group: 'edit', label: 'Move the task to another project…', run: () => askToMove(taskId) } as const]
+        : []),
+      { group: 'edit', label: 'Start over…', run: () => setOver({ entry, taskId, archive: true }) },
+    ];
+  };
 
   // An issue picked in the search over everything opens at the right once a list holds it. A list
   // read after it was picked that does not hold it (closed in the meantime) lets the wish go.

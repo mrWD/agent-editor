@@ -300,6 +300,8 @@ pub struct Comment {
     /// What the host needs to answer it.
     pub id: String,
     pub author: String,
+    /// When it was written, in milliseconds. 0 when the host does not say.
+    pub at: u64,
     /// The file and line it is about, when it is about a line.
     pub path: Option<String>,
     pub line: Option<u64>,
@@ -308,7 +310,7 @@ pub struct Comment {
 }
 
 /// The open review threads of a pull request, asked of GitHub in one question.
-const GITHUB_THREADS: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved comments(first:1){nodes{databaseId author{login} path line originalLine body url}}}}}}}";
+const GITHUB_THREADS: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved comments(first:1){nodes{databaseId author{login} path line originalLine body url createdAt}}}}}}}";
 
 /// Review threads as GitHub's GraphQL answers them. Settled threads are left out.
 pub fn parse_github_comments(json: &str) -> Result<Vec<Comment>> {
@@ -324,6 +326,7 @@ pub fn parse_github_comments(json: &str) -> Result<Vec<Comment>> {
         comments.push(Comment {
             id: id.to_string(),
             author: first["author"]["login"].as_str().unwrap_or("someone").to_string(),
+            at: first["createdAt"].as_str().map(parse_time).unwrap_or(0),
             path: first["path"].as_str().map(str::to_string),
             line: first["line"].as_u64().or_else(|| first["originalLine"].as_u64()),
             body: first["body"].as_str().unwrap_or_default().trim().to_string(),
@@ -348,6 +351,7 @@ pub fn parse_gitlab_comments(json: &str) -> Result<Vec<Comment>> {
         comments.push(Comment {
             id: id.to_string(),
             author: first["author"]["username"].as_str().unwrap_or("someone").to_string(),
+            at: first["created_at"].as_str().map(parse_time).unwrap_or(0),
             path: first["position"]["new_path"].as_str().map(str::to_string),
             line: first["position"]["new_line"].as_u64().or_else(|| first["position"]["old_line"].as_u64()),
             body: first["body"].as_str().unwrap_or_default().trim().to_string(),

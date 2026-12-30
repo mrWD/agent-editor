@@ -5,6 +5,7 @@ import {
   CI_WORDS,
   getPipeline,
   jobAct,
+  jobLog,
   manualWords,
   needsNobody,
   quietWords,
@@ -63,11 +64,67 @@ function ActIcon(props: { what: CiAct }): JSX.Element {
   );
 }
 
-export function Chevron(props: { down: boolean }): JSX.Element {
+export function Chevron(props: { down: boolean; up?: boolean }): JSX.Element {
   return (
     <svg {...drawn}>
-      <path d={props.down ? 'M4 6l4 4 4-4' : 'M6 4l4 4-4 4'} />
+      <path d={props.up ? 'M4 10l4-4 4 4' : props.down ? 'M4 6l4 4 4-4' : 'M6 4l4 4-4 4'} />
     </svg>
+  );
+}
+
+/** The logs of the first few failed jobs are read by themselves; the others when they are asked for. */
+const LOGS_AT_ONCE = 3;
+
+/** The end of what a failed job printed, read from its host. */
+function JobLog(props: { taskId: string; job: CiJob; host: string; atOnce: boolean }): JSX.Element {
+  const [log, setLog] = createSignal<string | null>(null);
+  const [problem, setProblem] = createSignal<string | null>(null);
+  const [reading, setReading] = createSignal(false);
+  let box: HTMLPreElement | undefined;
+  const read = async () => {
+    setReading(true);
+    setProblem(null);
+    try {
+      setLog(await jobLog(props.taskId, props.job.id));
+      // What went wrong is said last.
+      if (box) box.scrollTop = box.scrollHeight;
+    } catch (error) {
+      setProblem(said(error));
+    } finally {
+      setReading(false);
+    }
+  };
+  onMount(() => {
+    if (props.atOnce) void read();
+  });
+  return (
+    <Show
+      when={log() !== null}
+      fallback={
+        <Show when={!reading()} fallback={<p class="fine">Reading its log</p>}>
+          <Show when={problem()}>
+            <p class="fine">Its log could not be read: {problem()}</p>
+          </Show>
+          <Show when={!props.atOnce || problem()}>
+            <button type="button" class="btn tiny ghost pipe-read" onClick={() => void read()}>
+              {problem() ? 'Try again' : 'Show the log'}
+            </button>
+          </Show>
+        </Show>
+      }
+    >
+      <Show when={log()} fallback={<p class="fine">It printed nothing. {props.host} may say more.</p>}>
+        <pre
+          class="pipe-log mono"
+          ref={box}
+          tabindex="0"
+          role="region"
+          aria-label={`The end of the log of ${props.job.name}`}
+        >
+          {log()}
+        </pre>
+      </Show>
+    </Show>
   );
 }
 
@@ -95,6 +152,8 @@ export function PipelineCard(props: {
    * is at the foot of a long column; the view says this at its head, where it is seen without scrolling.
    */
   onBrief?: (brief: PipelineBrief | null) => void;
+  /** It is a tab of the panel of a request: no frame of its own, and each failed job with the end of its log. */
+  inPanel?: boolean;
 }): JSX.Element {
   // eslint-disable-next-line solid/reactivity -- this component is made anew for each task, so the id never changes under it
   const taskId = props.task.info.id;
@@ -293,6 +352,59 @@ export function PipelineCard(props: {
     );
   };
 
+  /** A failed job where there is room for it: what it is, the end of its log, and the press that runs it again. */
+  const failedJob = (job: CiJob, atOnce: boolean, note: string) => {
+    const can = () => jobAct(job, info()!.can);
+    const key = `job:${job.id}`;
+    return (
+      <li class="pipe-failed">
+        <div class="pipe-failed-head">
+          <span class="gate-mark failed" aria-hidden="true">
+            ✕
+          </span>
+          <span class="pipe-name strong">{job.name}</span>
+          <span class="fine grow">{note}</span>
+          <Show when={job.url}>
+            <a
+              class="btn tiny ghost"
+              href={job.url}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={`Log on ${info()!.host}: ${job.name}`}
+            >
+              Log on {info()!.host}
+              <svg {...drawn}>
+                <path d="M6 3H3v10h10v-3M9 3h4v4M13 3L7 9" />
+              </svg>
+            </a>
+          </Show>
+        </div>
+        <Show when={info()!.can.readLog}>
+          <JobLog taskId={taskId} job={job} host={info()!.host} atOnce={atOnce} />
+        </Show>
+        <Show when={can()}>
+          {(todo) => (
+            <button
+              type="button"
+              class="btn tiny pipe-again"
+              disabled={busy() !== null}
+              onClick={() => void act(key, todo().what, job.id, job.name, todo().twice)}
+            >
+              <ActIcon what={todo().what} />
+              {busy() === key ? 'Asking' : `Run ${job.name} again`}
+            </button>
+          )}
+        </Show>
+      </li>
+    );
+  };
+
+  /** GitLab's one run is the pipeline itself: in the panel its number stands at the head, and is not said twice. */
+  const alone = () => {
+    const runs = info()?.pipeline?.runs ?? [];
+    return props.inPanel && runs.length === 1 && /^Pipeline #/.test(runs[0]!.name) ? runs[0]! : null;
+  };
+
   const run = (one: CiRun) => {
     const broken = () => one.jobs.some((job) => job.state === 'failed' || job.state === 'canceled');
     const open = () => unfolded().includes(one.id);
@@ -303,11 +415,13 @@ export function PipelineCard(props: {
     return (
       <div class="pipe-run" role="group" aria-label={one.name}>
         <div class="pipe-run-head">
-          <span class={`pipe-dot ${one.state}`} aria-hidden="true" />
-          <Show when={one.url} fallback={<span class="pipe-name strong grow">{one.name}</span>}>
-            <a class="pipe-name strong grow" href={one.url} target="_blank" rel="noreferrer">
-              {one.name}
-            </a>
+          <Show when={!alone()}>
+            <span class={`pipe-dot ${one.state}`} aria-hidden="true" />
+            <Show when={one.url} fallback={<span class="pipe-name strong grow">{one.name}</span>}>
+              <a class="pipe-name strong grow" href={one.url} target="_blank" rel="noreferrer">
+                {one.name}
+              </a>
+            </Show>
           </Show>
           <Show when={broken() && info()!.can.retryFailed}>
             {button(`failed:${one.id}`, 'Run failed again', 'retryFailed', one.id, one.name, false)}
@@ -341,7 +455,19 @@ export function PipelineCard(props: {
                     {groupName(state, words, info()?.host)} · {jobs().length}
                   </span>
                   <ul class="pipe-jobs">
-                    <For each={jobs()}>{(job) => jobRow(job, about(job))}</For>
+                    <For each={jobs()}>
+                      {(job) =>
+                        props.inPanel && state === 'failed'
+                          ? failedJob(
+                              job,
+                              jobs().indexOf(job) < LOGS_AT_ONCE,
+                              [job.stage && `stage ${job.stage}`, job.allowedToFail && 'may fail']
+                                .filter(Boolean)
+                                .join(' · '),
+                            )
+                          : jobRow(job, about(job))
+                      }
+                    </For>
                   </ul>
                 </div>
               </Show>
@@ -357,8 +483,12 @@ export function PipelineCard(props: {
               aria-expanded={open()}
               onClick={() => setUnfolded((now) => (open() ? now.filter((id) => id !== one.id) : [...now, one.id]))}
             >
-              <span class="pipe-dot passed" aria-hidden="true" />
-              <span class="grow">{quietWords(one.jobs)}</span>
+              <Show when={props.inPanel} fallback={<span class="pipe-dot passed" aria-hidden="true" />}>
+                <span class="gate-mark good" aria-hidden="true">
+                  ✓
+                </span>
+              </Show>
+              <span class="grow">{quietWords(one.jobs, props.inPanel ? ' · ' : ', ')}</span>
               <Chevron down={open()} />
             </button>
             <Show when={open()}>
@@ -385,9 +515,16 @@ export function PipelineCard(props: {
 
   return (
     <Show when={!nowhere()}>
-      <section class="git-mr-card pipeline" aria-label="Pipeline">
+      <section class="git-mr-card pipeline" classList={{ 'in-panel': props.inPanel }} aria-label="Pipeline">
         <div class="git-head">
           <h2 class="pane-title">Pipeline</h2>
+          <Show when={alone()}>
+            {(one) => (
+              <a class="pipe-number mono" href={one().url} target="_blank" rel="noreferrer">
+                #{one().id}
+              </a>
+            )}
+          </Show>
           <span class="grow fine">
             <Show when={info()} fallback={problem() ? '' : 'Asking'}>
               {(known) => (
@@ -403,6 +540,9 @@ export function PipelineCard(props: {
             </Show>
           </span>
           <button type="button" class="btn tiny ghost" disabled={busy() !== null} onClick={() => void look()}>
+            <Show when={props.inPanel}>
+              <ActIcon what="retryJob" />
+            </Show>
             Look again
           </button>
         </div>

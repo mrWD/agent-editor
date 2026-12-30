@@ -25,7 +25,7 @@ const RED: &str = r#"{"__typename":"CheckRun","status":"COMPLETED","conclusion":
 
 const THREADS: &str = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
  {"isResolved":false,"comments":{"nodes":[{"databaseId":55,"author":{"login":"anna"},"path":"src/middleware/rateLimit.ts","line":3,
-   "body":"Should the limit come from config, not a fixed 5?","url":"https://github.com/x/shop/pull/128#discussion_r55"}]}},
+   "createdAt":"2026-07-01T10:00:00Z","body":"Should the limit come from config, not a fixed 5?","url":"https://github.com/x/shop/pull/128#discussion_r55"}]}},
  {"isResolved":true,"comments":{"nodes":[{"databaseId":56,"author":{"login":"anna"},"path":"README.md","line":1,"body":"Settled.","url":""}]}}
 ]}}}}}"#;
 
@@ -108,7 +108,7 @@ async fn review_comments_are_listed_and_answered_in_their_thread() {
     assert_eq!(comments.len(), 1, "the settled thread is left out");
     assert_eq!(
         comments[0],
-        json!({ "id": "55", "author": "anna", "path": FILE, "line": 3,
+        json!({ "id": "55", "author": "anna", "at": 1_782_900_000_000_u64, "path": FILE, "line": 3,
             "body": "Should the limit come from config, not a fixed 5?",
             "url": "https://github.com/x/shop/pull/128#discussion_r55" })
     );

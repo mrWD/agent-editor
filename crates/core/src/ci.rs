@@ -34,6 +34,11 @@ use std::sync::Arc;
 /// How many pages of a hundred jobs are read of one pipeline. Past that it is cut: a thousand jobs is a pipeline nobody reads by hand.
 const MOST_JOB_PAGES: usize = 10;
 
+/// How many lines from the end of a job's log are handed on: what went wrong is said there, and the rest is the host's to show.
+const LOG_LINES: usize = 60;
+/// A line of a log longer than this is cut: a minified file or a picture printed whole says nothing.
+const LOG_WIDTH: usize = 400;
+
 /// Where a job, a run or a whole pipeline stands. One of: "passed", "failed",
 /// "running", "pending", "manual" (waits for someone to start it),
 /// "canceled", "skipped".
@@ -241,6 +246,84 @@ pub fn parse_github_jobs(json: &str) -> Result<Vec<Job>> {
             allowed_to_fail: false,
         })
         .collect())
+}
+
+/// What a runner prints after a job is over, whatever the job was. It would push what went wrong out of the end of the log.
+const LOG_LEFTOVERS: [&str; 5] = [
+    "Cleaning up project directory",
+    "Cleaning up file based variables",
+    "ERROR: Job failed",
+    "Process completed with exit code",
+    "Post job cleanup",
+];
+
+/// The text of a line without what is for the terminal only: colours, cursor moves and the marks of folded sections.
+fn plain_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut letters = line.chars().peekable();
+    while let Some(letter) = letters.next() {
+        if letter == '\u{1b}' {
+            // "ESC [ … letter" is a colour or a move; any other escape is one letter long.
+            if letters.next() == Some('[') {
+                for next in letters.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+        } else if letter == '\t' || !letter.is_control() || letter == '\r' {
+            out.push(letter);
+        }
+    }
+    // A line that was written over shows what was written last.
+    out.trim_end_matches('\r').rsplit('\r').next().unwrap_or_default().trim_end().to_string()
+}
+
+/// A moment as the hosts put it before a line of a log: "2026-11-12T10:00:00.1234567Z".
+fn is_moment(word: &str) -> bool {
+    word.len() >= 20 && word.ends_with('Z') && word.as_bytes()[4] == b'-' && word.as_bytes()[10] == b'T'
+}
+
+/// The end of a job's log, as a person reads it: without colours, the moment of each line, the
+/// marks of folded sections, and what the runner says after the job is over.
+pub fn log_end(log: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for raw in log.trim_start_matches('\u{feff}').lines() {
+        let line = plain_line(raw);
+        // `gh run view --log-failed` puts the job and the step before each line.
+        let line = match line.splitn(3, '\t').nth(2) {
+            Some(rest) if is_moment(rest.trim_start_matches('\u{feff}').split(' ').next().unwrap_or_default()) => {
+                rest.trim_start_matches('\u{feff}')
+            }
+            _ => line.as_str(),
+        };
+        let line = match line.split_once(' ') {
+            Some((moment, rest)) if is_moment(moment) => rest,
+            _ if is_moment(line) => "",
+            _ => line,
+        };
+        if line.starts_with("section_start:") || line.starts_with("section_end:") || line.starts_with("##[endgroup]") {
+            continue;
+        }
+        let line = line.trim_start_matches("##[group]").trim_start_matches("##[error]");
+        if line.trim().is_empty() && lines.last().is_none_or(|last| last.is_empty()) {
+            continue;
+        }
+        lines.push(if line.chars().count() > LOG_WIDTH {
+            line.chars().take(LOG_WIDTH).chain(['…']).collect()
+        } else {
+            line.trim_end().to_string()
+        });
+    }
+    let whole = lines.clone();
+    while lines.last().is_some_and(|last| last.is_empty() || LOG_LEFTOVERS.iter().any(|said| last.contains(said))) {
+        lines.pop();
+    }
+    // A job that said nothing else: what the runner said is better than nothing.
+    if lines.is_empty() {
+        lines = whole;
+    }
+    lines[lines.len().saturating_sub(LOG_LINES)..].join("\n").trim_matches('\n').to_string()
 }
 
 /// The environments a GitHub run waits on, as `gh api …/actions/runs/<id>/pending_deployments`
@@ -490,6 +573,25 @@ impl Hosts {
         }
     }
 
+    /// The end of what a job printed. On GitHub of the step that failed, where it says which.
+    pub fn job_log(&self, remote: &Remote, id: &str) -> Result<String> {
+        let id = id_of(id)?;
+        let log = match remote.kind {
+            HostKind::GitLab => self.gitlab(remote, "GET", &format!("jobs/{id}/trace"))?,
+            HostKind::GitHub => {
+                let github = |args: &[&str]| self.run_at(HostKind::GitHub, Some(&remote.host), args);
+                let failed = github(&["run", "view", "--job", id, "--log-failed", "-R", &remote.slug]);
+                match failed {
+                    Ok(log) if !log.trim().is_empty() => log,
+                    // `gh` gives no log while other jobs of the run are still going; GitHub itself does.
+                    _ => github(&["api", &format!("repos/{}/actions/jobs/{id}/logs", remote.slug)])?,
+                }
+            }
+            HostKind::Bitbucket => bail!("The log of a step is read on Bitbucket"),
+        };
+        Ok(log_end(&log))
+    }
+
     /// What can be done to a pipeline on its host, each by the name the interface knows it under.
     fn pipeline_can(&self, remote: &Remote) -> Value {
         let (github, gitlab) = (remote.kind == HostKind::GitHub, remote.kind == HostKind::GitLab);
@@ -506,6 +608,7 @@ impl Hosts {
             "retryRun": github || gitlab,
             "retryJob": github || gitlab,
             "retryFailed": github || gitlab,
+            "readLog": github || gitlab,
         })
     }
 }
@@ -543,6 +646,13 @@ impl Manager {
         };
         self.emit(task_id, json!({ "type": "tracker", "text": said }));
         Ok(())
+    }
+
+    /// The end of the log of one job of a task's branch.
+    pub fn pipeline_log(&self, task_id: &str, id: &str) -> Result<Value> {
+        let (_, _, _, remote) = self.request_place(task_id)?;
+        let log = self.hosts.job_log(&remote, id).map_err(|error| crate::hosts::said_plainly(&remote, error))?;
+        Ok(json!({ "log": log }))
     }
 
     /// Starts every job of the pipeline of a task's branch that waits for a person, says in the
@@ -588,6 +698,10 @@ pub async fn command(manager: &Arc<Manager>, method: &str, params: &Value) -> Re
     match method {
         "ci.get" => tokio::task::spawn_blocking(move || manager.pipeline_of(&task_id)).await?,
         "ci.startWaiting" => tokio::task::spawn_blocking(move || manager.pipeline_start_waiting(&task_id)).await?,
+        "ci.log" => {
+            let id = text("id")?.to_string();
+            tokio::task::spawn_blocking(move || manager.pipeline_log(&task_id, &id)).await?
+        }
         "ci.act" => {
             let (what, id) = (text("what")?.to_string(), text("id").unwrap_or_default().to_string());
             let name = text("name").unwrap_or_default().to_string();
@@ -605,6 +719,28 @@ pub async fn command(manager: &Arc<Manager>, method: &str, params: &Value) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_end_of_a_log_is_read_without_what_is_for_the_terminal() {
+        // As GitLab's runner writes it: colours, folded sections, and its own words after the job.
+        let gitlab = "\u{1b}[0KRunning with gitlab-runner\u{1b}[0;m\nsection_start:1731405600:step_script\r\u{1b}[0K\u{1b}[36;1mExecuting\u{1b}[0;m\n\u{1b}[31m✕\u{1b}[39m policy.spec.ts:41 saves a policy\n  expected \"Saved\"\n\nsection_end:1731405601:step_script\r\u{1b}[0Ksection_start:1731405601:cleanup\r\u{1b}[0KCleaning up project directory and file based variables\n\u{1b}[31;1mERROR: Job failed: exit code 1\n";
+        assert_eq!(
+            log_end(gitlab),
+            "Running with gitlab-runner\nExecuting\n✕ policy.spec.ts:41 saves a policy\n  expected \"Saved\""
+        );
+        // As `gh run view --log-failed` prints it, and as GitHub's API gives the same.
+        let github = "e2e\tRun tests\t\u{feff}2026-11-12T10:00:00.1234567Z ##[group]Run npm test\ne2e\tRun tests\t2026-11-12T10:00:00.2234567Z ##[endgroup]\ne2e\tRun tests\t2026-11-12T10:00:01.1234567Z   1 failed\ne2e\tRun tests\t2026-11-12T10:00:02.1234567Z ##[error]Process completed with exit code 1.\n";
+        assert_eq!(log_end(github), "Run npm test\n  1 failed");
+        assert_eq!(log_end("2026-11-12T10:00:00.1234567Z a\tb\tc\n2026-11-12T10:00:00.1234567Z\n"), "a\tb\tc");
+        // Nothing but the runner's words is still something; an empty log is empty.
+        assert_eq!(log_end("ERROR: Job failed: exit code 1\n"), "ERROR: Job failed: exit code 1");
+        assert_eq!(log_end(""), "");
+        // Only the end of a long one, and no line without an end.
+        let long: String = (1..=200).map(|n| format!("line {n}\n")).collect();
+        let end = log_end(&long);
+        assert_eq!((end.lines().count(), end.lines().next()), (LOG_LINES, Some("line 141")));
+        assert_eq!(log_end(&"x".repeat(5000)).chars().count(), LOG_WIDTH + 1);
+    }
 
     #[test]
     fn a_gitlab_pipeline_is_one_run_with_its_jobs_in_the_order_of_the_stages() {

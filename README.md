@@ -180,25 +180,31 @@ scripts/sonar-local.sh
   When the window is too narrow for both, only the newest stays. On Issues
   the title of an issue opens it at the right as well, "Open task" goes to its
   task (the agent, the code, the changes and the preview), and an issue
-  nobody works on has "Start" in its place. Each panel has in its head a button that opens it in
-  the browser. The panel of an issue shows the description, who wrote it and
-  who has it, the labels, what is attached, and what was written under it,
-  oldest first. The panel of a request has a tab for each part: what it
-  says, the comments (with the ones on lines that are not settled), what it
-  changes file by file, and what stands before its merge with the pipeline
-  of its branch. "Details" on the card of a request in Changes opens the
-  same panel. The line of its checks counts the jobs of the pipeline that
-  wait for a person: manual jobs on GitLab, started together with "Start all
+  nobody works on has "Start" in its place. Each panel has in its head a link
+  that opens it in the browser, and under its title says in a line how it
+  stands, with one button for what comes next and the rest under "More". The
+  panel of an issue leads to its task, or starts one and says where and with
+  which agent; its tabs are what it says and what was written under it,
+  oldest first. The panel of a request names what holds it back: "Mark as
+  ready" for a draft; for a pipeline that failed or comments that are open,
+  "Ask agent to fix", which gives the agent the names of the jobs with the
+  end of their logs, or the comments. What is left before the merge is one
+  row that unfolds to the pipeline, the review and the conflicts. Its tabs
+  are what it says, the comments (the open ones on lines first, each with a
+  press that opens its place in the code), what it changes file by file, and
+  the pipeline, where each failed job has the end of its log (on GitHub and
+  GitLab) and a button that runs it again. "Details" on the card of a request
+  in Changes opens the same panel. Jobs of the pipeline that wait for a
+  person are counted: manual jobs on GitLab, started together with "Start all
   6"; on GitHub, jobs that wait for the reviewers of an environment, with
   "Approve and deploy" when GitHub says you are one of them, and otherwise
-  who may and a link to the run. Either takes a second press. What came of
-  it stays on the line: what was started, and what the host said when it
-  refused. A picture in a
+  who may and a link to the run. Either takes a second press, and what came
+  of it is said under the buttons, in the host's words when it refused. A picture in a
   description is kept by the tracker for signed-in people only, so the core
   fetches it with your own sign-in (`gh`, `glab`, the key of Linear or Jira) and hands
   it on. It does that only for the tracker's own places for uploads, and only
-  when what comes back is a picture. Nothing is written: no comment is added
-  from here.
+  when what comes back is a picture. No comment is added from here: "Reply in
+  GitHub" opens the page where it is written.
 - **Docker** is used by the Run tab when a project has a compose file.
 - **Sentry** is connected from its card on the Issues screen ("Connect" beside
   Sentry among the sources, or in the line over the board), which says the steps: a personal token made in Sentry with Read for Project, Issue
