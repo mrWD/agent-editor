@@ -34,6 +34,7 @@ case "$1" in
   */pipelines/*/jobs*page=2) cat "$here/jobs-2.json" 2>/dev/null || echo "[]" ;;
   */pipelines/*/jobs*) cat "$here/jobs.json" ;;
   */pipelines/*) cat "$here/pipeline.json" ;;
+  */jobs/*/trace) cat "$here/trace.txt" ;;
   *) echo "unexpected endpoint: $1" >&2; exit 2 ;;
 esac
 "#,
@@ -48,7 +49,12 @@ fn fake_gh(dir: &Path) -> PathBuf {
 echo "$*" >> "$here/calls.log"
 case "$1 $2" in
   "run list") cat "$here/runs.json" ;;
-  "run view") cat "$here/jobs-$3.json" ;;
+  # The log of a job: refused while its run goes on, unless a test wrote one.
+  "run view") if [ "$3" = "--job" ]; then
+      [ -f "$here/failed.txt" ] || { echo "run 30 is still in progress; logs will be available when it is complete" >&2; exit 1; }
+      cat "$here/failed.txt"
+    else cat "$here/jobs-$3.json"; fi ;;
+  "api repos/"*"/logs") cat "$here/log.txt" ;;
   "run rerun"|"run cancel") exit 0 ;;
   "api repos/"*"/pending_deployments") cat "$here/pending-$(printf '%s' "$2" | sed 's|.*/runs/||; s|/.*||').json" ;;
   "api --method")
@@ -345,4 +351,31 @@ fn on_github_the_environments_the_user_may_approve_are_approved_and_the_rest_are
     std::fs::write(dir.join("pending-31.json"), "[]").unwrap();
     let left = hosts.start_waiting(&remote, "task/limit", None).unwrap_err();
     assert_eq!(left.to_string(), "Nothing waits for your approval any more");
+}
+
+#[test]
+fn the_end_of_the_log_of_a_failed_job_is_read_from_its_host() {
+    let sandbox = Sandbox::new("ci-log");
+    let (hosts, dir) = hosts(&sandbox);
+    let gitlab = Remote { kind: HostKind::GitLab, host: "gitlab.example.com".into(), slug: "group/shop".into() };
+    std::fs::write(dir.join("trace.txt"), "\u{1b}[31m1 failed\u{1b}[0m\nERROR: Job failed: exit code 1\n").unwrap();
+    assert_eq!(hosts.job_log(&gitlab, "5002").unwrap(), "1 failed");
+    assert_eq!(calls(&dir), ["[gitlab.example.com] api projects/group%2Fshop/jobs/5002/trace"]);
+
+    // While the run goes on `gh` has no log of its jobs: GitHub is asked for the one that is over.
+    let github = Remote { kind: HostKind::GitHub, host: "github.com".into(), slug: "ann/shop".into() };
+    std::fs::write(dir.join("log.txt"), "2026-11-12T10:00:00.1234567Z from the api\n").unwrap();
+    assert_eq!(hosts.job_log(&github, "7001").unwrap(), "from the api");
+    std::fs::write(dir.join("failed.txt"), "unit\tRun tests\t2026-11-12T10:00:00.1234567Z 1 failed\n").unwrap();
+    assert_eq!(hosts.job_log(&github, "7001").unwrap(), "1 failed");
+    assert_eq!(
+        calls(&dir)[1..],
+        [
+            "run view --job 7001 --log-failed -R ann/shop",
+            "api repos/ann/shop/actions/jobs/7001/logs",
+            "run view --job 7001 --log-failed -R ann/shop",
+        ]
+    );
+    // What is no number never reaches a command line.
+    assert!(hosts.job_log(&github, "1 --web").is_err());
 }

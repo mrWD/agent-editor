@@ -1,11 +1,11 @@
 import { createSignal, onCleanup, onMount, Show, type JSX } from 'solid-js';
-import { taskHref } from '../app/router';
 import { core } from '../core/client';
 import type { Detail } from '../core/details';
 import { requests } from '../core/requests';
 import { sizeOf } from '../core/sizes';
 import type { Task, TaskIssue } from '../core/store';
-import { ownTracker, type OwnTracker, type Tracker } from '../core/trackers';
+import { ownTracker, type OwnTracker } from '../core/trackers';
+import { HostMark, RequestMark, type IssueHost } from './HostMark';
 import { createDetails, DetailDock, IssuePanel, RequestPanel, type Details, type Opened } from './DetailPanel';
 
 /**
@@ -69,60 +69,7 @@ export function createPreviews(): Previews {
   };
 }
 
-const drawn = {
-  width: '13',
-  height: '13',
-  viewBox: '0 0 16 16',
-  fill: 'none',
-  stroke: 'currentColor',
-  'stroke-width': '1.6',
-  'stroke-linecap': 'round',
-  'stroke-linejoin': 'round',
-  'aria-hidden': 'true',
-} as const;
-
-/** Where an issue lives, as the mark before its key: Linear's slashed ring, Jira's diamond, GitHub's dotted ring, GitLab's page, Bitbucket's bucket, Sentry's triangle. */
-export type IssueHost = Tracker | 'sentry';
-
-export function HostMark(props: { host: IssueHost }): JSX.Element {
-  return (
-    <svg {...drawn} class={`host-mark host-${props.host}`}>
-      {props.host === 'linear' && (
-        <>
-          <circle cx="8" cy="8" r="5.5" />
-          <path d="M4.2 11.8l7.6-7.6" />
-        </>
-      )}
-      {props.host === 'jira' && (
-        <>
-          <path d="M8 2l6 6-6 6-6-6z" />
-          <path d="M8 6.2L9.8 8 8 9.8 6.2 8z" />
-        </>
-      )}
-      {props.host === 'github' && (
-        <>
-          <circle cx="8" cy="8" r="5.5" />
-          <circle cx="8" cy="8" r="1.2" fill="currentColor" />
-        </>
-      )}
-      {props.host === 'gitlab' && <path d="M3.5 2.5h9v11h-9zM6 2.5v11" />}
-      {props.host === 'bitbucket' && <path d="M2.5 3h11l-1.6 10H4.1zM6 6.3h4l-.6 3.4H6.6z" />}
-      {props.host === 'sentry' && <path d="M8 2.5l6 10.5H2z" />}
-    </svg>
-  );
-}
-
-/** The mark of a merge or pull request: a branch that goes into another. */
-export function RequestMark(): JSX.Element {
-  return (
-    <svg {...drawn} class="host-mark host-request">
-      <circle cx="4" cy="3.5" r="1.5" />
-      <circle cx="4" cy="12.5" r="1.5" />
-      <circle cx="12" cy="12.5" r="1.5" />
-      <path d="M4 5v6M12 11V6.5a2 2 0 0 0-2-2H7.5M9 3L7.5 4.5 9 6" />
-    </svg>
-  );
-}
+export { HostMark, type IssueHost };
 
 /**
  * A button that opens an issue at the right, and closes it again while it is open. It shows where
@@ -196,7 +143,7 @@ export function issueOpenedId(projectId: string, issue: Pick<TaskIssue, 'key' | 
   return `issue:${ownTracker(issue.source) ?? projectId}:${issue.key}`;
 }
 
-/** An issue of a project, to open at the right. With `taskId`, its foot leads to the task that works on it. */
+/** An issue of a project, to open at the right. With `taskId`, its panel says how that task goes and leads to it. */
 export function projectIssue(projectId: string, issue: TaskIssue, taskId?: string): Opened {
   const source = ownTracker(issue.source);
   return {
@@ -204,17 +151,11 @@ export function projectIssue(projectId: string, issue: TaskIssue, taskId?: strin
     title: issue.title,
     projectId,
     ask: () => core.request<Detail>('issues.detail', { projectId, key: issue.key, source }),
-    foot: taskId
-      ? () => (
-          <a class="btn" href={taskHref(taskId)} title="Open its task: the agent, the code, the changes">
-            Open task
-          </a>
-        )
-      : undefined,
+    worksOnIt: taskId ? () => taskId : undefined,
   };
 }
 
-/** The issue a task works on, to open at the right. Its foot leads to the task. */
+/** The issue a task works on, to open at the right. Its panel leads to the task. */
 export function taskIssue(task: Task, issue: TaskIssue): Opened {
   return projectIssue(task.info.projectId, issue, task.info.id);
 }
@@ -269,7 +210,7 @@ export function TaskPreviewButtons(props: { previews: Previews; task: Task; long
 export function PreviewDock(props: { previews: Previews }): JSX.Element {
   return (
     <DetailDock beside>
-      <IssuePanel details={props.previews.issue} />
+      <IssuePanel details={props.previews.issue} onRequest={(task) => props.previews.showRequest(taskRequest(task))} />
       <RequestPanel details={props.previews.request} />
     </DetailDock>
   );

@@ -42,8 +42,7 @@ import {
   type Column,
 } from '../core/board';
 import { core } from '../core/client';
-import { getPipeline } from '../core/ci';
-import { fixChecksPrompt } from '../core/details';
+import { askToFixChecks } from '../core/fixing';
 import { failedNote, setRaceNotice } from '../core/race';
 import { byFolder } from '../core/rail';
 import { refreshRequests, requests, stageOfTask } from '../core/requests';
@@ -68,7 +67,6 @@ import {
   mergeRequest,
   projectFilter,
   projectName,
-  sendPrompt,
   setProjectFilter,
   startRace,
   state,
@@ -1617,25 +1615,7 @@ export function Home(): JSX.Element {
     void refreshRequests();
   };
   const finish = (task: Task) => mergeRequest(task.info.id, { squash: true, deleteBranch: true, archive: true });
-  /** Tells the agent which jobs of its request's pipeline failed, read from the host, and asks it to fix them. */
-  const fix = async (task: Task) => {
-    const url = requests[task.info.id]?.request.url ?? '';
-    const gitlab = url.includes('/merge_requests/');
-    const word = gitlab ? 'merge request' : 'pull request';
-    let host = gitlab ? 'GitLab' : url.includes('/pull-requests/') ? 'Bitbucket' : 'GitHub';
-    let failed: { name: string; stage: string; url: string }[] = [];
-    try {
-      const ci = await getPipeline(task.info.id);
-      host = ci.host || host;
-      failed = (ci.pipeline?.runs ?? [])
-        .flatMap((run) => run.jobs)
-        .filter((job) => job.state === 'failed' && !job.allowedToFail)
-        .map((job) => ({ name: job.name, stage: job.stage, url: job.url }));
-    } catch {
-      // Without the pipeline the agent is told that the checks failed, and finds out which itself.
-    }
-    await sendPrompt(task.info.id, fixChecksPrompt(failed, word, host));
-  };
+  const fix = (task: Task) => askToFixChecks(task.info.id, requests[task.info.id]?.request.url ?? '');
   const does: Doings = {
     finish: (task) => void forAll(`finish:${task.info.id}`, [task], finish),
     cleanUp: (task) => void forAll(`clean:${task.info.id}`, [task], (one) => cleanUpTask(one.info.id)),

@@ -56,6 +56,8 @@ export type CiInfo = {
     retryRun: boolean;
     retryJob: boolean;
     retryFailed: boolean;
+    /** The end of a job's log can be read here. Left out by what was kept from before the core could. */
+    readLog?: boolean;
   };
 };
 
@@ -69,6 +71,11 @@ export function getPipeline(taskId: string) {
 /** Does one thing and answers how the pipeline looks right after. The host may need a moment to show it. */
 export function actOnPipeline(taskId: string, what: CiAct, id = '', name = '') {
   return core.request<CiInfo>('ci.act', { taskId, what, id, name });
+}
+
+/** The end of what one job printed, as plain text. */
+export function jobLog(taskId: string, id: string) {
+  return core.request<{ log: string }>('ci.log', { taskId, id }).then((found) => found.log);
 }
 
 /** What came of starting every job that waits for a person: on GitLab the jobs, on GitHub the environments approved. */
@@ -152,10 +159,19 @@ export function summary(jobs: CiJob[], host = 'GitLab'): string {
 }
 
 /** The jobs that need nobody, in one line to press: "32 went well, 2 skipped". Empty when there are none. */
-export function quietWords(jobs: CiJob[]): string {
+export function quietWords(jobs: CiJob[], between = ', '): string {
   const passed = jobs.filter((job) => job.state === 'passed').length;
   const skipped = jobs.filter((job) => job.state === 'skipped').length;
-  return [passed > 0 ? `${passed} went well` : '', skipped > 0 ? `${skipped} skipped` : ''].filter(Boolean).join(', ');
+  return [passed > 0 ? `${passed} went well` : '', skipped > 0 ? `${skipped} skipped` : '']
+    .filter(Boolean)
+    .join(between);
+}
+
+/** The jobs whose failure fails the pipeline: the ones to fix before a merge. */
+export function brokenJobs(info: CiInfo | null): CiJob[] {
+  return (info?.pipeline?.runs ?? [])
+    .flatMap((run) => run.jobs)
+    .filter((job) => job.state === 'failed' && !job.allowedToFail);
 }
 
 /** What can be done to a job in the state it is in, on this host. */

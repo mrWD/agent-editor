@@ -372,6 +372,7 @@ impl Api for Cloud {
             .map(|one| Comment {
                 id: super::number(one, "id").to_string(),
                 author: Some(at(one, "/user/display_name")).filter(|name| !name.is_empty()).unwrap_or("someone".into()),
+                at: parse_time(&at(one, "/created_on")),
                 path: Some(at(one, "/inline/path")).filter(|path| !path.is_empty()),
                 line: one.pointer("/inline/to").or(one.pointer("/inline/from")).and_then(Value::as_u64),
                 body: at(one, "/content/raw").trim().to_string(),

@@ -264,6 +264,13 @@ export class Project {
     writeFileSync(path.join(ghState(this.core.toolsDir, this.slug), `pending-${runId}.json`), JSON.stringify(listed));
   }
 
+  /** Says what a failed job of GitHub Actions printed, as `gh run view --log-failed` gives it: job, step and line, apart by tabs. */
+  setJobLog(jobId: number, job: string, lines: string[]) {
+    if (!this.slug) throw new Error('Only a project with a GitHub address has runs');
+    const printed = lines.map((line) => `${job}\tRun tests\t2026-11-12T10:00:00.0000000Z ${line}`).join('\n');
+    writeFileSync(path.join(ghState(this.core.toolsDir, this.slug), `log-${jobId}.txt`), `${printed}\n`);
+  }
+
   /** Makes GitHub refuse every approval of a waiting deployment of this project with these words; `null` stops it. */
   refuseApprovals(said: string | null) {
     if (!this.slug) throw new Error('Only a project with a GitHub address has runs');
